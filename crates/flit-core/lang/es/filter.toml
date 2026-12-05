@@ -1,4 +1,4 @@
-files = ["Filtrar {n} archivo…", "Filtrar archivos ({n})…", "Filtrar archivos ({n})…"]
+files = ["Filtrar {n} archivo…", "Filtrar {n} archivos…", "Filtrar {n} archivos…"]
 seconds = "{n} s"
 toggle_all = "Mostrar todos los tipos"
 untoggle_all = "Ocultar todos los tipos"

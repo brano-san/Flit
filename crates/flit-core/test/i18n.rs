@@ -488,6 +488,16 @@ fn windows_keeps_its_elevated_command_prompt_description() {
 }
 
 #[test]
+fn ukrainian_tab_search_keeps_the_count_before_the_noun() {
+    let original = lang();
+    set_lang(Lang::Uk);
+    for (count, expected) in [(1, "Пошук у 1 вкладці…"), (2, "Пошук у 2 вкладках…"), (5, "Пошук у 5 вкладках…")] {
+        assert_eq!(crate::trn!(P::MenusSearchTabs, count), expected);
+    }
+    set_lang(original);
+}
+
+#[test]
 fn single_results_and_items_use_the_english_singular() {
     set_lang(Lang::En);
     for (key, expected) in

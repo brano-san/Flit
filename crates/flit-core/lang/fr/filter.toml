@@ -1,4 +1,4 @@
-files = ["Filtrer {n} fichier…", "Filtrer les fichiers ({n})…", "Filtrer les fichiers ({n})…"]
+files = ["Filtrer {n} fichier…", "Filtrer {n} fichiers…", "Filtrer {n} fichiers…"]
 seconds = "{n} s"
 toggle_all = "Tout cocher"
 untoggle_all = "Tout décocher"

@@ -571,8 +571,8 @@ impl<P: Platform> Handler<P> {
         }
     }
 
-    fn poll_gpu(&mut self, block: bool) {
-        self.graphics.poll(block, cfg!(windows));
+    fn poll_gpu(&mut self, block: bool) -> bool {
+        self.graphics.poll(block, cfg!(windows))
     }
 
     fn new_app(&mut self, routes: Vec<Route>, persisted: Persisted) -> App {
@@ -1893,8 +1893,8 @@ impl<P: Platform> WindowHandler<Ws<P>> for Handler<P> {
         }
         self.settings_replies(window);
         self.inject_due(window);
-        self.poll_gpu(false);
-        if self.windows.get(&window.id()).is_some_and(|st| (st.software && self.graphics.hw.is_some()) || (cfg!(windows) && st.renderer.is_none() && (self.graphics.sw.is_some() || self.graphics.hw.is_some()))) {
+        let received_device = self.poll_gpu(false);
+        if (self.graphics.hw.is_some() && self.windows.get(&window.id()).is_some_and(|st| st.software)) || (cfg!(windows) && received_device && self.windows.get(&window.id()).is_some_and(|st| st.renderer.is_none())) {
             window.request_redraw();
         }
         self.apply_opens(window);
@@ -2059,18 +2059,17 @@ fn gpu_choice(windows: bool, hardware: bool, software: bool, pending: usize, ela
         GpuChoice::Software
     } else if pending == 0 {
         GpuChoice::Unavailable
-    } else if !windows {
-        GpuChoice::Wait
-    } else if elapsed < HARDWARE_WAIT {
+    } else if windows && elapsed < HARDWARE_WAIT {
         GpuChoice::WaitUntil(HARDWARE_WAIT - elapsed)
     } else {
-        GpuChoice::Unavailable
+        GpuChoice::Wait
     }
 }
 
 impl<D> Graphics<D> {
-    fn poll(&mut self, block: bool, windows: bool) {
+    fn poll(&mut self, block: bool, windows: bool) -> bool {
         use crossbeam_channel::{RecvTimeoutError, TryRecvError};
+        let mut received_device = false;
         while self.pending > 0 {
             let reply = match self.replies.try_recv() {
                 Ok(msg) => Some(msg),
@@ -2084,6 +2083,7 @@ impl<D> Graphics<D> {
                         Err(RecvTimeoutError::Timeout) => continue,
                     },
                     GpuChoice::Software if windows => {
+                        tracing::warn!("hardware graphics device did not respond within {HARDWARE_WAIT:?}; the window will use WARP");
                         self.replies = crossbeam_channel::never();
                         self.pending = 0;
                         break;
@@ -2096,12 +2096,14 @@ impl<D> Graphics<D> {
                 break;
             };
             self.pending -= 1;
+            received_device |= result.is_ok();
             match result {
                 Ok(d) if software => self.sw = Some(d),
                 Ok(d) => self.hw = Some(d),
                 Err(e) => tracing::warn!("graphics device (software: {software}): {e}"),
             }
         }
+        received_device
     }
 
     fn release(&mut self) {
