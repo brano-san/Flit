@@ -5,7 +5,7 @@ fn uri_actions_keep_the_system_opener_route() {
     let dir = FsPath::parse("/tmp").unwrap();
     for startup_notify in [false, true] {
         let entry = UserEntry { command: "https://example.com/docs".into(), startup_notify, ..UserEntry::default() };
-        let Some(Launch::Command { runs, .. }) = entry_launch(&entry, &Places { items: &[], dir: "/tmp" }, &dir) else {
+        let Some(Launch::Command { runs, .. }) = entry_launch(&entry, &Places { items: &[], dir: "/tmp" }, &[], &dir) else {
             panic!("a URI must carry its notification preference to the opener");
         };
         assert_eq!(runs[0].0, ["https://example.com/docs"]);
@@ -25,12 +25,17 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 fn app(items: &[(&str, bool)]) -> App {
-    let mut app = App::new(Persisted { path: Location::parse(r"C:\x").unwrap(), ..Default::default() }, Vec::new(), 0, false, 1.0, (1000, 600), Instant::now());
+    let items = items.iter().map(|(n, dir)| (n.as_bytes(), *dir)).collect::<Vec<_>>();
+    app_at(Location::parse(r"C:\x").unwrap(), &items)
+}
+
+fn app_at(path: Location, items: &[(&[u8], bool)]) -> App {
+    let mut app = App::new(Persisted { path, ..Default::default() }, Vec::new(), 0, false, 1.0, (1000, 600), Instant::now());
     let t = app.tab();
     let mut listing = Listing::default();
     let mut keys = SortKeys::new(CaseMode::Insensitive);
     for &(n, dir) in items {
-        let i = listing.push(n.as_bytes(), Meta { attrs: if dir { attr::DIR } else { 0 }, ..Default::default() });
+        let i = listing.push(n, Meta { attrs: if dir { attr::DIR } else { 0 }, ..Default::default() });
         keys.push(listing.name(i));
     }
     let mut order = Vec::new();
@@ -48,8 +53,8 @@ fn command(name: &str, icon: &str, command: &str) -> UserEntry {
 }
 
 fn entries() -> Vec<UserEntry> {
-    let markdown = UserEntry { ext: ".md, MARKDOWN".into(), folders: false, ..command("Preview", "eye", "mdview {path}") };
-    let here = UserEntry { files: false, folders: false, background: true, ..command("Terminal here", "terminal", "wt -d {dir}") };
+    let markdown = UserEntry { patterns: ".md, MARKDOWN".into(), categories: vec!["text".into()], ..command("Preview", "eye", "mdview {path}") };
+    let here = UserEntry { categories: vec!["background".into()], ..command("Terminal here", "terminal", "wt -d {dir}") };
     let tools = UserEntry { name: "Tools".into(), submenu: Some(vec![command("Hash", "", "hasher \"{name}\" {paths}")]), ..UserEntry::default() };
     vec![command("Code", "C:\\icons\\code.png", "code --goto {paths}"), markdown, here, tools]
 }
@@ -95,7 +100,7 @@ fn entries_persist_as_plain_json_and_reject_what_they_cannot_run() {
     assert_eq!(j[0], json!({ "name": "Code", "icon": "C:\\icons\\code.png", "percent": true, "command": "code --goto {paths}", "show": ["files", "folders"] }));
     assert_eq!(j[3]["items"][0]["command"], "hasher \"{name}\" {paths}");
     assert_eq!(from_json(&j), Some(list));
-    assert!(from_json(&json!([{ "name": "x", "command": "a" }])).unwrap()[0].files, "files and folders by default");
+    assert!(from_json(&json!([{ "name": "x", "command": "a" }])).unwrap()[0].wants(Some(&[(false, b"a"), (true, b"dir")])), "files and folders by default");
     assert_eq!(from_json(&json!([{ "name": "x" }])), None, "a command needs a command line");
     assert_eq!(from_json(&json!([{ "name": "", "command": "a" }])), None);
     assert_eq!(from_json(&json!([{ "name": "s", "items": [{ "name": "t", "items": [] }] }])), None, "submenus nest one level");
@@ -310,20 +315,21 @@ fn custom_command_choice_opens_a_list_and_commits_only_the_picked_option() {
     let mut a = app(&[]);
     a.new_user_entry(false);
     let mut g = Gfx::new(Mono, 1024);
+    a.form_a11y_focus(SELECTION);
     a.frame(&mut g, Instant::now());
-    let r = a.dialogs.form.as_ref().unwrap().rows[ICON];
+    let r = action_node(&mut a, crate::a11y::Role::ComboBox, S::UserMenuSelection.t()).bounds;
     let (x, y) = (r.right() - 16.0, r.y + r.h / 2.0);
     let now = Instant::now();
     a.on_event(&Event::MouseDown { x, y, button: MouseButton::Left, clicks: 1 }, now);
     a.on_event(&Event::MouseUp { x, y, button: MouseButton::Left }, now);
-    assert_eq!(a.dialogs.form.as_ref().unwrap().choice(ICON), 0, "opening the list does not change the value");
+    assert_eq!(a.dialogs.form.as_ref().unwrap().choice(SELECTION), 0, "opening the list does not change the value");
     a.frame(&mut g, now);
     assert!(a.own_menu_open());
     for key in [Key::Down, Key::Enter] {
         a.on_event(&Event::Key { key, mods: Mods::default(), pressed: true }, now);
     }
     assert!(!a.own_menu_open());
-    assert_eq!(a.dialogs.form.as_ref().unwrap().choice(ICON), 1);
+    assert_eq!(a.dialogs.form.as_ref().unwrap().choice(SELECTION), 1);
 }
 
 #[test]
@@ -336,15 +342,19 @@ fn the_options_editor_adds_moves_edits_and_deletes_entries() {
     form_texts(&mut a, &[(NAME, "Dev")], &[]);
     a.form_submit(0);
     a.new_user_entry(false);
-    form_texts(&mut a, &[(NAME, "Code"), (COMMAND, "  ")], &[(ICON, 1)]);
+    form_texts(&mut a, &[(NAME, "Code"), (COMMAND, "  ")], &[]);
+    a.dialogs.form.as_mut().unwrap().controls[ICON] = icon_control("terminal");
     a.form_submit(0);
     assert!(a.dialogs.form.as_ref().is_some_and(|f| f.error), "an empty command keeps the editor open");
     form_texts(&mut a, &[(COMMAND, "code {paths}")], &[]);
     a.form_submit(0);
     assert_eq!(a.settings.opts.user_menu[1], UserEntry { icon: GLYPHS[0].0.into(), ..command("Code", "", "code {paths}") });
     a.edit_user_entry(EntryAt { top: 1, child: None });
-    form_texts(&mut a, &[(IMAGE, "\"D:\\i.png\"")], &[(PLACE, 1)]);
+    form_texts(&mut a, &[], &[(PLACE, 1)]);
+    a.dialogs.form.as_mut().unwrap().controls[ICON] = icon_control(r"D:\i.png");
     a.form_submit(0);
+    let (request, _) = requested_icon_check(&mut a);
+    a.on_action_icon_checked(request, true);
     assert_eq!(a.settings.opts.user_menu.len(), 1);
     assert_eq!(a.settings.opts.user_menu[0].submenu.as_ref().map(|s| (s[0].name.as_str(), s[0].icon.as_str())), Some(("Code", "D:\\i.png")), "moved into the submenu with an image icon");
     a.new_user_entry(false);
@@ -357,4 +367,342 @@ fn the_options_editor_adds_moves_edits_and_deletes_entries() {
     a.delete_user_entry(EntryAt { top: 1, child: Some(0) });
     a.delete_user_entry(EntryAt { top: 0, child: None });
     assert_eq!(a.settings.opts.user_menu.iter().map(|e| (e.name.as_str(), e.submenu.as_ref().map(Vec::len))).collect::<Vec<_>>(), [("Dev", Some(0))]);
+}
+
+#[test]
+fn action_urls_keep_the_original_bytes_of_unix_names() {
+    let path = FsPath::parse_exact(b"/tmp/\xff").unwrap();
+    let mut a = app_at(Location::Local(path), &[(b"a\x80#%.txt", false)]);
+    let mut e = command("Send", "", "send %u %U");
+    e.categories.push("background".into());
+    a.settings.opts.user_menu = vec![e];
+    for (row, url) in [(Some(0), "file:///tmp/%FF/a%80%23%25.txt"), (None, "file:///tmp/%FF")] {
+        let menu = right_click(&mut a, row);
+        let Launch::Command { runs, .. } = launched(&mut a, &menu, "Send") else { panic!() };
+        assert_eq!(runs[0].0, ["send", url, url]);
+    }
+}
+
+fn click_point(a: &mut App, x: f32, y: f32, now: Instant) {
+    a.on_event(&Event::MouseDown { x, y, button: MouseButton::Left, clicks: 1 }, now);
+    a.on_event(&Event::MouseUp { x, y, button: MouseButton::Left }, now);
+}
+
+#[test]
+fn command_help_survives_pointer_motion_and_escape_preserves_the_draft() {
+    use crate::input::{Key, Mods};
+    let now = Instant::now();
+    let mut a = app(&[]);
+    a.new_user_entry(false);
+    form_texts(&mut a, &[(COMMAND, "tool %U")], &[]);
+    a.frame(&mut Gfx::new(Mono, 1024), now);
+    let row = a.dialogs.form.as_ref().unwrap().rows[COMMAND];
+    let tree = a.accessibility();
+    let info = tree.nodes.iter().find(|n| n.role == crate::a11y::Role::Button && row.contains(n.bounds.x + n.bounds.w / 2.0, n.bounds.y + n.bounds.h / 2.0)).expect("command help button");
+    let (x, y) = (info.bounds.x + info.bounds.w / 2.0, info.bounds.y + info.bounds.h / 2.0);
+    let esc = Event::Key { key: Key::Escape, mods: Mods::default(), pressed: true };
+    a.set_tooltips(false);
+    click_point(&mut a, x, y, now);
+    let tip = a.tooltip().expect("click shows help immediately");
+    assert_eq!(tip.line, info.name);
+    for code in ["{path}", "{paths}", "{name}", "{dir}", "%f", "%F", "%n", "%N", "%d", "%D", "%u", "%U", "%%"] {
+        assert!(tip.details.iter().any(|line| line.contains(code) && line.len() > code.len()), "{code}");
+    }
+    a.on_event(&Event::MouseMove { x: 2.0, y: 2.0 }, now);
+    assert_eq!(a.tooltip(), Some(tip));
+    a.on_event(&esc, now);
+    assert!(a.tooltip().is_none());
+    assert_eq!(a.dialogs.form.as_ref().unwrap().text(COMMAND), "tool %U");
+    click_point(&mut a, x, y, now);
+    click_point(&mut a, x, y, now);
+    assert!(a.tooltip().is_none());
+    click_point(&mut a, x, y, now);
+    click_point(&mut a, row.x, y, now);
+    assert!(a.tooltip().is_none());
+    a.set_tooltips(true);
+    a.hover = super::super::Hit::Menu;
+    a.tip_hover(a.hover, now);
+    a.tip_timer(now + Duration::from_secs(1));
+    assert!(a.tooltip().is_some(), "ordinary hover tooltip is visible");
+    a.on_event(&esc, now);
+    assert!(a.dialogs.form.is_none());
+}
+
+#[test]
+fn legacy_extensions_and_patterns_keep_their_intersection_after_editing_and_reloading() {
+    let source = json!([
+        {"name":"Text","command":"send","show":["files","background"],"extensions":"txt md"},
+        {"name":"Reports","command":"send","show":["files","folders"],"extensions":"txt","patterns":"report *;x?.md"}
+    ]);
+    let mut a = app(&[]);
+    a.settings.opts.user_menu = from_json(&source).unwrap();
+    for i in 0..2 {
+        a.edit_user_entry(EntryAt { top: i, child: None });
+        let f = a.dialogs.form.as_ref().unwrap();
+        assert_eq!(f.flags(CATEGORIES).len(), 7);
+        a.form_submit(0);
+        assert!(a.dialogs.form.is_none());
+    }
+    let doc = crate::ui::settings::parse(&json!({"menu.custom":to_json(&a.settings.opts.user_menu)}).to_string());
+    let Some(crate::ui::Value::Menu(entries)) = doc.value("menu.custom") else { panic!() };
+    for (entry, background, cases) in [
+        (&entries[0], true, vec![(false, "a.txt", true), (false, "a.png", false), (true, "folder", false)]),
+        (&entries[1], false, vec![(false, "report a.txt", true), (false, "report a.png", false), (false, "notes.txt", false), (true, "report folder", true), (false, "x1.md", false)]),
+    ] {
+        assert_eq!(entry.wants(None), background);
+        for (dir, name, expected) in cases {
+            assert_eq!(entry.wants(Some(&[(dir, name.as_bytes())])), expected, "{name}");
+        }
+    }
+}
+
+#[test]
+fn saving_and_reloading_preserves_action_fields_and_visibility() {
+    let long_patterns = format!("{}a.txt", "x* ".repeat((MAX_TEXT - 5) / 3));
+    let cases: &[(&str, &[&str], &str, &str, usize)] = &[
+        ("folders", &["folder"], "", "", 0),
+        ("audio", &["audio"], "", "", 0),
+        ("video", &["video"], "", "", 0),
+        ("images", &["image"], "", "", 0),
+        ("text", &["text"], "", "", 0),
+        ("other files", &["other"], "", "", 0),
+        ("background", &["background"], "", "", 0),
+        ("all categories", &CATEGORY_IDS, "", "", 0),
+        ("folders and background", &["folder", "background"], "", "", 0),
+        ("extensions", &["text"], "txt, md", "", 0),
+        ("extensions and folders", &["folder", "text"], "txt, */", "", 0),
+        ("wildcards", &CATEGORY_IDS, "a*?.txt, ?.md", "", 1),
+        ("literal comma", &["text"], r#""My, File.txt""#, "", 0),
+        ("literal quote", &["text"], r#""a""b.txt""#, "", 0),
+        ("folder pattern", &["folder", "text"], "build/", "", 0),
+        ("legacy extension intersection", &CATEGORY_IDS, "a*, b*", "txt md", 2),
+        ("reordered categories", &["background", "text", "folder"], "build/, txt", "", 0),
+        ("long patterns", &CATEGORY_IDS, &long_patterns, "", 0),
+    ];
+    let items: &[(bool, &[u8])] = &[(true, b"build"), (true, b"src"), (false, b"a.txt"), (false, b"A.TXT"), (false, b"b.md"), (false, b"c.png"), (false, b"song.mp3"), (false, b"My, File.txt"), (false, b"a\"b.txt"), (false, b"clip.mp4"), (false, b"x.bin")];
+    for &(name, categories, patterns, required_ext, selection) in cases {
+        let entry = UserEntry {
+            name: name.into(),
+            icon: "terminal".into(),
+            command: "open %U".into(),
+            description: "Open selected items".into(),
+            shortcut: "Ctrl+Shift+H".into(),
+            startup_notify: true,
+            categories: categories.iter().map(|&id| id.to_owned()).collect(),
+            patterns: patterns.into(),
+            required_ext: required_ext.into(),
+            selection,
+            submenu: None,
+        };
+        let restored = UserEntry::from_json(&entry.to_json(), false).unwrap();
+        assert_eq!(restored, entry, "{name}");
+        assert_eq!(restored.wants(None), entry.wants(None), "{name}: background");
+        for item in items {
+            let single = Some(std::slice::from_ref(item));
+            assert_eq!(restored.wants(single), entry.wants(single), "{name}: {item:?}");
+            for other in items {
+                let pair = [*item, *other];
+                assert_eq!(restored.wants(Some(&pair)), entry.wants(Some(&pair)), "{name}: {pair:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn unified_patterns_match_extensions_literal_names_and_folder_globs() {
+    let mut a = app(&[]);
+    a.new_user_entry(false);
+    form_texts(&mut a, &[(NAME, "Send"), (COMMAND, "send"), (PATTERNS, r#".TXT, "My File.pdf";build/ report-?.png "star*.jpg""#)], &[]);
+    a.form_submit(0);
+    let list = from_json(&to_json(&a.settings.opts.user_menu)).unwrap();
+    for (dir, name, expected) in
+        [(false, "a.txt", true), (false, "My File.pdf", true), (false, "file.pdf", false), (true, "build", true), (false, "build", false), (false, "report-a.png", true), (false, "report-ab.png", false), (false, "star*.jpg", true), (false, "star123.jpg", false)]
+    {
+        assert_eq!(list[0].wants(Some(&[(dir, name.as_bytes())])), expected, "{name}");
+    }
+}
+
+#[test]
+fn empty_action_and_submenu_categories_keep_the_editor_open() {
+    let mut a = app(&[]);
+    for submenu in [true, false] {
+        a.new_user_entry(submenu);
+        let f = a.dialogs.form.as_mut().unwrap();
+        f.set_text(NAME, "Tools");
+        if !submenu {
+            f.set_text(COMMAND, "run");
+        }
+        for control in &mut f.controls {
+            if let Control::Flags { items, .. } = control {
+                for (_, on) in items {
+                    *on = false;
+                }
+            }
+        }
+        a.form_submit(0);
+        let f = a.dialogs.form.as_ref().expect("empty categories must be editable");
+        assert!(f.error);
+        assert_eq!(f.note, S::UserMenuNoCategories.t());
+        a.form_submit(1);
+    }
+}
+
+fn redraw(a: &mut App) {
+    a.frame(&mut Gfx::new(Mono, 1024), Instant::now());
+}
+
+fn action_key(a: &mut App, key: crate::input::Key) {
+    a.on_event(&Event::Key { key, mods: Default::default(), pressed: true }, Instant::now());
+}
+
+fn action_node(a: &mut App, role: crate::a11y::Role, name: &str) -> crate::a11y::Node {
+    a.accessibility().nodes.into_iter().find(|n| n.role == role && n.name == name).unwrap_or_else(|| panic!("missing {role:?} {name}"))
+}
+
+fn click_action_icon(a: &mut App) {
+    redraw(a);
+    let r = action_node(a, crate::a11y::Role::Button, S::UserMenuIcon.t()).bounds;
+    click_point(a, r.x + r.w / 2.0, r.y + r.h / 2.0, Instant::now());
+    redraw(a);
+}
+
+#[test]
+fn action_icon_search_and_keyboard_save_a_glyph() {
+    use crate::a11y::Role;
+    use crate::input::Key;
+    let mut a = app(&[]);
+    a.new_user_entry(false);
+    form_texts(&mut a, &[(NAME, "Run"), (COMMAND, "run")], &[]);
+    click_action_icon(&mut a);
+    let first = action_node(&mut a, Role::ListItem, S::UserMenuNoIcon.t());
+    assert!(first.selected);
+    action_key(&mut a, Key::End);
+    redraw(&mut a);
+    let last = action_node(&mut a, Role::ListItem, S::UserMenuGlyphArrow.t());
+    assert!(last.selected && last.bounds.h > 0.0);
+    action_key(&mut a, Key::PageUp);
+    assert!(!action_node(&mut a, Role::ListItem, S::UserMenuGlyphArrow.t()).selected);
+    action_key(&mut a, Key::PageDown);
+    assert!(action_node(&mut a, Role::ListItem, S::UserMenuGlyphArrow.t()).selected);
+    action_key(&mut a, Key::Home);
+    action_key(&mut a, Key::Down);
+    let below = a.accessibility().nodes.into_iter().find(|n| n.role == Role::ListItem && n.selected).unwrap();
+    assert!(below.bounds.y > first.bounds.y);
+    action_key(&mut a, Key::Up);
+    assert!(action_node(&mut a, Role::ListItem, S::UserMenuNoIcon.t()).selected);
+    let from = crate::i18n::lang();
+    crate::i18n::set_lang(crate::i18n::Lang::Ru);
+    a.relabel_form(from);
+    a.form_insert_at(0, "ТеРм");
+    let found = action_node(&mut a, Role::ListItem, S::UserMenuGlyphTerminal.t());
+    assert!(found.selected);
+    a.dialogs.form.as_mut().unwrap().set_text(0, "");
+    a.form_insert_at(0, "no-such-glyph");
+    assert_eq!(a.dialogs.form.as_ref().unwrap().note, S::UserMenuNoMatch.t());
+    action_key(&mut a, Key::Enter);
+    assert!(matches!(a.dialogs.form.as_ref().unwrap().kind, Kind::IconPicker(_)));
+    a.dialogs.form.as_mut().unwrap().set_text(0, "");
+    a.form_insert_at(0, "TeRm");
+    redraw(&mut a);
+    let grid: Vec<_> = a.accessibility().nodes.into_iter().filter(|n| n.role == Role::ListItem).collect();
+    assert_eq!(grid.len(), 1);
+    let terminal = grid[0].name.clone();
+    a.dialogs.form.as_mut().unwrap().focus = 1;
+    action_key(&mut a, Key::Right);
+    action_key(&mut a, Key::Enter);
+    redraw(&mut a);
+    assert_eq!(action_node(&mut a, Role::Button, S::UserMenuIcon.t()).value, terminal);
+    a.form_submit(0);
+    assert_eq!(to_json(&a.settings.opts.user_menu)[0]["icon"], "terminal");
+    crate::i18n::set_lang(from);
+}
+
+#[test]
+fn action_icon_picker_keeps_the_old_image_on_cancel_and_clears_it_on_confirm() {
+    use crate::a11y::Role;
+    use crate::input::Key;
+    let mut a = app(&[]);
+    a.settings.opts.user_menu = from_json(&json!([{"name":"Edit","command":"run","icon":r"C:\icons\old.png"}])).unwrap();
+    a.edit_user_entry(EntryAt { top: 0, child: None });
+    a.on_event(&Event::Resized { width: 520, height: 320 }, Instant::now());
+    a.dialogs.form.as_mut().unwrap().focus = ICON;
+    action_key(&mut a, Key::Space);
+    a.on_event(&Event::Char(' '), Instant::now());
+    redraw(&mut a);
+    assert_eq!(a.dialogs.form.as_ref().unwrap().text(0), "");
+    let old = action_node(&mut a, Role::ListItem, "old.png");
+    assert!(old.selected);
+    let no_icon = action_node(&mut a, Role::ListItem, S::UserMenuNoIcon.t());
+    let ok = action_node(&mut a, Role::Button, S::ArchiveOk.t());
+    let cancel = action_node(&mut a, Role::Button, S::SettingsPageDialogCancel.t());
+    for r in [old.bounds, no_icon.bounds, ok.bounds, cancel.bounds] {
+        assert!(r.x >= 0.0 && r.y >= 0.0 && r.right() <= 520.0 && r.bottom() <= 320.0 && r.w > 0.0 && r.h > 0.0);
+    }
+    action_key(&mut a, Key::Home);
+    action_key(&mut a, Key::Escape);
+    redraw(&mut a);
+    assert_eq!(action_node(&mut a, Role::Button, S::UserMenuIcon.t()).value, "old.png");
+    action_key(&mut a, Key::Enter);
+    redraw(&mut a);
+    let r = action_node(&mut a, Role::ListItem, S::UserMenuNoIcon.t()).bounds;
+    a.on_event(&Event::MouseDown { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0, button: MouseButton::Left, clicks: 2 }, Instant::now());
+    a.on_event(&Event::MouseUp { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0, button: MouseButton::Left }, Instant::now());
+    redraw(&mut a);
+    assert_eq!(action_node(&mut a, Role::Button, S::UserMenuIcon.t()).value, S::UserMenuNoIcon.t());
+    a.form_submit(0);
+    assert!(a.settings.opts.user_menu[0].icon.is_empty());
+}
+
+#[test]
+fn action_icon_browse_updates_the_selected_image() {
+    use crate::input::Key;
+    let mut a = app(&[]);
+    a.new_user_entry(false);
+    form_texts(&mut a, &[(NAME, "Image"), (COMMAND, "image")], &[]);
+    click_action_icon(&mut a);
+    let grid = a.dialogs.form.as_ref().unwrap().tiles(1).unwrap();
+    let browse = grid.tiles.iter().find(|t| t.name == S::UserMenuChooseOwn.t()).unwrap();
+    assert!(!browse.glyph.is_empty() && GLYPHS.iter().all(|(_, glyph, _)| *glyph != browse.glyph));
+    action_key(&mut a, Key::Home);
+    action_key(&mut a, Key::Right);
+    action_key(&mut a, Key::Enter);
+    let (request, exts) = a
+        .drain_effects()
+        .find_map(|e| match e {
+            Effect::Settings(crate::ui::SettingsCmd::BrowseActionIcon { request, exts, .. }) => Some((request, exts)),
+            _ => None,
+        })
+        .expect("system file picker");
+    assert!(crate::preview::IMAGES.iter().chain(ICON_FILES.iter()).all(|ext| exts.contains(ext)));
+    let image = FsPath::parse(r"C:\icons\sample.png").unwrap();
+    a.on_action_icon_browsed(request.wrapping_add(1), Some(image.clone()));
+    assert!(a.accessibility().by_name("sample.png").is_none());
+    a.on_action_icon_browsed(request, Some(image.clone()));
+    redraw(&mut a);
+    assert!(action_node(&mut a, crate::a11y::Role::ListItem, "sample.png").selected);
+    let ok = action_node(&mut a, crate::a11y::Role::Button, S::ArchiveOk.t()).bounds;
+    click_point(&mut a, ok.x + ok.w / 2.0, ok.y + ok.h / 2.0, Instant::now());
+    let (request, path) = requested_icon_check(&mut a);
+    assert_eq!(path, image);
+    a.on_action_icon_checked(request, true);
+    redraw(&mut a);
+    assert_eq!(action_node(&mut a, crate::a11y::Role::Button, S::UserMenuIcon.t()).value, "sample.png");
+    a.form_submit(0);
+    let (request, path) = requested_icon_check(&mut a);
+    assert_eq!(path, image);
+    a.on_action_icon_checked(request, false);
+    assert!(a.settings.opts.user_menu.is_empty());
+    assert_eq!(a.dialogs.form.as_ref().unwrap().note, S::UserMenuBadImage.t());
+    a.form_submit(0);
+    let (request, _) = requested_icon_check(&mut a);
+    a.on_action_icon_checked(request, true);
+    assert_eq!(a.settings.opts.user_menu[0].icon, image.display());
+}
+fn requested_icon_check(a: &mut App) -> (u64, FsPath) {
+    a.drain_effects()
+        .find_map(|e| match e {
+            Effect::Settings(crate::ui::SettingsCmd::CheckActionIcon { request, path }) => Some((request, path)),
+            _ => None,
+        })
+        .expect("asynchronous image validation")
 }

@@ -67,7 +67,8 @@ pub(super) enum Kind {
     GitNewBranch { tab: crate::provider::TabId, dir: FsPath, bases: Vec<String>, pending: Option<crate::git::GitOp> },
     GitDeleteBranch { tab: crate::provider::TabId, dir: FsPath, name: String, force: bool, pending: bool },
     GitAbort { tab: crate::provider::TabId, dir: FsPath, sequence: crate::git::Sequence, pending: bool },
-    UserMenu { at: Option<super::user_menu::EntryAt>, submenu: bool },
+    UserMenu { at: Option<super::user_menu::EntryAt>, submenu: bool, checking: Option<u64> },
+    IconPicker(Box<super::user_menu::icon_picker::IconPick>),
     Update(super::update::Updating),
     AllowRun { tab: crate::provider::TabId, path: FsPath },
     RunScript { tab: crate::provider::TabId, path: FsPath },
@@ -109,6 +110,7 @@ impl Kind {
             Kind::GitDeleteBranch { .. } => "git_delete_branch",
             Kind::GitAbort { .. } => "git_abort",
             Kind::UserMenu { .. } => "user_menu",
+            Kind::IconPicker(_) => "icon_picker",
             Kind::Update(_) => "update",
             Kind::Login(_) => "login",
             Kind::ConnectServer => "connect_server",
@@ -152,6 +154,16 @@ fn labels<T>(items: &[(&str, T)], zero: S) -> Vec<String> {
 impl App {
     pub(super) fn relabel_form(&mut self, from: Lang) {
         let Some(f) = &mut self.dialogs.form else { return };
+        Self::relabel_one_form(f, from);
+        if matches!(f.kind, Kind::IconPicker(_)) {
+            self.icon_search_changed(0);
+        }
+    }
+
+    fn relabel_one_form(f: &mut Form, from: Lang) {
+        if let Kind::IconPicker(pick) = &mut f.kind {
+            Self::relabel_one_form(&mut pick.parent, from);
+        }
         let moved = |s: &mut String| *s = i18n::relocalize(s, from).into_owned();
         moved(&mut f.title);
         moved(&mut f.note);
@@ -174,6 +186,16 @@ impl App {
                     }
                 }
                 Control::Check { label, .. } | Control::Value { label, .. } => moved(label),
+                Control::Picker { label, tile } => {
+                    moved(label);
+                    *tile = super::user_menu::tile(&tile.value);
+                }
+                Control::Tiles(t) => {
+                    moved(&mut t.label);
+                    for tile in &mut t.tiles {
+                        *tile = super::user_menu::tile(&tile.value);
+                    }
+                }
                 Control::Paragraph { text, lines } if matches!(f.kind, Kind::GitAbort { .. }) => {
                     moved(text);
                     lines.clear();
@@ -773,6 +795,7 @@ impl App {
         self.permissions_changed(k);
         self.batch_rename_changed(k);
         self.conflict_table_changed(k);
+        self.icon_search_changed(k);
         self.sync_form_buttons();
     }
 
@@ -795,7 +818,8 @@ impl App {
             Kind::GitNewBranch { .. } => self.submit_git_branch(f),
             Kind::GitDeleteBranch { .. } => self.submit_git_delete(f),
             Kind::GitAbort { .. } => self.submit_git_abort(f),
-            Kind::UserMenu { .. } => self.submit_user_entry(f),
+            Kind::UserMenu { .. } => self.submit_user_entry(f, false),
+            Kind::IconPicker(_) => self.submit_icon_pick(f),
             Kind::Update(_) => self.submit_update(f, b),
             Kind::BatchRename(_) => self.submit_batch_rename(f),
             Kind::Login(_) => self.submit_login(f),
@@ -831,6 +855,10 @@ impl App {
     }
 
     pub(super) fn form_closed(&mut self, f: Form) {
+        if let Kind::IconPicker(pick) = f.kind {
+            self.open_form(pick.parent);
+            return;
+        }
         match &f.kind {
             Kind::Hashes(Hashing { run: Some(r), .. }) => r.ctl.cancel(),
             Kind::Properties(m) => m.ctl.cancel(),

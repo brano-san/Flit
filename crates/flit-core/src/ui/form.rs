@@ -7,6 +7,7 @@ use super::menu::Cmd;
 use super::widgets::Paint;
 use super::{centered, App, Effect, Hit};
 use crate::a11y::{Role, Tree};
+use crate::i18n::S;
 use crate::input::{Key, Mods, MouseButton};
 use crate::provider::{Conflict, OpId};
 use crate::render::Rect;
@@ -14,6 +15,9 @@ use std::collections::VecDeque;
 use std::time::Instant;
 use crate::text::{FontFamily, FontStyle, Gfx, TextBackend};
 use crate::theme::Theme;
+
+mod tiles;
+pub(super) use tiles::{Tile, Tiles};
 
 #[derive(Default)]
 pub(super) struct Dialogs {
@@ -55,9 +59,17 @@ fn field_rect(row: Rect, s: impl Fn(f32) -> f32) -> Rect {
     Rect::new(x, row.y + s(3.0), row.right() - x, row.h - s(6.0))
 }
 
+fn info_rect(row: Rect, scale: f32) -> Rect {
+    let s = |v: f32| (v * scale).round();
+    let side = s(24.0);
+    Rect::new(field_rect(row, s).x - s(4.0) - side, row.y + ((row.h - side) / 2.0).round(), side, side)
+}
+
 pub(super) enum Control {
-    Text { label: String, field: Field, placeholder: &'static str },
+    Text { label: String, field: Field, placeholder: &'static str, info: Option<(S, S)> },
     Choice { label: String, options: Vec<String>, sel: usize },
+    Picker { label: String, tile: Tile },
+    Tiles(Box<Tiles>),
     Check { label: String, on: bool },
     Flags { label: String, items: Vec<(String, bool)>, cur: usize, spots: Vec<Rect> },
     Value { label: String, value: String },
@@ -69,7 +81,21 @@ impl Control {
     pub fn text(label: &str, value: &str, placeholder: &'static str) -> Self {
         let mut field = Field::default();
         field.edit.set(value);
-        Control::Text { label: label.to_owned(), field, placeholder }
+        Control::Text { label: label.to_owned(), field, placeholder, info: None }
+    }
+
+    pub fn with_info(mut self, title: S, details: S) -> Self {
+        if let Control::Text { info, .. } = &mut self {
+            *info = Some((title, details));
+        }
+        self
+    }
+
+    pub(super) fn info(&self) -> Option<(S, S)> {
+        match self {
+            Control::Text { info, .. } => *info,
+            _ => None,
+        }
     }
 
     pub fn secret(label: &str, placeholder: &'static str) -> Self {
@@ -105,11 +131,12 @@ impl Control {
         Control::Paragraph { text, lines: Vec::new() }
     }
 
-    fn height(&self) -> f32 {
+    fn height(&self, flag_columns: usize, scale: f32) -> f32 {
         match self {
             Control::Value { .. } | Control::Line(_) => VALUE_ROW,
             Control::Paragraph { lines, .. } => VALUE_ROW * lines.len().max(1) as f32,
-            Control::Flags { items, .. } => ROW * flag_grid(items.len()).0 as f32,
+            Control::Flags { items, .. } => ROW * flag_grid(items.len(), flag_columns).0 as f32,
+            Control::Tiles(t) => t.height / scale,
             _ => ROW,
         }
     }
@@ -120,8 +147,17 @@ fn section_gaps(controls: &[Control]) -> Vec<bool> {
     controls.iter().enumerate().map(|(k, c)| k > 0 && line(c) != line(&controls[k - 1])).collect()
 }
 
-fn flag_grid(n: usize) -> (usize, usize) {
-    let lines = n.div_ceil(FLAGS_PER_LINE).max(1);
+fn flag_columns(kind: &Kind, width: f32, scale: f32) -> usize {
+    if matches!(kind, Kind::UserMenu { .. }) {
+        let row = (width / scale - 54.0).max(0.0);
+        ((row - LABEL_W.min(row * 0.42)) / 144.0).floor().clamp(1.0, FLAGS_PER_LINE as f32) as usize
+    } else {
+        FLAGS_PER_LINE
+    }
+}
+
+fn flag_grid(n: usize, columns: usize) -> (usize, usize) {
+    let lines = n.div_ceil(columns).max(1);
     (lines, n.div_ceil(lines).max(1))
 }
 
@@ -156,6 +192,11 @@ impl Form {
         self.rows.get(k).map_or_else(Rect::default, |&row| self.visible_row(field_rect(row, |v| (v * self.document.scale).round())))
     }
 
+    pub(super) fn info_anchor(&self, k: usize) -> Option<Rect> {
+        self.controls.get(k)?.info()?;
+        Some(self.visible_row(info_rect(*self.rows.get(k)?, self.document.scale)))
+    }
+
     pub fn new(kind: Kind, title: &str, controls: Vec<Control>, buttons: Vec<&'static str>) -> Self {
         let focus = controls.iter().position(|c| !matches!(c, Control::Value { .. } | Control::Line(_) | Control::Paragraph { .. })).unwrap_or(controls.len());
         Self { kind, title: title.to_owned(), controls, buttons, focus, note: String::new(), error: false, progress: None, rect: Rect::default(), close_rect: Rect::default(), rows: Vec::new(), button_rects: Vec::new(), document: Default::default() }
@@ -188,6 +229,20 @@ impl Form {
         match self.controls.get(k) {
             Some(Control::Choice { sel, .. }) => *sel,
             _ => 0,
+        }
+    }
+
+    pub fn picked(&self, k: usize) -> &str {
+        match self.controls.get(k) {
+            Some(Control::Picker { tile, .. }) => &tile.value,
+            _ => "",
+        }
+    }
+
+    pub fn tiles(&self, k: usize) -> Option<&Tiles> {
+        match self.controls.get(k) {
+            Some(Control::Tiles(t)) => Some(t),
+            _ => None,
         }
     }
 
@@ -259,7 +314,7 @@ impl App {
         self.dirty = true;
     }
 
-    fn form_button(&mut self, b: usize) {
+    pub(super) fn form_button(&mut self, b: usize) {
         let b = self.dialogs.form.as_ref().map_or(b, |f| b.min(f.buttons.len().saturating_sub(1)));
         self.form_submit(b);
         self.layout();
@@ -289,6 +344,8 @@ impl App {
         }
         match &mut f.controls[k] {
             Control::Choice { .. } => return self.open_form_choice(k),
+            Control::Picker { .. } => return self.open_icon_picker(k),
+            Control::Tiles(tiles) if tiles.current().is_some() => return self.form_button(0),
             Control::Check { on, .. } => *on = !*on,
             Control::Flags { items, cur, .. } => {
                 if let Some(item) = items.get_mut(*cur) {
@@ -325,6 +382,14 @@ impl App {
 
     pub(super) fn form_key(&mut self, key: Key, m: Mods) -> bool {
         self.sync_form_buttons();
+        if !m.ctrl && !m.alt {
+            if let Some(Control::Tiles(t)) = self.dialogs.form.as_mut().and_then(|f| f.controls.get_mut(f.focus)) {
+                if t.navigate(key) {
+                    self.dirty = true;
+                    return true;
+                }
+            }
+        }
         if self.update_scroll_key(key, m) {
             return true;
         }
@@ -339,6 +404,7 @@ impl App {
                 self.form_button(last);
             }
             Key::Enter | Key::Space | Key::F(4) if plain && choice => self.open_form_choice(k),
+            Key::Enter if matches!(f.controls.get(k), Some(Control::Picker { .. } | Control::Tiles(_))) => self.form_activate(k),
             Key::Down if m.alt && !m.ctrl && choice => self.open_form_choice(k),
             Key::Enter => self.form_button(k.saturating_sub(n)),
             Key::Tab => f.step(m.shift),
@@ -381,6 +447,14 @@ impl App {
         let Some(f) = &mut self.dialogs.form else { return false };
         if !self.dialogs.asks.is_empty() {
             return true;
+        }
+        if f.tiles(f.focus).is_some() {
+            if s == " " {
+                return true;
+            }
+            if let Some(search) = f.controls[..f.focus].iter().rposition(|c| matches!(c, Control::Text { .. })) {
+                f.focus = search;
+            }
         }
         let k = f.focus;
         self.form_insert_at(k, s.lines().next().unwrap_or(""));
@@ -435,7 +509,22 @@ impl App {
         if self.update_scroll_down(x, y) {
             return true;
         }
-        let Some(Hit::Form(k)) = self.form_hit(x, y) else { return false };
+        let k = match self.form_hit(x, y) {
+            Some(Hit::FormTile(k, i)) => {
+                if button == MouseButton::Left {
+                    self.form_tile(k, i, clicks >= 2);
+                }
+                return true;
+            }
+            Some(Hit::FormInfo(k)) => {
+                if button == MouseButton::Left {
+                    self.toggle_form_info(k, now);
+                }
+                return true;
+            }
+            Some(Hit::Form(k)) => k,
+            _ => return false,
+        };
         self.dirty = true;
         if self.form_text(k).is_some() {
             if let Some(f) = &mut self.dialogs.form {
@@ -460,7 +549,7 @@ impl App {
             return true;
         }
         match &mut f.controls[k] {
-            Control::Choice { .. } => {}
+            Control::Choice { .. } | Control::Picker { .. } | Control::Tiles(_) => {}
             Control::Flags { spots, cur, .. } => {
                 if let Some(i) = spots.iter().position(|s| s.contains(x, y)) {
                     *cur = i;
@@ -474,7 +563,7 @@ impl App {
 
     pub(super) fn form_up(&mut self, h: Hit) -> bool {
         let (Hit::Form(k), Some(f)) = (h, &self.dialogs.form) else { return false };
-        if k >= f.controls.len() || matches!(f.controls.get(k), Some(Control::Choice { .. })) {
+        if k >= f.controls.len() || matches!(f.controls.get(k), Some(Control::Choice { .. } | Control::Picker { .. })) {
             self.form_activate(k);
         }
         true
@@ -486,10 +575,12 @@ impl App {
         t.nodes[d].help = f.note.clone();
         let mut focus = d;
         for (k, (c, &r)) in f.controls.iter().zip(&f.rows).enumerate() {
-            let r = if matches!(c, Control::Choice { .. }) { f.choice_rect(k) } else { f.visible_row(r) };
+            let r = if matches!(c, Control::Choice { .. } | Control::Picker { .. }) { f.choice_rect(k) } else { f.visible_row(r) };
             let (role, label, value) = match c {
                 Control::Text { label, field, .. } => (Role::Edit, label, if field.secret { String::new() } else { field.text().to_owned() }),
                 Control::Choice { label, options, sel } => (Role::ComboBox, label, options.get(*sel).cloned().unwrap_or_default()),
+                Control::Picker { label, tile } => (Role::Button, label, tile.name.clone()),
+                Control::Tiles(tiles) => (Role::List, &tiles.label, tiles.current().map_or_else(String::new, |t| t.name.clone())),
                 Control::Check { label, .. } => (Role::CheckBox, label, String::new()),
                 Control::Flags { label, items, .. } => (Role::Group, label, items.iter().filter(|i| i.1).map(|i| i.0.as_str()).collect::<Vec<_>>().join(", ")),
                 Control::Value { label, value } => (Role::Text, label, value.clone()),
@@ -498,8 +589,22 @@ impl App {
             let node = put(t, targets, d, Hit::Form(k), role, label, r);
             t.nodes[node].value = value;
             t.nodes[node].selected = matches!(c, Control::Check { on: true, .. });
+            if let Some((title, details)) = c.info() {
+                let button = put(t, targets, d, Hit::FormInfo(k), Role::Button, title.t(), f.info_anchor(k).unwrap_or_default());
+                t.nodes[button].help = details.t().to_owned();
+                t.nodes[node].help = details.t().to_owned();
+            }
             if f.focus == k {
                 focus = node;
+            }
+            if let Control::Tiles(tiles) = c {
+                for (i, tile) in tiles.tiles.iter().enumerate() {
+                    let item = put(t, targets, node, Hit::FormTile(k, i), Role::ListItem, &tile.name, tiles.bounds(r, i));
+                    t.nodes[item].selected = i == tiles.selected;
+                    if f.focus == k && i == tiles.selected {
+                        focus = item;
+                    }
+                }
             }
             if let Control::Flags { items, cur, spots, .. } = c {
                 for (j, (name, on)) in items.iter().enumerate() {
@@ -533,6 +638,34 @@ impl App {
             f.focus = k.min(f.slots().saturating_sub(1));
         }
         self.reveal_form_focus();
+    }
+
+    pub(super) fn form_tile(&mut self, k: usize, i: usize, apply: bool) {
+        let Some(f) = &mut self.dialogs.form else { return };
+        let Some(Control::Tiles(tiles)) = f.controls.get_mut(k) else { return };
+        if i >= tiles.tiles.len() {
+            return;
+        }
+        f.focus = k;
+        tiles.select(i);
+        self.dirty = true;
+        if apply {
+            self.form_button(0);
+        }
+    }
+
+    pub(super) fn form_tiles_wheel(&mut self, delta: f32) -> bool {
+        let k = match self.hover {
+            Hit::FormTile(k, _) | Hit::Form(k) => k,
+            _ => return false,
+        };
+        let Some(f) = &mut self.dialogs.form else { return false };
+        let Some(Control::Tiles(tiles)) = f.controls.get_mut(k) else { return false };
+        tiles.scroll_by(-delta * 48.0 * f.document.scale);
+        let (x, y) = f.document.pointer;
+        self.hover = self.hit(x, y);
+        self.dirty = true;
+        true
     }
 
     pub(super) fn form_a11y_flag(&mut self, k: usize, j: usize, toggle: bool) {
@@ -571,7 +704,13 @@ impl App {
             let r = f.visible_row(*r);
             r.h > 0.0 && r.contains(x, y)
         }) {
-            if matches!(f.controls.get(k), Some(Control::Choice { .. })) && !f.choice_rect(k).contains(x, y) {
+            if let Some(tiles) = f.tiles(k) {
+                return Some(tiles.hit(f.visible_row(f.rows[k]), x, y).map_or(Hit::Form(k), |i| Hit::FormTile(k, i)));
+            }
+            if f.info_anchor(k).is_some_and(|r| r.h > 0.0 && r.contains(x, y)) {
+                return Some(Hit::FormInfo(k));
+            }
+            if matches!(f.controls.get(k), Some(Control::Choice { .. } | Control::Picker { .. })) && !f.choice_rect(k).contains(x, y) {
                 return Some(Hit::Dialog);
             }
             return Some(Hit::Form(k));
@@ -593,10 +732,19 @@ impl App {
             return;
         }
         let fw = s(WIDTH).min((w - s(24.0)).max(1.0));
+        let columns = flag_columns(&f.kind, fw, sc);
         let gaps = section_gaps(&f.controls);
-        let body: f32 = f.controls.iter().map(|c| s(c.height())).sum::<f32>() + gaps.iter().filter(|&&g| g).count() as f32 * s(SECTION_GAP);
+        let gaps_height = gaps.iter().filter(|&&g| g).count() as f32 * s(SECTION_GAP);
         let note = if f.note.is_empty() && f.progress.is_none() && !matches!(f.kind, Kind::Properties(_)) { s(8.0) } else { s(NOTE_H) };
         let footer = if matches!(f.kind, Kind::Properties(_)) && f.buttons.len() == 1 { s(12.0) } else { s(BUTTON_GAP) + s(BUTTON_H) + s(20.0) };
+        let fixed = f.controls.iter().filter(|c| !matches!(c, Control::Tiles(_))).map(|c| s(c.height(columns, sc))).sum::<f32>() + gaps_height;
+        let mut body = fixed;
+        for c in &mut f.controls {
+            if let Control::Tiles(t) = c {
+                t.layout(fw - s(40.0), h - s(24.0) - s(HEAD) - note - footer - fixed, sc);
+                body += t.height;
+            }
+        }
         let fh = (s(HEAD) + body + note + footer).min((h - s(24.0)).max(1.0));
         let x = ((w - fw) / 2.0).round();
         let y = ((h - fh) / 2.0).round();
@@ -615,7 +763,7 @@ impl App {
                 if gap {
                     ry += s(SECTION_GAP);
                 }
-                let r = Rect::new(x + s(20.0), ry, (fw - s(40.0) - if f.document.max() > 0.0 { s(14.0) } else { 0.0 }).max(0.0), s(c.height()));
+                let r = Rect::new(x + s(20.0), ry, (fw - s(40.0) - if f.document.max() > 0.0 { s(14.0) } else { 0.0 }).max(0.0), s(c.height(columns, sc)));
                 ry += r.h;
                 r
             })
@@ -652,6 +800,19 @@ impl App {
         let (font, small, bold) = (FontStyle::new(FontFamily::Ui, 13.0 * sc, false), FontStyle::new(FontFamily::Ui, 12.0 * sc, false), FontStyle::new(FontFamily::Ui, 16.0 * sc, true));
         let icons = FontStyle::new(FontFamily::Icons, 10.0 * sc, false);
         let s = |v: f32| (v * sc).round();
+        let mut picker_images = Vec::new();
+        let mut grid_images = Vec::new();
+        if let Some(f) = &self.dialogs.form {
+            for c in &f.controls {
+                match c {
+                    Control::Picker { tile, .. } => picker_images.extend(tile.image.iter().cloned()),
+                    Control::Tiles(t) => grid_images.extend(t.tiles.iter().filter_map(|tile| tile.image.clone())),
+                    _ => {}
+                }
+            }
+        }
+        self.request_menu_images(&picker_images, super::context::image_px(sc), |key| g.has_image(key));
+        self.request_menu_images(&grid_images, s(tiles::ICON_SIZE) as u32, |key| g.has_image(key));
         let (s4, s8, s20) = (s(4.0), s(8.0), s(20.0));
         let (hover, active, pressed) = (self.hover, self.active, self.pressed);
         let choice_open = match self.menu_owner {
@@ -698,8 +859,19 @@ impl App {
             let lx = area.x;
             let label_w = lx - row.x;
             match &mut f.controls[k] {
-                Control::Text { label, field, placeholder } => {
-                    g.text(row.x, mid(row), label, font, t.text, label_w - s8);
+                Control::Text { label, field, placeholder, info } => {
+                    let label_room = if info.is_some() {
+                        let r = info_rect(row, sc);
+                        let hot = hover == Hit::FormInfo(k);
+                        if hot {
+                            g.dl.round_rect(r, t.button_hover, s4);
+                        }
+                        centered(g, r, "\u{E946}", FontStyle::new(FontFamily::Icons, 15.0 * sc, false), if hot { t.accent } else { t.text_dim });
+                        r.x - row.x
+                    } else {
+                        label_w
+                    };
+                    g.text(row.x, mid(row), label, font, t.text, label_room - s8);
                     g.dl.round_rect(area, t.input_bg, s4);
                     g.dl.outline(area, if focused { t.accent } else { t.input_border }, s4, if focused { sc.round().max(1.0) } else { 1.0 });
                     let inner = Rect::new(area.x + s8, area.y, area.w - 2.0 * s8, area.h);
@@ -714,6 +886,26 @@ impl App {
                         g.dl.outline(area, t.accent, s4, sc.round().max(1.0));
                     }
                 }
+                Control::Picker { label, tile } => {
+                    g.text(row.x, mid(row), label, font, t.text, label_w - s8);
+                    g.dl.round_rect(area, if hover == Hit::Form(k) { t.button_hover } else { t.input_bg }, s4);
+                    g.dl.outline(area, if focused { t.accent } else { t.input_border }, s4, if focused { sc.max(1.0) } else { 1.0 });
+                    let size = super::context::image_px(sc);
+                    let side = size as f32;
+                    let icon = Rect::new(area.x + s8, (area.y + (area.h - side) / 2.0).round(), side, side);
+                    tile.draw_icon(&mut Paint::new(g, t, sc), icon, size);
+                    let tx = icon.right() + s8;
+                    g.text(tx, mid(area), &tile.name, font, t.text, (area.right() - s(24.0) - tx).max(0.0));
+                    centered(g, Rect::new(area.right() - s(24.0), area.y, s(24.0), area.h), "\u{E76C}", icons, t.text_dim);
+                }
+                Control::Tiles(tiles) => {
+                    let hot = match hover {
+                        Hit::FormTile(at, i) if at == k => Some(i),
+                        _ => None,
+                    };
+                    tiles.draw(&mut Paint::new(g, t, sc), row, focused, hot);
+                    g.dl.set_clip(Some(f.document.viewport));
+                }
                 Control::Check { label, on } => {
                     let bx = Rect::new(lx, row.y + (row.h - s(18.0)) / 2.0, s(18.0), s(18.0));
                     draw_box(g, t, bx, *on, focused || hover == Hit::Form(k), s4, sc);
@@ -722,7 +914,7 @@ impl App {
                 Control::Flags { label, items, cur, spots } => {
                     let line_h = s(ROW);
                     g.text(row.x, mid(Rect::new(row.x, row.y, row.w, line_h)), label, font, t.text, label_w - s8);
-                    let cols = flag_grid(items.len()).1;
+                    let cols = flag_grid(items.len(), flag_columns(&f.kind, d.w, sc)).1;
                     let cw = ((row.right() - lx) / cols as f32).floor();
                     spots.clear();
                     for (i, (name, on)) in items.iter().enumerate() {

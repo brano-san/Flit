@@ -51,6 +51,7 @@ const ICONS: &[(u32, &str)] = &[
     (0xE8CB, "arrow_sort"),
     (0xE8D2, "text_font"),
     (0xE8D6, "music_note_2"),
+    (0xE8E5, "folder_open"),
     (0xE8EC, "tag"),
     (0xE8F1, "library"),
     (0xE8F4, "folder_add"),

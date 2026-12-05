@@ -98,7 +98,7 @@ pub use view_rules::{count_pictures, PictureShare};
 pub use jobs::JobState;
 pub use preview_pane::PaneState;
 pub use menu::{Mark, MenuImage, MenuItem};
-pub use user_menu::UserEntry;
+pub use user_menu::{UserEntry, ICON_FILES};
 pub use update::UpdatePrefs;
 pub use popup::{MenuOutcome, MenuView};
 pub use context::MenuKind;
@@ -493,6 +493,8 @@ pub enum SettingsCmd {
     CacheSize,
     Fonts,
     Browse { exts: &'static [&'static str], folder: bool, start: Option<FsPath> },
+    BrowseActionIcon { request: u64, exts: &'static [&'static str], start: Option<FsPath> },
+    CheckActionIcon { request: u64, path: FsPath },
     RaiseWatchLimit,
     RefreshSystemChanges,
     UndoSystemChanges,
@@ -613,6 +615,8 @@ enum Hit {
     DialogCheck,
     Form(usize),
     FormFlag(usize, usize),
+    FormInfo(usize),
+    FormTile(usize, usize),
     Modal,
     TabActions,
     TabScroll(bool),

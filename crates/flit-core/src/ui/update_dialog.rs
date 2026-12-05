@@ -18,7 +18,7 @@ pub(super) struct Document {
     pub(super) scale: f32,
     lines: Vec<Line>,
     rows: Vec<(usize, f32, f32)>,
-    pointer: (f32, f32),
+    pub(super) pointer: (f32, f32),
     button_widths: Vec<f32>,
     font: String,
 }

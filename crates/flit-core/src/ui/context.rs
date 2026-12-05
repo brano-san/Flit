@@ -1116,7 +1116,10 @@ pub(super) fn image_px(scale: f32) -> u32 {
 }
 
 pub(super) fn draw_image<B: TextBackend>(g: &mut Gfx<B>, image: &MenuImage, slot: Rect, scale: f32, alpha: u8) -> bool {
-    let px = image_px(scale);
+    draw_image_px(g, image, slot, image_px(scale), alpha)
+}
+
+pub(super) fn draw_image_px<B: TextBackend>(g: &mut Gfx<B>, image: &MenuImage, slot: Rect, px: u32, alpha: u8) -> bool {
     let key = image.key(px);
     if let MenuImage::Pixels { bitmap, .. } = image {
         if !g.has_image(key) {

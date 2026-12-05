@@ -97,3 +97,103 @@ fn posix_quoting_survives_the_split_args_rules() {
         assert_eq!(split(&line, true).into_iter().map(|t| t.0).collect::<Vec<_>>(), owned(&[arg, "next"]), "{line}");
     }
 }
+
+#[test]
+fn every_placeholder_expands_for_one_file_on_windows() {
+    let items = owned(&[r"C:\Users\me\My Docs\report 1.txt"]);
+    let p = places(&items, r"C:\Users\me\My Docs");
+    let cases: [(&str, &[&str]); 14] = [
+        ("{path}", &[r"C:\Users\me\My Docs\report 1.txt"]),
+        ("{paths}", &[r"C:\Users\me\My Docs\report 1.txt"]),
+        ("{name}", &["report 1.txt"]),
+        ("{dir}", &[r"C:\Users\me\My Docs"]),
+        ("%f", &[r"C:\Users\me\My Docs\report 1.txt"]),
+        ("%F", &[r"C:\Users\me\My Docs\report 1.txt"]),
+        ("%n", &["report 1.txt"]),
+        ("%N", &["report 1.txt"]),
+        ("%d", &[r"C:\Users\me\My Docs"]),
+        ("%D", &[r"C:\Users\me\My Docs"]),
+        ("%u", &["file:///C:/Users/me/My%20Docs/report%201.txt"]),
+        ("%U", &["file:///C:/Users/me/My%20Docs/report%201.txt"]),
+        ("%%", &["%"]),
+        ("%k", &["%k"]),
+    ];
+    for (template, want) in cases {
+        assert_eq!(expand(&format!("tool {template}"), false, &p).unwrap().1, owned(want), "{template}");
+    }
+}
+
+#[test]
+fn every_placeholder_expands_for_several_files_on_linux() {
+    let items = owned(&["/home/me/a b.txt", "/home/me/sub/it's.md"]);
+    let p = places(&items, "/home/me");
+    let cases: [(&str, &[&str]); 13] = [
+        ("{path}", &["/home/me/a b.txt"]),
+        ("{paths}", &["/home/me/a b.txt", "/home/me/sub/it's.md"]),
+        ("'{paths}'", &["/home/me/a b.txt /home/me/sub/it's.md"]),
+        ("{name}", &["a b.txt"]),
+        ("{dir}", &["/home/me"]),
+        ("%f", &["/home/me/a b.txt"]),
+        ("%F", &["/home/me/a b.txt", "/home/me/sub/it's.md"]),
+        ("%n", &["a b.txt"]),
+        ("%N", &["a b.txt", "it's.md"]),
+        ("%d", &["/home/me"]),
+        ("%D", &["/home/me", "/home/me/sub"]),
+        ("%u", &["file:///home/me/a%20b.txt"]),
+        ("%U", &["file:///home/me/a%20b.txt", "file:///home/me/sub/it%27s.md"]),
+    ];
+    for (template, want) in cases {
+        assert_eq!(expand(&format!("tool {template}"), true, &p).unwrap().1, owned(want), "{template}");
+    }
+}
+
+#[test]
+fn every_placeholder_stands_for_the_folder_on_the_background() {
+    for (posix, dir, name, uri) in [(true, "/home/me/src", "src", "file:///home/me/src"), (false, r"D:\work\src", "src", "file:///D:/work/src")] {
+        let p = places(&[], dir);
+        for template in ["{path}", "{paths}", "{dir}", "%f", "%F", "%d", "%D"] {
+            assert_eq!(expand(&format!("tool {template}"), posix, &p).unwrap().1, owned(&[dir]), "{template}");
+        }
+        for template in ["{name}", "%n", "%N"] {
+            assert_eq!(expand(&format!("tool {template}"), posix, &p).unwrap().1, owned(&[name]), "{template}");
+        }
+        for template in ["%u", "%U"] {
+            assert_eq!(expand(&format!("tool {template}"), posix, &p).unwrap().1, owned(&[uri]), "{template}");
+        }
+    }
+}
+
+#[test]
+fn names_of_drive_and_share_roots_are_the_roots_themselves() {
+    assert_eq!(expand("t {name} %n", false, &places(&owned(&[r"C:\"]), r"C:\")).unwrap().1, owned(&[r"C:\", r"C:\"]));
+    assert_eq!(expand("t %n {name}", false, &places(&[], r"\\server\share\")).unwrap().1, owned(&[r"\\server\share\", r"\\server\share\"]));
+    assert_eq!(expand("t %n", false, &places(&owned(&[r"\\server\share\dir"]), r"C:\")).unwrap().1, owned(&["dir"]));
+    for root in ["/", r"C:\", r"\\server\share"] {
+        assert_eq!(expand("t {name} %n %N", true, &places(&[], root)).unwrap().1, [root; 3]);
+    }
+    assert_eq!(expand("t %n", true, &places(&[], "/tmp/name:")).unwrap().1, ["name:"]);
+    assert_eq!(expand("t %n", false, &places(&owned(&[r"C:\dir\"]), r"C:\")).unwrap().1, owned(&["dir"]));
+}
+
+#[test]
+fn file_uris_encode_every_unsafe_byte_and_keep_shares() {
+    assert_eq!(expand("tool %u", true, &places(&owned(&[r"\\server\share\a#b.txt"]), "/")).unwrap().1, ["file://server/share/a%23b.txt"]);
+    assert_eq!(expand("tool %u", true, &places(&owned(&["/tmp/ü?%.txt"]), "/")).unwrap().1, ["file:///tmp/%C3%BC%3F%25.txt"]);
+    assert_eq!(expand("tool %u", true, &places(&owned(&[r"/home/a\b"]), "/")).unwrap().1, ["file:///home/a%5Cb"]);
+}
+
+#[test]
+fn quoting_groups_words_on_both_platforms_but_single_quotes_only_on_linux() {
+    let items = owned(&["/x/a.txt"]);
+    let p = places(&items, "/x");
+    assert_eq!(expand(r#"tool "--in=%f now" 'x y'"#, true, &p).unwrap().1, owned(&["--in=/x/a.txt now", "x y"]));
+    assert_eq!(expand(r#"tool "--in=%f now" 'x y'"#, false, &p).unwrap().1, owned(&["--in=/x/a.txt now", "'x", "y'"]));
+    assert_eq!(expand(r#"tool "--uri=%u now""#, true, &p).unwrap().1, owned(&["--uri=file:///x/a.txt now"]));
+    assert_eq!(expand(r#""C:\Program Files\App\app.exe" %f"#, false, &p).unwrap().0, r"C:\Program Files\App\app.exe");
+}
+
+#[test]
+fn unknown_and_unfinished_placeholders_stay_literal() {
+    let p = places(&[], "/x");
+    assert_eq!(expand("tool %q % 100% {other} {path %%u %u", true, &p).unwrap().1, owned(&["%q", "%", "100%", "{other}", "{path", "%u", "file:///x"]));
+}

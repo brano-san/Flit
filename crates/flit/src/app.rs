@@ -122,6 +122,18 @@ fn icon_result<S: Shell>(shell: &mut S, req: &IconRequest) -> IconResult {
     }
 }
 
+fn action_icon_valid<S: Shell>(shell: &mut S, path: &FsPath) -> bool {
+    let file = std_path(path);
+    let Some(ext) = file.extension().and_then(|ext| ext.to_str()) else { return false };
+    if !file.is_file() {
+        return false;
+    }
+    if flit_core::preview::IMAGES.iter().any(|e| ext.eq_ignore_ascii_case(e)) {
+        return shell.preview_image(path, 32).is_some();
+    }
+    flit_core::ui::ICON_FILES.iter().any(|e| ext.eq_ignore_ascii_case(e)) && crate::preview::icon_container(path, ext) && shell.icon(&IconRequest { key: 0, path: path.clone(), kind: flit_core::ui::IconKind::File, size: 32, gen: 0, row: 0 }).is_some()
+}
+
 fn batch_icons<S: Shell>(shell: &mut S, window: WindowId, reqs: Vec<IconRequest>, visible: &Visible) -> Vec<Done> {
     let (wanted, skipped): (Vec<IconRequest>, Vec<IconRequest>) = reqs.into_iter().partition(|r| visible.wants(r));
     if !wanted.is_empty() {
@@ -189,6 +201,8 @@ enum PreviewJob {
     QuickView { window: WindowId, path: FsPath },
     Backdrop { window: WindowId, gen: u64, path: FsPath },
     Browse { window: WindowId, exts: &'static [&'static str], folder: bool, start: Option<FsPath> },
+    BrowseActionIcon { window: WindowId, request: u64, exts: &'static [&'static str], start: Option<FsPath> },
+    CheckActionIcon { window: WindowId, request: u64, path: FsPath },
     ColumnProps { window: WindowId, tab: TabId, gen: u64, ask: u64, dir: FsPath, names: Vec<(Vec<u8>, bool)>, system: bool, portable: bool },
 }
 
@@ -208,6 +222,8 @@ enum Done {
     QuickView { window: WindowId, shown: bool },
     Backdrop { window: WindowId, gen: u64, image: Option<flit_core::ui::Bitmap> },
     Browsed { window: WindowId, path: Option<FsPath> },
+    ActionIconBrowsed { window: WindowId, request: u64, path: Option<FsPath> },
+    ActionIconChecked { window: WindowId, request: u64, valid: bool },
     ColumnProps { window: WindowId, tab: TabId, gen: u64, ask: u64, rows: Vec<(Vec<u8>, flit_core::listing::ColumnValues)> },
 }
 
@@ -277,6 +293,8 @@ fn start_workers<P: ShellPlatform + FilePlatform + 'static>(wake: Wake, cache: C
                     }
                     PreviewJob::Backdrop { window, gen, path } => Done::Backdrop { window, gen, image: shell.preview_image(&path, BACKDROP_PX) },
                     PreviewJob::Browse { window, exts, folder, start } => Done::Browsed { window, path: shell.browse(exts, folder, start.as_ref()) },
+                    PreviewJob::BrowseActionIcon { window, request, exts, start } => Done::ActionIconBrowsed { window, request, path: shell.browse(exts, false, start.as_ref()) },
+                    PreviewJob::CheckActionIcon { window, request, path } => Done::ActionIconChecked { window, request, valid: action_icon_valid(&mut shell, &path) },
                 };
                 if tx.send(done).is_err() {
                     return;
@@ -1099,6 +1117,12 @@ impl<P: Platform> Handler<P> {
                 Effect::Settings(SettingsCmd::Browse { exts, folder, start }) => {
                     let _ = self.previews.send(PreviewJob::Browse { window: id, exts, folder, start });
                 }
+                Effect::Settings(SettingsCmd::BrowseActionIcon { request, exts, start }) => {
+                    let _ = self.previews.send(PreviewJob::BrowseActionIcon { window: id, request, exts, start });
+                }
+                Effect::Settings(SettingsCmd::CheckActionIcon { request, path }) => {
+                    let _ = self.previews.send(PreviewJob::CheckActionIcon { window: id, request, path });
+                }
                 Effect::Update(req) => self.update_request(id, req),
             }
         }
@@ -1505,6 +1529,16 @@ impl<P: Platform> Handler<P> {
                 Done::Browsed { window, path } => {
                     if let Some(st) = self.windows.get_mut(&window) {
                         st.app.on_browsed(path);
+                    }
+                }
+                Done::ActionIconBrowsed { window, request, path } => {
+                    if let Some(st) = self.windows.get_mut(&window) {
+                        st.app.on_action_icon_browsed(request, path);
+                    }
+                }
+                Done::ActionIconChecked { window, request, valid } => {
+                    if let Some(st) = self.windows.get_mut(&window) {
+                        st.app.on_action_icon_checked(request, valid);
                     }
                 }
                 Done::Sorted { window, tab, gen, view, base_len, order, ms } => {

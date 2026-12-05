@@ -23,7 +23,9 @@ fn base_name(path: &str) -> &str {
     let separator = |c| c == '/' || (!path.starts_with('/') && c == '\\');
     let trimmed = path.trim_end_matches(separator);
     let name = trimmed.rsplit(separator).next().unwrap_or(trimmed);
-    if name.is_empty() {
+    let drive_root = trimmed.len() == 2 && trimmed.as_bytes()[0].is_ascii_alphabetic() && trimmed.ends_with(':');
+    let share_root = trimmed.strip_prefix(r"\\").is_some_and(|body| body.split(separator).count() == 2);
+    if name.is_empty() || drive_root || share_root {
         path
     } else {
         name
@@ -53,7 +55,31 @@ pub fn split(text: &str, posix: bool) -> Vec<(String, bool)> {
     out
 }
 
-fn percent_values(code: char, p: &Places) -> Option<Vec<String>> {
+pub(crate) fn file_uri(path: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let windows = !path.starts_with(b"/");
+    let mut uri = String::from("file://");
+    let body = if let Some(unc) = path.strip_prefix(br"\\") {
+        unc
+    } else {
+        if windows {
+            uri.push('/');
+        }
+        path
+    };
+    for &byte in body {
+        if windows && byte == b'\\' {
+            uri.push('/');
+        } else if byte.is_ascii_alphanumeric() || b"-._~/:".contains(&byte) {
+            uri.push(char::from(byte));
+        } else {
+            let _ = write!(uri, "%{byte:02X}");
+        }
+    }
+    uri
+}
+
+fn percent_values(code: char, p: &Places, uri: &impl Fn(usize, &str) -> String) -> Option<Vec<String>> {
     let first = p.items.first().map_or(p.dir, String::as_str);
     let parent = |path: &str| {
         path.trim_end_matches(|c| c == '/' || (!path.starts_with('/') && c == '\\')).rsplit_once(|c| c == '/' || (!path.starts_with('/') && c == '\\')).map_or_else(
@@ -70,6 +96,9 @@ fn percent_values(code: char, p: &Places) -> Option<Vec<String>> {
         )
     };
     Some(match code {
+        'u' => vec![uri(0, first)],
+        'U' if p.items.is_empty() => vec![uri(0, p.dir)],
+        'U' => p.items.iter().enumerate().map(|(i, path)| uri(i, path)).collect(),
         'f' => vec![first.to_owned()],
         'F' => {
             if p.items.is_empty() {
@@ -98,7 +127,7 @@ fn percent_values(code: char, p: &Places) -> Option<Vec<String>> {
     })
 }
 
-fn percent_fill(token: &str, p: &Places) -> Option<Vec<String>> {
+fn percent_fill(token: &str, p: &Places, uri: &impl Fn(usize, &str) -> String) -> Option<Vec<String>> {
     let mut out = vec![String::new()];
     let mut chars = token.chars().peekable();
     while let Some(ch) = chars.next() {
@@ -133,7 +162,7 @@ fn percent_fill(token: &str, p: &Places) -> Option<Vec<String>> {
             }
             continue;
         }
-        match percent_values(code, p) {
+        match percent_values(code, p, uri) {
             Some(values) => {
                 if out.len() > 1 && values.len() > 1 {
                     return None;
@@ -152,11 +181,15 @@ fn percent_fill(token: &str, p: &Places) -> Option<Vec<String>> {
 }
 
 pub fn expand(template: &str, posix: bool, p: &Places) -> Option<(String, Vec<String>)> {
+    expand_with_uris(template, posix, p, |_, path| file_uri(path.as_bytes()))
+}
+
+pub(crate) fn expand_with_uris(template: &str, posix: bool, p: &Places, uri: impl Fn(usize, &str) -> String) -> Option<(String, Vec<String>)> {
     let mut argv = Vec::new();
     for (token, quoted) in split(template, posix) {
         match (token.as_str(), quoted) {
             ("{paths}", false) if !p.items.is_empty() => argv.extend(p.items.iter().cloned()),
-            _ => argv.extend(percent_fill(&token, p)?),
+            _ => argv.extend(percent_fill(&token, p, &uri)?),
         }
     }
     let mut argv = argv.into_iter();

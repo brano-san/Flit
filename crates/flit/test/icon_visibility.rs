@@ -119,6 +119,9 @@ impl Shell for Typed {
     fn shared_icon(&mut self, req: &IconRequest) -> (Option<flit_core::ui::Bitmap>, Option<u64>) {
         (self.icon(req), (req.kind == IconKind::Content).then_some(42))
     }
+    fn preview_image(&mut self, path: &FsPath, _: u32) -> Option<flit_core::ui::Bitmap> {
+        (path.file_name() == b"flit.png").then(|| flit_core::ui::Bitmap { width: 1, height: 1, rgba: vec![1; 4] })
+    }
     fn type_name(&mut self, _: &[u8]) -> Option<String> {
         None
     }
@@ -133,4 +136,49 @@ fn content_icons_arrive_with_the_type_they_share_and_other_icons_stay_per_key() 
     assert!(matches!(icon_result(&mut Typed, &content), IconResult::Shared(42, _)));
     assert!(matches!(icon_result(&mut Typed, &IconRequest { kind: IconKind::Type, ..content.clone() }), IconResult::Ready(_)));
     assert!(matches!(icon_result(&mut Plain, &content), IconResult::Failed));
+}
+
+#[test]
+fn action_icon_requires_a_file_and_a_decodable_picture_even_when_the_shell_has_a_generic_icon() {
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let path = |name| FsPath::parse(source.join(name).to_str().unwrap()).unwrap();
+    assert!(action_icon_valid(&mut Typed, &path("../../assets/icon/hicolor/16x16/apps/flit.png")));
+    assert!(!action_icon_valid(&mut Typed, &path("test/golden/windows/conflict-dark.png")));
+    assert!(!action_icon_valid(&mut Typed, &path("test/golden/windows/flit.png")));
+    assert!(!action_icon_valid(&mut Typed, &path("Cargo.toml")));
+    assert!(!action_icon_valid(&mut Typed, &path("test/golden")));
+}
+
+#[test]
+fn action_icon_validates_container_headers_before_using_the_shell_icon() {
+    let dir = crate::find::tests::Scratch::new("action-icons", &["icons/"]);
+    let icons = dir.0.join("icons");
+    let check = |name, bytes: &[u8]| {
+        let file = icons.join(name);
+        std::fs::write(&file, bytes).unwrap();
+        let valid = action_icon_valid(&mut Typed, &FsPath::parse(file.to_str().unwrap()).unwrap());
+        std::fs::remove_file(file).unwrap();
+        valid
+    };
+    for extension in ["exe", "DLL", "cpl", "icl", "lnk", "msc"] {
+        assert!(!check(format!("bad.{extension}"), b"plain text"));
+    }
+    let mut executable = vec![0; 320];
+    executable[..2].copy_from_slice(b"MZ");
+    executable[60..64].copy_from_slice(&128_u32.to_le_bytes());
+    executable[128..132].copy_from_slice(b"PE\0\0");
+    assert!(check("program.exe".into(), &executable));
+    executable[128..132].copy_from_slice(b"NE\0\0");
+    assert!(check("library.ICL".into(), &executable));
+    let icon = include_bytes!("../../../assets/icon/flit.ico");
+    assert!(check("images.icl".into(), icon));
+    assert!(!check("truncated.icl".into(), &icon[..22]));
+    let mut link = [0; 76];
+    link[..20].copy_from_slice(&[0x4c, 0, 0, 0, 1, 0x14, 2, 0, 0, 0, 0, 0, 0xc0, 0, 0, 0, 0, 0, 0, 0x46]);
+    assert!(check("shortcut.lnk".into(), &link));
+    link[11] = 4;
+    assert!(!check("invalid.lnk".into(), &link));
+    let msc: Vec<_> = "\u{feff}<?xml version=\"1.0\"?><MMC_ConsoleFile/>".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    assert!(check("console.msc".into(), &msc));
+    assert!(!check("other.msc".into(), b"<outer><MMC_ConsoleFile/></outer>"));
 }

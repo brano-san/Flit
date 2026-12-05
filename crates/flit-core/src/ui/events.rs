@@ -2,6 +2,10 @@ use super::*;
 
 impl App {
     pub fn on_event(&mut self, ev: &Event, now: Instant) {
+        if self.tip_pinned() && matches!(ev, Event::MouseDown { .. } | Event::Key { key: Key::Escape, pressed: true, .. }) {
+            self.tip_hide();
+            return;
+        }
         if self.tabs.tab_cycle
             && match ev {
                 Event::Key { key, mods, pressed } => !mods.ctrl || (*pressed && *key != Key::Tab && *key != Key::Other),
@@ -55,7 +59,9 @@ impl App {
 
     fn route_event(&mut self, ev: &Event, now: Instant) {
         if matches!(ev, Event::MouseDown { .. } | Event::Key { pressed: true, .. } | Event::Wheel { .. } | Event::Pinch(_) | Event::MouseLeave | Event::Focus(false) | Event::ShowMenu { .. }) {
-            self.tip_hide();
+            if !matches!(ev, Event::MouseLeave) || !self.tip_pinned() {
+                self.tip_hide();
+            }
             self.quick_hide();
         }
         if self.confirm_event(ev, now) || self.own_menu_event(ev, now) {

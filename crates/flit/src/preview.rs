@@ -39,6 +39,46 @@ pub(crate) fn is_elf_program(path: &FsPath) -> bool {
     regular_file(&std_path(path)).is_some_and(|(file, _)| preview::read_elf_program(&mut std::io::BufReader::new(file)))
 }
 
+pub(crate) fn icon_container(path: &FsPath, ext: &str) -> bool {
+    use std::io::{Seek, SeekFrom};
+    if ext.eq_ignore_ascii_case("lnk") {
+        let header = [0x4c, 0, 0, 0, 1, 0x14, 2, 0, 0, 0, 0, 0, 0xc0, 0, 0, 0, 0, 0, 0, 0x46];
+        return head(path, 76).is_some_and(|bytes| bytes.len() == 76 && bytes.starts_with(&header));
+    }
+    if ext.eq_ignore_ascii_case("msc") {
+        let Some(bytes) = head(path, 8192) else { return false };
+        let xml = preview::decode(&bytes);
+        let mut reader = quick_xml::Reader::from_str(&xml);
+        reader.config_mut().trim_text(true);
+        loop {
+            use quick_xml::events::Event;
+            match reader.read_event() {
+                Ok(Event::Start(tag) | Event::Empty(tag)) => return tag.name().as_ref() == b"MMC_ConsoleFile",
+                Ok(Event::Decl(_) | Event::PI(_) | Event::Comment(_)) => {}
+                _ => return false,
+            }
+        }
+    }
+    let Some((mut file, meta)) = regular_file(&std_path(path)) else { return false };
+    let mut entry = [0u8; 22];
+    if file.read_exact(&mut entry).is_err() {
+        return false;
+    }
+    if ext.eq_ignore_ascii_case("icl") && entry.starts_with(&[0, 0, 1, 0]) {
+        let count = u16::from_le_bytes([entry[4], entry[5]]);
+        let size = u32::from_le_bytes([entry[14], entry[15], entry[16], entry[17]]);
+        let offset = u32::from_le_bytes([entry[18], entry[19], entry[20], entry[21]]);
+        return count != 0 && size != 0 && offset >= 6 + 16 * u32::from(count) && u64::from(offset) + u64::from(size) <= meta.len();
+    }
+    let mut offset = [0; 4];
+    if !entry.starts_with(b"MZ") || file.seek(SeekFrom::Start(60)).is_err() || file.read_exact(&mut offset).is_err() {
+        return false;
+    }
+    let offset = u32::from_le_bytes(offset);
+    let mut signature = [0; 4];
+    offset >= 64 && file.seek(SeekFrom::Start(u64::from(offset))).is_ok() && file.read_exact(&mut signature).is_ok() && (signature == *b"PE\0\0" || signature.starts_with(b"NE"))
+}
+
 fn regular_file(path: &Path) -> Option<(File, std::fs::Metadata)> {
     if !std::fs::metadata(path).ok()?.is_file() {
         return None;

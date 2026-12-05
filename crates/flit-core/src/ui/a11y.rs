@@ -277,6 +277,8 @@ impl App {
             Some(Hit::DropdownItem(k)) => self.dropdown_a11y_item(k, true, now),
             Some(Hit::Form(k)) => self.form_a11y_invoke(k),
             Some(Hit::FormFlag(k, j)) => self.form_a11y_flag(k, j, true),
+            Some(Hit::FormInfo(k)) => self.toggle_form_info(k, now),
+            Some(Hit::FormTile(k, i)) => self.form_tile(k, i, true),
             Some(h) => self.activate(h, now),
             None => {}
         }
@@ -290,6 +292,8 @@ impl App {
             Hit::Settings(sh) => self.settings_a11y_focus(sh),
             Hit::Form(k) => self.form_a11y_focus(k),
             Hit::FormFlag(k, j) => self.form_a11y_flag(k, j, false),
+            Hit::FormInfo(k) => self.form_a11y_focus(k),
+            Hit::FormTile(k, i) => self.form_tile(k, i, false),
             Hit::DialogButton(k) => self.dialogs.sel = k,
             Hit::PaletteRow(row) => {
                 if let Some(p) = &mut self.nav.palette {
@@ -325,6 +329,7 @@ impl App {
                 self.dirty = true;
             }
             Some(Hit::PaletteRow(_)) => self.a11y_focus(id),
+            Some(Hit::FormTile(k, i)) => self.form_tile(k, i, false),
             Some(_) => self.a11y_invoke(id, now),
             None => {}
         }

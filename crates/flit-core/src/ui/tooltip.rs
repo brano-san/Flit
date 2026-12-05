@@ -23,6 +23,7 @@ pub(super) struct Tip {
     pub hit: Hit,
     pub at: Instant,
     pub shown: Option<Instant>,
+    pub pinned: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,8 +48,11 @@ fn text(line: S, command: &str) -> (String, Option<&str>) {
 
 impl App {
     pub(super) fn tip_hover(&mut self, h: Hit, now: Instant) {
+        if self.tip_pinned() {
+            return;
+        }
         let quiet = self.tooltips && self.drag == Drag::None && self.pressed == Hit::None && self.own_menu.is_none() && self.dialogs.confirm.is_none();
-        let wanted = quiet && self.tip_anchor(h).is_some() && self.tip_text(h).is_some();
+        let wanted = quiet && !matches!(h, Hit::FormInfo(_)) && self.tip_anchor(h).is_some() && self.tip_text(h).is_some();
         match (wanted, self.tip) {
             (true, Some(t)) if t.hit == h => {}
             (true, prev) => {
@@ -58,7 +62,7 @@ impl App {
                     self.tip_hide();
                 }
                 let at = if chained { now } else { now + DELAY };
-                self.tip = Some(Tip { hit: h, at, shown: chained.then_some(now) });
+                self.tip = Some(Tip { hit: h, at, shown: chained.then_some(now), pinned: false });
                 if chained {
                     self.dirty = true;
                 } else {
@@ -84,6 +88,23 @@ impl App {
         self.dirty = true;
     }
 
+    pub(super) fn tip_pinned(&self) -> bool {
+        self.tip.is_some_and(|t| t.pinned)
+    }
+
+    pub(super) fn toggle_form_info(&mut self, k: usize, now: Instant) {
+        let hit = Hit::FormInfo(k);
+        if self.tip.is_some_and(|t| t.hit == hit && t.pinned) {
+            self.tip_hide();
+        } else {
+            self.form_a11y_focus(k);
+            if self.tip_anchor(hit).is_some() {
+                self.tip = Some(Tip { hit, at: now, shown: Some(now), pinned: true });
+                self.dirty = true;
+            }
+        }
+    }
+
     pub(super) fn tip_hide(&mut self) {
         if let Some(t) = self.tip.take() {
             self.dirty |= t.shown.is_some();
@@ -98,7 +119,7 @@ impl App {
     }
 
     pub fn tooltip(&self) -> Option<TipText> {
-        self.tip.filter(|t| t.shown.is_some() && self.tooltips).and_then(|t| self.tip_text(t.hit))
+        self.tip.filter(|t| t.shown.is_some() && (self.tooltips || t.pinned)).and_then(|t| self.tip_text(t.hit))
     }
 
     fn tip_anchor(&self, h: Hit) -> Option<Rect> {
@@ -141,6 +162,7 @@ impl App {
             Hit::Row(r) => self.row_tip_anchor(r)?,
             Hit::Pane(i, Some(row)) => self.pane_tip_anchor(i, row)?,
             Hit::SearchRow(row) => self.search_tip_anchor(row)?,
+            Hit::FormInfo(k) => self.dialogs.form.as_ref()?.info_anchor(k)?,
             _ => return None,
         };
         (r.w > 0.0 && r.h > 0.0).then_some(r)
@@ -265,6 +287,10 @@ impl App {
             Hit::Row(row) => return self.row_tip(row),
             Hit::Pane(i, Some(row)) => return self.pane_tip(i, row),
             Hit::SearchRow(row) => return self.search_tip(row),
+            Hit::FormInfo(k) => {
+                let (title, details) = self.dialogs.form.as_ref()?.controls.get(k)?.info()?;
+                return Some(TipText { line: title.t().to_owned(), command: None, keys: Vec::new(), details: details.t().lines().map(str::to_owned).collect() });
+            }
             _ => return None,
         };
         let (command, keys) = match command.and_then(index) {
@@ -295,7 +321,15 @@ impl App {
         let second_w = if text.command.is_some() { lead_w + s(6.0) + cmd_w + s(8.0) + caps_w } else { 0.0 };
         let cap_h = line_h + s(6.0);
         let max_w = s(MAX_W).min(w - 2.0 * s(GAP));
-        let rows: Vec<&str> = std::iter::once(text.line.as_str()).chain(text.details.iter().map(String::as_str)).collect();
+        let mut rows = vec![text.line.as_str()];
+        let room = (max_w - 2.0 * s(PAD_X)).max(1.0);
+        for line in &text.details {
+            if tip.pinned && p.g.measure(line, font) > room {
+                rows.extend(super::settings_page::wrap(p.g, line, font, room));
+            } else {
+                rows.push(line);
+            }
+        }
         let widths: Vec<f32> = rows.iter().map(|l| p.g.measure(l, font).min(max_w - 2.0 * s(PAD_X))).collect();
         let first_w = widths.iter().copied().fold(0.0, f32::max);
         let bw = (first_w.max(second_w) + 2.0 * s(PAD_X)).ceil().min(max_w);
