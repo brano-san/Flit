@@ -1456,3 +1456,75 @@ fn a_finger_scrolls_preview_text_and_large_images_both_ways_without_selecting() 
     a.touch_swipe((x, y), (x - 60.0, y - 90.0), t);
     assert!((a.preview.hscroll - hscroll - 60.0).abs() <= 1.0 && (a.preview.scroll - scroll - 90.0).abs() <= 1.0, "a large image pans under the finger: {} {}", a.preview.scroll, a.preview.hscroll);
 }
+
+#[test]
+fn clicking_the_file_list_after_the_inspector_restores_arrow_navigation() {
+    for video in [true, false] {
+        let mut a = if video {
+            let mut a = app((1200, 700));
+            a.set_pane_state(PaneState { visible: true, ..Default::default() });
+            add_file(&mut a, "movie.mp4");
+            let gen = shown_media(&mut a, "movie.mp4", true);
+            a.on_event(&Event::Hosted(HostEvent::Media { gen, position: 1.0, duration: 10.0, playing: true }), Instant::now());
+            a
+        } else {
+            text_preview((1200, 700), "text")
+        };
+        let body = a.preview.r.body;
+        mouse(&mut a, (body.x + 2.0, body.y + 2.0), MouseButton::Left, 1);
+        assert_eq!(a.focus, Focus::Preview);
+        let row = a.row_rect(0).unwrap();
+        mouse(&mut a, (row.x + 100.0, row.y + row.h / 2.0), MouseButton::Left, 1);
+        assert_eq!(a.focus, Focus::List);
+        press(&mut a, Key::Down, NO);
+        let view = a.tab().view.as_ref().unwrap();
+        let second = view.snap().order[1];
+        assert_eq!(view.focus, Some(second));
+        assert_eq!(view.selected().collect::<Vec<_>>(), [second]);
+    }
+}
+
+#[test]
+fn a_dark_readme_at_normal_scale_wraps_text_and_keeps_table_cells_readable() {
+    let mut a = app((960, 720));
+    a.on_event(&Event::ThemeChanged { dark: true }, Instant::now());
+    a.set_pane_state(PaneState { visible: true, right_w: 240.0, ..Default::default() });
+    let text = "# README\n\nA long paragraph with enough words to fill several lines of a narrow inspector.\n\n- A list entry with some more words\n\n```\ncode with several words that need more than one line\n```\n\nName | Description\n--- | ---\nExample | Several words in a narrow cell\n\nhttps://example.org/a/long/path/whose/visible/address/must/wrap";
+    a.preview.content = Content::Doc(preview::markdown_doc(text));
+    let body = a.preview.r.body;
+    assert!((200.0..=240.0).contains(&body.w));
+    assert_eq!(a.scale, 1.0);
+    assert!(a.dark);
+    let mut g = Gfx::new(Mono, 1024);
+    let t = &theme::DARK;
+    a.draw_doc(&mut g, t);
+    let layout = a.preview.doc.as_ref().unwrap();
+    let Content::Doc(doc) = &a.preview.content else { unreachable!() };
+    assert_eq!(layout.grids.len(), 1);
+    assert!(layout.lines.len() > doc.paras.len());
+    for line in &layout.lines {
+        for piece in &layout.pieces[line.pieces.start as usize..line.pieces.end as usize] {
+            let grid = Grid::at(&layout.grids, line.y);
+            let area = grid.map_or(body, |g| g.cell_clip(body, piece.x));
+            let x = body.x + piece.x;
+            let run = &doc.runs[piece.run as usize];
+            let span = &doc.text[piece.start as usize..piece.end as usize];
+            let width = g.measure(span.trim_end_matches(' '), run_font(run, line.block, a.scale, crate::ui::options::mono_px(a.settings.opts.inspector_size)));
+            assert!(x >= area.x && x + width <= area.right() + 0.01, "{span:?} outside {area:?}");
+        }
+    }
+    use crate::render::kind;
+    assert!(g.dl.instances.iter().any(|i| i.kind == kind::GLYPH));
+    for (index, glyph) in g.dl.instances.iter().enumerate().filter(|(_, i)| i.kind == kind::GLYPH) {
+        let [x, y, w, h] = glyph.rect;
+        let mut bg = t.bg;
+        for layer in g.dl.instances[..index].iter().filter(|i| i.kind == kind::SOLID) {
+            let [lx, ly, lw, lh] = layer.rect;
+            if Rect::new(lx, ly, lw, lh).contains(x + w * 0.5, y + h * 0.5) {
+                let overlay = Color(layer.color);
+                bg = theme::mix(bg, overlay, overlay.to_f32()[3]);
+            }
+        }
+        assert!(theme::contrast(Color(glyph.color), bg) >= 4.5, "glyph at {x},{y}");
+    }
+}

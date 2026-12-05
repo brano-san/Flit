@@ -715,3 +715,54 @@ fn saved_network_locations_use_home_on_linux_and_keep_the_shell_path_on_windows(
         assert_eq!(reopened.side.quick.visits, visits);
     }
 }
+
+#[test]
+fn hiding_and_moving_business_onedrive_folders_survives_restarting_the_window() {
+    use flit_core::i18n::S;
+    use flit_core::input::{Event, MouseButton};
+    use flit_core::ui::{App, Effect, KnownFolder, MenuItem, Places};
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    fn commands<'a>(items: &'a [MenuItem], out: &mut Vec<&'a str>) {
+        for item in items {
+            match item {
+                MenuItem::Command { label, .. } => out.push(label),
+                MenuItem::Submenu { items, .. } => commands(items, out),
+                _ => {}
+            }
+        }
+    }
+
+    let personal = loc(r"C:\Sync\Personal");
+    let hidden = loc(r"D:\Sync\Lab");
+    let moved = loc(r"D:\Sync\Work");
+    let places = Arc::new(Places { folders: vec![(KnownFolder::OneDrive, personal.clone())], business_onedrive: vec![("Lab".into(), hidden.clone()), ("Work".into(), moved.clone())], ..Default::default() });
+    let now = Instant::now();
+    let window = |state: Saved| {
+        let mut app = App::new(state.persisted, Vec::new(), 0, false, 1.0, (1100, 800), now);
+        app.set_nav_prefs(state.side);
+        app.set_places(places.clone());
+        app
+    };
+    let mut app = window(Saved::new(Persisted::default(), None));
+    for (folder, command) in [(&hidden, S::WidgetsRemoveItem), (&moved, S::SidebarMoveUp)] {
+        let tree = app.accessibility();
+        let r = tree.nodes.iter().find(|node| node.help == folder.display()).unwrap().bounds;
+        let (x, y, button) = (r.x + r.w / 2.0, r.y + r.h / 2.0, MouseButton::Right);
+        app.on_event(&Event::MouseMove { x, y }, now);
+        app.on_event(&Event::MouseDown { x, y, button, clicks: 1 }, now);
+        app.on_event(&Event::MouseUp { x, y, button }, now);
+        let menu = app.drain_effects().find_map(|e| if let Effect::ShellMenu(m) = e { Some(m) } else { None }).unwrap();
+        let mut labels = Vec::new();
+        commands(&menu.menu, &mut labels);
+        let index = labels.iter().position(|label| *label == command.t()).unwrap();
+        app.on_event(&Event::MenuCommand(index), now);
+    }
+    let bytes = Saved::new(app.persisted(), None).with_side(app.nav_prefs()).encode().unwrap();
+    drop(app);
+    let tree = window(Saved::decode(&bytes).unwrap()).accessibility();
+    let paths = [personal.display(), moved.display(), hidden.display()];
+    let accounts: Vec<_> = tree.nodes.iter().filter(|n| paths.iter().any(|path| n.help == *path)).map(|n| n.help.as_str()).collect();
+    assert_eq!(accounts, [moved.display(), personal.display()]);
+}
