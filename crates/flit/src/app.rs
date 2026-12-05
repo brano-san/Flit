@@ -29,6 +29,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+const HARDWARE_WAIT: Duration = Duration::from_secs(3);
 const ATLAS: u32 = 2048;
 const OPS_GRACE: Duration = Duration::from_secs(2);
 const ACTIVATION_WAIT: Duration = Duration::from_secs(2);
@@ -561,6 +562,7 @@ impl<P: Platform> Handler<P> {
         if self.graphics.pending == 0 && self.graphics.hw.is_none() && self.graphics.sw.is_none() {
             match start_gpu::<P>(self.wake.clone()) {
                 Ok(rx) => {
+                    self.graphics.started = Instant::now();
                     self.graphics.replies = rx;
                     self.graphics.pending = 2;
                 }
@@ -570,18 +572,7 @@ impl<P: Platform> Handler<P> {
     }
 
     fn poll_gpu(&mut self, block: bool) {
-        let mut wait = block && self.graphics.hw.is_none() && self.graphics.sw.is_none();
-        while self.graphics.pending > 0 {
-            let msg = if wait { self.graphics.replies.recv().ok() } else { self.graphics.replies.try_recv().ok() };
-            let Some((software, result)) = msg else { break };
-            self.graphics.pending -= 1;
-            match result {
-                Ok(d) if software => self.graphics.sw = Some(d),
-                Ok(d) => self.graphics.hw = Some(d),
-                Err(e) => tracing::warn!("graphics device (software: {software}): {e}"),
-            }
-            wait = wait && self.graphics.hw.is_none() && self.graphics.sw.is_none();
-        }
+        self.graphics.poll(block, cfg!(windows));
     }
 
     fn new_app(&mut self, routes: Vec<Route>, persisted: Persisted) -> App {
@@ -1903,7 +1894,7 @@ impl<P: Platform> WindowHandler<Ws<P>> for Handler<P> {
         self.settings_replies(window);
         self.inject_due(window);
         self.poll_gpu(false);
-        if self.graphics.hw.is_some() && self.windows.get(&window.id()).is_some_and(|st| st.software) {
+        if self.windows.get(&window.id()).is_some_and(|st| (st.software && self.graphics.hw.is_some()) || (cfg!(windows) && st.renderer.is_none() && (self.graphics.sw.is_some() || self.graphics.hw.is_some()))) {
             window.request_redraw();
         }
         self.apply_opens(window);
@@ -2039,6 +2030,7 @@ pub fn shown() -> bool {
 type Gpu<D> = (bool, Result<D, PlatformError>);
 
 struct Graphics<D> {
+    started: Instant,
     replies: Receiver<Gpu<D>>,
     hw: Option<D>,
     sw: Option<D>,
@@ -2047,11 +2039,71 @@ struct Graphics<D> {
 
 impl<D> Default for Graphics<D> {
     fn default() -> Self {
-        Self { replies: crossbeam_channel::never(), hw: None, sw: None, pending: 0 }
+        Self { started: Instant::now(), replies: crossbeam_channel::never(), hw: None, sw: None, pending: 0 }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum GpuChoice {
+    Hardware,
+    Software,
+    Wait,
+    WaitUntil(Duration),
+    Unavailable,
+}
+
+fn gpu_choice(windows: bool, hardware: bool, software: bool, pending: usize, elapsed: Duration) -> GpuChoice {
+    if hardware {
+        GpuChoice::Hardware
+    } else if software && (!windows || pending == 0 || elapsed >= HARDWARE_WAIT) {
+        GpuChoice::Software
+    } else if pending == 0 {
+        GpuChoice::Unavailable
+    } else if !windows {
+        GpuChoice::Wait
+    } else if elapsed < HARDWARE_WAIT {
+        GpuChoice::WaitUntil(HARDWARE_WAIT - elapsed)
+    } else {
+        GpuChoice::Unavailable
     }
 }
 
 impl<D> Graphics<D> {
+    fn poll(&mut self, block: bool, windows: bool) {
+        use crossbeam_channel::{RecvTimeoutError, TryRecvError};
+        while self.pending > 0 {
+            let reply = match self.replies.try_recv() {
+                Ok(msg) => Some(msg),
+                Err(TryRecvError::Disconnected) => None,
+                Err(TryRecvError::Empty) if !block => break,
+                Err(TryRecvError::Empty) => match gpu_choice(windows, self.hw.is_some(), self.sw.is_some(), self.pending, self.started.elapsed()) {
+                    GpuChoice::Wait => self.replies.recv().ok(),
+                    GpuChoice::WaitUntil(left) => match self.replies.recv_timeout(left) {
+                        Ok(msg) => Some(msg),
+                        Err(RecvTimeoutError::Disconnected) => None,
+                        Err(RecvTimeoutError::Timeout) => continue,
+                    },
+                    GpuChoice::Software if windows => {
+                        self.replies = crossbeam_channel::never();
+                        self.pending = 0;
+                        break;
+                    }
+                    _ => break,
+                },
+            };
+            let Some((software, result)) = reply else {
+                self.pending = 0;
+                break;
+            };
+            self.pending -= 1;
+            match result {
+                Ok(d) if software => self.sw = Some(d),
+                Ok(d) => self.hw = Some(d),
+                Err(e) => tracing::warn!("graphics device (software: {software}): {e}"),
+            }
+        }
+    }
+
     fn release(&mut self) {
         *self = Self::default();
     }

@@ -199,6 +199,16 @@ try {
     if ([IO.File]::Exists($original) -or [IO.File]::ReadAllText($renamed) -cne $contents) {
         throw 'Renaming did not preserve the fixture contents under the new name'
     }
+    $backends = @(Get-ChildItem -LiteralPath (Join-Path $state 'logs') -Filter '*.log' -File -ErrorAction SilentlyContinue |
+        Select-String -Pattern 'renderer ready warp=(true|false)' |
+        ForEach-Object { $_.Matches[0].Groups[1].Value } | Sort-Object -Unique)
+    if ($backends.Count -eq 0) {
+        throw 'Flit did not log which renderer it started with'
+    }
+    if ($backends.Count -ne 1) {
+        throw "The startup window must use one rendering backend. Observed WARP values: $($backends -join ', ')"
+    }
+    Write-Host 'ok: startup window uses one rendering backend'
 } catch {
     Get-ChildItem -LiteralPath (Join-Path $state 'logs') -Filter '*.log' -File -ErrorAction SilentlyContinue |
         Get-Content -Tail 40 | Write-Host
