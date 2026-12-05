@@ -1,4 +1,4 @@
-files = "筛选 {n} 个文件..."
+files = ["筛选 {n} 个文件..."]
 seconds = "{n} 秒"
 toggle_all = "显示所有类型"
 untoggle_all = "隐藏所有类型"

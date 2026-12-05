@@ -486,3 +486,14 @@ fn windows_keeps_its_elevated_command_prompt_description() {
     }
     assert_eq!(unix_word(S::DescribeAppTerminal), S::DescribeAppTerminal, "the ordinary terminal keeps one description");
 }
+
+#[test]
+fn single_results_and_items_use_the_english_singular() {
+    set_lang(Lang::En);
+    for (key, expected) in
+        [(P::MenusSearchTabs, "Search 1 tab..."), (P::FilterFiles, "Filter 1 file..."), (P::PreviewFilterFiles, "Filter 1 file..."), (P::PreviewFilterLines, "Filter 1 line..."), (P::UiJobItemsSpeed, "1 item/s"), (P::GitSequenceConflicts, "Conflict: 1")]
+    {
+        assert_eq!(crate::trn!(key, 1), expected);
+    }
+    assert_eq!(crate::trn!(P::DiskChangesCount, 1, shown = 1), "Showing 1 of 1 loaded entry. CSV includes all loaded entries.");
+}

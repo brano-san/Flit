@@ -50,8 +50,8 @@ most_common = "Más comunes: {types}"
 no_extension = "sin extensión"
 
 [filter]
-lines = "Filtrar {n} líneas…"
-files = "Filtrar {n} archivos…"
+lines = ["Filtrar {n} línea…", "Filtrar {n} líneas…", "Filtrar {n} líneas…"]
+files = ["Filtrar {n} archivo…", "Filtrar {n} archivos…", "Filtrar {n} archivos…"]
 
 [pretty]
 button = "Dar formato"

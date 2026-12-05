@@ -166,7 +166,7 @@ impl App {
                 v.snap().order.len()
             }
         });
-        crate::tr!(S::FilterFiles, n = n)
+        crate::trn!(P::FilterFiles, n)
     }
 
     fn bar_button<B: TextBackend>(&mut self, g: &mut Gfx<B>, t: &Theme, r: Rect, b: BottomHit, glyph: &str, on: bool) {

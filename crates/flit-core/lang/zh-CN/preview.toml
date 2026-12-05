@@ -50,8 +50,8 @@ most_common = "最常见：{types}"
 no_extension = "无扩展名"
 
 [filter]
-lines = "筛选 {n} 行…"
-files = "筛选 {n} 个文件…"
+lines = ["筛选 {n} 行…"]
+files = ["筛选 {n} 个文件…"]
 
 [pretty]
 button = "格式化"

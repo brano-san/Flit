@@ -1,4 +1,4 @@
-files = "Filter {n} files..."
+files = ["Filter {n} file...", "Filter {n} files..."]
 seconds = "{n} sec"
 toggle_all = "Toggle all"
 untoggle_all = "Untoggle all"

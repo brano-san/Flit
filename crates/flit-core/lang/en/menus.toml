@@ -1,14 +1,14 @@
 search_command = "Select a system command..."
 no_match = "No commands match."
 closed_now = "Closed just now"
-closed_minutes = "Closed {n} minutes ago"
-closed_hours = "Closed {n} hours ago"
+closed_minutes = ["Closed {n} minute ago", "Closed {n} minutes ago"]
+closed_hours = ["Closed {n} hour ago", "Closed {n} hours ago"]
 pin_question = "Pin command to the top."
 pin_yes = "Yes"
 unpin_question = "Unpin command from the top."
 unpin_yes = "Unpin"
 config_created = "Default config saved to {path}"
-search_tabs = "Search {n} tabs..."
+search_tabs = ["Search {n} tab...", "Search {n} tabs..."]
 search_tabs_short = "Search tabs..."
 no_tabs = "No tabs match."
 save_layout_placeholder = "Enter a layout name..."

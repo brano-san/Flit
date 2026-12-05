@@ -225,7 +225,7 @@ impl Job {
                 crate::trn_into!(&mut s, P::UiJobItemsOf, p.total_items, done = crate::i18n::num(p.items.min(p.total_items)));
                 if self.speed > 0.0 && !self.ctl.is_paused() {
                     s.push_str(" · ");
-                    crate::tr_into!(&mut s, S::UiJobItemsSpeed, speed = format_args!("{:.0}", self.speed));
+                    crate::trn_into!(&mut s, P::UiJobItemsSpeed, self.speed.round_ties_even());
                 }
             }
             JobState::Done => match (self.started, self.finished) {

@@ -6,7 +6,7 @@ use super::palette::{Palette, Pick};
 use super::panels::PanelsSession;
 use super::sidebar::KnownFolder;
 use super::{App, Effect, Hit, LayoutCmd, MenuOwner, Route, SettingsCmd, WindowSession};
-use crate::i18n::S;
+use crate::i18n::{P, S};
 use crate::location::Location;
 use crate::open::OpenTarget;
 use crate::render::Rect;
@@ -178,8 +178,8 @@ pub fn closed_ago(elapsed: Duration) -> String {
     let m = elapsed.as_secs() / 60;
     match m {
         0 => S::MenusClosedNow.t().to_owned(),
-        1..=59 => crate::tr!(S::MenusClosedMinutes, n = m),
-        _ => crate::tr!(S::MenusClosedHours, n = m / 60),
+        1..=59 => crate::trn!(P::MenusClosedMinutes, m),
+        _ => crate::trn!(P::MenusClosedHours, m / 60),
     }
 }
 
@@ -347,7 +347,7 @@ impl App {
         let n = items.len();
         let mut p = Palette::new(Pick::Tabs, items, "");
         p.set_descs(descs);
-        p.placeholder = Some(crate::tr!(S::MenusSearchTabs, n = n));
+        p.placeholder = Some(crate::trn!(P::MenusSearchTabs, n));
         let cur = self.tabs.cur;
         self.settings.opts.tab_rows = rows;
         p.select_row(cur);

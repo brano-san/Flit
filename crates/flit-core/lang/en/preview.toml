@@ -50,8 +50,8 @@ most_common = "Most common: {types}"
 no_extension = "no extension"
 
 [filter]
-lines = "Filter {n} lines..."
-files = "Filter {n} files..."
+lines = ["Filter {n} line...", "Filter {n} lines..."]
+files = ["Filter {n} file...", "Filter {n} files..."]
 
 [pretty]
 button = "Pretty"

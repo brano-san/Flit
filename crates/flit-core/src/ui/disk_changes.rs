@@ -2,7 +2,7 @@ use super::archive::Kind;
 use super::form::{Control, Form};
 use super::{App, Effect};
 use crate::disk_changes::{Error, Filter, HOUR, Reply, Report, Request};
-use crate::i18n::{self, S};
+use crate::i18n::{self, P, S};
 use crate::path::{FsPath, PathKind};
 use crate::provider::OpCtl;
 use std::fmt::Write;
@@ -132,7 +132,7 @@ impl App {
             controls.push(Control::paragraph(S::DiskChangesTruncated.t().to_owned()));
         }
         let shown = report.changes.len().min(SHOWN);
-        controls.push(Control::paragraph(crate::tr!(S::DiskChangesCount, shown = shown, total = report.changes.len())));
+        controls.push(Control::paragraph(crate::trn!(P::DiskChangesCount, report.changes.len(), shown = i18n::num(shown as u64))));
         controls.extend(report.changes.iter().take(SHOWN).map(|c| {
             let mut line = String::new();
             crate::fmt::datetime(&mut line, c.at, self.utc_offset_min);

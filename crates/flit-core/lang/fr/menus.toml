@@ -1,14 +1,14 @@
 search_command = "Choisir une commande système..."
 no_match = "Aucune commande correspondante."
 closed_now = "Fermé à l’instant"
-closed_minutes = "Fermé il y a {n} min"
-closed_hours = "Fermé il y a {n} h"
+closed_minutes = ["Fermé il y a {n} min", "Fermé il y a {n} min", "Fermé il y a {n} min"]
+closed_hours = ["Fermé il y a {n} h", "Fermé il y a {n} h", "Fermé il y a {n} h"]
 pin_question = "Épingler la commande en haut ?"
 pin_yes = "Oui"
 unpin_question = "Désépingler la commande ?"
 unpin_yes = "Désépingler"
 config_created = "Paramètres par défaut enregistrés dans {path}"
-search_tabs = "Rechercher parmi les onglets ({n})…"
+search_tabs = ["Rechercher dans {n} onglet…", "Rechercher parmi les onglets ({n})…", "Rechercher parmi les onglets ({n})…"]
 search_tabs_short = "Rechercher des onglets..."
 no_tabs = "Aucun onglet correspondant."
 save_layout_placeholder = "Saisir un nom de disposition..."

@@ -131,7 +131,7 @@ impl App {
         self.preview.buttons.push((tr, PaneHit::Title));
     }
 
-    fn foot_blocks(&self) -> (Vec<FootBlock>, Option<(S, usize)>) {
+    fn foot_blocks(&self) -> (Vec<FootBlock>, Option<(P, usize)>) {
         match &self.preview.content {
             Content::Doc(d) => {
                 let mut v = vec![("", self.settings.opts.inspector_size.to_string(), Some(PaneHit::Size)), (G_LINES, crate::ui::thousands(d.paras.len() as u64), None)];
@@ -146,7 +146,7 @@ impl App {
                 if !d.encoding.is_empty() {
                     v.push(("", d.encoding.to_owned(), None));
                 }
-                (v, Some((S::PreviewFilterLines, self.preview.doc.as_ref().map_or(d.paras.len(), |l| l.shown))))
+                (v, Some((P::PreviewFilterLines, self.preview.doc.as_ref().map_or(d.paras.len(), |l| l.shown))))
             }
             Content::Image => {
                 let Some((w, h)) = self.preview.image.as_ref().map(|i| (i.width as f32, i.height as f32)) else { return (Vec::new(), None) };
@@ -158,7 +158,7 @@ impl App {
                 }
                 (blocks, None)
             }
-            Content::Folder(f) => (vec![(crate::ui::G_FILE, crate::ui::thousands(f.files), None), (crate::ui::G_FOLDER, crate::ui::thousands(f.dirs), None)], Some((S::PreviewFilterFiles, self.folder_rows(f).len()))),
+            Content::Folder(f) => (vec![(crate::ui::G_FILE, crate::ui::thousands(f.files), None), (crate::ui::G_FOLDER, crate::ui::thousands(f.dirs), None)], Some((P::PreviewFilterFiles, self.folder_rows(f).len()))),
             _ => (Vec::new(), None),
         }
     }
@@ -222,7 +222,7 @@ impl App {
         centered(g, Rect::new(fr.x + self.s(2.0), fr.y, self.s(18.0), fr.h), "\u{E721}", self.icon_font(10.0), t.text_dim);
         let clear_w = if self.preview.filter.is_some() { self.s(18.0) } else { 0.0 };
         let inner = Rect::new(fr.x + self.s(22.0), fr.y, (fr.w - self.s(26.0) - clear_w).max(0.0), fr.h);
-        let placeholder = crate::tr!(label, n = crate::ui::thousands(count as u64));
+        let placeholder = crate::trn!(label, count);
         let preedit = focused.then_some(&self.preedit);
         let sc = self.scale;
         let field = self.preview.filter.get_or_insert_with(Field::default);

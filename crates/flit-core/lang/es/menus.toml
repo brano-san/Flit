@@ -1,14 +1,14 @@
 search_command = "Seleccione un comando del sistema…"
 no_match = "Ningún comando coincide."
 closed_now = "Cerrada hace un momento"
-closed_minutes = "Cerrada hace {n} min"
-closed_hours = "Cerrada hace {n} h"
+closed_minutes = ["Cerrada hace {n} min", "Cerrada hace {n} min", "Cerrada hace {n} min"]
+closed_hours = ["Cerrada hace {n} h", "Cerrada hace {n} h", "Cerrada hace {n} h"]
 pin_question = "¿Anclar el comando arriba?"
 pin_yes = "Sí"
 unpin_question = "¿Desanclar el comando?"
 unpin_yes = "Desanclar"
 config_created = "Configuración predeterminada guardada en {path}"
-search_tabs = "Buscar en las pestañas ({n})…"
+search_tabs = ["Buscar en {n} pestaña…", "Buscar en las pestañas ({n})…", "Buscar en las pestañas ({n})…"]
 search_tabs_short = "Buscar pestañas..."
 no_tabs = "Ninguna pestaña coincide."
 save_layout_placeholder = "Escriba un nombre para el diseño…"

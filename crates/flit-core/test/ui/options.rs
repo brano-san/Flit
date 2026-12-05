@@ -238,7 +238,7 @@ fn search_tabs_lists_open_tabs_with_paths_and_opens_the_chosen_one() {
     assert_eq!(p.titles.len(), 2);
     assert_eq!(p.matches.len(), 2, "both tabs are listed");
     assert!(p.rows.len() >= 2 && p.rect.h > 2.0 * 46.0, "both rows fit: {:?}", p.rect);
-    assert_eq!(p.placeholder.as_deref(), Some(crate::tr!(S::MenusSearchTabs, n = 2).as_str()));
+    assert_eq!(p.placeholder.as_deref(), Some(crate::trn!(P::MenusSearchTabs, 2).as_str()));
     a.choose_tab_row(0, Instant::now());
     assert_eq!(a.tabs.cur, 0);
 }
@@ -281,4 +281,18 @@ fn checkbox_entries_of_the_panel_menu_name_what_the_tick_shows_in_every_language
             assert!(!["или скрыть", "або сховати", " or hide", "ein-/aus", "ou masquer", "u ocultar", "切换"].iter().any(|p| text.contains(p)), "{lang:?}: {text}");
         }
     }
+}
+
+#[test]
+fn closed_ago_agrees_with_the_elapsed_minutes_and_hours() {
+    use crate::i18n::{set_lang, Lang};
+    set_lang(Lang::En);
+    for (seconds, expected) in [(0, "Closed just now"), (60, "Closed 1 minute ago"), (120, "Closed 2 minutes ago"), (3600, "Closed 1 hour ago"), (90000, "Closed 25 hours ago")] {
+        assert_eq!(closed_ago(Duration::from_secs(seconds)), expected);
+    }
+    set_lang(Lang::Ru);
+    for (minutes, unit) in [(1, "минуту"), (2, "минуты"), (5, "минут"), (21, "минуту"), (22, "минуты"), (25, "минут"), (11, "минут"), (12, "минут")] {
+        assert_eq!(closed_ago(Duration::from_secs(minutes * 60)), format!("Закрыта {minutes} {unit} назад"));
+    }
+    set_lang(Lang::En);
 }

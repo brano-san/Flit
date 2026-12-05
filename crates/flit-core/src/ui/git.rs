@@ -3,7 +3,7 @@ use super::form::{Control, Form};
 use super::{App, Column, Effect, Tab};
 use crate::fmt as format;
 use crate::git::{GitEvent, GitInfo, GitJob, GitOp, GitRequest, GitResult, GitStatus, Sequence, SwitchChoice};
-use crate::i18n::S;
+use crate::i18n::{P, S};
 use crate::location::{Location, ProviderId};
 use crate::path::{FsPath, PathKind};
 use crate::provider::{Launch, TabId};
@@ -62,7 +62,7 @@ impl App {
 
     pub(super) fn git_bar_labels(&self) -> Option<[String; 4]> {
         let [state, abort] = sequence_labels(self.git_sequence()?);
-        Some([state.t().into(), crate::tr!(S::GitSequenceConflicts, n = self.git_info()?.conflicts), abort.t().into(), S::GitSequenceShow.t().into()])
+        Some([state.t().into(), crate::trn!(P::GitSequenceConflicts, self.git_info()?.conflicts), abort.t().into(), S::GitSequenceShow.t().into()])
     }
 
     pub(super) fn layout_git_bar(&mut self) {

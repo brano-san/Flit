@@ -1,14 +1,14 @@
 search_command = "Systembefehl auswählen..."
 no_match = "Keine passenden Befehle."
 closed_now = "Gerade geschlossen"
-closed_minutes = "Vor {n} Min. geschlossen"
-closed_hours = "Vor {n} Std. geschlossen"
+closed_minutes = ["Vor {n} Min. geschlossen", "Vor {n} Min. geschlossen"]
+closed_hours = ["Vor {n} Std. geschlossen", "Vor {n} Std. geschlossen"]
 pin_question = "Befehl oben anheften?"
 pin_yes = "Ja"
 unpin_question = "Anheftung lösen?"
 unpin_yes = "Lösen"
 config_created = "Standardeinstellungen unter {path} gespeichert"
-search_tabs = "{n} Tabs durchsuchen..."
+search_tabs = ["{n} Tab durchsuchen...", "{n} Tabs durchsuchen..."]
 search_tabs_short = "Tabs durchsuchen..."
 no_tabs = "Keine passenden Tabs."
 save_layout_placeholder = "Namen für das Layout eingeben..."

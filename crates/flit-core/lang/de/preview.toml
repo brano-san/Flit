@@ -50,8 +50,8 @@ most_common = "Am häufigsten: {types}"
 no_extension = "keine Dateierweiterung"
 
 [filter]
-lines = "{n} Zeilen filtern…"
-files = "{n} Dateien filtern…"
+lines = ["{n} Zeile filtern…", "{n} Zeilen filtern…"]
+files = ["{n} Datei filtern…", "{n} Dateien filtern…"]
 
 [pretty]
 button = "Formatieren"
