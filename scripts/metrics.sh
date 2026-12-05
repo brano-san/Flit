@@ -3,6 +3,7 @@ set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 target=${CARGO_TARGET_DIR:-$root/target}
 runs=${FLIT_RUNS:-3}
+limit=${FLIT_TIMEOUT:-600}
 server=${FLIT_SERVER:-xvfb}
 profile=${FLIT_PROFILE:-release}
 data=${FLIT_DATA_DIR:-$target/testdata}
@@ -10,6 +11,9 @@ keys="start_to_first_frame_ms first_rows_ms full_listing_ms frame_cpu_p50_ms fra
 
 case $runs in
     ''|*[!0-9]*|0*) printf 'FLIT_RUNS must be a positive integer\n' >&2; exit 2 ;;
+esac
+case $limit in
+    ''|*[!0-9]*|0*) printf 'FLIT_TIMEOUT must be a positive number of seconds\n' >&2; exit 2 ;;
 esac
 case $server in
     xvfb|weston) ;;
@@ -64,7 +68,7 @@ printf '| folder | %s |\n' "$(echo $keys | sed 's/ / | /g')"
 for folder in flat_10k flat_100k; do
     for i in $(seq "$runs"); do
         sample=$out/$folder-$i
-        if timeout 120 "$target/$profile/flit" --metrics "$sample.json" "$data/$folder" >"$sample.log" 2>&1; then
+        if timeout "$limit" "$target/$profile/flit" --metrics "$sample.json" "$data/$folder" >"$sample.log" 2>&1; then
             if grep -qs '"start_to_first_frame_ms":[0-9]' "$sample.json"; then
                 continue
             fi

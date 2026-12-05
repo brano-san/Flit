@@ -118,7 +118,7 @@ The subtraction covers the Mesa libraries the script matches by path and name. T
 
 ### Procedure
 
-Run from the repository on a Linux host with EGL/OpenGL ES, coreutils, and either Xvfb or Weston installed. Each run creates a private test display, opens both generated folders, injects scroll, filter and sort actions, then writes the raw JSON and application logs to a new directory under `target/metrics/`.
+Run from the repository on a Linux host with EGL/OpenGL ES, coreutils, and either Xvfb or Weston installed. Each run creates a private test display, opens both generated folders, injects scroll, filter and sort actions, then writes the raw JSON and application logs to a new directory under `target/metrics/`. Before the search step, the first run waits until the whole file system is indexed. On a machine with millions of files this can take several minutes. The script stops each launch after `FLIT_TIMEOUT` seconds, 600 by default.
 
 ```bash
 FLIT_SERVER=xvfb bash scripts/metrics.sh
