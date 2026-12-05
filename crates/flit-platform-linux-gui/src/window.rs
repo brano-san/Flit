@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
-use winit::data_transfer::{DataTransferId, DataTransferSendBuilder, TransferType, TypeHint};
+use winit::data_transfer::{DataTransferId, DataTransferSend, DataTransferSendBuilder, TransferType, TypeHint};
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ButtonSource, ElementState, Ime, PointerKind, PointerSource, WindowEvent};
 use winit::event_loop::run_on_demand::EventLoopExtRunOnDemand;
@@ -1240,6 +1240,15 @@ fn copy(el: &dyn ActiveEventLoop, text: String) {
     }
 }
 
+fn file_drag_data(paths: &[FsPath]) -> Box<dyn DataTransferSend> {
+    DataTransferSendBuilder::new(crate::shell::uri_list(paths))
+        .with_type(TypeHint::UriList, |list: &String, _| {
+            tracing::info!("drag target requested the URI list");
+            Some(list.clone())
+        })
+        .build()
+}
+
 fn drag_out(el: &dyn ActiveEventLoop, source: winit::window::WindowId, paths: Vec<FsPath>, scale: f32) -> Option<DataTransferId> {
     if let Ok(RawDisplayHandle::Xlib(x)) = el.display_handle().map(|h| h.as_raw()) {
         crate::xdnd::release_pointer_of(x.display.map_or(std::ptr::null_mut(), |d| d.as_ptr()));
@@ -1249,13 +1258,24 @@ fn drag_out(el: &dyn ActiveEventLoop, source: winit::window::WindowId, paths: Ve
         });
         return None;
     }
-    let list = crate::shell::uri_list(&paths);
-    let data = DataTransferSendBuilder::new(list).with_type(TypeHint::UriList, |list: &String, _| Some(list.clone())).build();
+    let path_count = paths.len();
+    let data = file_drag_data(&paths);
     let picture = crate::xdnd::drag_picture_soon(paths, scale);
     let hot = (picture.width / 4) as i32;
     let rgba = flit_core::preview::straight_rgba(&picture.rgba);
     let icon = winit::icon::RgbaIcon::new(rgba, picture.width, picture.height).ok().map(|icon| winit::event_loop::DragIcon { icon: icon.into(), offset_x: hot, offset_y: hot });
-    el.start_drag(source, data, &[DndAction::Copy, DndAction::Move], icon).map_err(|e| tracing::info!("cannot drag files out of Flit here: {e}")).ok()
+    let wayland = el.is_wayland();
+    tracing::info!(wayland, path_count, icon = icon.is_some(), width = picture.width, height = picture.height, "requesting outgoing file drag");
+    match el.start_drag(source, data, &[DndAction::Copy, DndAction::Move], icon) {
+        Ok(id) => {
+            tracing::info!(wayland, ?id, "outgoing file drag request submitted");
+            Some(id)
+        }
+        Err(error) => {
+            tracing::info!(wayland, %error, "outgoing file drag request failed");
+            None
+        }
+    }
 }
 
 fn dragged_kinds(el: &dyn ActiveEventLoop, id: DataTransferId, direct_save: bool) -> Vec<TypeHint> {
@@ -1849,11 +1869,11 @@ impl<H: WindowHandler<LinuxWindows>> Loop<H> {
                 }
             }
             WindowEvent::OutgoingDragDropped { id, action } => {
-                tracing::info!("drag out of Flit dropped with {action:?}");
+                tracing::info!(?id, ?action, "drag out of Flit dropped");
                 self.outgoing.take_if(|o| *o == id);
             }
             WindowEvent::OutgoingDragCanceled { id } => {
-                tracing::info!("drag out of Flit canceled");
+                tracing::info!(?id, "drag out of Flit canceled");
                 self.outgoing.take_if(|o| *o == id);
             }
             other => return Some(other),

@@ -259,3 +259,14 @@ fn a_new_x11_window_starts_with_native_frames_when_the_probe_already_confirmed_t
     assert!(!initial_decorations(false, false, Some(true)));
     assert!(!initial_decorations(true, true, Some(true)));
 }
+
+#[test]
+fn outgoing_files_offer_encoded_uri_list_data_to_the_drag_target() {
+    use winit::data_transfer::SendData;
+    let paths = [FsPath::parse_exact(b"/tmp/a b").unwrap(), FsPath::parse_exact(b"/tmp/b%").unwrap()];
+    let data = file_drag_data(&paths);
+    let types: Vec<_> = data.available_types().iter().map(|kind| kind.hint()).collect();
+    assert_eq!(types, [Some(TypeHint::UriList)]);
+    assert_eq!(data.data_for_type(&TypeHint::UriList), Some(SendData::String("file:///tmp/a%20b\r\nfile:///tmp/b%25\r\n".into())));
+    assert!(data.data_for_type(&TypeHint::Plaintext).is_none());
+}
