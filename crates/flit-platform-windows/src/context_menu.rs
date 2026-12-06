@@ -69,6 +69,7 @@ const MAX_IMAGES: usize = 256;
 const THIS_PC: &str = "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
 const RECYCLE_BIN: &str = "::{645FF040-5081-101B-9F08-00AA002F954E}";
 const TERMINAL_VERBS: [&str; 5] = ["powershell", "cmd", "openpwsh", "OpenTerminalHere", "WindowsTerminalOpenHere"];
+const WINDOWS_TERMINAL_VERBS: [&str; 2] = ["OpenTerminalHere", "WindowsTerminalOpenHere"];
 
 pub(crate) enum ShellUi {
     Menu(ShellMenu),
@@ -946,7 +947,7 @@ unsafe fn convert(menu: Option<&IContextMenu>, hmenu: HMENU, depth: usize, enabl
         let icon = if terminal { "\u{E756}" } else { "" };
         items.push(MenuItem::Command { label, keys, checked: info.fState.0 & MFS_CHECKED.0 != 0, stay: false, mark: flit_core::ui::Mark::None, icon, image, disabled });
         entries.ids.push(info.wID);
-        if enabled && !disabled && terminal {
+        if enabled && !disabled && terminal && (!named(&WINDOWS_TERMINAL_VERBS, &verb) || crate::shell::windows_terminal_is_default()) {
             entries.terminals.push(info.wID);
         }
     }

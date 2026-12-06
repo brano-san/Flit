@@ -384,3 +384,15 @@ fn a_plain_temporary_file_has_no_overlay_and_a_shortcut_gets_its_arrow_slot() {
     assert_eq!(sh.overlay_slot(&dir.join(b"plain.txt")), None, "the folder kept for the next row answers the same");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn only_windows_terminal_as_the_default_terminal_opens_folders_through_wt() {
+    for choice in [None, Some(""), Some("{00000000-0000-0000-0000-000000000000}"), Some("{E12CFF52-A866-4C77-9A90-F570A7AA2C6B}"), Some("{e12cff52-a866-4c77-9a90-f570a7aa2c6b}"), Some("{86633F1F-6454-40EC-89CE-DA4EBA977EE2}")] {
+        assert!(default_terminal_is_windows_terminal(choice), "{choice:?}");
+    }
+    for choice in ["{B23D10C0-E52E-411E-9D5B-C09FDF709C7D}", "{0C611DF3-4012-4AA4-B6E6-29D4673DB10F}"] {
+        assert!(!default_terminal_is_windows_terminal(Some(choice)), "another default terminal gets the console program itself, so Windows hands it over: {choice}");
+    }
+    let dirs = vec![p(r"C:\work")];
+    assert_eq!(commands(&Launch::Terminal { dirs, admin: false }, None), [Command { program: "cmd.exe".into(), args: r#"/k pushd "C:\work""#.into(), dir: None, admin: false }]);
+}

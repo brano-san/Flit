@@ -645,8 +645,28 @@ fn eject(drive: &FsPath) -> Result<(), PlatformError> {
 }
 
 fn windows_terminal() -> Option<String> {
+    if !windows_terminal_is_default() {
+        return None;
+    }
     let wt = std::path::Path::new(&std::env::var_os("LOCALAPPDATA")?).join(r"Microsoft\WindowsApps\wt.exe");
     std::fs::symlink_metadata(&wt).is_ok().then(|| wt.to_string_lossy().into_owned())
+}
+
+pub(crate) fn windows_terminal_is_default() -> bool {
+    let choice = crate::integration::read(windows::Win32::System::Registry::HKEY_CURRENT_USER, r"Console\%%Startup", "DelegationTerminal").map(|(_, data)| {
+        let units: Vec<u16> = data.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
+        String::from_utf16_lossy(&units)
+    });
+    default_terminal_is_windows_terminal(choice.as_deref())
+}
+
+pub(crate) fn default_terminal_is_windows_terminal(choice: Option<&str>) -> bool {
+    const WINDOWS_DECIDES: &str = "{00000000-0000-0000-0000-000000000000}";
+    const WINDOWS_TERMINAL: [&str; 2] = ["{E12CFF52-A866-4C77-9A90-F570A7AA2C6B}", "{86633F1F-6454-40EC-89CE-DA4EBA977EE2}"];
+    match choice.map(str::trim).filter(|c| !c.is_empty()) {
+        None => true,
+        Some(c) => c.eq_ignore_ascii_case(WINDOWS_DECIDES) || WINDOWS_TERMINAL.iter().any(|t| t.eq_ignore_ascii_case(c)),
+    }
 }
 
 fn launch_accepted(result: windows::core::Result<()>) -> Result<bool, PlatformError> {
