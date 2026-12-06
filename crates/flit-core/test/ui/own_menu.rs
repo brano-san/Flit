@@ -402,7 +402,7 @@ fn a_menu_below_the_pointer_unrolls_downward_and_its_items_drop_in_one_after_ano
     let t0 = settled_start();
     open_menu(&mut app, numbered(6), Vec::new(), (100.0, 100.0), crate::ui::MenuKind::None, t0);
     let (moving_start, start) = drawn(&mut app, &mut g, t0);
-    let (moving_mid, mid) = drawn(&mut app, &mut g, ms(t0, 90));
+    let (moving_mid, mid) = drawn(&mut app, &mut g, ms(t0, 55));
     let (moving_end, end) = drawn(&mut app, &mut g, ms(t0, 400));
     assert!(moving_start && moving_mid, "frames keep coming while the menu unrolls");
     assert!(!moving_end, "and stop once it is in place");
@@ -431,7 +431,7 @@ fn a_menu_flipped_above_the_pointer_unrolls_upward_from_its_bottom_edge() {
     let t0 = settled_start();
     open_menu(&mut app, numbered(6), Vec::new(), (100.0, 590.0), crate::ui::MenuKind::None, t0);
     let (_, start) = drawn(&mut app, &mut g, t0);
-    let (_, mid) = drawn(&mut app, &mut g, ms(t0, 90));
+    let (_, mid) = drawn(&mut app, &mut g, ms(t0, 55));
     let (_, end) = drawn(&mut app, &mut g, ms(t0, 400));
     assert!(fill(&end).bottom() <= 590.0, "the menu opened above the pointer");
     assert_eq!(fill(&start).bottom(), fill(&end).bottom(), "it unrolls from the bottom edge");
@@ -540,7 +540,7 @@ fn a_long_scrolling_menu_unrolls_as_quickly_as_a_short_one() {
     let (_, start) = drawn(&mut app, &mut g, t0);
     assert!(fill(&start).h < 600.0 * 0.5);
     assert!(inside_the_panel(&start));
-    assert!(app.frame(&mut g, ms(t0, 150)));
+    assert!(app.frame(&mut g, ms(t0, 100)));
     assert!(!app.frame(&mut g, ms(t0, 200)), "every item has arrived within a fifth of a second");
 }
 
@@ -586,13 +586,29 @@ fn a_menu_rebuilt_by_late_shell_items_keeps_unrolling_instead_of_starting_over()
     let t0 = settled_start();
     app.on_event(&Event::ShowMenu { items: vec![cmd("Open")], x: 100.0, y: 100.0, launches: Vec::new(), kind: crate::ui::MenuKind::File, shell: Vec::new(), pending: true }, t0);
     app.frame(&mut g, t0);
-    app.frame(&mut g, ms(t0, 100));
-    app.on_event(&Event::ShellItems { items: vec![cmd("Scan"), cmd("Share")], shell: vec![7, 9], terminals: Vec::new() }, ms(t0, 110));
-    let (moving, rebuilt) = drawn(&mut app, &mut g, ms(t0, 120));
+    app.frame(&mut g, ms(t0, 60));
+    app.on_event(&Event::ShellItems { items: vec![cmd("Scan"), cmd("Share")], shell: vec![7, 9], terminals: Vec::new() }, ms(t0, 70));
+    let (moving, rebuilt) = drawn(&mut app, &mut g, ms(t0, 80));
     assert!(moving);
     let full = app.context_menu_open().unwrap().rect;
     assert!(fill(&rebuilt).h > full.h * 0.8 && fill(&rebuilt).h < full.h, "it carries on from how far it had unrolled");
-    assert!(!app.frame(&mut g, ms(t0, 200)), "and finishes when it would have");
+    assert!(!app.frame(&mut g, ms(t0, 130)), "and finishes when it would have");
+}
+
+#[test]
+fn a_menu_low_in_the_window_opens_upward_at_once_and_late_shell_items_do_not_flip_it() {
+    let mut app = app();
+    let mut g = Gfx::new(Mono, 1024);
+    let t0 = settled_start();
+    app.on_event(&Event::ShowMenu { items: vec![cmd("Open")], x: 100.0, y: 400.0, launches: Vec::new(), kind: crate::ui::MenuKind::File, shell: Vec::new(), pending: true }, t0);
+    let (_, first) = drawn(&mut app, &mut g, t0);
+    assert!((fill(&first).bottom() - 400.0).abs() < 1.0, "room is kept for the Windows items that are still coming, so it opens above the pointer");
+    app.on_event(&Event::ShellItems { items: numbered(12), shell: (1..=12).collect(), terminals: Vec::new() }, ms(t0, 30));
+    let (moving, rebuilt) = drawn(&mut app, &mut g, ms(t0, 40));
+    assert!(moving);
+    assert!((fill(&rebuilt).bottom() - 400.0).abs() < 1.0, "it keeps unrolling upward from the same edge");
+    let (_, end) = drawn(&mut app, &mut g, ms(t0, 400));
+    assert!((fill(&end).bottom() - 400.0).abs() < 1.0 && fill(&end).y < 400.0 - 12.0 * 24.0);
 }
 
 fn context_with_query(app: &mut App, text: &str) {

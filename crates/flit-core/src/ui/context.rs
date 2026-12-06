@@ -151,6 +151,9 @@ pub struct ContextMenu {
     armed: bool,
     width: f32,
     anchored: bool,
+    opens_up: bool,
+    pub(super) direction: Option<bool>,
+    reserve_h: f32,
     pub floor_w: f32,
     glow: super::widgets::Glow<usize>,
     star_glow: super::widgets::Glow<usize>,
@@ -236,6 +239,9 @@ impl ContextMenu {
             armed: false,
             width: 0.0,
             anchored: false,
+            opens_up: false,
+            direction: None,
+            reserve_h: 0.0,
             floor_w: 0.0,
             glow: Default::default(),
             star_glow: Default::default(),
@@ -486,6 +492,14 @@ impl ContextMenu {
         self.width
     }
 
+    pub fn opens_up(&self) -> bool {
+        self.opens_up
+    }
+
+    pub(super) fn reserve(&mut self, rows: usize, separators: usize) {
+        self.reserve_h = (rows as f32 * ROW_H + separators as f32 * SEPARATOR_H) * self.scale;
+    }
+
     fn layout(&mut self) {
         let s = self.scale;
         let b = self.bounds;
@@ -505,12 +519,15 @@ impl ContextMenu {
         };
         let y = if anchored {
             self.rect.y
-        } else if y + total <= b.bottom() {
-            y
-        } else if y - total >= b.y {
-            y - total
         } else {
-            b.bottom() - total
+            let expected = (total + self.reserve_h).min(b.h);
+            let up = self.direction.unwrap_or(y + expected > b.bottom() && (y - expected >= b.y || y - b.y > b.bottom() - y));
+            self.opens_up = up;
+            match up {
+                true => (y - total).max(b.y),
+                false if y + total <= b.bottom() => y,
+                false => b.bottom() - total,
+            }
         };
         self.rect = Rect::new(x.min(b.right() - w).max(b.x), y.max(b.y), w, total);
         let r = self.rect;
@@ -947,7 +964,7 @@ impl ContextMenu {
     pub fn draw<B: TextBackend>(&mut self, g: &mut Gfx<B>, t: &Theme, active: bool, preedit: &Preedit) {
         let s = self.scale;
         let (font, icons) = (font(s), FontStyle::new(FontFamily::Icons, ICON_PX * s, false));
-        let unfold = self.unfold.and_then(|(since, now)| Unfold::at(since, now, Edge::nearest(self.rect, self.start.1), s));
+        let unfold = self.unfold.and_then(|(since, now)| Unfold::at(since, now, if self.opens_up { Edge::Bottom } else { Edge::Top }, s));
         let fresh = self.fresh.and_then(|(node, end, born)| Some((node + 1..end, Unfold::at(born?, self.unfold?.1, Edge::Top, s)?)));
         let (list, shown) = (self.list, unfold.map_or(self.rect, |u| u.shown(self.rect)));
         let seen = move |r: &Rect| r.bottom() >= list.y && r.y <= list.bottom();

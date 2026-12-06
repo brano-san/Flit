@@ -8,14 +8,14 @@ use std::time::{Duration, Instant};
 const POP: Duration = Duration::from_millis(90);
 const FADE: Duration = Duration::from_millis(100);
 const SLIDE: f32 = 6.0;
-const UNROLL: Duration = Duration::from_millis(170);
-const UNROLL_FROM: f32 = 0.3;
-const FRAME_IN: Duration = Duration::from_millis(60);
-const ITEM_IN: Duration = Duration::from_millis(110);
-const STAGGER: Duration = Duration::from_millis(12);
-const STAGGER_MAX: Duration = Duration::from_millis(80);
-const ITEM_SLIDE: f32 = 8.0;
-pub(super) const UNFOLD: Duration = Duration::from_millis(190);
+const UNROLL: Duration = Duration::from_millis(110);
+const UNROLL_FROM: f32 = 0.4;
+const FRAME_IN: Duration = Duration::from_millis(45);
+const ITEM_IN: Duration = Duration::from_millis(75);
+const STAGGER: Duration = Duration::from_millis(7);
+const STAGGER_MAX: Duration = Duration::from_millis(45);
+const ITEM_SLIDE: f32 = 6.0;
+pub(super) const UNFOLD: Duration = Duration::from_millis(125);
 
 pub(super) const HOVER_FADE: Duration = Duration::from_millis(100);
 

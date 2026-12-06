@@ -15,6 +15,7 @@ const MAX_SHAPES: usize = 24;
 const SHAPE_ROW: u8 = 0;
 const SHAPE_SEPARATOR: u8 = 1;
 const SHAPE_SUBMENU: u8 = 2;
+const GUESS_ROWS: (usize, usize) = (12, 2);
 
 #[derive(Default)]
 pub(super) struct Shapes {
@@ -32,6 +33,15 @@ impl Shapes {
         self.list.insert(0, (key, rows, width));
         self.list.truncate(MAX_SHAPES);
     }
+
+    fn guess(&self) -> (usize, usize) {
+        self.list.iter().map(|s| counts(&s.1)).max_by_key(|&(rows, separators)| rows * 24 + separators * 7).unwrap_or(GUESS_ROWS)
+    }
+}
+
+fn counts(rows: &[u8]) -> (usize, usize) {
+    let separators = rows.iter().filter(|&&r| r == SHAPE_SEPARATOR).count();
+    (rows.len() - separators, separators + 1)
 }
 
 pub(super) fn shape_key(m: &ShellMenu) -> String {
@@ -82,12 +92,34 @@ pub struct OwnMenu {
     floor_w: f32,
     carry: String,
     tail: bool,
+    up: Option<bool>,
+    reserve: Option<(usize, usize)>,
 }
 
 impl OwnMenu {
     fn new(items: Vec<MenuItem>, at: (f32, f32), kind: MenuKind) -> Self {
         let own = items.len();
-        Self { items, at, kind, own, launches: Vec::new(), shell: Vec::new(), terminals: Vec::new(), view: None, shown: None, right: None, dropdown: None, pointer: None, pending: false, shape: None, floor_w: 0.0, carry: String::new(), tail: false }
+        Self {
+            items,
+            at,
+            kind,
+            own,
+            launches: Vec::new(),
+            shell: Vec::new(),
+            terminals: Vec::new(),
+            view: None,
+            shown: None,
+            right: None,
+            dropdown: None,
+            pointer: None,
+            pending: false,
+            shape: None,
+            floor_w: 0.0,
+            carry: String::new(),
+            tail: false,
+            up: None,
+            reserve: None,
+        }
     }
 
     fn holds_shell(&self) -> bool {
@@ -176,10 +208,14 @@ impl App {
             }
             let key = self.shapes.next.take().filter(|_| *pending);
             let mut m = OwnMenu { launches: launches.clone(), shell: shell.clone(), right: self.menu_right.take(), pending: *pending, ..OwnMenu::new(items.clone(), (*x, *y), *kind) };
+            if *pending {
+                m.reserve = Some(self.shapes.guess());
+            }
             if let Some(key) = key {
                 if let Some((_, rows, w)) = self.shapes.get(&key) {
                     m.placeholders(rows);
                     m.floor_w = w * self.scale;
+                    m.reserve = None;
                 }
                 m.shape = Some((key, Vec::new()));
             }
@@ -525,7 +561,12 @@ impl App {
                     seen = Some(c.seen());
                 }
                 c.floor_w = m.floor_w;
+                c.direction = m.up;
+                if let Some((rows, separators)) = m.reserve.filter(|_| m.pending) {
+                    c.reserve(rows, separators);
+                }
                 c.measure(g);
+                m.up = Some(c.opens_up());
                 if !m.carry.is_empty() {
                     c.insert(&std::mem::take(&mut m.carry));
                 }
