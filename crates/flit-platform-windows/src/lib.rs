@@ -29,6 +29,7 @@ pub mod disk_changes;
 mod namespace;
 mod network;
 mod pipe;
+mod pdf;
 mod places;
 mod power;
 mod preview;

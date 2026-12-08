@@ -502,6 +502,14 @@ impl Shell for ShellCom {
         crate::preview::handler(ext)
     }
 
+    fn pdf_document(&mut self, req: &flit_core::preview::PreviewRequest) -> Option<Vec<Option<flit_core::preview::pdf::Size>>> {
+        crate::pdf::document(req)
+    }
+
+    fn pdf_page(&mut self, req: &flit_core::preview::PreviewRequest, page: u32) -> Option<Bitmap> {
+        crate::pdf::page(req, page)
+    }
+
     fn quick_view(&mut self, path: &FsPath) -> bool {
         crate::preview::quick_view(path)
     }
