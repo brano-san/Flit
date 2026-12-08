@@ -646,6 +646,12 @@ impl Fs for LinuxFs {
         host(path).and_then(|path| crate::mounts::volume_key(path, &crate::mounts::read().ok()?)).unwrap_or_else(|| path.root_bytes().to_vec())
     }
 
+    fn same_volume(&self, dir: &FsPath, child: &FsPath) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        let dev = |p: &FsPath| host(p).and_then(|p| std::fs::metadata(p).ok()).map(|m| m.dev());
+        dev(dir).is_some_and(|d| dev(child) == Some(d))
+    }
+
     fn remote(&self, path: &FsPath) -> bool {
         let Some(path) = host(path) else { return false };
         crate::mounts::remote_path(path, &crate::mounts::read().unwrap_or_default())

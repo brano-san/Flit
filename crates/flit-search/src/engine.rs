@@ -360,26 +360,28 @@ impl<'q> Prepared<'q> {
             }
         }
         let rest = !memo.scope.is_empty() || self.query.terms.iter().any(|t| !columnar(&t.filter));
-        let mut out = vec![0u32; b - a];
-        let mut n = 0;
         if rest {
+            let mut out = Vec::new();
             let keep = std::mem::take(&mut sc.keep);
             for (j, _) in keep.iter().enumerate().filter(|(_, &k)| k) {
                 let i = (a + j) as u32;
                 if self.matches(v, i, None, true, memo, sc) {
-                    out[n] = i;
-                    n += 1;
+                    out.push(i);
                 }
             }
             sc.keep = keep;
+            out
         } else {
+            let count = sc.keep.iter().filter(|&&k| k).count();
+            let mut out = vec![0u32; count + 1];
+            let mut n = 0;
             for (j, &k) in sc.keep.iter().enumerate() {
                 out[n] = (a + j) as u32;
                 n += k as usize;
             }
+            out.truncate(count);
+            out
         }
-        out.truncate(n);
-        out
     }
 
     fn matches(&self, v: &VolumeIndex, i: u32, skip: Option<usize>, columns_done: bool, memo: &FilterMemo<'_>, sc: &mut Scratch) -> bool {
@@ -478,16 +480,18 @@ fn scan(v: &VolumeIndex, p: &Prepared<'_>, scope: &PathScope, access: Option<&dy
     let parts: Vec<Option<Vec<u32>>> = match &p.driver {
         Some((k, finder, exact)) => {
             let skip = exact.then_some(*k);
-            let ns = v.seg_start.len();
+            let segs = v.segments();
+            let all_starts = segs.starts;
+            let ns = all_starts.len();
             chunks(ns, p.tasks)
                 .par_iter()
                 .map_init(Scratch::default, |sc, &(a, b)| {
                     if cancel() {
                         return None;
                     }
-                    let starts = &v.seg_start[a..b];
+                    let starts = &all_starts[a..b];
                     let lo = starts[0] as usize;
-                    let hi = if b < ns { v.seg_start[b] as usize } else { v.lower.len() };
+                    let hi = if b < ns { all_starts[b] as usize } else { v.lower.len() };
                     let mut out = Vec::new();
                     let (mut s, mut end) = (0, 0u32);
                     for pos in finder.find_iter(&v.lower[lo..hi]) {
@@ -497,7 +501,7 @@ fn scan(v: &VolumeIndex, p: &Prepared<'_>, scope: &PathScope, access: Option<&dy
                         }
                         s = segment_at(starts, s, at);
                         end = starts.get(s + 1).copied().unwrap_or(u32::MAX);
-                        let e = v.seg_entry[a + s];
+                        let e = segs.entry(a + s);
                         if v.lower_off[e as usize] == starts[s] && v.listed(e) && p.matches(v, e, skip, false, memo, sc) && visible(e) {
                             out.push(e);
                         }

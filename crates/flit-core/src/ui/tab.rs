@@ -413,7 +413,7 @@ impl Tab {
         let exact = v.find(&name).is_some_and(|i| folder(v.listing(), i));
         let wanted = name::display(&name).to_lowercase();
         let l = v.listing();
-        if !exact && !(0..l.len() as u32).any(|i| folder(l, i) && name::display(l.name(i)).to_lowercase() == wanted) {
+        if !exact && !(0..l.len() as u32).any(|i| folder(l, i) && name::display(l.name(i)).chars().flat_map(char::to_lowercase).eq(wanted.chars())) {
             self.drop_trail();
         }
     }

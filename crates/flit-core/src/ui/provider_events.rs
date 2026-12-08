@@ -134,6 +134,17 @@ impl App {
                     self.dirty |= k == self.tabs.cur;
                 }
             }
+            ProviderEvent::DirSizeBatch { tab, gen, items } => {
+                if let Some(k) = tab_of(&self.tabs.items, tab, gen) {
+                    if let Some(v) = self.tabs.items[k].view.as_mut().filter(|v| v.snap().gen == gen) {
+                        v.set_dir_stats_many(&items);
+                    }
+                    for (idx, _) in &items {
+                        self.tabs.items[k].sizing.1.remove(idx);
+                    }
+                    self.dirty |= k == self.tabs.cur;
+                }
+            }
             ProviderEvent::OpDone { tab, id, error, report } => self.op_done(tab, id, error, report, now),
             ProviderEvent::SavedServerConnected { tab, address, path } => {
                 self.change_server(ServerChange::Add(address));

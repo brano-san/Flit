@@ -198,6 +198,7 @@ fn volumes(out: &mut ListingBuilder<'_>) -> Result<(), FsError> {
 
 thread_local! {
     static SCAN_BUFFER: RefCell<Vec<u64>> = RefCell::new(vec![0; BUFFER / 8]);
+    static LIST_BUFFER: std::cell::Cell<Vec<u64>> = const { std::cell::Cell::new(Vec::new()) };
 }
 
 pub(crate) fn open_relative(parent: &Handle, name: &[u16], access: u32, options: u32) -> Option<Handle> {
@@ -467,7 +468,10 @@ impl NtFs {
         if let Some(v) = (out.wants_ids() && dir.kind() == PathKind::Drive).then(|| crate::tags::volume_serial(h)).flatten() {
             out.set_volume(v);
         }
-        let mut buf = vec![0u64; BUFFER / 8];
+        let mut buf = LIST_BUFFER.take();
+        if buf.len() != BUFFER / 8 {
+            buf = vec![0u64; BUFFER / 8];
+        }
         let mut reads = 0;
         let result = loop {
             if reads == SERIAL_BUFFERS && !out.wants_streams() {
@@ -491,6 +495,7 @@ impl NtFs {
                 break Ok(());
             }
         };
+        LIST_BUFFER.set(buf);
         unsafe {
             let _ = CloseHandle(h);
         }
@@ -529,6 +534,10 @@ impl Fs for NtFs {
 
     fn remote(&self, path: &FsPath) -> bool {
         crate::network::remote(path)
+    }
+
+    fn same_volume(&self, dir: &FsPath, child: &FsPath) -> bool {
+        dir.kind() == PathKind::Drive && child.kind() == PathKind::Drive && dir.as_bytes()[0].eq_ignore_ascii_case(&child.as_bytes()[0])
     }
 
     fn seek_penalty(&self, path: &FsPath) -> Option<bool> {

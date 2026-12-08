@@ -26,21 +26,57 @@ fn fold(c: char) -> char {
     c.to_lowercase().next().unwrap_or(c)
 }
 
+#[derive(Default)]
+struct Scratch {
+    q: Vec<char>,
+    chars: Vec<(usize, char)>,
+    lower: Vec<char>,
+    bonus: Vec<i32>,
+    score: Vec<i32>,
+    from: Vec<usize>,
+    at: Vec<usize>,
+}
+
+thread_local! {
+    static SCRATCH: std::cell::RefCell<Scratch> = std::cell::RefCell::new(Scratch::default());
+}
+
 pub fn fuzzy(query: &str, text: &str) -> Option<Match> {
-    let q: Vec<char> = query.chars().filter(|c| !c.is_whitespace()).map(fold).collect();
+    const KEPT_CELLS: usize = 1 << 15;
+    SCRATCH.with(|s| match s.try_borrow_mut() {
+        Ok(mut s) => {
+            let found = fuzzy_in(&mut s, query, text);
+            if s.score.capacity() > KEPT_CELLS {
+                *s = Scratch::default();
+            }
+            found
+        }
+        Err(_) => fuzzy_in(&mut Scratch::default(), query, text),
+    })
+}
+
+fn fuzzy_in(sc: &mut Scratch, query: &str, text: &str) -> Option<Match> {
+    let Scratch { q, chars, lower, bonus, score, from, at } = sc;
+    q.clear();
+    q.extend(query.chars().filter(|c| !c.is_whitespace()).map(fold));
     if q.is_empty() {
         return Some(Match { score: 0, ranges: Vec::new() });
     }
-    let chars: Vec<(usize, char)> = text.char_indices().take(MAX_LEN).collect();
+    chars.clear();
+    chars.extend(text.char_indices().take(MAX_LEN));
     let n = chars.len();
     if q.len() > n {
         return None;
     }
-    let lower: Vec<char> = chars.iter().map(|&(_, c)| fold(c)).collect();
-    let bonus: Vec<i32> = (0..n).map(|j| if word_start(j.checked_sub(1).map(|p| chars[p].1), chars[j].1) { WORD } else { 0 }).collect();
+    lower.clear();
+    lower.extend(chars.iter().map(|&(_, c)| fold(c)));
+    bonus.clear();
+    bonus.extend((0..n).map(|j| if word_start(j.checked_sub(1).map(|p| chars[p].1), chars[j].1) { WORD } else { 0 }));
     let m = q.len();
-    let mut score = vec![NONE; m * n];
-    let mut from = vec![usize::MAX; m * n];
+    score.clear();
+    score.resize(m * n, NONE);
+    from.clear();
+    from.resize(m * n, usize::MAX);
     for (i, &qc) in q.iter().enumerate() {
         let (mut best, mut best_at) = (NONE, usize::MAX);
         for j in 0..n {
@@ -76,14 +112,15 @@ pub fn fuzzy(query: &str, text: &str) -> Option<Match> {
     }
     let last = (m - 1) * n;
     let (end, total) = (0..n).map(|j| (j, score[last + j])).filter(|&(_, s)| s > NONE).max_by_key(|&(j, s)| (s, std::cmp::Reverse(j)))?;
-    let mut at = vec![0; m];
+    at.clear();
+    at.resize(m, 0);
     let mut j = end;
     for i in (0..m).rev() {
         at[i] = j;
         j = from[i * n + j];
     }
     let mut ranges: Vec<Range<usize>> = Vec::new();
-    for &j in &at {
+    for &j in at.iter() {
         let (start, c) = chars[j];
         let r = start..start + c.len_utf8();
         match ranges.last_mut() {

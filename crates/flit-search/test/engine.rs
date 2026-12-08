@@ -433,3 +433,55 @@ fn ready(mut e: Engine) -> Engine {
     }
     e
 }
+
+#[test]
+fn name_scans_agree_with_the_plain_matcher_through_renames_removals_and_compaction() {
+    let mut v = VolumeIndex::new("C:", b"C:\\", b'\\');
+    put(&mut v, 5, 5, ".", 0, 0, true);
+    let long = "padding".repeat(50);
+    for k in 0..6000u64 {
+        put(&mut v, 100 + k, 5, &format!("{long} report {k}"), k, 0, false);
+    }
+    v.commit();
+    assert!(v.seg_start.is_empty());
+    let check = |v: &VolumeIndex, stage: &str| {
+        let e = ready(Engine { volumes: vec![v.clone()], version: 1 });
+        for text in ["report", "renamed", "port 1", "padding"] {
+            let q = parse(text, clock()).unwrap();
+            let expected: Vec<u32> = (0..v.len() as u32)
+                .filter(|&i| v.listed(i))
+                .filter(|&i| {
+                    let plain = crate::query::Plain { name: v.name(i), lower_name: v.lower_name(i), path: b"", lower_path: b"", size: v.sizes[i as usize], modified: v.modified[i as usize], dir: v.is_dir(i) };
+                    q.matches(&plain, &|_| false)
+                })
+                .collect();
+            let mut rs = e.search(&q, Sort { key: SortKey::Name, descending: false }, &|| false).unwrap();
+            rs.ensure(&e, expected.len());
+            let mut got: Vec<u32> = rs.rows.iter().map(|&(_, i)| i).collect();
+            got.sort_unstable();
+            assert_eq!(got, expected, "{stage} {text}");
+        }
+    };
+    check(&v, "fresh");
+    for k in (0..6000u64).step_by(7) {
+        put(&mut v, 100 + k, 5, &format!("renamed {k}"), k, 0, false);
+    }
+    v.commit();
+    assert!(!v.seg_start.is_empty());
+    check(&v, "renamed");
+    put(&mut v, 9001, 5, "report after renames", 1, 0, false);
+    put(&mut v, 100 + 14, 5, "renamed twice", 1, 0, false);
+    v.commit();
+    assert_eq!(v.seg_entry.len(), 6000usize.div_ceil(7) + 2, "only segments after the first rename store their entry");
+    check(&v, "renamed again");
+    for k in (0..6000u64).filter(|k| k % 3 != 0) {
+        v.remove(100 + k);
+    }
+    v.commit();
+    assert!(v.seg_start.is_empty(), "removing most names compacts the buffer");
+    check(&v, "compacted");
+    put(&mut v, 9000, 5, "report appended", 1, 0, false);
+    v.commit();
+    assert!(v.seg_start.is_empty(), "a new entry keeps the implicit layout");
+    check(&v, "appended");
+}

@@ -130,10 +130,33 @@ struct Image {
     slot: Option<Slot>,
 }
 
-type Shapes = FxHashMap<u64, (Box<str>, ShapedText)>;
+type ShapeMap = FxHashMap<u64, (Box<str>, ShapedText)>;
+
+#[derive(Default)]
+struct Shapes {
+    now: ShapeMap,
+    old: ShapeMap,
+}
+
+impl Shapes {
+    fn clear(&mut self) {
+        self.now.clear();
+        self.old.clear();
+    }
+
+    fn age(&mut self) {
+        if self.now.len() > MAX_SHAPES {
+            self.old = std::mem::take(&mut self.now);
+        }
+    }
+
+    fn get(&self, k: u64) -> &ShapedText {
+        &self.now[&k].1
+    }
+}
 
 const ELLIPSIS: &str = "…";
-const MAX_SHAPES: usize = 50_000;
+const MAX_SHAPES: usize = 30_000;
 
 pub struct Gfx<B: TextBackend> {
     pub text: B,
@@ -208,9 +231,7 @@ impl<B: TextBackend> Gfx<B> {
             self.reset_atlas();
         }
         self.thumbs.begin_frame();
-        if self.shapes.len() > MAX_SHAPES {
-            self.shapes.clear();
-        }
+        self.shapes.age();
     }
 
     pub fn reset_atlas(&mut self) {
@@ -228,7 +249,8 @@ impl<B: TextBackend> Gfx<B> {
     }
 
     pub fn shape(&mut self, s: &str, style: FontStyle) -> &ShapedText {
-        shape(&mut self.shapes, &mut self.text, s, style)
+        let k = shape(&mut self.shapes, &mut self.text, s, style);
+        self.shapes.get(k)
     }
 
     pub fn measure(&mut self, s: &str, style: FontStyle) -> f32 {
@@ -254,17 +276,19 @@ impl<B: TextBackend> Gfx<B> {
 
     pub fn text(&mut self, x: f32, y: f32, s: &str, style: FontStyle, color: Color, max_w: f32) -> f32 {
         let (shapes, mut ctx) = self.split();
-        let width = shape(shapes, ctx.text, s, style).width;
+        let k = shape(shapes, ctx.text, s, style);
+        let width = shapes.get(k).width;
         if width <= max_w {
-            let t = &shapes[&key(s, style)].1;
+            let t = shapes.get(k);
             for g in &t.glyphs {
                 ctx.draw(x + g.x, y + g.y, g, style, color);
             }
             return width;
         }
-        let ell_w = shape(shapes, ctx.text, ELLIPSIS, style).width;
+        let ell = shape(shapes, ctx.text, ELLIPSIS, style);
+        let ell_w = shapes.get(ell).width;
         let avail = max_w - ell_w;
-        let t = &shapes[&key(s, style)].1;
+        let t = shapes.get(k);
         let mut end = 0.0;
         for (i, g) in t.glyphs.iter().enumerate() {
             let next = t.glyphs.get(i + 1).map_or(t.width, |n| n.x);
@@ -275,7 +299,7 @@ impl<B: TextBackend> Gfx<B> {
             end = next;
         }
         if avail > 0.0 {
-            for g in &shapes[&key(ELLIPSIS, style)].1.glyphs {
+            for g in &shapes.get(ell).glyphs {
                 ctx.draw(x + end + g.x, y + g.y, g, style, color);
             }
         }
@@ -342,15 +366,16 @@ fn key(s: &str, style: FontStyle) -> u64 {
     hash::hash(&(s, style))
 }
 
-fn shape<'a, B: TextBackend>(shapes: &'a mut Shapes, text: &mut B, s: &str, style: FontStyle) -> &'a ShapedText {
+fn shape<B: TextBackend>(shapes: &mut Shapes, text: &mut B, s: &str, style: FontStyle) -> u64 {
     let k = key(s, style);
-    let e = shapes.entry(k).or_insert_with(|| (Box::from(""), ShapedText { glyphs: Vec::new(), width: -1.0 }));
+    let Shapes { now, old } = shapes;
+    let e = now.entry(k).or_insert_with(|| old.remove(&k).unwrap_or_else(|| (Box::from(""), ShapedText { glyphs: Vec::new(), width: -1.0 })));
     if e.1.width < 0.0 || &*e.0 != s {
         e.0 = s.into();
         e.1.glyphs.clear();
         text.shape(s, style, &mut e.1);
     }
-    &e.1
+    k
 }
 
 pub fn lcd_allowed(color: Color) -> bool {

@@ -330,6 +330,12 @@ pub fn windows_names(dir: &FsPath, drives: &[super::Drive]) -> bool {
     mount.is_some_and(|d| WINDOWS_FS.iter().any(|f| d.file_system.eq_ignore_ascii_case(f)) || d.remote.as_deref().is_some_and(|r| r.starts_with("smb-share:")))
 }
 
+fn selected_paths(l: &crate::listing::Listing, dir: &FsPath, items: &[u32], focus: Option<u32>) -> (Vec<FsPath>, Option<FsPath>) {
+    let path = |i: u32| (l.entries[i as usize].attrs & attr::STREAM == 0).then(|| dir.join(l.name(i)));
+    let paths = items.iter().map(|&i| path(i)).collect::<Option<Vec<_>>>().unwrap_or_default();
+    (paths, focus.and_then(path))
+}
+
 fn bad_chars_hint(windows: bool) -> &'static str {
     if windows {
         S::UiOpsNameBadChars.t()
@@ -596,13 +602,13 @@ impl App {
             let picked = self.selection_paths();
             return std::sync::Arc::new(move || picked.clone());
         };
+        const RESOLVED_NOW: usize = 4096;
         let items = self.selected_items();
-        std::sync::Arc::new(move || {
-            let l = &snap.listing;
-            let path = |i: u32| (l.entries[i as usize].attrs & attr::STREAM == 0).then(|| dir.join(l.name(i)));
-            let paths = items.iter().map(|&i| path(i)).collect::<Option<Vec<_>>>().unwrap_or_default();
-            (paths, focus.and_then(path))
-        })
+        if items.len() <= RESOLVED_NOW {
+            let picked = selected_paths(&snap.listing, &dir, &items, focus);
+            return std::sync::Arc::new(move || picked.clone());
+        }
+        std::sync::Arc::new(move || selected_paths(&snap.listing, &dir, &items, focus))
     }
 
     pub fn selection_paths(&self) -> (Vec<FsPath>, Option<FsPath>) {

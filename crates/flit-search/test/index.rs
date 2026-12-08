@@ -190,7 +190,7 @@ fn compaction_drops_dead_names_and_bumps_the_epoch() {
     assert_eq!(v.epoch, 1);
     assert!(v.lower.len() < before / 10, "{} vs {before}", v.lower.len());
     assert_eq!(path(&v, 101), r"C:\short1");
-    assert_eq!(v.seg_start.len(), v.live() + 1, "live entries plus the root");
+    assert!(v.seg_start.is_empty(), "compaction lays names out in entry order again");
 }
 
 #[test]

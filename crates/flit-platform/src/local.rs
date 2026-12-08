@@ -711,16 +711,20 @@ fn run_sizes<F: Fs>(fs: &F, job: SizesJob, events: &Sender<ProviderEvent>, wake:
         return;
     }
     let mut skipped = Vec::new();
-    items.retain(|(i, name)| {
-        progress.record();
-        let path = dir.join(name);
-        let kind = if path.is_network() || fs.remote(&path) {
+    let classify = |path: &FsPath| {
+        if path.is_network() || fs.remote(path) {
             2
-        } else if fs.seek_penalty(&path) == Some(true) {
+        } else if fs.seek_penalty(path) == Some(true) {
             1
         } else {
             0
-        };
+        }
+    };
+    let mut dir_kind = None;
+    items.retain(|(i, name)| {
+        progress.record();
+        let path = dir.join(name);
+        let kind = if fs.same_volume(&dir, &path) { *dir_kind.get_or_insert_with(|| classify(&dir)) } else { classify(&path) };
         if !allowed[kind] {
             skipped.push(*i);
         }

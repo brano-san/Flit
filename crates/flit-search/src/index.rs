@@ -38,8 +38,9 @@ pub const NONE: u32 = u32::MAX;
 pub const ROOT: u32 = 1 << 30;
 pub const KEPT_ATTRS: u32 = attr::DIR | attr::HIDDEN | attr::SYSTEM | attr::READONLY | attr::LINK;
 pub const MAX_DEPTH: usize = 1024;
+pub const FRESH_CHUNK: usize = 1 << 14;
 const MAX_NAME: usize = u16::MAX as usize;
-const SAME: u32 = u32::MAX;
+pub(crate) const SAME: u32 = u32::MAX;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Order {
@@ -67,15 +68,39 @@ pub fn lowercase_into(s: &[u8], out: &mut Vec<u8>) {
     }
 }
 
-fn store_name(name: &[u8], lower: &mut Vec<u8>, names: &mut Vec<u8>) -> (u32, u16, u32, u16) {
+pub(crate) fn fold_name<'n>(name: &'n [u8], scratch: &mut Vec<u8>) -> (&'n [u8], usize, bool) {
+    let name = &name[..name.len().min(MAX_NAME)];
+    scratch.clear();
+    lowercase_into(name, scratch);
+    let len = scratch.len().min(MAX_NAME);
+    (name, len, scratch[..len] == *name)
+}
+
+pub struct FreshColumns {
+    pub ids: Vec<u64>,
+    pub parents: Vec<u64>,
+    pub sizes: Vec<u64>,
+    pub modified: Vec<i64>,
+    pub attrs: Vec<u32>,
+}
+
+fn room<T>(settled: bool, v: &mut Vec<T>, extra: usize) {
+    if settled && v.capacity() - v.len() < extra {
+        v.reserve_exact(extra.max(v.len() / 16));
+    }
+}
+
+fn store_name(name: &[u8], lower: &mut Vec<u8>, names: &mut Vec<u8>, settled: bool) -> (u32, u16, u32, u16) {
     let name = &name[..name.len().min(MAX_NAME)];
     let at = lower.len();
+    room(settled, lower, 2 * name.len() + 1);
     lowercase_into(name, lower);
     let len = (lower.len() - at).min(MAX_NAME);
     lower.truncate(at + len);
     let off = if lower[at..] == *name {
         SAME
     } else {
+        room(settled, names, name.len());
         names.extend_from_slice(name);
         (names.len() - name.len()) as u32
     };
@@ -87,6 +112,22 @@ pub fn lowercase(s: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(s.len());
     lowercase_into(s, &mut out);
     out
+}
+
+pub struct Segments<'a> {
+    pub starts: &'a [u32],
+    pub prefix: usize,
+    pub tail: &'a [u32],
+}
+
+impl Segments<'_> {
+    pub fn entry(&self, s: usize) -> u32 {
+        if s < self.prefix {
+            s as u32
+        } else {
+            self.tail[s - self.prefix]
+        }
+    }
 }
 
 #[derive(Default, Clone)]
@@ -106,6 +147,7 @@ pub struct VolumeIndex {
     pub lower_len: Vec<u16>,
     pub seg_start: Vec<u32>,
     pub seg_entry: Vec<u32>,
+    seg_prefix: usize,
     pub sizes: Vec<u64>,
     pub modified: Vec<i64>,
     pub attrs: Vec<u32>,
@@ -121,6 +163,7 @@ pub struct VolumeIndex {
     dead_bytes: usize,
     removed_dirs: usize,
     live: usize,
+    settled: bool,
     child_counts: Arc<ChildCounts>,
 }
 
@@ -148,6 +191,14 @@ impl VolumeIndex {
 
     pub fn pending(&self) -> usize {
         self.changed.len()
+    }
+
+    pub fn segments(&self) -> Segments<'_> {
+        if self.seg_start.is_empty() {
+            Segments { starts: &self.lower_off, prefix: self.lower_off.len(), tail: &[] }
+        } else {
+            Segments { starts: &self.seg_start, prefix: self.seg_prefix, tail: &self.seg_entry }
+        }
     }
 
     pub fn lookup(&self, id: u64) -> Option<u32> {
@@ -204,8 +255,6 @@ impl VolumeIndex {
         self.lower.reserve(name_bytes + records);
         self.lower_off.reserve(records);
         self.lower_len.reserve(records);
-        self.seg_start.reserve(records);
-        self.seg_entry.reserve(records);
         self.sizes.reserve(records);
         self.modified.reserve(records);
         self.attrs.reserve(records);
@@ -213,6 +262,7 @@ impl VolumeIndex {
     }
 
     pub fn shrink(&mut self) {
+        self.settled = true;
         let ids = &self.ids;
         self.by_id.shrink_to_fit(|&j| hash::hash(&ids[j as usize]));
         self.ids.shrink_to_fit();
@@ -351,64 +401,79 @@ impl VolumeIndex {
         }
     }
 
-    fn put_name(&mut self, i: usize, name: &[u8]) {
-        let stored = store_name(name, &mut self.lower, &mut self.names);
-        (self.name_off[i], self.name_len[i], self.lower_off[i], self.lower_len[i]) = stored;
-        self.seg_start.push(stored.2);
-        self.seg_entry.push(i as u32);
+    fn make_room(&mut self) {
+        let s = self.settled;
+        room(s, &mut self.ids, 1);
+        room(s, &mut self.parents, 1);
+        room(s, &mut self.name_off, 1);
+        room(s, &mut self.name_len, 1);
+        room(s, &mut self.lower_off, 1);
+        room(s, &mut self.lower_len, 1);
+        room(s, &mut self.sizes, 1);
+        room(s, &mut self.modified, 1);
+        room(s, &mut self.attrs, 1);
     }
 
-    pub fn load_fresh(&mut self, records: &[IndexRecord<'_>]) -> bool {
-        const CHUNK: usize = 1 << 14;
-        if !self.is_empty() || records.len() >= NONE as usize {
-            return false;
+    fn put_name(&mut self, i: usize, name: &[u8], appended: bool) {
+        let implicit = self.seg_start.is_empty();
+        if implicit && !appended {
+            let mut starts = Vec::with_capacity(self.lower_off.len() + self.lower_off.len() / 16 + 1);
+            starts.extend_from_slice(&self.lower_off);
+            self.seg_start = starts;
+            self.seg_prefix = self.seg_start.len();
         }
-        let n = records.len();
+        let stored = store_name(name, &mut self.lower, &mut self.names, self.settled);
+        (self.name_off[i], self.name_len[i], self.lower_off[i], self.lower_len[i]) = stored;
+        if !(implicit && appended) {
+            room(self.settled, &mut self.seg_start, 1);
+            room(self.settled, &mut self.seg_entry, 1);
+            self.seg_start.push(stored.2);
+            self.seg_entry.push(i as u32);
+        }
+    }
+
+    pub fn adopt_fresh(&mut self, cols: FreshColumns) -> Result<(), FreshColumns> {
+        let n = cols.ids.len();
+        let consistent = [cols.parents.len(), cols.sizes.len(), cols.modified.len(), cols.attrs.len(), self.name_off.len(), self.name_len.len(), self.lower_off.len(), self.lower_len.len()].iter().all(|&l| l == n);
+        if !self.is_empty() || n >= NONE as usize || !consistent {
+            return Err(cols);
+        }
+        let ids = &cols.ids;
         let mut by_id: HashTable<u32> = HashTable::with_capacity(n);
-        for (i, r) in records.iter().enumerate() {
-            match by_id.entry(hash::hash(&r.id), |&j| records[j as usize].id == r.id, |&j| hash::hash(&records[j as usize].id)) {
-                Entry::Occupied(_) => return false,
+        let mut unique = true;
+        for (i, &id) in ids.iter().enumerate() {
+            match by_id.entry(hash::hash(&id), |&j| ids[j as usize] == id, |&j| hash::hash(&ids[j as usize])) {
+                Entry::Occupied(_) => {
+                    unique = false;
+                    break;
+                }
                 Entry::Vacant(e) => {
                     e.insert(i as u32);
                 }
             }
         }
-        let lookup = |id: u64| by_id.find(hash::hash(&id), |&j| records[j as usize].id == id).copied();
-        let rooted = |r: &IndexRecord<'_>| r.parent == r.id;
-        self.parents = records.par_iter().map(|r| if rooted(r) { NONE } else { lookup(r.parent).unwrap_or(NONE) }).collect();
-        self.attrs = records.par_iter().map(|r| (r.attrs & KEPT_ATTRS) | if rooted(r) { ROOT } else { 0 }).collect();
-        self.ids = records.iter().map(|r| r.id).collect();
-        self.sizes = records.iter().map(|r| r.size).collect();
-        self.modified = records.iter().map(|r| r.modified).collect();
-        let parts: Vec<_> = records
-            .par_chunks(CHUNK)
-            .map(|chunk| {
-                let (mut lower, mut names) = (Vec::new(), Vec::new());
-                let stored: Vec<_> = chunk.iter().map(|r| store_name(r.name, &mut lower, &mut names)).collect();
-                (lower, names, stored)
-            })
-            .collect();
-        self.lower = Vec::with_capacity(parts.iter().map(|p| p.0.len()).sum());
-        self.names = Vec::with_capacity(parts.iter().map(|p| p.1.len()).sum());
-        for (lower, names, stored) in parts {
-            let (lower_base, names_base) = (self.lower.len() as u32, self.names.len() as u32);
-            for (name_off, name_len, lower_off, lower_len) in stored {
-                self.name_off.push(if name_off == SAME { SAME } else { name_off + names_base });
-                self.name_len.push(name_len);
-                self.lower_off.push(lower_off + lower_base);
-                self.lower_len.push(lower_len);
-            }
-            self.lower.extend_from_slice(&lower);
-            self.names.extend_from_slice(&names);
+        if !unique {
+            return Err(cols);
         }
-        self.seg_start = self.lower_off.clone();
-        self.seg_entry = (0..n as u32).collect();
-        for (i, r) in records.iter().enumerate() {
-            if self.parents[i] == NONE && !rooted(r) {
-                self.orphan_parents.insert(i as u32, r.parent);
+        let FreshColumns { ids, parents: parent_ids, sizes, modified, mut attrs } = cols;
+        let rooted = |i: usize| parent_ids[i] == ids[i];
+        let lookup = |id: u64| by_id.find(hash::hash(&id), |&j| ids[j as usize] == id).copied();
+        self.parents = (0..n).into_par_iter().map(|i| if rooted(i) { NONE } else { lookup(parent_ids[i]).unwrap_or(NONE) }).collect();
+        attrs.par_iter_mut().enumerate().for_each(|(i, a)| *a = (*a & KEPT_ATTRS) | if rooted(i) { ROOT } else { 0 });
+        self.attrs = attrs;
+        self.seg_start = Vec::new();
+        self.seg_entry = Vec::new();
+        self.seg_prefix = 0;
+        for (i, &pid) in parent_ids.iter().enumerate() {
+            if self.parents[i] == NONE && !rooted(i) {
+                self.orphan_parents.insert(i as u32, pid);
                 self.orphans.push(i as u32);
             }
         }
+        drop(parent_ids);
+        self.ids = ids;
+        self.sizes = sizes;
+        self.modified = modified;
         self.by_id = by_id;
         self.live = self.attrs.iter().filter(|&&a| a & ROOT == 0).count();
         self.changed = (0..n as u32).collect();
@@ -416,7 +481,7 @@ impl VolumeIndex {
         if !n.is_multiple_of(64) {
             self.changed_bits.push((1 << (n % 64)) - 1);
         }
-        true
+        Ok(())
     }
 
     fn resolve(&mut self, i: u32, pid: u64) {
@@ -506,8 +571,9 @@ impl VolumeIndex {
     fn compact(&mut self) {
         let n = self.len();
         let (names, lower) = (std::mem::take(&mut self.names), std::mem::take(&mut self.lower));
-        self.seg_start.clear();
-        self.seg_entry.clear();
+        self.seg_start = Vec::new();
+        self.seg_entry = Vec::new();
+        self.seg_prefix = 0;
         let (old_off, old_len) = (std::mem::take(&mut self.name_off), std::mem::take(&mut self.name_len));
         let (old_loff, old_llen) = (std::mem::take(&mut self.lower_off), std::mem::take(&mut self.lower_len));
         self.name_off = vec![0; n];
@@ -516,6 +582,7 @@ impl VolumeIndex {
         self.lower_len = vec![0; n];
         for i in 0..n {
             if self.attrs[i] & attr::DELETED != 0 {
+                self.lower_off[i] = self.lower.len() as u32;
                 continue;
             }
             let (o, l) = (old_off[i], old_len[i]);
@@ -534,8 +601,6 @@ impl VolumeIndex {
             self.lower_len[i] = l as u16;
             self.lower.extend_from_slice(&lower[o..o + l]);
             self.lower.push(0);
-            self.seg_start.push(at);
-            self.seg_entry.push(i as u32);
         }
         self.dead_bytes = 0;
         self.epoch += 1;
@@ -543,6 +608,25 @@ impl VolumeIndex {
 
     pub fn cmp_name(&self, a: u32, b: u32) -> Ordering {
         self.lower_name(a).cmp(self.lower_name(b)).then_with(|| self.name(a).cmp(self.name(b))).then(a.cmp(&b))
+    }
+
+    fn sort_by_name(&self, fresh: &mut Vec<u32>) {
+        const KEYED: usize = if cfg!(test) { 16 } else { 1 << 20 };
+        if fresh.len() < KEYED {
+            return fresh.par_sort_unstable_by(|&a, &b| self.cmp_name(a, b));
+        }
+        let mut keyed: Vec<(u64, u32)> = fresh.par_iter().map(|&i| (self.name_prefix(i), i)).collect();
+        *fresh = Vec::new();
+        keyed.par_sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| self.cmp_name(a.1, b.1)));
+        *fresh = keyed.par_iter().map(|k| k.1).collect();
+    }
+
+    fn name_prefix(&self, i: u32) -> u64 {
+        let name = self.lower_name(i);
+        let mut key = [0u8; 8];
+        let n = name.len().min(8);
+        key[..n].copy_from_slice(&name[..n]);
+        u64::from_be_bytes(key)
     }
 
     fn key(&self, order: Order, i: u32) -> (i64, u32) {
@@ -557,7 +641,7 @@ impl VolumeIndex {
         let o = order as usize;
         let mut perm = std::mem::take(&mut self.perms[o]);
         let ranks = &mut self.ranks[o];
-        let mut dropped: Vec<usize> = Vec::with_capacity(self.changed.len());
+        let mut dropped: Vec<usize> = Vec::new();
         for &i in &self.changed {
             if let Some(r) = ranks.get_mut(i as usize).filter(|r| **r != NONE) {
                 dropped.push(*r as usize);
@@ -573,6 +657,11 @@ impl VolumeIndex {
             kept += end - d - 1;
         }
         perm.truncate(kept);
+        if perm.is_empty() {
+            perm.extend_from_slice(fresh);
+            self.perms[o] = perm;
+            return 0;
+        }
         let mut at = 0;
         let points: Vec<usize> = fresh
             .iter()
@@ -581,6 +670,7 @@ impl VolumeIndex {
                 at
             })
             .collect();
+        room(self.settled, &mut perm, fresh.len());
         perm.resize(kept + fresh.len(), 0);
         let mut end = kept;
         for (k, (&j, &p)) in fresh.iter().zip(&points).enumerate().rev() {
@@ -602,6 +692,7 @@ impl VolumeIndex {
     fn rank_from(&mut self, order: Order, from: usize) {
         let n = self.len();
         let (perm, r) = (&self.perms[order as usize], &mut self.ranks[order as usize]);
+        room(self.settled, r, n.saturating_sub(r.len()));
         r.resize(n, NONE);
         for (pos, &i) in perm.iter().enumerate().skip(from) {
             r[i as usize] = pos as u32;
@@ -679,7 +770,9 @@ impl VolumeIndex {
             self.compact();
         }
         let mut fresh: Vec<u32> = self.changed.iter().copied().filter(|&i| self.listed(i)).collect();
-        fresh.par_sort_unstable_by(|&a, &b| self.cmp_name(a, b));
+        if !fresh.par_windows(2).all(|w| self.cmp_name(w[0], w[1]) == Ordering::Less) {
+            self.sort_by_name(&mut fresh);
+        }
         let from = self.merge_into(Order::Name, &fresh);
         self.rank_from(Order::Name, from);
         let lazy: Vec<Order> = [Order::Size, Order::Modified].into_iter().filter(|&o| self.has_order(o)).collect();
@@ -718,7 +811,7 @@ impl IndexSink for VolumeIndex {
                 let k = i as usize;
                 if self.name(i) != r.name {
                     self.dead_bytes += self.lower_len[k] as usize + 1;
-                    self.put_name(k, r.name);
+                    self.put_name(k, r.name, false);
                 }
                 self.sizes[k] = r.size;
                 self.modified[k] = r.modified;
@@ -732,13 +825,14 @@ impl IndexSink for VolumeIndex {
             }
             None => {
                 let i = self.len() as u32;
+                self.make_room();
                 self.ids.push(r.id);
                 self.parents.push(NONE);
                 self.name_off.push(0);
                 self.name_len.push(0);
                 self.lower_off.push(0);
                 self.lower_len.push(0);
-                self.put_name(i as usize, r.name);
+                self.put_name(i as usize, r.name, true);
                 self.sizes.push(r.size);
                 self.modified.push(r.modified);
                 self.attrs.push(attrs);

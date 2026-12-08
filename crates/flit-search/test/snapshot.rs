@@ -166,3 +166,65 @@ fn the_bulk_loader_builds_the_same_index_as_record_by_record_upserts() {
     }
     same_index(&bulk, &plain);
 }
+
+#[test]
+fn snapshots_store_entries_in_name_order_so_loading_needs_no_sort() {
+    let mut v = sample();
+    for k in 0..5_000u64 {
+        let name = format!("{} файл {}.txt", ["Zeta", "alpha", "Мир", "beta"][(k % 4) as usize], (k * 7919) % 5_000);
+        v.upsert(&IndexRecord { id: 1000 + k, parent: if k % 3 == 0 { 10 } else { 5 }, name: name.as_bytes(), size: k, modified: k as i64, attrs: 0 });
+    }
+    v.commit();
+    let mut first = Vec::new();
+    save(&v, Checkpoint::default(), &mut first);
+    let (back, _) = load(&first).unwrap();
+    let by_name = &back.perms[Order::Name as usize];
+    assert!(by_name.windows(2).all(|w| w[0] < w[1]), "the loaded entries are already in name order");
+    assert_eq!(rows(&back), rows(&v));
+    let mut second = Vec::new();
+    save(&back, Checkpoint::default(), &mut second);
+    assert_eq!(first, second);
+    let mut pending = back.clone();
+    pending.upsert(&IndexRecord { id: 99_999, parent: 5, name: b"Aardvark.txt", size: 1, modified: 1, attrs: 0 });
+    let mut unsorted = Vec::new();
+    save(&pending, Checkpoint::default(), &mut unsorted);
+    let (reloaded, _) = load(&unsorted).unwrap();
+    assert_eq!(reloaded.live(), back.live() + 1);
+}
+
+struct Rewritten {
+    first: io::Cursor<Vec<u8>>,
+    later: io::Cursor<Vec<u8>>,
+    seeks: usize,
+}
+
+impl Read for Rewritten {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.seeks <= 2 {
+            self.first.read(buf)
+        } else {
+            self.later.read(buf)
+        }
+    }
+}
+
+impl Seek for Rewritten {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        self.seeks += 1;
+        self.later.seek(to)?;
+        self.first.seek(to)
+    }
+}
+
+#[test]
+fn a_snapshot_rewritten_between_the_two_reads_is_refused_without_a_partial_index() {
+    let mut buf = Vec::new();
+    save(&sample(), Checkpoint::default(), &mut buf);
+    let at = buf.windows(10).position(|w| w == b"report.pdf").unwrap();
+    let mut later = buf.clone();
+    later[at..at + 6].copy_from_slice(b"REPORT");
+    let (whole, _) = load_from(Rewritten { first: io::Cursor::new(buf.clone()), later: io::Cursor::new(buf.clone()), seeks: 0 }, true).unwrap();
+    assert_eq!(rows(&whole), rows(&sample()));
+    let error = load_from(Rewritten { first: io::Cursor::new(buf), later: io::Cursor::new(later), seeks: 0 }, true).err().unwrap();
+    assert!(error.contains("changed while loading"), "{error}");
+}

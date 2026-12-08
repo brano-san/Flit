@@ -252,3 +252,27 @@ fn a_companion_stays_hidden_across_filters_and_reappears_when_its_owner_is_remov
     view.apply(&change(ChangeKind::Added, "photo.jpg", 3));
     assert_eq!(rows(&view), ["unrelated.xmp"]);
 }
+
+#[test]
+fn folder_sizes_applied_in_one_batch_match_one_by_one() {
+    let names: Vec<String> = (0..200).map(|i| format!("d{i:03}")).collect();
+    let by_size = ViewSpec { sort: SortSpec { field: SortField::Size, descending: true, ..Default::default() }, show_hidden: false, ..Default::default() };
+    let sized = |names: &[String]| {
+        let mut v = DirView::new(snap(&names.iter().map(String::as_str).collect::<Vec<_>>()));
+        let mut order = Vec::new();
+        sort::sort(v.listing(), &v.snap.keys, by_size, &mut order);
+        v.merge_order(order, by_size, names.len());
+        v
+    };
+    let stats: Vec<(u32, DirStats)> = (0..200u32).step_by(3).map(|i| (i, DirStats { size: (i as u64 * 7919) % 1000, folders: 1, files: 2, partial: false })).collect();
+    let (mut one, mut batch) = (sized(&names), sized(&names));
+    for &(i, s) in &stats {
+        one.set_dir_stats(i, s);
+    }
+    batch.set_dir_stats_many(&stats);
+    assert_eq!(rows(&batch), rows(&one));
+    assert_eq!(batch.listing().entries[3].size, one.listing().entries[3].size);
+    let mut expected = Vec::new();
+    sort::sort(batch.listing(), &batch.snap.keys, by_size, &mut expected);
+    assert_eq!(batch.rows(), expected.as_slice());
+}

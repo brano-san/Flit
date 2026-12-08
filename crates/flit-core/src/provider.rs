@@ -928,6 +928,7 @@ pub enum ProviderEvent {
     Changes { tab: TabId, gen: u64, changes: Vec<DirChange> },
     Rescan { tab: TabId, gen: u64 },
     DirSize { tab: TabId, gen: u64, idx: u32, stats: DirStats },
+    DirSizeBatch { tab: TabId, gen: u64, items: Vec<(u32, DirStats)> },
     SizesSkipped { tab: TabId, gen: u64, items: Vec<u32> },
     OpDone { tab: TabId, id: OpId, error: Option<OpError>, report: Option<OpReport> },
     OpProgress { tab: TabId, id: OpId, progress: OpProgress },

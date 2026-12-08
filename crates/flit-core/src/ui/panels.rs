@@ -358,6 +358,7 @@ fn event_tab(ev: &ProviderEvent) -> Option<TabId> {
         ProviderEvent::Changes { tab, .. }
         | ProviderEvent::Rescan { tab, .. }
         | ProviderEvent::DirSize { tab, .. }
+        | ProviderEvent::DirSizeBatch { tab, .. }
         | ProviderEvent::SizesSkipped { tab, .. }
         | ProviderEvent::OpDone { tab, .. }
         | ProviderEvent::MountAsk { tab, .. }

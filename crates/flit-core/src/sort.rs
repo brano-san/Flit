@@ -845,15 +845,10 @@ pub fn sort_apart(l: &Listing, k: &SortKeys, view: ViewSpec, out: &mut Vec<u32>)
 
 pub fn is_sorted(l: &Listing, k: &SortKeys, v: &ViewSpec, order: &[u32]) -> bool {
     let ordered = |part: &[u32]| part.windows(2).all(|w| cmp(l, k, v, w[0], w[1]).is_lt());
-    let threads = if order.len() < PARALLEL_SORT { 1 } else { std::thread::available_parallelism().map_or(1, |n| n.get()).min(order.len() / CHECKS_PER_THREAD) };
-    if threads <= 1 {
-        return ordered(order);
+    match own_pool().filter(|_| order.len() >= PARALLEL_SORT) {
+        Some(pool) => pool.install(|| order.par_windows(2).with_min_len(CHECKS_PER_THREAD).all(|w| cmp(l, k, v, w[0], w[1]).is_lt())),
+        None => ordered(order),
     }
-    let chunk = order.len().div_ceil(threads);
-    std::thread::scope(|s| {
-        let parts: Vec<_> = (0..order.len()).step_by(chunk).map(|start| s.spawn(move || ordered(&order[start..(start + chunk + 1).min(order.len())]))).collect();
-        parts.into_iter().all(|p| p.join().unwrap_or(false))
-    })
 }
 
 pub fn insert_pos(l: &Listing, k: &SortKeys, v: &ViewSpec, order: &[u32], i: u32) -> usize {

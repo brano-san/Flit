@@ -606,9 +606,12 @@ impl App {
             let cut = self.cut_names();
             let want_types = !in_root && (mode == LayoutMode::Cards || l.columns.contains(&Column::Type) || v.snap().view.group.field == GroupField::Type);
             let mut want_type = |i: u32| {
-                let folded = listing.ext(i).to_ascii_lowercase();
-                if want_types && !listing.entries[i as usize].is_dir() && !self.type_names.contains_key(&folded) && !type_requests.contains(&folded) {
-                    type_requests.push(folded);
+                if !want_types || listing.entries[i as usize].is_dir() {
+                    return;
+                }
+                let folded = crate::name::fold_ext(listing.ext(i));
+                if !self.type_names.contains_key(folded.as_slice()) && !type_requests.iter().any(|r| r.as_slice() == folded.as_slice()) {
+                    type_requests.push(folded.to_vec());
                 }
             };
             for line in lines {
@@ -747,7 +750,10 @@ impl App {
                 }
                 let folder = listing.folder(i);
                 if !folder.is_empty() && mode != LayoutMode::Tree && !p.center {
-                    let label = arena.alloc_str(&format!("{NESTED_MARK}{}", crate::name::display(folder)));
+                    let mut label = bumpalo::collections::String::new_in(arena);
+                    label.push_str(NESTED_MARK);
+                    label.push_str(&crate::name::display(folder));
+                    let label = label.into_bump_str();
                     let x = end + self.cs(8.0);
                     g.text(x, ty, label, font, t.text_dim.alpha(0xA0), (p.name.right() - x).max(0.0));
                 }

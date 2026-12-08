@@ -257,7 +257,7 @@ impl App {
         let (content, bitmap, hosted) = match data {
             PreviewData::Doc(d) => (Content::Doc(d), None, None),
             PreviewData::Image(b) => (Content::Image, Some(b), None),
-            PreviewData::Folder(f) => (Content::Folder(f), None, None),
+            PreviewData::Folder(f) => (Content::Folder(std::sync::Arc::new(f)), None, None),
             PreviewData::Media { video, poster } => (Content::Media { video }, poster, Some(Hosted::Media { video })),
             PreviewData::Handler(clsid) => (Content::Handler, None, Some(Hosted::Handler(clsid))),
             PreviewData::Basic { poster, note } => (Content::Basic(note), poster, None),

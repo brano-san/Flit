@@ -176,7 +176,7 @@ enum Content {
     Loading,
     Doc(Doc),
     Image,
-    Folder(FolderSummary),
+    Folder(std::sync::Arc<FolderSummary>),
     Media {
         video: bool,
     },

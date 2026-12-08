@@ -112,6 +112,13 @@ pub fn starts_with_ci(name: &[u8], prefix: &str) -> bool {
     prefix.chars().flat_map(char::to_lowercase).all(|p| n.next() == Some(p))
 }
 
+pub type FoldedExt = smallvec::SmallVec<[u8; 24]>;
+
+#[inline]
+pub fn fold_ext(ext: &[u8]) -> FoldedExt {
+    ext.iter().map(u8::to_ascii_lowercase).collect()
+}
+
 #[inline]
 pub fn ext_len(name: &[u8]) -> usize {
     match memrchr(b'.', name) {

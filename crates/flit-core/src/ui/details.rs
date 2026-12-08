@@ -1268,7 +1268,7 @@ impl App {
         if attrs & attr::EXEC != 0 && name::executable_suffix(ext) {
             return S::DetailsTypeExecutable.t();
         }
-        match self.type_names.get(&ext.to_ascii_lowercase()) {
+        match self.type_names.get(crate::name::fold_ext(ext).as_slice()) {
             Some(Some(n)) if !n.is_empty() => arena.alloc_str(n),
             _ if ext.is_empty() => S::DetailsTypeFile.t(),
             _ => {

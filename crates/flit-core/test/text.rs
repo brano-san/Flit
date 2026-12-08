@@ -203,3 +203,35 @@ fn icons_stay_grayscale_in_subpixel_mode() {
     let kinds: Vec<u32> = g.dl.instances.iter().map(|i| i.kind).collect();
     assert_eq!(kinds, [crate::render::kind::GLYPH, crate::render::kind::LCD_GLYPH], "an icon gets no coloured fringe, the text next to it does");
 }
+
+struct Counting(usize);
+
+impl TextBackend for Counting {
+    fn shape(&mut self, text: &str, s: FontStyle, out: &mut ShapedText) {
+        self.0 += 1;
+        Mono.shape(text, s, out)
+    }
+    fn rasterize(&mut self, key: GlyphKey, out: &mut GlyphBitmap) -> bool {
+        Mono.rasterize(key, out)
+    }
+    fn metrics(&mut self, s: FontStyle) -> FontMetrics {
+        Mono.metrics(s)
+    }
+}
+
+#[test]
+fn a_full_shape_cache_keeps_the_text_still_on_screen() {
+    let mut g = Gfx::new(Counting(0), 256);
+    g.begin(Color::default());
+    g.measure("visible row", style());
+    for k in 0..=MAX_SHAPES {
+        g.measure(&format!("row {k}"), style());
+    }
+    let shaped = g.text.0;
+    g.begin(Color::default());
+    g.text(0.0, 10.0, "visible row", style(), Color::default(), 1000.0);
+    g.begin(Color::default());
+    g.text(0.0, 10.0, "visible row", style(), Color::default(), 1000.0);
+    assert_eq!(g.text.0, shaped, "the shape moves to the new generation instead of being shaped again");
+    assert_eq!(g.text(0.0, 10.0, "visible row", style(), Color::default(), 30.0), 30.0);
+}

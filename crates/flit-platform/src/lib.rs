@@ -249,6 +249,9 @@ pub trait Fs: Send + Sync + 'static {
     fn remote(&self, _path: &FsPath) -> bool {
         false
     }
+    fn same_volume(&self, _dir: &FsPath, _child: &FsPath) -> bool {
+        false
+    }
     fn desktop_ini(&self, _dir: &FsPath) -> Option<DesktopIni> {
         None
     }

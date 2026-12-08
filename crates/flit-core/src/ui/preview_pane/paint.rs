@@ -158,7 +158,7 @@ impl App {
                 }
                 (blocks, None)
             }
-            Content::Folder(f) => (vec![(crate::ui::G_FILE, crate::ui::thousands(f.files), None), (crate::ui::G_FOLDER, crate::ui::thousands(f.dirs), None)], Some((P::PreviewFilterFiles, self.folder_rows(f).len()))),
+            Content::Folder(f) => (vec![(crate::ui::G_FILE, crate::ui::thousands(f.files), None), (crate::ui::G_FOLDER, crate::ui::thousands(f.dirs), None)], Some((P::PreviewFilterFiles, self.folder_row_count(f)))),
             _ => (Vec::new(), None),
         }
     }
@@ -641,7 +641,12 @@ impl App {
 
     fn folder_rows<'a>(&self, f: &'a FolderSummary) -> Vec<&'a preview::FolderItem> {
         let q = self.preview.query();
-        f.entries.iter().filter(|e| q.is_empty() || e.name.to_lowercase().contains(&q)).collect()
+        f.entries.iter().filter(|e| folded_contains(&e.name, &q)).collect()
+    }
+
+    fn folder_row_count(&self, f: &FolderSummary) -> usize {
+        let q = self.preview.query();
+        f.entries.iter().filter(|e| folded_contains(&e.name, &q)).count()
     }
 
     fn draw_folder<B: TextBackend>(&mut self, g: &mut Gfx<B>, t: &Theme, f: &FolderSummary) -> f32 {
@@ -882,4 +887,15 @@ impl App {
         format::size_in(&mut s, bytes, self.style.decimal);
         s
     }
+}
+
+fn folded_contains(name: &str, lower_query: &str) -> bool {
+    if lower_query.is_empty() {
+        return true;
+    }
+    if name.is_ascii() && lower_query.is_ascii() {
+        let q = lower_query.as_bytes();
+        return name.as_bytes().windows(q.len()).any(|w| w.eq_ignore_ascii_case(q));
+    }
+    name.to_lowercase().contains(lower_query)
 }

@@ -119,8 +119,13 @@ pub fn start_indexer<S: IndexSource + 'static>(source: S, shared: Arc<SharedInde
 }
 
 fn scan<S: IndexSource>(source: &mut S, shared: &SharedIndex, info: &VolumeInfo) -> Option<Checkpoint> {
-    let live = shared.read().volumes.iter().find(|v| v.id == info.id && !v.is_empty()).map(|v| v.live() as u64);
-    let mut feed = Feed::new(shared, VolumeInfo { files: live.unwrap_or(0), ..info.clone() }, live.map(|_| empty_volume(&info.id)));
+    let previous = shared.read().volumes.iter().find(|v| v.id == info.id && !v.is_empty()).map(|v| (v.live() as u64, v.len(), v.lower.len()));
+    let private = previous.map(|(_, records, name_bytes)| {
+        let mut v = empty_volume(&info.id);
+        v.reserve(records + records / 16, name_bytes + name_bytes / 16);
+        v
+    });
+    let mut feed = Feed::new(shared, VolumeInfo { files: previous.map_or(0, |p| p.0), ..info.clone() }, private);
     feed.flush(VolumeState::Scanning { progress: 0.0 });
     match source.scan(&info.id, &mut feed) {
         Ok(cp) => {
@@ -150,8 +155,7 @@ fn scan<S: IndexSource>(source: &mut S, shared: &SharedIndex, info: &VolumeInfo)
 }
 
 fn load_snapshot(dir: &Path, id: &str, key: &str) -> Option<(VolumeIndex, Checkpoint)> {
-    let bytes = std::fs::read(dir.join(snapshot::file_name(key))).ok()?;
-    let (v, cp) = snapshot::load(&bytes).ok()?;
+    let (v, cp) = snapshot::load_file(&dir.join(snapshot::file_name(key))).ok()?;
     (v.id == id && (v.root.clone(), v.sep) == root_of(id)).then_some((v, cp))
 }
 
@@ -159,15 +163,15 @@ fn save_snapshot(dir: &Path, shared: &SharedIndex, id: &str, key: &str, cp: Chec
     std::fs::create_dir_all(dir)?;
     let path = dir.join(snapshot::file_name(key));
     let tmp = path.with_extension("tmp");
-    let mut bytes = Vec::new();
-    {
+    let written = {
         let e = shared.read();
         let Some(v) = e.volumes.iter().find(|v| v.id == id) else { return Ok(()) };
-        bytes.reserve(v.len() * 48 + v.names.len() + v.lower.len());
-        snapshot::save(v, cp, &mut bytes);
+        std::fs::File::create(&tmp).and_then(|file| snapshot::save_to(v, cp, file))
+    };
+    if let Err(error) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(error);
     }
-    std::fs::write(&tmp, &bytes)?;
-    drop(bytes);
     std::fs::rename(&tmp, &path)
 }
 

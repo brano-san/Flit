@@ -13,7 +13,7 @@ use crossbeam_channel::{unbounded, Receiver, Sender};
 use flit_core::desktop_ini;
 use flit_core::i18n::S;
 use flit_core::input::Event;
-use flit_core::listing::DirSnapshot;
+use flit_core::listing::{DirSnapshot, DirStats};
 use flit_core::open::{self, Open, OpenTarget, Route};
 use flit_core::path::PathKind;
 use flit_core::preview::{PreviewData, PreviewRequest};
@@ -43,6 +43,8 @@ const ICON_MARGIN: u32 = 32;
 const ADMIN_PASSWORD_WAIT: Duration = Duration::from_secs(300);
 const ADMIN_IDLE: Duration = Duration::from_secs(10);
 const TAB_STRIDE: TabId = 1 << 32;
+
+type SizeBatch = (TabId, u64, Vec<(u32, DirStats)>);
 const TORN_GRAB: (f32, f32) = (60.0, 18.0);
 
 mod agents {
@@ -1427,41 +1429,64 @@ impl<P: Platform> Handler<P> {
 
     fn drain(&mut self) {
         let now = Instant::now();
-        while let Ok(ev) = self.events.try_recv() {
-            match &ev {
-                ProviderEvent::OpDone { error: Some(e), .. } => tracing::warn!("operation failed: {}", flit_core::redact::passwords(&e.to_string())),
-                ProviderEvent::Hashed { result: Err(e), .. } => tracing::warn!("hashing failed: {}", flit_core::redact::passwords(e)),
-                ProviderEvent::Denied { error, .. } => tracing::warn!("{}", flit_core::redact::passwords(error)),
-                _ => {}
+        let mut sizes: Option<SizeBatch> = None;
+        loop {
+            let ev = self.events.try_recv().ok();
+            if let (Some(ProviderEvent::DirSize { tab, gen, idx, stats }), Some((batch_tab, batch_gen, items))) = (&ev, &mut sizes) {
+                if tab == batch_tab && gen == batch_gen {
+                    items.push((*idx, *stats));
+                    continue;
+                }
             }
-            let target = match &ev {
-                ProviderEvent::NetworkDiscovery { tab, .. } => self.window_of_tab(*tab),
-                ProviderEvent::Changes { tab, .. } | ProviderEvent::Rescan { tab, .. } | ProviderEvent::DirSize { tab, .. } | ProviderEvent::SizesSkipped { tab, .. } => self.window_of_tab(*tab),
-                ProviderEvent::OpDone { tab, .. } | ProviderEvent::Untrashable { tab, .. } | ProviderEvent::Denied { tab, .. } => self.window_of_tab(*tab).or(self.active),
-                ProviderEvent::Navigate { tab, .. }
-                | ProviderEvent::SavedServerConnected { tab, .. }
-                | ProviderEvent::WrongPassphrase { tab, .. }
-                | ProviderEvent::NetworkConnected { tab, .. }
-                | ProviderEvent::Reveal { tab, .. }
-                | ProviderEvent::OpProgress { tab, .. }
-                | ProviderEvent::OpConflict { tab, .. }
-                | ProviderEvent::OpConflicts { tab, .. }
-                | ProviderEvent::OpFailure { tab, .. }
-                | ProviderEvent::Hashed { tab, .. }
-                | ProviderEvent::Measured { tab, .. }
-                | ProviderEvent::Status { tab, .. }
-                | ProviderEvent::OpNotice { tab, .. }
-                | ProviderEvent::Access { tab, .. }
-                | ProviderEvent::NotExecutable { tab, .. }
-                | ProviderEvent::OpenAsk { tab, .. }
-                | ProviderEvent::Unwatched { tab, .. }
-                | ProviderEvent::MountAsk { tab, .. }
-                | ProviderEvent::MountAskDone { tab, .. } => self.window_of_tab(*tab),
-            };
-            if let Some(st) = target.and_then(|id| self.windows.get_mut(&id)) {
-                st.app.on_provider_event(ev, now);
+            if let Some((tab, gen, items)) = sizes.take() {
+                self.dispatch(ProviderEvent::DirSizeBatch { tab, gen, items }, now);
+            }
+            match ev {
+                Some(ProviderEvent::DirSize { tab, gen, idx, stats }) => sizes = Some((tab, gen, vec![(idx, stats)])),
+                Some(ev) => self.dispatch(ev, now),
+                None => break,
             }
         }
+        self.drain_done(now);
+    }
+
+    fn dispatch(&mut self, ev: ProviderEvent, now: Instant) {
+        match &ev {
+            ProviderEvent::OpDone { error: Some(e), .. } => tracing::warn!("operation failed: {}", flit_core::redact::passwords(&e.to_string())),
+            ProviderEvent::Hashed { result: Err(e), .. } => tracing::warn!("hashing failed: {}", flit_core::redact::passwords(e)),
+            ProviderEvent::Denied { error, .. } => tracing::warn!("{}", flit_core::redact::passwords(error)),
+            _ => {}
+        }
+        let target = match &ev {
+            ProviderEvent::NetworkDiscovery { tab, .. } => self.window_of_tab(*tab),
+            ProviderEvent::Changes { tab, .. } | ProviderEvent::Rescan { tab, .. } | ProviderEvent::DirSize { tab, .. } | ProviderEvent::DirSizeBatch { tab, .. } | ProviderEvent::SizesSkipped { tab, .. } => self.window_of_tab(*tab),
+            ProviderEvent::OpDone { tab, .. } | ProviderEvent::Untrashable { tab, .. } | ProviderEvent::Denied { tab, .. } => self.window_of_tab(*tab).or(self.active),
+            ProviderEvent::Navigate { tab, .. }
+            | ProviderEvent::SavedServerConnected { tab, .. }
+            | ProviderEvent::WrongPassphrase { tab, .. }
+            | ProviderEvent::NetworkConnected { tab, .. }
+            | ProviderEvent::Reveal { tab, .. }
+            | ProviderEvent::OpProgress { tab, .. }
+            | ProviderEvent::OpConflict { tab, .. }
+            | ProviderEvent::OpConflicts { tab, .. }
+            | ProviderEvent::OpFailure { tab, .. }
+            | ProviderEvent::Hashed { tab, .. }
+            | ProviderEvent::Measured { tab, .. }
+            | ProviderEvent::Status { tab, .. }
+            | ProviderEvent::OpNotice { tab, .. }
+            | ProviderEvent::Access { tab, .. }
+            | ProviderEvent::NotExecutable { tab, .. }
+            | ProviderEvent::OpenAsk { tab, .. }
+            | ProviderEvent::Unwatched { tab, .. }
+            | ProviderEvent::MountAsk { tab, .. }
+            | ProviderEvent::MountAskDone { tab, .. } => self.window_of_tab(*tab),
+        };
+        if let Some(st) = target.and_then(|id| self.windows.get_mut(&id)) {
+            st.app.on_provider_event(ev, now);
+        }
+    }
+
+    fn drain_done(&mut self, now: Instant) {
         while let Ok(done) = self.done.try_recv() {
             match done {
                 Done::FolderLabels => {

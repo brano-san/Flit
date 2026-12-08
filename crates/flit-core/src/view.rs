@@ -642,26 +642,57 @@ impl DirView {
         if !sort::incremental(&self.snap.view) {
             return self.full_sort();
         }
+        const SEARCHED: usize = 64;
         let snap = Arc::make_mut(&mut self.snap);
         let (l, k, view) = (&snap.listing, &snap.keys, snap.view);
-        let mut moved = vec![false; l.len()];
-        for &i in &touched {
-            moved[i as usize] = true;
+        touched.sort_unstable();
+        touched.dedup();
+        if touched.len() <= SEARCHED {
+            snap.order.retain(|o| touched.binary_search(o).is_err());
+        } else {
+            let mut moved = vec![false; l.len()];
+            for &i in &touched {
+                moved[i as usize] = true;
+            }
+            snap.order.retain(|&i| !moved[i as usize]);
         }
-        snap.order.retain(|&i| !moved[i as usize]);
         touched.retain(|&i| sort::visible(l, i, &view));
         touched.sort_unstable_by(|&a, &b| sort::cmp(l, k, &view, a, b));
-        touched.dedup();
-        let mut order = Vec::with_capacity(snap.order.len() + touched.len());
-        let mut rest = &snap.order[..];
-        for &i in &touched {
-            let p = rest.partition_point(|&o| sort::cmp(l, k, &view, o, i).is_lt());
-            order.extend_from_slice(&rest[..p]);
-            order.push(i);
-            rest = &rest[p..];
+        let kept = snap.order.len();
+        snap.order.resize(kept + touched.len(), 0);
+        let mut end = kept;
+        for (j, &i) in touched.iter().enumerate().rev() {
+            let p = snap.order[..end].partition_point(|&o| sort::cmp(l, k, &view, o, i).is_lt());
+            snap.order.copy_within(p..end, p + j + 1);
+            snap.order[p + j] = i;
+            end = p;
         }
-        order.extend_from_slice(rest);
-        snap.order = order;
+    }
+
+    pub fn set_dir_stats_many(&mut self, items: &[(u32, DirStats)]) {
+        if let [(i, stats)] = items {
+            return self.set_dir_stats(*i, *stats);
+        }
+        let mut touched = Vec::with_capacity(items.len());
+        for &(i, stats) in items {
+            let Some(e) = self.listing().entries.get(i as usize) else { continue };
+            let mut m = e.meta();
+            if m.attrs & attr::DELETED != 0 {
+                continue;
+            }
+            m.size = stats.size;
+            m.attrs |= attr::SIZE_KNOWN;
+            let snap = Arc::make_mut(&mut self.snap);
+            snap.listing.set_stats(i, stats);
+            snap.listing.set_meta(i, m);
+            touched.push(i);
+        }
+        if touched.is_empty() {
+            return;
+        }
+        self.reorder(touched);
+        self.rows_changed();
+        self.prune();
     }
 
     pub fn set_dir_stats(&mut self, i: u32, stats: DirStats) {

@@ -1,13 +1,22 @@
-use crate::index::{Checkpoint, IndexRecord, IndexSink, VolumeIndex, KEPT_ATTRS};
+use crate::index::{fold_name, Checkpoint, FreshColumns, IndexRecord, IndexSink, Order, VolumeIndex, FRESH_CHUNK, KEPT_ATTRS, ROOT, SAME};
 use flit_core::attr;
-use std::io::{self, Write};
+use rayon::prelude::*;
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::Path;
+use std::sync::atomic::Ordering::Relaxed;
 
 const MAGIC: &[u8; 8] = b"FLITIDX\0";
 const VERSION: u32 = 2;
 const RECORD_FIXED: usize = 8 + 8 + 8 + 8 + 4 + 2;
 
+const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+
+fn fnv_feed(h: u64, bytes: &[u8]) -> u64 {
+    bytes.iter().fold(h, |h, &b| (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3))
+}
+
 fn fnv1a(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3))
+    fnv_feed(FNV_OFFSET, bytes)
 }
 
 const K: u64 = 0x9e37_79b9_7f4a_7c15;
@@ -29,6 +38,7 @@ fn fold_lanes(lanes: &[u64; 4], remainder: &[u8], len: u64) -> u64 {
     lanes.iter().fold(fnv1a(remainder) ^ len, |h, &l| (h ^ l).wrapping_mul(K).rotate_left(29))
 }
 
+#[cfg(test)]
 fn words(bytes: &[u8]) -> u64 {
     let mut lanes = LANES;
     let whole = bytes.len() / 32 * 32;
@@ -61,6 +71,22 @@ impl<W: Write> Summed<W> {
         Ok(())
     }
 
+    fn put_large(&mut self, bytes: &[u8]) -> io::Result<()> {
+        let head = ((32 - self.buf.len() % 32) % 32).min(bytes.len());
+        self.buf.extend_from_slice(&bytes[..head]);
+        let rest = &bytes[head..];
+        if rest.is_empty() {
+            return Ok(());
+        }
+        self.drain()?;
+        let whole = rest.len() / 32 * 32;
+        mix_blocks(&mut self.lanes, &rest[..whole]);
+        self.w.write_all(&rest[..whole])?;
+        self.len += whole as u64;
+        self.buf.extend_from_slice(&rest[whole..]);
+        Ok(())
+    }
+
     fn finish(mut self) -> io::Result<W> {
         self.drain()?;
         let sum = fold_lanes(&self.lanes, &self.buf, self.len + self.buf.len() as u64);
@@ -70,6 +96,7 @@ impl<W: Write> Summed<W> {
     }
 }
 
+#[cfg(test)]
 fn checksum(version: u32, body: &[u8]) -> u64 {
     if version == 1 {
         fnv1a(body)
@@ -101,98 +128,410 @@ pub fn save_to<W: Write>(v: &VolumeIndex, cp: Checkpoint, w: W) -> io::Result<W>
     put_bytes(&mut out, v.id.as_bytes())?;
     put_bytes(&mut out, &v.root)?;
     out.put(&[v.sep])?;
-    let alive = (0..v.len() as u32).filter(|&i| v.attrs[i as usize] & attr::DELETED == 0);
-    out.put(&(alive.clone().count() as u64).to_le_bytes())?;
-    for i in alive {
-        let k = i as usize;
-        out.put(&v.ids[k].to_le_bytes())?;
-        out.put(&v.parent_id(i).to_le_bytes())?;
-        out.put(&v.sizes[k].to_le_bytes())?;
-        out.put(&v.modified[k].to_le_bytes())?;
-        out.put(&(v.attrs[k] & KEPT_ATTRS).to_le_bytes())?;
-        put_bytes(&mut out, v.name(i))?;
+    let alive = |i: u32| v.attrs[i as usize] & attr::DELETED == 0;
+    let count = (0..v.len() as u32).filter(|&i| alive(i)).count();
+    let roots: Vec<u32> = (0..v.len() as u32).filter(|&i| alive(i) && v.attrs[i as usize] & ROOT != 0).collect();
+    let by_name = &v.perms[Order::Name as usize];
+    out.put(&(count as u64).to_le_bytes())?;
+    if v.pending() == 0 && roots.len() + by_name.len() == count {
+        put_records(&mut out, roots.len() + by_name.len(), |p, buf| {
+            let (a, b) = (p * BATCH, (p + 1) * BATCH);
+            let r = roots.len();
+            let named = &by_name[a.saturating_sub(r).min(by_name.len())..b.saturating_sub(r).min(by_name.len())];
+            for &i in roots[a.min(r)..b.min(r)].iter().chain(named) {
+                put_record(buf, v, i);
+            }
+        })?;
+    } else {
+        put_records(&mut out, v.len(), |p, buf| {
+            for i in (p * BATCH..((p + 1) * BATCH).min(v.len())).map(|i| i as u32).filter(|&i| alive(i)) {
+                put_record(buf, v, i);
+            }
+        })?;
     }
     out.finish()
 }
 
-struct Reader<'a> {
-    rest: &'a [u8],
+const BATCH: usize = if cfg!(test) { 1 << 9 } else { 1 << 13 };
+
+fn put_records<W: Write, F>(out: &mut Summed<W>, records: usize, encode: F) -> io::Result<()>
+where
+    F: Fn(usize, &mut Vec<u8>) + Sync,
+{
+    let pieces = records.div_ceil(BATCH);
+    let wave = rayon::current_num_threads().max(1) * 2;
+    let mut bufs: Vec<Vec<u8>> = Vec::new();
+    for start in (0..pieces).step_by(wave) {
+        bufs.resize_with((start + wave).min(pieces) - start, Vec::new);
+        bufs.par_iter_mut().enumerate().for_each(|(k, buf)| {
+            buf.clear();
+            encode(start + k, buf);
+        });
+        for buf in &bufs {
+            out.put_large(buf)?;
+        }
+    }
+    Ok(())
 }
 
-impl<'a> Reader<'a> {
-    fn take(&mut self, n: usize) -> Result<&'a [u8], String> {
-        let (s, rest) = self.rest.split_at_checked(n).ok_or("the snapshot is truncated")?;
-        self.rest = rest;
-        Ok(s)
-    }
-
-    fn array<const N: usize>(&mut self) -> Result<[u8; N], String> {
-        let (a, rest) = self.rest.split_first_chunk().ok_or("the snapshot is truncated")?;
-        self.rest = rest;
-        Ok(*a)
-    }
-
-    fn u64(&mut self) -> Result<u64, String> {
-        Ok(u64::from_le_bytes(self.array()?))
-    }
-
-    fn u32(&mut self) -> Result<u32, String> {
-        Ok(u32::from_le_bytes(self.array()?))
-    }
-
-    fn bytes(&mut self) -> Result<&'a [u8], String> {
-        let n = u16::from_le_bytes(self.array()?) as usize;
-        self.take(n)
-    }
+fn put_record(buf: &mut Vec<u8>, v: &VolumeIndex, i: u32) {
+    let k = i as usize;
+    let name = v.name(i);
+    buf.extend_from_slice(&v.ids[k].to_le_bytes());
+    buf.extend_from_slice(&v.parent_id(i).to_le_bytes());
+    buf.extend_from_slice(&v.sizes[k].to_le_bytes());
+    buf.extend_from_slice(&v.modified[k].to_le_bytes());
+    buf.extend_from_slice(&(v.attrs[k] & KEPT_ATTRS).to_le_bytes());
+    buf.extend_from_slice(&(name.len() as u16).to_le_bytes());
+    buf.extend_from_slice(name);
 }
 
 pub fn load(bytes: &[u8]) -> Result<(VolumeIndex, Checkpoint), String> {
     load_with(bytes, true)
 }
 
+pub fn load_file(path: &Path) -> Result<(VolumeIndex, Checkpoint), String> {
+    let file = std::fs::File::open(path).map_err(|e| format!("the snapshot could not be opened: {e}"))?;
+    load_from(file, true)
+}
+
 fn load_with(bytes: &[u8], bulk: bool) -> Result<(VolumeIndex, Checkpoint), String> {
-    let (body, sum) = bytes.split_last_chunk().ok_or("the snapshot is truncated")?;
-    let (magic, rest) = body.split_first_chunk().ok_or("the snapshot is truncated")?;
-    if magic != MAGIC {
+    load_from(io::Cursor::new(bytes), bulk)
+}
+
+const BLOCK: usize = if cfg!(test) { 2 * FRESH_CHUNK } else { 32 * FRESH_CHUNK };
+const READ: usize = if cfg!(test) { 1 << 12 } else { 1 << 22 };
+
+enum Sum {
+    Fnv(u64),
+    Words { lanes: [u64; 4], tail: Vec<u8>, len: u64 },
+}
+
+impl Sum {
+    fn new(version: u32) -> Self {
+        if version == 1 {
+            Sum::Fnv(FNV_OFFSET)
+        } else {
+            Sum::Words { lanes: LANES, tail: Vec::with_capacity(32), len: 0 }
+        }
+    }
+
+    fn feed(&mut self, mut bytes: &[u8]) {
+        match self {
+            Sum::Fnv(h) => *h = fnv_feed(*h, bytes),
+            Sum::Words { lanes, tail, len } => {
+                *len += bytes.len() as u64;
+                if !tail.is_empty() {
+                    let take = (32 - tail.len()).min(bytes.len());
+                    tail.extend_from_slice(&bytes[..take]);
+                    bytes = &bytes[take..];
+                    if tail.len() < 32 {
+                        return;
+                    }
+                    mix_blocks(lanes, tail);
+                    tail.clear();
+                }
+                let whole = bytes.len() / 32 * 32;
+                mix_blocks(lanes, &bytes[..whole]);
+                tail.extend_from_slice(&bytes[whole..]);
+            }
+        }
+    }
+
+    fn value(&self) -> u64 {
+        match self {
+            Sum::Fnv(h) => *h,
+            Sum::Words { lanes, tail, len } => fold_lanes(lanes, tail, *len),
+        }
+    }
+}
+
+struct Stream<R> {
+    r: R,
+    buf: Vec<u8>,
+    mark: usize,
+    pos: usize,
+    left: u64,
+    sum: Option<Sum>,
+    failure: Option<String>,
+}
+
+impl<R: Read> Stream<R> {
+    fn new(r: R, left: u64) -> Self {
+        Self { r, buf: Vec::new(), mark: 0, pos: 0, left, sum: None, failure: None }
+    }
+
+    fn fill(&mut self, need: usize) -> bool {
+        while self.buf.len() - self.pos < need {
+            if self.left == 0 || self.failure.is_some() {
+                return false;
+            }
+            if self.mark > 0 {
+                self.buf.drain(..self.mark);
+                self.pos -= self.mark;
+                self.mark = 0;
+            }
+            let want = (need - (self.buf.len() - self.pos)).max(READ).min(usize::try_from(self.left).unwrap_or(usize::MAX));
+            let at = self.buf.len();
+            self.buf.resize(at + want, 0);
+            match self.r.read(&mut self.buf[at..]) {
+                Ok(0) => {
+                    self.buf.truncate(at);
+                    self.left = 0;
+                }
+                Ok(got) => {
+                    self.buf.truncate(at + got);
+                    self.left -= got as u64;
+                    if let Some(sum) = &mut self.sum {
+                        sum.feed(&self.buf[at..]);
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => self.buf.truncate(at),
+                Err(e) => {
+                    self.buf.truncate(at);
+                    self.failure = Some(format!("the snapshot could not be read: {e}"));
+                }
+            }
+        }
+        true
+    }
+
+    fn take(&mut self, n: usize) -> Result<&[u8], String> {
+        if !self.fill(n) {
+            return Err(self.failure.clone().unwrap_or_else(|| "the snapshot is truncated".into()));
+        }
+        self.pos += n;
+        Ok(&self.buf[self.pos - n..self.pos])
+    }
+
+    fn array<const N: usize>(&mut self) -> Result<[u8; N], String> {
+        let mut a = [0; N];
+        a.copy_from_slice(self.take(N)?);
+        Ok(a)
+    }
+
+    fn u32(&mut self) -> Result<u32, String> {
+        Ok(u32::from_le_bytes(self.array()?))
+    }
+
+    fn u64(&mut self) -> Result<u64, String> {
+        Ok(u64::from_le_bytes(self.array()?))
+    }
+
+    fn bytes(&mut self) -> Result<Vec<u8>, String> {
+        let n = u16::from_le_bytes(self.array()?) as usize;
+        Ok(self.take(n)?.to_vec())
+    }
+
+    fn exhausted(&mut self) -> bool {
+        self.pos == self.buf.len() && !self.fill(1)
+    }
+
+    fn skip_rest(&mut self) {
+        while self.left > 0 && self.failure.is_none() {
+            self.mark = self.buf.len();
+            self.pos = self.buf.len();
+            self.fill(1);
+        }
+    }
+
+    fn block(&mut self, from: usize, to: usize, mut record: impl FnMut(&[u8]) -> Result<(), String>) -> Result<Vec<usize>, String> {
+        self.mark = self.pos;
+        let mut starts = Vec::with_capacity((to - from).div_ceil(FRESH_CHUNK));
+        for i in from..to {
+            if i % FRESH_CHUNK == 0 {
+                starts.push(self.pos - self.mark);
+            }
+            let fixed = self.take(RECORD_FIXED)?;
+            let len = u16::from_le_bytes([fixed[RECORD_FIXED - 2], fixed[RECORD_FIXED - 1]]) as usize;
+            record(fixed)?;
+            if len == 0 {
+                return Err("the snapshot has an empty name".into());
+            }
+            self.take(len)?;
+        }
+        Ok(starts)
+    }
+
+    fn marked(&self) -> &[u8] {
+        &self.buf[self.mark..self.pos]
+    }
+}
+
+fn names_at(block: &[u8], mut at: usize) -> impl Iterator<Item = &[u8]> {
+    std::iter::from_fn(move || {
+        let fixed = block.get(at..at + RECORD_FIXED)?;
+        let len = u16::from_le_bytes([fixed[RECORD_FIXED - 2], fixed[RECORD_FIXED - 1]]) as usize;
+        let name = block.get(at + RECORD_FIXED..at + RECORD_FIXED + len)?;
+        at += RECORD_FIXED + len;
+        Some(name)
+    })
+}
+
+fn chunk_len(count: usize, c: usize) -> usize {
+    (count - c * FRESH_CHUNK).min(FRESH_CHUNK)
+}
+
+struct Header {
+    cp: Checkpoint,
+    id: String,
+    root: Vec<u8>,
+    sep: u8,
+    count: usize,
+    table: u64,
+}
+
+fn load_from<R: Read + Seek>(mut r: R, bulk: bool) -> Result<(VolumeIndex, Checkpoint), String> {
+    let seek = |e: io::Error| format!("the snapshot could not be read: {e}");
+    let total = r.seek(SeekFrom::End(0)).map_err(seek)?;
+    r.seek(SeekFrom::Start(0)).map_err(seek)?;
+    let body = total.checked_sub(8).ok_or("the snapshot is truncated")?;
+    let mut s = Stream::new(r, body);
+    if s.array::<8>()? != *MAGIC {
         return Err("not a Flit index snapshot".into());
     }
-    let mut r = Reader { rest };
-    let version = r.u32()?;
+    let version = s.u32()?;
     if version != VERSION && version != 1 {
         return Err(format!("snapshot version {version} is not supported"));
     }
-    if u64::from_le_bytes(*sum) != checksum(version, body) {
+    let mut sum = Sum::new(version);
+    sum.feed(&s.buf);
+    s.sum = Some(sum);
+    let mut cols = FreshColumns { ids: Vec::new(), parents: Vec::new(), sizes: Vec::new(), modified: Vec::new(), attrs: Vec::new() };
+    let mut totals = Vec::new();
+    let scanned = scan_table(&mut s, body, &mut cols, &mut totals);
+    if scanned.is_err() {
+        s.skip_rest();
+    }
+    if let Some(failure) = s.failure.take() {
+        return Err(failure);
+    }
+    let mut stored = [0u8; 8];
+    s.r.read_exact(&mut stored).map_err(seek)?;
+    if s.sum.as_ref().map(Sum::value) != Some(u64::from_le_bytes(stored)) {
         return Err("the snapshot checksum does not match".into());
     }
-    let cp = Checkpoint { journal: r.u64()?, next: r.u64()? as i64 };
-    let id = String::from_utf8(r.bytes()?.to_vec()).map_err(|_| "the snapshot volume id is not UTF-8")?;
-    let root = r.bytes()?.to_vec();
-    let [sep] = r.array()?;
-    let count = r.u64()?;
-    if count > (body.len() / RECORD_FIXED) as u64 {
-        return Err("the snapshot record count is impossible".into());
-    }
-    let mut records = Vec::with_capacity(count as usize);
-    for _ in 0..count {
-        let (id, parent, size, modified, attrs) = (r.u64()?, r.u64()?, r.u64()?, r.u64()? as i64, r.u32()? & KEPT_ATTRS);
-        let name = r.bytes()?;
-        if name.is_empty() {
-            return Err("the snapshot has an empty name".into());
+    let h = scanned?;
+    drop(s.buf);
+    let mut v = VolumeIndex::new(&h.id, &h.root, h.sep);
+    s.r.seek(SeekFrom::Start(h.table)).map_err(seek)?;
+    fill_names(Stream::new(s.r, body - h.table), h.count, &totals, &mut v)?;
+    let rejected = if bulk { v.adopt_fresh(cols).err() } else { Some(cols) };
+    if let Some(cols) = rejected {
+        let named = v;
+        v = VolumeIndex::new(&h.id, &h.root, h.sep);
+        v.reserve(h.count, named.lower.len());
+        for i in 0..h.count {
+            v.upsert(&IndexRecord { id: cols.ids[i], parent: cols.parents[i], name: named.name(i as u32), size: cols.sizes[i], modified: cols.modified[i], attrs: cols.attrs[i] });
         }
-        records.push(IndexRecord { id, parent, name, size, modified, attrs });
     }
-    if !r.rest.is_empty() {
-        return Err("the snapshot has trailing bytes".into());
-    }
-    let mut v = VolumeIndex::new(&id, &root, sep);
-    if !(bulk && v.load_fresh(&records)) {
-        v.reserve(records.len(), body.len().saturating_sub(records.len() * RECORD_FIXED));
-        records.iter().for_each(|r| v.upsert(r));
-    }
-    drop(records);
     v.commit();
     v.shrink();
-    Ok((v, cp))
+    Ok((v, h.cp))
+}
+
+fn scan_table<R: Read>(s: &mut Stream<R>, body: u64, cols: &mut FreshColumns, totals: &mut Vec<(usize, usize)>) -> Result<Header, String> {
+    let cp = Checkpoint { journal: s.u64()?, next: s.u64()? as i64 };
+    let id = String::from_utf8(s.bytes()?).map_err(|_| "the snapshot volume id is not UTF-8")?;
+    let root = s.bytes()?;
+    let [sep] = s.array()?;
+    let count = s.u64()?;
+    if count > body / RECORD_FIXED as u64 {
+        return Err("the snapshot record count is impossible".into());
+    }
+    let count = count as usize;
+    let table = body - s.left - (s.buf.len() - s.pos) as u64;
+    *cols = FreshColumns { ids: Vec::with_capacity(count), parents: Vec::with_capacity(count), sizes: Vec::with_capacity(count), modified: Vec::with_capacity(count), attrs: Vec::with_capacity(count) };
+    totals.reserve_exact(count.div_ceil(FRESH_CHUNK));
+    for from in (0..count).step_by(BLOCK) {
+        let to = (from + BLOCK).min(count);
+        let starts = s.block(from, to, |f| {
+            let word = |k: usize| u64::from_le_bytes(f[k * 8..k * 8 + 8].try_into().unwrap_or_default());
+            cols.ids.push(word(0));
+            cols.parents.push(word(1));
+            cols.sizes.push(word(2));
+            cols.modified.push(word(3) as i64);
+            cols.attrs.push(u32::from_le_bytes(f[32..36].try_into().unwrap_or_default()) & KEPT_ATTRS);
+            Ok(())
+        })?;
+        let block = s.marked();
+        let first = from / FRESH_CHUNK;
+        totals.par_extend(starts.par_iter().enumerate().map_init(Vec::new, |scratch, (k, &at)| {
+            names_at(block, at).take(chunk_len(count, first + k)).fold((0, 0), |(lower, names), name| {
+                let (original, len, same) = fold_name(name, scratch);
+                (lower + len + 1, names + if same { 0 } else { original.len() })
+            })
+        }));
+    }
+    if !s.exhausted() {
+        return Err("the snapshot has trailing bytes".into());
+    }
+    Ok(Header { cp, id, root, sep, count, table })
+}
+
+type Part<'a> = (&'a mut [u8], &'a mut [u8], usize, usize, &'a mut [u32], &'a mut [u16], &'a mut [u32], &'a mut [u16]);
+
+fn fill_names<R: Read>(mut s: Stream<R>, count: usize, totals: &[(usize, usize)], v: &mut VolumeIndex) -> Result<(), String> {
+    let mut lower = vec![0u8; totals.iter().map(|t| t.0).sum()];
+    let mut names = vec![0u8; totals.iter().map(|t| t.1).sum()];
+    let (mut name_off, mut name_len, mut lower_off, mut lower_len) = (vec![0u32; count], vec![0u16; count], vec![0u32; count], vec![0u16; count]);
+    let mut parts: Vec<Part<'_>> = Vec::with_capacity(totals.len());
+    {
+        let (mut lower_rest, mut names_rest, mut lower_base, mut names_base) = (&mut lower[..], &mut names[..], 0usize, 0usize);
+        let mut columns = name_off.chunks_mut(FRESH_CHUNK).zip(name_len.chunks_mut(FRESH_CHUNK)).zip(lower_off.chunks_mut(FRESH_CHUNK)).zip(lower_len.chunks_mut(FRESH_CHUNK));
+        for &(l, m) in totals {
+            let (lower_part, lower_tail) = std::mem::take(&mut lower_rest).split_at_mut(l);
+            let (names_part, names_tail) = std::mem::take(&mut names_rest).split_at_mut(m);
+            let (((n_off, n_len), l_off), l_len) = columns.next().ok_or("the snapshot changed while loading")?;
+            parts.push((lower_part, names_part, lower_base, names_base, n_off, n_len, l_off, l_len));
+            (lower_rest, names_rest, lower_base, names_base) = (lower_tail, names_tail, lower_base + l, names_base + m);
+        }
+        let changed = std::sync::atomic::AtomicBool::new(false);
+        let mut parts = parts.into_iter();
+        for from in (0..count).step_by(BLOCK) {
+            let to = (from + BLOCK).min(count);
+            let starts = s.block(from, to, |_| Ok(()))?;
+            let block = s.marked();
+            let first = from / FRESH_CHUNK;
+            let work: Vec<_> = parts.by_ref().take(starts.len()).collect();
+            work.into_par_iter().zip(starts.par_iter()).enumerate().for_each_init(Vec::new, |scratch, (k, (part, &at))| {
+                let (lower_part, names_part, lower_base, names_base, n_off, n_len, l_off, l_len) = part;
+                let (mut at_lower, mut at_names, mut seen) = (0, 0, 0);
+                for (j, name) in names_at(block, at).take(chunk_len(count, first + k)).enumerate() {
+                    let (original, len, same) = fold_name(name, scratch);
+                    let (Some(dst), Some(slot)) = (lower_part.get_mut(at_lower..at_lower + len), l_off.get_mut(j)) else {
+                        changed.store(true, Relaxed);
+                        return;
+                    };
+                    dst.copy_from_slice(&scratch[..len]);
+                    *slot = (lower_base + at_lower) as u32;
+                    l_len[j] = len as u16;
+                    n_len[j] = original.len() as u16;
+                    n_off[j] = if same {
+                        SAME
+                    } else {
+                        let Some(dst) = names_part.get_mut(at_names..at_names + original.len()) else {
+                            changed.store(true, Relaxed);
+                            return;
+                        };
+                        dst.copy_from_slice(original);
+                        at_names += original.len();
+                        (names_base + at_names - original.len()) as u32
+                    };
+                    at_lower += len + 1;
+                    seen += 1;
+                }
+                if seen != l_off.len() || at_lower != lower_part.len() || at_names != names_part.len() {
+                    changed.store(true, Relaxed);
+                }
+            });
+        }
+        if changed.load(Relaxed) {
+            return Err("the snapshot changed while loading".into());
+        }
+    }
+    (v.lower, v.names, v.name_off, v.name_len, v.lower_off, v.lower_len) = (lower, names, name_off, name_len, lower_off, lower_len);
+    Ok(())
 }
 
 #[cfg(test)]

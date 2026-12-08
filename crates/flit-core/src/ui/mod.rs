@@ -1240,7 +1240,7 @@ pub fn icon_key(name: &[u8], ext: &[u8], e: &crate::listing::Entry, size: u32, d
     if e.is_dir() {
         return file_icons::folder_key(size, epoch);
     }
-    let folded = ext.to_ascii_lowercase();
+    let folded = crate::name::fold_ext(ext);
     if PER_FILE_ICON_EXT.contains(&folded.as_slice()) || shell_link {
         return (hash::hash(&("file", dir, name, size, epoch)), IconKind::File);
     }
