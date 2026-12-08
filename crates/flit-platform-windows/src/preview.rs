@@ -216,6 +216,56 @@ fn shell_properties(path: &FsPath) -> Vec<PropGroup> {
     groups
 }
 
+const PREVIEW_DETAILS: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0xc9944a21_a406_48fe_8225_aec7e24c211b), pid: 8 };
+const SUMMARY_SKIPS: [&str; 17] = [
+    "System.ItemNameDisplay",
+    "System.ItemTypeText",
+    "System.ItemType",
+    "System.Size",
+    "System.DateModified",
+    "System.DateCreated",
+    "System.DateAccessed",
+    "System.FileAttributes",
+    "System.ItemFolderPathDisplay",
+    "System.ItemPathDisplay",
+    "System.OfflineAvailability",
+    "System.OfflineStatus",
+    "System.SharedWith",
+    "System.SharingStatus",
+    "System.ComputerName",
+    "System.StorageProviderUIStatus",
+    "System.Keywords",
+];
+
+pub(crate) fn summary(path: &FsPath) -> Vec<(String, String)> {
+    let mut rows = Vec::new();
+    unsafe {
+        let name = path.to_wide(false);
+        let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem2>(PCWSTR(name.as_ptr()), None) else { return rows };
+        let (Ok(store), Ok(list)) = (item.GetPropertyStore::<IPropertyStore>(store_flags(crate::fs::not_local(path))), item.GetPropertyDescriptionList::<IPropertyDescriptionList>(&PREVIEW_DETAILS)) else { return rows };
+        for i in 0..list.GetCount().unwrap_or(0) {
+            let Ok(desc) = list.GetAt::<IPropertyDescription>(i) else { continue };
+            let canonical = desc.GetCanonicalName().ok().and_then(|p| take_pwstr(p)).map(|w| String::from_utf16_lossy(&w)).unwrap_or_default();
+            if canonical.starts_with("System.PropGroup.") || canonical.starts_with("System.StorageProvider") || SUMMARY_SKIPS.contains(&canonical.as_str()) {
+                continue;
+            }
+            let label = desc.GetDisplayName().ok().and_then(|p| take_pwstr(p)).map(|w| String::from_utf16_lossy(&w)).unwrap_or_default();
+            let mut key = PROPERTYKEY::default();
+            if label.is_empty() || desc.GetPropertyKey(&mut key).is_err() {
+                continue;
+            }
+            let text = display_value(&store, &key);
+            if !text.is_empty() {
+                rows.push((label, text));
+            }
+            if rows.len() == MAX_PROPS {
+                break;
+            }
+        }
+    }
+    rows
+}
+
 pub(crate) fn handler(ext: &[u8]) -> Option<String> {
     let mut dotted = b".".to_vec();
     dotted.extend_from_slice(ext);
@@ -226,7 +276,7 @@ pub(crate) fn handler(ext: &[u8]) -> Option<String> {
     let mut len = buf.len() as u32;
     let hr = unsafe { AssocQueryStringW(ASSOCF_NOTRUNCATE, ASSOCSTR_SHELLEXTENSION, PCWSTR(assoc.as_ptr()), PREVIEW_HANDLER, Some(PWSTR(buf.as_mut_ptr())), &mut len) };
     let n = buf.iter().position(|&c| c == 0).unwrap_or(0);
-    (hr.is_ok() && n > 0).then(|| String::from_utf16_lossy(&buf[..n]))
+    (hr.is_ok() && n > 0).then(|| String::from_utf16_lossy(&buf[..n])).filter(|clsid| !crate::prevguard::blocked(clsid))
 }
 
 fn quick_look() -> Option<std::path::PathBuf> {

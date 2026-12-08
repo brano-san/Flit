@@ -183,6 +183,7 @@ impl App {
             }
         }
         p.image = None;
+        p.facts.clear();
         if had_image {
             p.image_rev += 1;
         }
@@ -219,6 +220,7 @@ impl App {
             if p.image.is_some() {
                 p.image_rev += 1;
             }
+            self.request_facts();
             return;
         }
         p.image_px = px;
@@ -254,6 +256,14 @@ impl App {
             return;
         }
         self.dirty = true;
+        if let PreviewData::Facts { poster, groups } = data {
+            p.facts = groups;
+            if let (Some(b), None, Content::Basic(_) | Content::Handler) = (poster, &p.image, &p.content) {
+                p.image = Some(b);
+                p.image_rev += 1;
+            }
+            return;
+        }
         let (content, bitmap, hosted) = match data {
             PreviewData::Doc(d) => (Content::Doc(d), None, None),
             PreviewData::Image(b) => (Content::Image, Some(b), None),
@@ -263,6 +273,7 @@ impl App {
             PreviewData::Basic { poster, note } => (Content::Basic(note), poster, None),
             PreviewData::Props(_) => (Content::Basic(None), None, None),
             PreviewData::Pdf(sizes) => (Content::Pdf(pdf_view::PdfView::new(sizes)), None, None),
+            PreviewData::Facts { .. } => return,
         };
         p.content = content;
         p.pick = Pick::default();
@@ -270,16 +281,33 @@ impl App {
             p.image = Some(b);
             p.image_rev += 1;
         }
+        self.request_facts();
+        let p = &mut self.preview;
         let (Some(what), Some(path)) = (hosted, p.subject.as_ref().and_then(|s| s.path.clone())) else { return };
         p.host = Host { gen, handler: matches!(what, Hosted::Handler(_)), video: what == Hosted::Media { video: true }, ..Host::default() };
+        let rect = p.host.handler.then_some(p.r.body);
         let (volume, bg) = (p.state.volume, self.theme().bg.0);
-        self.effects.push(Effect::Host(HostCmd::Show { gen, what, path, rect: None, volume, bg }));
+        self.effects.push(Effect::Host(HostCmd::Show { gen, what, path, rect, volume, bg }));
+    }
+
+    fn request_facts(&mut self) {
+        let p = &mut self.preview;
+        let wanted = matches!(p.content, Content::Basic(None | Some(Note::Message(_) | Note::CannotPlay(_) | Note::TooLarge)) | Content::Handler);
+        if !wanted || p.facts_gen == p.gen || p.gen == 0 {
+            return;
+        }
+        let Some(s) = p.subject.as_ref().filter(|s| s.many.is_none() && s.drive.is_none()) else { return };
+        let (Some(path), Some(entry)) = (s.path.clone(), s.entry.filter(|e| !e.is_dir())) else { return };
+        p.facts_gen = p.gen;
+        let req = PreviewRequest { gen: p.gen, cancel: p.cancel.clone(), path, kind: s.kind, size: entry.size, details: false, px: p.image_px.min(FACTS_PX) };
+        self.effects.push(Effect::PreviewFacts(req));
     }
 
     pub(in crate::ui) fn on_hosted(&mut self, ev: HostEvent) {
         let p = &mut self.preview;
         match ev {
             HostEvent::Ready { gen, ms } if gen == p.host.gen => {
+                p.host.ready = true;
                 let total = p.requested.take().map_or(0.0, |t| t.elapsed().as_secs_f64() * 1e3);
                 tracing::debug!("hosted preview shown {total:.1} ms after selection, {ms} ms in the handler");
             }
@@ -302,6 +330,13 @@ impl App {
                 p.released = true;
                 self.effects.push(Effect::Host(HostCmd::Close));
             }
+            HostEvent::Hung { gen, handler } if gen == p.host.gen => {
+                p.host = Host::default();
+                p.content = Content::Basic(None);
+                p.key = 0;
+                self.effects.push(Effect::Host(HostCmd::Close));
+                self.status(crate::tr!(crate::i18n::S::PreviewHandlerHung, handler = handler));
+            }
             _ => return,
         }
         self.dirty = true;
@@ -322,7 +357,7 @@ impl App {
         let covered = self.nav.palette.is_some() || self.ops.jobs.open || self.dialogs.modal() || self.search.active || p.look.card;
         let want = match () {
             _ if covered || p.r.pane.w <= 0.0 => None,
-            _ if p.host.handler => Some(p.r.body),
+            _ if p.host.handler && p.host.ready => Some(p.r.body),
             _ if p.host.video && p.host.started && p.r.media.h > 0.0 => Some(p.r.media),
             _ => None,
         };

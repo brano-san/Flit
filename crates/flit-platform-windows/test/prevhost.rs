@@ -48,3 +48,109 @@ fn video_uses_the_available_device_and_retries_unsupported_devices_in_the_window
     .unwrap();
     assert_eq!(attempts, [Some(7), None]);
 }
+
+#[test]
+fn a_handler_counts_as_hung_only_after_staying_silent_for_the_whole_limit() {
+    let limit = Duration::from_secs(5);
+    let start = Instant::now();
+    let mut since = None;
+    assert!(!overdue(&mut since, true, start, limit));
+    assert!(!overdue(&mut since, true, start + Duration::from_secs(4), limit));
+    assert!(!overdue(&mut since, false, start + Duration::from_millis(4500), limit), "one answer starts the count again");
+    assert!(since.is_none());
+    assert!(!overdue(&mut since, true, start + Duration::from_secs(6), limit));
+    assert!(overdue(&mut since, true, start + Duration::from_secs(11), limit));
+}
+
+fn foreign_child(stage: isize, pumping: bool, hold: Duration) -> (std::thread::JoinHandle<()>, std::sync::mpsc::Receiver<()>) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let thread = std::thread::spawn(move || unsafe {
+        let child = CreateWindowExW(WS_EX_NOPARENTNOTIFY, w!("STATIC"), PCWSTR::null(), WS_CHILD, 0, 0, 10, 10, Some(HWND(stage as _)), None, None, None).unwrap();
+        let _ = tx.send(());
+        let start = Instant::now();
+        let mut msg = MSG::default();
+        while start.elapsed() < hold {
+            if pumping {
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    DispatchMessageW(&msg);
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            } else {
+                std::thread::sleep(hold);
+            }
+        }
+        let _ = DestroyWindow(child);
+    });
+    (thread, rx)
+}
+
+#[test]
+fn a_staged_window_that_never_answers_is_kept_out_and_an_answering_one_is_let_in() {
+    unsafe {
+        let stage = stage_window(&RECT { left: 0, top: 0, right: 100, bottom: 100 }, 0).unwrap();
+        assert!(settled(stage, Duration::from_millis(100)), "a handler without a window has nothing to wait for");
+        let (thread, ready) = foreign_child(stage.0 as isize, true, Duration::from_secs(2));
+        pump_until(|| ready.try_recv().is_ok());
+        assert_eq!(children(stage).len(), 1);
+        let start = Instant::now();
+        assert!(settled(stage, Duration::from_secs(1)));
+        assert!(start.elapsed() < Duration::from_millis(500));
+        pump_until(|| thread.is_finished());
+        thread.join().unwrap();
+        let (thread, ready) = foreign_child(stage.0 as isize, false, Duration::from_secs(2));
+        pump_until(|| ready.try_recv().is_ok());
+        let start = Instant::now();
+        assert!(!settled(stage, Duration::from_millis(800)), "a window whose thread stopped pumping holds the preview back");
+        assert!(start.elapsed() >= Duration::from_millis(800));
+        assert_eq!(silent_owners(stage), Vec::<u32>::new(), "Flit's own windows are never reported as a foreign handler");
+        pump_until(|| thread.is_finished());
+        thread.join().unwrap();
+        assert!(children(stage).is_empty());
+        let _ = DestroyWindow(stage);
+    }
+}
+
+unsafe fn pump_until(done: impl Fn() -> bool) {
+    let mut msg = MSG::default();
+    while !done() {
+        while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+            DispatchMessageW(&msg);
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+#[ignore = "needs a desktop and FLIT_HANDLER_FILE, optionally FLIT_HUNG_HANDLER_FILE, with their shell preview handlers installed"]
+fn installed_handlers_open_or_are_kept_out() {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        let _ = CoEnableCallCancellation(None);
+        let top = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("flit preview test"), WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 900, 700, None, None, None, None).unwrap();
+        let host = host_window(top, 0xffffff).unwrap();
+        place(host, Some(Rect { x: 0.0, y: 0.0, w: 880.0, h: 660.0 }));
+        let clsid_of = |file: &str| crate::preview::handler(file.rsplit('.').next().unwrap().as_bytes());
+        if let Ok(file) = std::env::var("FLIT_HANDLER_FILE") {
+            let clsid = clsid_of(&file).unwrap();
+            let start = Instant::now();
+            let opened = open_handler(&clsid, &FsPath::parse(&file).unwrap(), host, 0xffffff);
+            let Ok(h) = opened else { panic!("{} did not open", crate::prevguard::name(&clsid)) };
+            eprintln!("{} opened in {:?}", crate::prevguard::name(&clsid), start.elapsed());
+            assert!(!children(host).is_empty() && children(h.stage).is_empty(), "the preview moved out of the stage into the pane");
+            assert!(children(host).into_iter().all(|c| answers(c, 1000)));
+            close(Session { host, gen: 1, path: FsPath::parse(&file).unwrap(), handler: Some(h), media: None, shown: (0.0, 0.0, false) });
+            assert!(!crate::prevguard::blocked(&clsid));
+        }
+        if let Ok(file) = std::env::var("FLIT_HUNG_HANDLER_FILE") {
+            let clsid = clsid_of(&file).unwrap();
+            let start = Instant::now();
+            let opened = open_handler(&clsid, &FsPath::parse(&file).unwrap(), host, 0xffffff);
+            eprintln!("{} gave up after {:?}", crate::prevguard::name(&clsid), start.elapsed());
+            assert!(matches!(opened, Err(OpenError::Silent)));
+            assert!(children(host).is_empty(), "the silent window never entered Flit's window");
+            assert!(crate::prevguard::blocked(&clsid));
+            assert_eq!(clsid_of(&file), None, "the next preview of such a file skips the handler");
+            let _ = std::fs::remove_file(crate::prevguard::store().unwrap());
+        }
+    }
+}

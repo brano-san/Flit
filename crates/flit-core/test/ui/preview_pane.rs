@@ -51,6 +51,25 @@ fn requests(app: &mut App) -> Vec<PreviewRequest> {
 const NO: Mods = Mods { ctrl: false, shift: false, alt: false };
 
 #[test]
+fn a_handler_that_stops_responding_gives_way_to_flits_own_preview() {
+    let mut a = app((1200, 700));
+    a.set_pane_state(PaneState { visible: true, ..Default::default() });
+    select(&mut a, "c.docx");
+    frame(&mut a);
+    let r = requests(&mut a).pop().unwrap();
+    a.on_preview(r.gen, PreviewData::Handler("{A1B2C3D4-E5F6-7890-ABCD-EF1234567890}".into()));
+    a.drain_effects().for_each(drop);
+    a.on_event(&Event::Hosted(HostEvent::Hung { gen: r.gen + 1, handler: "Stale".into() }), Instant::now());
+    assert!(matches!(a.preview.content, Content::Handler), "a report about an earlier preview changes nothing");
+    a.on_event(&Event::Hosted(HostEvent::Hung { gen: r.gen, handler: "Readest Preview Handler".into() }), Instant::now());
+    assert!(a.drain_effects().any(|e| matches!(e, Effect::Host(HostCmd::Close))));
+    assert!(a.tab().error.as_deref().is_some_and(|e| e.contains("Readest Preview Handler")));
+    frame(&mut a);
+    let again = requests(&mut a);
+    assert!(again.iter().any(|q| q.path == r.path && q.gen > r.gen), "the same file is loaded again without the handler");
+}
+
+#[test]
 fn toggles_and_reserves_the_right_or_bottom_edge() {
     let mut wide = app((1200, 700));
     let list_w = wide.layout.list.w;
@@ -456,8 +475,12 @@ fn hosted_previews_follow_the_subject() {
     frame(&mut a);
     let r = requests(&mut a).pop().unwrap();
     a.on_preview(r.gen, PreviewData::Handler("{84F66100-FF7C-4fb4-B0C0-02CD7FB668FE}".into()));
-    let show = a.drain_effects().find_map(|e| if let Effect::Host(HostCmd::Show { gen, what, .. }) = e { Some((gen, what)) } else { None });
-    assert_eq!(show, Some((r.gen, Hosted::Handler("{84F66100-FF7C-4fb4-B0C0-02CD7FB668FE}".into()))));
+    let show = a.drain_effects().find_map(|e| if let Effect::Host(HostCmd::Show { gen, what, rect, .. }) = e { Some((gen, what, rect)) } else { None });
+    assert_eq!(show, Some((r.gen, Hosted::Handler("{84F66100-FF7C-4fb4-B0C0-02CD7FB668FE}".into()), Some(a.preview.r.body))), "the handler is sized to the pane while it stays hidden");
+    frame(&mut a);
+    assert!(!a.drain_effects().any(|e| matches!(e, Effect::Host(HostCmd::Place(Some(_))))), "a handler that is still opening leaves the pane to the file's basic details");
+    assert!(a.preview.extent > ICON_PX * a.scale, "the icon, name, size and date show while the handler opens");
+    a.on_event(&Event::Hosted(HostEvent::Ready { gen: r.gen, ms: 5 }), Instant::now());
     frame(&mut a);
     let placed = a.drain_effects().find_map(|e| if let Effect::Host(HostCmd::Place(p)) = e { Some(p) } else { None });
     assert_eq!(placed, Some(Some(a.preview.r.body)));

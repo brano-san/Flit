@@ -456,6 +456,7 @@ pub enum Effect {
     Search(SearchRequest),
     Preview(PreviewRequest),
     PrettyPreview(PreviewRequest),
+    PreviewFacts(PreviewRequest),
     PreviewPdfPage { req: PreviewRequest, page: u32 },
     ViewPictures { tab: TabId, ask: u64, snap: Arc<crate::listing::DirSnapshot>, cancel: GenToken },
     QuickView(FsPath),

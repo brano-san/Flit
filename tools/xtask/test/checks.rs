@@ -2,7 +2,7 @@ use crate::{colors, layers};
 use serde_json::json;
 
 fn metadata(bad_dependency: bool) -> layers::Metadata {
-    let names = ["flit-core", "flit-gen", "xtask", "flit-proto", "flit-sign", "flit-search", "flit-platform", "flit-archive", "flit-platform-linux", "flit-platform-windows", "flit-platform-linux-gui", "flit", "flit-indexd"];
+    let names = ["flit-core", "flit-gen", "xtask", "flit-proto", "flit-sign", "flit-search", "flit-platform", "flit-archive", "flit-fileinfo", "flit-platform-linux", "flit-platform-windows", "flit-platform-linux-gui", "flit", "flit-indexd"];
     let mut members = names.to_vec();
     if bad_dependency {
         members.push("flit-unregistered");

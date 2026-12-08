@@ -15,6 +15,7 @@ truncated = ["显示前 {n} 个字符"]
 folders = ["{n} 个文件夹"]
 files = ["{n} 个文件"]
 cannot_open = "无法打开此文件"
+handler_hung = "预览程序“{handler}”已停止响应。Flit 已将其关闭，并自行预览这些文件"
 
 [field]
 path = "路径"

@@ -4,12 +4,14 @@ use flit_core::provider::FileOp;
 use flit_core::FsPath;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use windows::core::{w, Interface, BSTR, PCWSTR};
-use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, RPC_E_CALL_CANCELED, WPARAM};
 use windows::Win32::Foundation::HMODULE;
+use windows::Win32::System::Com::{CoCancelCall, CoEnableCallCancellation, COINIT_MULTITHREADED};
+use windows::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
 use windows::Win32::Graphics::Direct3D10::ID3D10Multithread;
 use windows::Win32::Graphics::Direct3D11::*;
@@ -29,6 +31,12 @@ const POLL_MS: u32 = 250;
 const RELEASE_WAIT: Duration = Duration::from_secs(2);
 const HOST_CLASS: PCWSTR = w!("FlitPreviewHost");
 const WORKER_CLASS: PCWSTR = w!("FlitPreviewWorker");
+const STAGE_WAIT: Duration = Duration::from_secs(6);
+const SILENT_LIMIT: Duration = Duration::from_secs(5);
+const CALL_LIMIT: Duration = Duration::from_secs(10);
+const WATCH_EVERY: Duration = Duration::from_millis(250);
+const ANSWER_MS: u32 = 200;
+const UNLOAD_WAIT: Duration = Duration::from_secs(2);
 
 enum Job {
     Show { parent: isize, host: isize, gen: u64, what: Hosted, path: FsPath, volume: f32, bg: u32 },
@@ -36,12 +44,13 @@ enum Job {
     Media { parent: isize, cmd: MediaCmd },
     Close { parent: isize },
     Release { paths: Vec<FsPath>, ticket: u64 },
+    Silent { parent: isize, gen: u64, clsid: String, ended: bool },
 }
 
 impl Job {
     fn parent(&self) -> isize {
         match self {
-            Job::Show { parent, .. } | Job::Place { parent } | Job::Media { parent, .. } | Job::Close { parent } => *parent,
+            Job::Show { parent, .. } | Job::Place { parent } | Job::Media { parent, .. } | Job::Close { parent } | Job::Silent { parent, .. } => *parent,
             Job::Release { .. } => 0,
         }
     }
@@ -51,17 +60,40 @@ struct Session {
     host: HWND,
     gen: u64,
     path: FsPath,
-    handler: Option<IPreviewHandler>,
+    handler: Option<Handler>,
     media: Option<Player>,
     shown: (f64, f64, bool),
+}
+
+struct Handler {
+    preview: IPreviewHandler,
+    stage: HWND,
+    clsid: String,
+}
+
+enum OpenError {
+    Failed(windows::core::Error),
+    Silent,
+}
+
+struct Watched {
+    parent: isize,
+    gen: u64,
+    host: isize,
+    clsid: String,
+    silent_since: Option<Instant>,
+    reported: bool,
 }
 
 static EVENTS: Mutex<Vec<(isize, HostEvent)>> = Mutex::new(Vec::new());
 static QUEUE: Mutex<VecDeque<Job>> = Mutex::new(VecDeque::new());
 static WORKER: OnceLock<isize> = OnceLock::new();
+static WORKER_THREAD: AtomicU32 = AtomicU32::new(0);
 static TICKETS: AtomicU64 = AtomicU64::new(0);
 static RELEASED: Mutex<u64> = Mutex::new(0);
 static SETTLED: Condvar = Condvar::new();
+static WATCHED: Mutex<Vec<Watched>> = Mutex::new(Vec::new());
+static CALL: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
 
 thread_local! {
     static HOSTS: RefCell<HashMap<isize, isize>> = RefCell::default();
@@ -154,6 +186,10 @@ fn start() -> isize {
     let (tx, rx) = std::sync::mpsc::channel();
     let spawned = std::thread::Builder::new().name("flit-prevhost".into()).spawn(move || unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        if let Err(e) = CoEnableCallCancellation(None) {
+            tracing::debug!("preview call cancellation: {e}");
+        }
+        WORKER_THREAD.store(GetCurrentThreadId(), Ordering::Release);
         register(WORKER_CLASS, Some(worker_proc));
         let hwnd = CreateWindowExW(WINDOW_EX_STYLE(0), WORKER_CLASS, PCWSTR::null(), WINDOW_STYLE(0), 0, 0, 0, 0, Some(HWND_MESSAGE), None, Some(hinst()), None);
         let _ = tx.send(hwnd.as_ref().map_or(0, |h| h.0 as isize));
@@ -166,7 +202,124 @@ fn start() -> isize {
             DispatchMessageW(&msg);
         }
     });
-    spawned.ok().and_then(|_| rx.recv().ok()).unwrap_or(0)
+    let worker = spawned.ok().and_then(|_| rx.recv().ok()).unwrap_or(0);
+    if worker != 0 {
+        if let Err(e) = std::thread::Builder::new().name("flit-prevwatch".into()).spawn(watch) {
+            tracing::warn!("preview watchdog: {e}");
+        }
+    }
+    worker
+}
+
+fn watch() {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    }
+    loop {
+        std::thread::sleep(WATCH_EVERY);
+        cancel_stuck_call();
+        for (parent, gen, clsid, pids) in silent_handlers(Instant::now()) {
+            crate::prevguard::block(&clsid);
+            let ended = !pids.is_empty() && pids.iter().all(|&pid| crate::prevguard::end_surrogate(pid));
+            tracing::warn!("preview handler {} ({clsid}) stopped responding for {SILENT_LIMIT:?}, {}", crate::prevguard::name(&clsid), if ended { "ended its host process" } else { "its host process is not a preview surrogate and stays" });
+            send(Job::Silent { parent, gen, clsid, ended });
+        }
+    }
+}
+
+fn cancel_stuck_call() {
+    let mut call = CALL.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((since, cancelled)) = call.as_mut() else { return };
+    if *cancelled || since.elapsed() < CALL_LIMIT {
+        return;
+    }
+    *cancelled = true;
+    let result = unsafe { CoCancelCall(WORKER_THREAD.load(Ordering::Acquire), 0) };
+    tracing::warn!("a preview handler call has not returned for {CALL_LIMIT:?}, cancelling it: {result:?}");
+}
+
+fn calling<T>(call: impl FnOnce() -> windows::core::Result<T>) -> windows::core::Result<T> {
+    *CALL.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), false));
+    let result = call();
+    *CALL.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    result
+}
+
+fn overdue(silent_since: &mut Option<Instant>, silent: bool, now: Instant, limit: Duration) -> bool {
+    if !silent {
+        *silent_since = None;
+        return false;
+    }
+    now.duration_since(*silent_since.get_or_insert(now)) >= limit
+}
+
+fn silent_handlers(now: Instant) -> Vec<(isize, u64, String, Vec<u32>)> {
+    let shown: Vec<(isize, u64, isize)> = WATCHED.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|w| !w.reported).map(|w| (w.parent, w.gen, w.host)).collect();
+    let probed: Vec<(isize, u64, Vec<u32>)> = shown.into_iter().map(|(parent, gen, host)| (parent, gen, unsafe { silent_owners(HWND(host as _)) })).collect();
+    let mut watched = WATCHED.lock().unwrap_or_else(|e| e.into_inner());
+    let mut found = Vec::new();
+    for (parent, gen, pids) in probed {
+        let Some(w) = watched.iter_mut().find(|w| w.parent == parent && w.gen == gen) else { continue };
+        if overdue(&mut w.silent_since, !pids.is_empty(), now, SILENT_LIMIT) {
+            w.reported = true;
+            found.push((parent, gen, w.clsid.clone(), pids));
+        }
+    }
+    found
+}
+
+fn unwatch(host: HWND, gen: u64) {
+    WATCHED.lock().unwrap_or_else(|e| e.into_inner()).retain(|w| !(w.host == host.0 as isize && w.gen == gen));
+}
+
+unsafe fn children(parent: HWND) -> Vec<HWND> {
+    let mut found = Vec::new();
+    let mut next = GetWindow(parent, GW_CHILD).ok();
+    while let Some(child) = next.filter(|c| !c.is_invalid()) {
+        found.push(child);
+        next = GetWindow(child, GW_HWNDNEXT).ok();
+    }
+    found
+}
+
+fn owner(window: HWND) -> u32 {
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
+    pid
+}
+
+unsafe fn answers(window: HWND, ms: u32) -> bool {
+    let mut result = 0usize;
+    !IsWindow(Some(window)).as_bool() || SendMessageTimeoutW(window, WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT, ms, Some(&mut result)).0 != 0
+}
+
+unsafe fn silent_owners(parent: HWND) -> Vec<u32> {
+    let own = GetCurrentProcessId();
+    let mut pids: Vec<u32> = children(parent).into_iter().filter(|&c| owner(c) != own && !answers(c, ANSWER_MS)).map(owner).collect();
+    pids.sort_unstable();
+    pids.dedup();
+    pids
+}
+
+unsafe fn settled(stage: HWND, wait: Duration) -> bool {
+    let start = Instant::now();
+    let mut answered: Vec<HWND> = Vec::new();
+    loop {
+        for child in children(stage) {
+            if !answered.contains(&child) && answers(child, ANSWER_MS) {
+                answered.push(child);
+            }
+        }
+        if children(stage).iter().all(|c| answered.contains(c)) {
+            return true;
+        }
+        if start.elapsed() >= wait {
+            return false;
+        }
+        let mut msg = MSG::default();
+        let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -181,9 +334,20 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
     DefWindowProcW(hwnd, msg, wp, lp)
 }
 
-fn host_window(parent: HWND, bg: u32) -> Option<HWND> {
+fn host_class() {
     static CLASS: OnceLock<()> = OnceLock::new();
     CLASS.get_or_init(|| register(HOST_CLASS, Some(host_proc)));
+}
+
+unsafe fn stage_window(rc: &RECT, bg: u32) -> windows::core::Result<HWND> {
+    host_class();
+    let stage = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, HOST_CLASS, PCWSTR::null(), WS_POPUP | WS_CLIPCHILDREN, -32000, -32000, rc.right - rc.left, rc.bottom - rc.top, None, None, Some(hinst()), None)?;
+    SetWindowLongPtrW(stage, GWLP_USERDATA, (bg & 0x00FF_FFFF) as isize);
+    Ok(stage)
+}
+
+fn host_window(parent: HWND, bg: u32) -> Option<HWND> {
+    host_class();
     let key = parent.0 as isize;
     let hwnd = match HOSTS.with(|h| h.borrow().get(&key).copied()) {
         Some(h) => HWND(h as _),
@@ -226,7 +390,12 @@ pub(crate) fn command(parent: HWND, cmd: HostCmd) {
     match cmd {
         HostCmd::Show { gen, what, path, rect, volume, bg } => match host_window(parent, bg) {
             Some(host) => {
-                place(host, rect);
+                place(host, None);
+                if let Some(r) = rect {
+                    unsafe {
+                        let _ = SetWindowPos(host, Some(HWND_TOP), r.x as i32, r.y as i32, r.w as i32, r.h as i32, SWP_NOACTIVATE | SWP_HIDEWINDOW);
+                    }
+                }
                 send(Job::Show { parent: key, host: host.0 as isize, gen, what, path, volume, bg });
             }
             None => post(key, HostEvent::Failed { gen, message: "Cannot create the preview window".into() }),
@@ -277,9 +446,7 @@ fn client(host: HWND) -> RECT {
     rc
 }
 
-pub(crate) unsafe fn open_handler(clsid: &str, path: &FsPath, host: HWND, bg: u32) -> windows::core::Result<IPreviewHandler> {
-    let id = CLSIDFromString(PCWSTR(wide(clsid).as_ptr()))?;
-    let handler: IPreviewHandler = CoCreateInstance(&id, None, CLSCTX_LOCAL_SERVER)?;
+unsafe fn preview_in(handler: &IPreviewHandler, path: &FsPath, stage: HWND, rc: &RECT, bg: u32) -> windows::core::Result<()> {
     let file = path.to_wide(false);
     if let Ok(init) = handler.cast::<IInitializeWithFile>() {
         init.Initialize(PCWSTR(file.as_ptr()), STGM_READ.0)?;
@@ -291,12 +458,66 @@ pub(crate) unsafe fn open_handler(clsid: &str, path: &FsPath, host: HWND, bg: u3
         let stream = SHCreateStreamOnFileEx(PCWSTR(file.as_ptr()), STGM_READ.0 | STGM_SHARE_DENY_NONE.0, 0, false, None)?;
         init.Initialize(&stream, STGM_READ.0)?;
     }
-    handler.SetWindow(host, &client(host))?;
+    handler.SetWindow(stage, rc)?;
     if let Ok(visuals) = handler.cast::<IPreviewHandlerVisuals>() {
         let _ = visuals.SetBackgroundColor(COLORREF(bg & 0x00FF_FFFF));
     }
-    handler.DoPreview()?;
-    Ok(handler)
+    handler.DoPreview()
+}
+
+unsafe fn open_handler(clsid: &str, path: &FsPath, host: HWND, bg: u32) -> Result<Handler, OpenError> {
+    let rc = client(host);
+    let id = CLSIDFromString(PCWSTR(wide(clsid).as_ptr())).map_err(OpenError::Failed)?;
+    let stage = stage_window(&rc, bg).map_err(OpenError::Failed)?;
+    let preview: IPreviewHandler = match calling(|| CoCreateInstance(&id, None, CLSCTX_LOCAL_SERVER)) {
+        Ok(preview) => preview,
+        Err(e) => return Err(give_up(clsid, stage, None, Some(e))),
+    };
+    if let Err(e) = calling(|| preview_in(&preview, path, stage, &rc, bg)) {
+        return Err(give_up(clsid, stage, Some(preview), Some(e)));
+    }
+    if !settled(stage, STAGE_WAIT) {
+        return Err(give_up(clsid, stage, Some(preview), None));
+    }
+    let staged = children(stage);
+    if let Err(e) = calling(|| preview.SetWindow(host, &rc)) {
+        return Err(give_up(clsid, stage, Some(preview), Some(e)));
+    }
+    for child in staged {
+        if IsChild(stage, child).as_bool() {
+            let _ = SetParent(child, Some(host));
+        }
+    }
+    let _ = calling(|| preview.SetRect(&rc));
+    Ok(Handler { preview, stage, clsid: clsid.to_owned() })
+}
+
+unsafe fn give_up(clsid: &str, stage: HWND, preview: Option<IPreviewHandler>, error: Option<windows::core::Error>) -> OpenError {
+    if let Some(e) = error.filter(|e| e.code() != RPC_E_CALL_CANCELED) {
+        if let Some(p) = preview {
+            let _ = calling(|| p.Unload());
+        }
+        let _ = DestroyWindow(stage);
+        return OpenError::Failed(e);
+    }
+    crate::prevguard::block(clsid);
+    let own = GetCurrentProcessId();
+    let mut pids: Vec<u32> = children(stage).into_iter().map(owner).filter(|&pid| pid != own).collect();
+    pids.sort_unstable();
+    pids.dedup();
+    let ended = !pids.is_empty() && pids.iter().all(|&pid| crate::prevguard::end_surrogate(pid));
+    tracing::warn!("preview handler {} ({clsid}) did not respond while opening, {}", crate::prevguard::name(clsid), if ended { "ended its host process" } else { "left it outside Flit's windows" });
+    if ended || pids.is_empty() {
+        if ended {
+            drop(preview);
+        } else {
+            std::mem::forget(preview);
+        }
+        let _ = DestroyWindow(stage);
+    } else {
+        std::mem::forget(preview);
+    }
+    OpenError::Silent
 }
 
 unsafe fn video_device() -> windows::core::Result<VideoDevice> {
@@ -379,14 +600,66 @@ unsafe fn load_media(engine: &IMFMediaEngine, path: &FsPath, volume: f32) -> win
 }
 
 fn close(s: Session) {
+    unwatch(s.host, s.gen);
     unsafe {
         if let Some(h) = s.handler {
-            let _ = h.Unload();
+            let unloaded = calling(|| h.preview.Unload());
+            let stuck = unloaded.is_err_and(|e| e.code() == RPC_E_CALL_CANCELED) || !settled(s.host, UNLOAD_WAIT);
+            if stuck {
+                crate::prevguard::block(&h.clsid);
+                let pids = silent_owners(s.host);
+                let ended = !pids.is_empty() && pids.iter().all(|&pid| crate::prevguard::end_surrogate(pid));
+                tracing::warn!("preview handler {} ({}) did not respond while closing, {}", crate::prevguard::name(&h.clsid), h.clsid, if ended { "ended its host process" } else { "its host process is not a preview surrogate and stays" });
+                if !ended {
+                    std::mem::forget(h.preview);
+                    return;
+                }
+            }
+            drop(h.preview);
+            if children(h.stage).is_empty() {
+                let _ = DestroyWindow(h.stage);
+            }
         }
         if let Some(m) = s.media {
             let _ = m.engine.Shutdown();
         }
     }
+}
+
+fn abandon(s: Session) {
+    unwatch(s.host, s.gen);
+    if let Some(h) = s.handler {
+        unsafe {
+            if children(h.stage).is_empty() {
+                let _ = DestroyWindow(h.stage);
+            }
+        }
+        std::mem::forget(h.preview);
+    }
+    if let Some(m) = s.media {
+        unsafe {
+            let _ = m.engine.Shutdown();
+        }
+    }
+}
+
+fn silenced(parent: isize, gen: u64, clsid: &str, ended: bool) {
+    let found = SESSIONS.with(|all| {
+        let mut all = all.borrow_mut();
+        if all.get(&parent).is_some_and(|s| s.gen == gen) {
+            all.remove(&parent)
+        } else {
+            None
+        }
+    });
+    if let Some(s) = found {
+        if ended {
+            close(s);
+        } else {
+            abandon(s);
+        }
+    }
+    post(parent, HostEvent::Hung { gen, handler: crate::prevguard::name(clsid) });
 }
 
 unsafe fn show(parent: isize, host: HWND, gen: u64, what: Hosted, path: &FsPath, volume: f32, bg: u32) {
@@ -396,14 +669,21 @@ unsafe fn show(parent: isize, host: HWND, gen: u64, what: Hosted, path: &FsPath,
     let t = Instant::now();
     let opened = match &what {
         Hosted::Handler(clsid) => open_handler(clsid, path, host, bg).map(|h| (Some(h), None)),
-        Hosted::Media { video } => open_media(path, host, *video, volume).map(|m| (None, Some(m))),
+        Hosted::Media { video } => open_media(path, host, *video, volume).map(|m| (None, Some(m))).map_err(OpenError::Failed),
     };
     match opened {
         Ok((handler, media)) => {
             post(parent, HostEvent::Ready { gen, ms: t.elapsed().as_millis() as u32 });
+            if let (Some(_), Hosted::Handler(clsid)) = (&handler, &what) {
+                WATCHED.lock().unwrap_or_else(|e| e.into_inner()).push(Watched { parent, gen, host: host.0 as isize, clsid: clsid.clone(), silent_since: None, reported: false });
+            }
             SESSIONS.with(|s| s.borrow_mut().insert(parent, Session { host, gen, path: path.clone(), handler, media, shown: (-1.0, -1.0, false) }));
         }
-        Err(e) => post(parent, HostEvent::Failed { gen, message: format!("The preview could not be shown: {}", crate::error_reason(&e)) }),
+        Err(OpenError::Failed(e)) => post(parent, HostEvent::Failed { gen, message: format!("The preview could not be shown: {}", crate::error_reason(&e)) }),
+        Err(OpenError::Silent) => {
+            let Hosted::Handler(clsid) = &what else { return };
+            post(parent, HostEvent::Hung { gen, handler: crate::prevguard::name(clsid) });
+        }
     }
 }
 
@@ -548,7 +828,7 @@ unsafe fn process(worker: HWND) {
                     if let Some(s) = s.borrow().get(&parent) {
                         let rc = client(s.host);
                         if let Some(h) = &s.handler {
-                            let _ = h.SetRect(&rc);
+                            let _ = calling(|| h.preview.SetRect(&rc));
                         }
                         if let Some(player) = &s.media {
                             player.resize(&rc);
@@ -566,6 +846,7 @@ unsafe fn process(worker: HWND) {
                     }
                 }
                 Job::Release { paths, ticket } => released(&paths, ticket),
+                Job::Silent { parent, gen, clsid, ended } => silenced(parent, gen, &clsid, ended),
             }
         }
         poll(worker);

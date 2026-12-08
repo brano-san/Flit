@@ -39,13 +39,13 @@ pub struct Index {
     pub legacy: Option<Encoding>,
 }
 
-struct Raw {
-    name: Vec<u8>,
-    utf8: bool,
-    size: u64,
+pub(crate) struct Raw {
+    pub(crate) name: Vec<u8>,
+    pub(crate) utf8: bool,
+    pub(crate) size: u64,
     modified: i64,
-    dir: bool,
-    link: bool,
+    pub(crate) dir: bool,
+    pub(crate) link: bool,
 }
 
 pub fn unix_ticks(secs: i64) -> i64 {
@@ -96,7 +96,7 @@ fn read_at(f: &mut (impl Read + Seek), at: u64, len: usize) -> std::io::Result<V
     Ok(buf)
 }
 
-fn zip_entries(f: &mut (impl Read + Seek), len: u64, offset_min: i32) -> Result<Vec<Raw>, PlatformError> {
+pub(crate) fn zip_entries(f: &mut (impl Read + Seek), len: u64, offset_min: i32) -> Result<Vec<Raw>, PlatformError> {
     let bad = || corrupt("The ZIP central directory is damaged");
     let tail_len = len.min(22 + 65_535 + 20) as usize;
     let tail = read_at(f, len - tail_len as u64, tail_len).map_err(io_error)?;
@@ -184,7 +184,7 @@ fn zip_entries(f: &mut (impl Read + Seek), len: u64, offset_min: i32) -> Result<
     Ok(out)
 }
 
-fn sevenz_index(path: &Path, password: Option<&Secret>) -> Result<(Vec<Raw>, sevenz_rust2::Archive), PlatformError> {
+pub(crate) fn sevenz_index(path: &Path, password: Option<&Secret>) -> Result<(Vec<Raw>, sevenz_rust2::Archive), PlatformError> {
     let mut f = BufReader::new(File::open(path).map_err(io_error)?);
     let pw = password.map_or_else(sevenz_rust2::Password::empty, |p| sevenz_rust2::Password::new(&p.0));
     let a = sevenz_rust2::Archive::read(&mut f, &pw).map_err(|e| sevenz_error(e, password.is_some()))?;
@@ -284,7 +284,7 @@ pub fn fuzz_archive_headers(bytes: &[u8]) -> Result<(Format, Vec<Vec<u8>>), Plat
     Ok((format, names))
 }
 
-fn rar_index(path: &Path, password: Option<&Secret>, offset_min: i32) -> Result<Vec<Raw>, PlatformError> {
+pub(crate) fn rar_index(path: &Path, password: Option<&Secret>, offset_min: i32) -> Result<Vec<Raw>, PlatformError> {
     let list = match password {
         Some(p) => unrar_ng::Archive::with_password(path, p.0.as_bytes()).open_for_listing(),
         None => unrar_ng::Archive::new(path).open_for_listing(),

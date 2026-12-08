@@ -6,6 +6,7 @@ members = [
     "crates/flit-search",
     "crates/flit-platform",
     "crates/flit-archive",
+    "crates/flit-fileinfo",
     "crates/flit-platform-windows",
     "crates/flit-platform-linux",
     "crates/flit-platform-linux-gui",
@@ -28,6 +29,7 @@ flit-proto = { path = "crates/flit-proto" }
 flit-search = { path = "crates/flit-search" }
 flit-platform = { path = "crates/flit-platform" }
 flit-archive = { path = "crates/flit-archive" }
+flit-fileinfo = { path = "crates/flit-fileinfo" }
 flit-platform-windows = { path = "crates/flit-platform-windows" }
 flit-platform-linux = { path = "crates/flit-platform-linux" }
 flit-platform-linux-gui = { path = "crates/flit-platform-linux-gui" }

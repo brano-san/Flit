@@ -393,6 +393,12 @@ pub trait Shell: Sized {
     fn properties(&mut self, _path: &FsPath) -> Vec<PropGroup> {
         Vec::new()
     }
+    fn summary(&mut self, _path: &FsPath) -> Vec<(String, String)> {
+        Vec::new()
+    }
+    fn signature(&mut self, _path: &FsPath) -> Vec<(String, String)> {
+        Vec::new()
+    }
     fn preview_handler(&mut self, _ext: &[u8]) -> Option<String> {
         None
     }

@@ -569,6 +569,7 @@ pub enum PreviewData {
     Basic { poster: Option<Bitmap>, note: Option<Note> },
     Props(Vec<PropGroup>),
     Pdf(Vec<Option<pdf::Size>>),
+    Facts { poster: Option<Bitmap>, groups: Vec<PropGroup> },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -664,6 +665,7 @@ pub enum HostEvent {
     Media { gen: u64, position: f64, duration: f64, playing: bool },
     Frame(Frames),
     Released { gen: u64 },
+    Hung { gen: u64, handler: String },
 }
 
 pub fn elf_program(head: &[u8]) -> bool {

@@ -307,7 +307,7 @@ fn query(key: HKEY, sub: Option<&str>, name: Option<&str>, kind: REG_ROUTINE_FLA
     Some(size as usize)
 }
 
-fn string(key: HKEY, sub: Option<&str>, name: Option<&str>) -> Option<String> {
+pub(crate) fn string(key: HKEY, sub: Option<&str>, name: Option<&str>) -> Option<String> {
     let size = query(key, sub, name, RRF_RT_REG_SZ, None, 0)?;
     let mut buf = vec![0u16; size.div_ceil(2)];
     query(key, sub, name, RRF_RT_REG_SZ, Some(buf.as_mut_ptr().cast()), size as u32)?;

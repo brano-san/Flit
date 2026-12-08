@@ -292,6 +292,80 @@ impl App {
         *y += h;
     }
 
+    fn wrapped_field<B: TextBackend>(&self, g: &mut Gfx<B>, y: &mut f32, label: &str, value: &str, t: &Theme) {
+        let b = self.preview.r.body;
+        let font = self.ui_font(12.5);
+        let lw = (b.w * 0.34).round().min(self.s(110.0));
+        let room = (b.w - lw).max(1.0);
+        if g.measure(value, font) <= room {
+            return self.field(g, y, label, value, t);
+        }
+        let mut lines: Vec<String> = Vec::new();
+        let mut line = String::new();
+        for word in value.split(' ') {
+            let candidate = if line.is_empty() { word.to_owned() } else { format!("{line} {word}") };
+            if g.measure(&candidate, font) > room && !line.is_empty() {
+                lines.push(std::mem::replace(&mut line, word.to_owned()));
+                if lines.len() == FACT_LINES {
+                    break;
+                }
+            } else {
+                line = candidate;
+            }
+        }
+        if lines.len() < FACT_LINES && !line.is_empty() {
+            lines.push(line);
+        } else if let Some(last) = lines.last_mut() {
+            last.push('…');
+        }
+        let (m, h) = (g.metrics(font), self.s(ROW));
+        for (i, text) in lines.iter().enumerate() {
+            let top = b.y + *y - self.preview.scroll;
+            if top + h >= b.y && top <= b.bottom() {
+                let base = (top + (h + m.ascent - m.descent) / 2.0).round();
+                if i == 0 {
+                    g.text(b.x, base, label, font, t.text, lw - self.s(8.0));
+                }
+                g.text(b.x + lw, base, text, font, t.text_dim, room);
+            }
+            *y += if i + 1 == lines.len() { h } else { (h * 0.8).round() };
+        }
+    }
+
+    pub(super) fn attribute_names(attrs: u32) -> String {
+        [
+            (attr::READONLY, S::PreviewAttrReadOnly),
+            (attr::HIDDEN, S::PreviewAttrHidden),
+            (attr::SYSTEM, S::PreviewAttrSystem),
+            (attr::LINK, S::PreviewAttrLink),
+            (attr::COMPRESSED, S::PreviewAttrCompressed),
+            (attr::ENCRYPTED, S::PreviewAttrEncrypted),
+            (attr::ONLINE_ONLY, S::PreviewAttrOnlineOnly),
+            (attr::PINNED, S::PreviewAttrPinned),
+            (attr::OFFLINE, S::PreviewAttrOffline),
+        ]
+        .iter()
+        .filter(|f| attrs & f.0 != 0)
+        .map(|f| f.1.t())
+        .collect::<Vec<_>>()
+        .join(", ")
+    }
+
+    fn draw_facts<B: TextBackend>(&mut self, g: &mut Gfx<B>, t: &Theme, y: &mut f32) {
+        let groups = std::mem::take(&mut self.preview.facts);
+        let bold = FontStyle::new(FontFamily::Ui, 12.5 * self.scale, true);
+        for grp in &groups {
+            *y += self.s(6.0);
+            if !grp.title.is_empty() {
+                self.text_line(g, y, &grp.title, bold, t.text);
+            }
+            for (k, v) in &grp.rows {
+                self.wrapped_field(g, y, k, v, t);
+            }
+        }
+        self.preview.facts = groups;
+    }
+
     pub(super) fn field<B: TextBackend>(&self, g: &mut Gfx<B>, y: &mut f32, label: &str, value: &str, t: &Theme) {
         let b = self.preview.r.body;
         let font = self.ui_font(12.5);
@@ -391,24 +465,7 @@ impl App {
                     rows.push((S::PreviewFieldModified.t(), date(e.modified)));
                 }
             }
-            let flags: Vec<&str> = [
-                (attr::READONLY, S::PreviewAttrReadOnly),
-                (attr::HIDDEN, S::PreviewAttrHidden),
-                (attr::SYSTEM, S::PreviewAttrSystem),
-                (attr::LINK, S::PreviewAttrLink),
-                (attr::COMPRESSED, S::PreviewAttrCompressed),
-                (attr::ENCRYPTED, S::PreviewAttrEncrypted),
-                (attr::ONLINE_ONLY, S::PreviewAttrOnlineOnly),
-                (attr::PINNED, S::PreviewAttrPinned),
-                (attr::OFFLINE, S::PreviewAttrOffline),
-            ]
-            .iter()
-            .filter(|f| e.attrs & f.0 != 0)
-            .map(|f| f.1.t())
-            .collect();
-            if !flags.is_empty() {
-                rows.push((S::PreviewFieldAttributes.t(), flags.join(", ")));
-            }
+            rows.push((S::PreviewFieldAttributes.t(), Self::attribute_names(e.attrs)));
         }
         rows.retain(|r| !r.1.is_empty());
         for (label, value) in &rows {
@@ -516,10 +573,6 @@ impl App {
                     return self.draw_image(g, t, w, h);
                 }
             }
-            Content::Handler => {
-                self.text_line(g, &mut y, S::PreviewLoading.t(), small, t.text_dim);
-                return y;
-            }
             &Content::Media { video } => return self.draw_media(g, t, &s, video),
             Content::Folder(f) => {
                 let f = f.clone();
@@ -533,6 +586,7 @@ impl App {
         }
         let note = match &self.preview.content {
             Content::Basic(n) => n.as_ref().map(Note::text),
+            Content::Handler if !self.preview.host.ready => Some(S::PreviewLoading.t().to_owned()),
             _ => None,
         };
         if let Some((w, h)) = dims {
@@ -551,14 +605,27 @@ impl App {
             y += self.s(16.0);
             rows.push((S::PreviewFieldFree.t(), crate::tr!(S::PreviewFieldFreeOf, free = self.size_text(free), total = self.size_text(total))));
         }
-        if let Some(e) = s.entry.filter(|e| !e.is_dir()) {
+        let file = s.entry.filter(|e| !e.is_dir());
+        if let Some(e) = file {
             rows.push((S::DetailsColumnSize.t(), self.size_text(e.size)));
-            let mut d = String::new();
-            format::datetime_in(&mut d, e.modified, self.utc_offset_min, &self.style);
-            rows.push((S::PreviewFieldModified.t(), d));
+            let date = |v: i64| {
+                let mut d = String::new();
+                if v > 0 {
+                    format::datetime_in(&mut d, v, self.utc_offset_min, &self.style);
+                }
+                d
+            };
+            rows.push((S::PreviewFieldCreated.t(), date(e.created)));
+            rows.push((S::PreviewFieldModified.t(), date(e.modified)));
+            rows.push((S::PreviewFieldAttributes.t(), Self::attribute_names(e.attrs)));
         }
+        rows.retain(|r| !r.1.is_empty());
         for (label, value) in &rows {
             self.field(g, &mut y, label, value, t);
+        }
+        if file.is_some() && matches!(self.preview.content, Content::Basic(_) | Content::Handler) {
+            self.tag_row(g, &s, &mut y, t);
+            self.draw_facts(g, t, &mut y);
         }
         if let Some(n) = note {
             y += self.s(6.0);

@@ -15,6 +15,7 @@ truncated = ["Se muestra el primer carácter ({n})", "Se muestran los primeros {
 folders = ["{n} carpeta", "{n} carpetas", "{n} carpetas"]
 files = ["{n} archivo", "{n} archivos", "{n} archivos"]
 cannot_open = "No se pudo abrir este archivo"
+handler_hung = "La vista previa «{handler}» dejó de responder. Flit la cerró y muestra estos archivos por sí mismo"
 
 [field]
 path = "Ruta"

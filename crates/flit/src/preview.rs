@@ -1,9 +1,10 @@
 pub(crate) mod pretty;
 pub(crate) mod svg;
 mod child;
+pub(crate) mod info;
 mod raw;
 
-use flit_core::preview::{self, FolderSummary, Kind, Note, PreviewData, PreviewRequest, FOLDER_SCAN, IMAGE_FILE_LIMIT, POSTER_PX, RTF_BYTES, SNIFF_LIMIT, TEXT_BYTES};
+use flit_core::preview::{self, FolderSummary, Kind, Note, PreviewData, PreviewRequest, PropGroup, FOLDER_SCAN, IMAGE_FILE_LIMIT, POSTER_PX, RTF_BYTES, SNIFF_LIMIT, TEXT_BYTES};
 use flit_core::FsPath;
 use flit_platform::{parse_process, PreviewPicture, Shell};
 use std::fs::File;
@@ -159,6 +160,55 @@ fn other<S: Shell>(shell: &mut S, req: &PreviewRequest, ext: &[u8]) -> Option<Pr
     Some(basic(shell, req, None))
 }
 
+const SIGNED: [&[u8]; 12] = [b"msi", b"msp", b"msm", b"msix", b"msixbundle", b"appx", b"appxbundle", b"cab", b"cat", b"ps1", b"psm1", b"psd1"];
+
+fn extension(path: &FsPath) -> &[u8] {
+    let name = path.file_name();
+    &name[name.len() - flit_core::name::ext_len(name)..]
+}
+
+fn is_ours(ext: &[u8]) -> bool {
+    matches!(flit_fileinfo::kind(ext), Some(flit_fileinfo::Kind::Book | flit_fileinfo::Kind::Certificate))
+}
+
+pub fn facts<S: Shell>(shell: &mut S, req: &PreviewRequest) -> Option<PreviewData> {
+    let current = || req.cancel.is_current(req.gen);
+    if !current() {
+        return None;
+    }
+    let ext = extension(&req.path);
+    let kind = flit_fileinfo::kind_of_name(req.path.file_name());
+    let magic = head(&req.path, 4).unwrap_or_default();
+    let portable = magic.starts_with(b"MZ");
+    let info = if kind.is_some() || portable || magic.starts_with(&[0x7f, b'E', b'L', b'F']) { info::read(&req.path, req.px, current) } else { None };
+    if !current() {
+        return None;
+    }
+    let mut groups = info.as_ref().map(info::groups).unwrap_or_default();
+    if groups.is_empty() {
+        let rows = shell.summary(&req.path);
+        if !rows.is_empty() {
+            groups.push(PropGroup { title: String::new(), rows });
+        }
+    }
+    if portable || SIGNED.iter().any(|s| ext.eq_ignore_ascii_case(s)) {
+        let mut rows = shell.signature(&req.path);
+        if !rows.is_empty() {
+            let stamp = flit_core::i18n::S::FileinfoSignatureSignedAt.t();
+            match groups.iter().position(info::is_signature) {
+                Some(at) => {
+                    if !rows.iter().any(|(label, _)| label == stamp) {
+                        rows.extend(groups[at].rows.iter().filter(|(label, _)| label == flit_core::i18n::S::FileinfoFieldSignedAt.t()).cloned());
+                    }
+                    groups[at].rows = rows;
+                }
+                None => groups.push(PropGroup { title: flit_core::i18n::S::FileinfoSectionSignature.t().to_owned(), rows }),
+            }
+        }
+    }
+    current().then(|| PreviewData::Facts { poster: info.and_then(|i| i.cover), groups })
+}
+
 pub fn load<S: Shell>(shell: &mut S, req: &PreviewRequest) -> Option<PreviewData> {
     if !req.cancel.is_current(req.gen) {
         return None;
@@ -166,8 +216,10 @@ pub fn load<S: Shell>(shell: &mut S, req: &PreviewRequest) -> Option<PreviewData
     if req.details {
         return Some(PreviewData::Props(shell.properties(&req.path)));
     }
-    let ext = req.path.file_name();
-    let ext = &ext[ext.len() - flit_core::name::ext_len(ext)..];
+    let ext = extension(&req.path);
+    if is_ours(ext) && req.kind != Kind::Folder {
+        return Some(PreviewData::Basic { poster: None, note: None });
+    }
     if ext.eq_ignore_ascii_case(b"pdf") && req.kind != Kind::Folder {
         if let Some(pages) = shell.pdf_document(req) {
             return Some(PreviewData::Pdf(pages));
@@ -236,10 +288,17 @@ pub fn load<S: Shell>(shell: &mut S, req: &PreviewRequest) -> Option<PreviewData
 }
 
 pub(crate) fn thumbnail<S: Shell>(shell: &mut S, req: &flit_core::ui::IconRequest, current: impl Fn() -> bool) -> Option<flit_core::ui::Bitmap> {
-    let file = req.path.file_name();
-    let ext = &file[file.len() - flit_core::name::ext_len(file)..];
+    let ext = extension(&req.path);
     if preview::is_svg(ext) {
         return svg::load(&req.path, req.size, current);
+    }
+    if flit_fileinfo::kind(ext) == Some(flit_fileinfo::Kind::Book) {
+        if let Some(cover) = info::read(&req.path, req.size, &current).and_then(|i| i.cover) {
+            return Some(cover);
+        }
+        if !current() {
+            return None;
+        }
     }
     if preview::is_raw(ext) {
         let path = std_path(&req.path);

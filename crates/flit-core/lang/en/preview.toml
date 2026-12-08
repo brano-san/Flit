@@ -15,6 +15,7 @@ truncated = ["Showing the first {n} character", "Showing the first {n} character
 folders = ["{n} Folder", "{n} Folders"]
 files = ["{n} File", "{n} Files"]
 cannot_open = "Cannot open this file"
+handler_hung = "The {handler} preview stopped responding. Flit closed it and previews these files itself"
 
 [field]
 path = "Path"

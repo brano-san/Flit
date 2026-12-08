@@ -15,6 +15,7 @@ truncated = ["{n} Zeichen vom Textanfang angezeigt", "{n} Zeichen vom Textanfang
 folders = ["{n} Ordner", "{n} Ordner"]
 files = ["{n} Datei", "{n} Dateien"]
 cannot_open = "Datei konnte nicht geöffnet werden"
+handler_hung = "Die Vorschau „{handler}“ reagiert nicht mehr. Flit hat sie geschlossen und zeigt diese Dateien selbst an"
 
 [field]
 path = "Pfad"

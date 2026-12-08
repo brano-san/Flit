@@ -199,6 +199,7 @@ enum SortJob {
 enum PreviewJob {
     Load { window: WindowId, req: PreviewRequest },
     Pretty { window: WindowId, req: PreviewRequest },
+    Facts { window: WindowId, req: PreviewRequest },
     PdfPage { window: WindowId, req: PreviewRequest, page: u32 },
     QuickView { window: WindowId, path: FsPath },
     Backdrop { window: WindowId, gen: u64, path: FsPath },
@@ -260,6 +261,10 @@ fn start_workers<P: ShellPlatform + FilePlatform + 'static>(wake: Wake, cache: C
             for job in rx {
                 let done = match job {
                     PreviewJob::Load { window, req } => match crate::preview::load(&mut shell, &req) {
+                        Some(data) => Done::Preview { window, gen: req.gen, data },
+                        None => continue,
+                    },
+                    PreviewJob::Facts { window, req } => match crate::preview::facts(&mut shell, &req) {
                         Some(data) => Done::Preview { window, gen: req.gen, data },
                         None => continue,
                     },
@@ -994,6 +999,9 @@ impl<P: Platform> Handler<P> {
                 }
                 Effect::Preview(req) => {
                     let _ = self.previews.send(PreviewJob::Load { window: id, req });
+                }
+                Effect::PreviewFacts(req) => {
+                    let _ = self.previews.send(PreviewJob::Facts { window: id, req });
                 }
                 Effect::PrettyPreview(req) => {
                     let _ = self.previews.send(PreviewJob::Pretty { window: id, req });

@@ -11,6 +11,7 @@ profile = ["dep:tracing-tracy"]
 
 [dependencies]
 flit-archive.workspace = true
+flit-fileinfo.workspace = true
 flit-core.workspace = true
 flit-platform.workspace = true
 flit-proto.workspace = true

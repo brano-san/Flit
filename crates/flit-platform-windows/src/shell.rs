@@ -498,6 +498,14 @@ impl Shell for ShellCom {
         crate::preview::properties(path)
     }
 
+    fn summary(&mut self, path: &FsPath) -> Vec<(String, String)> {
+        crate::preview::summary(path)
+    }
+
+    fn signature(&mut self, path: &FsPath) -> Vec<(String, String)> {
+        crate::signature::rows(path)
+    }
+
     fn preview_handler(&mut self, ext: &[u8]) -> Option<String> {
         crate::preview::handler(ext)
     }

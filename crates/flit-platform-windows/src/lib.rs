@@ -33,6 +33,8 @@ mod pdf;
 mod places;
 mod power;
 mod preview;
+mod prevguard;
+mod signature;
 mod prevhost;
 mod quick;
 mod recycle;

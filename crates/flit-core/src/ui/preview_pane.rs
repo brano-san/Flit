@@ -40,6 +40,8 @@ const TOOL_W: f32 = 26.0;
 const PAD: f32 = 12.0;
 const ROW: f32 = 22.0;
 const ICON_PX: f32 = 48.0;
+const FACTS_PX: u32 = 1024;
+const FACT_LINES: usize = 6;
 const BUTTON_H: f32 = 28.0;
 const CONTROLS_H: f32 = 34.0;
 const CARD_W: f32 = 320.0;
@@ -209,6 +211,7 @@ struct Host {
     video: bool,
     handler: bool,
     started: bool,
+    ready: bool,
 }
 
 #[derive(Default)]
@@ -328,6 +331,8 @@ pub(super) struct PreviewPane {
     props_gen: u64,
     props_key: u64,
     props_loading: bool,
+    facts: Vec<PropGroup>,
+    facts_gen: u64,
     types: Vec<(String, usize)>,
     filter: Option<Field>,
     filtering: bool,

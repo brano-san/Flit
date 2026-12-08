@@ -1,12 +1,14 @@
 mod compress;
 mod extract;
 mod index;
+mod member;
 mod names;
 mod pzip;
 mod security;
 pub mod zone;
 
 pub use index::{days_from_civil, dos_ticks};
+pub use member::{members, read_member, Member};
 #[cfg(feature = "fuzzing")]
 #[doc(hidden)]
 pub use index::fuzz_archive_headers;
