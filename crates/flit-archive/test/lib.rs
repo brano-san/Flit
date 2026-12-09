@@ -363,6 +363,44 @@ pub fn raw_rar(entries: &[(&str, &[u8], bool)]) -> Vec<u8> {
     out
 }
 
+fn zstd(data: &[u8]) -> Vec<u8> {
+    ruzstd::encoding::compress_to_vec(data, ruzstd::encoding::CompressionLevel::Fastest)
+}
+
+#[test]
+fn zstandard_archives_are_listed_and_extracted() {
+    let t = Temp::new("zst");
+    let items = sample(&t);
+    compress(items, t.fs("plain.tar"), Format::Tar, None);
+    let tar = t.read("plain.tar");
+    let mut packed = zstd(&tar[..tar.len() / 3]);
+    packed.extend_from_slice(&[0x5a, 0x2a, 0x4d, 0x18, 2, 0, 0, 0, 7, 7]);
+    packed.extend_from_slice(&zstd(&tar[tar.len() / 3..]));
+    for name in ["a.tar.zst", "b.tzst", "c.zst"] {
+        t.write(name, &packed);
+        let archive = t.fs(name);
+        assert_eq!(names(&archive).unwrap().iter().map(|(n, ..)| n.as_str()).collect::<Vec<_>>(), ["empty", "readme.md", "Документы"], "{name}");
+        let out = extract(&archive, &t.fs(&format!("out-{name}")), Place::Here);
+        assert!(out.error.is_none(), "{:?}", out.error);
+        assert_eq!(t.read(&format!("out-{name}/Документы/deep/data.bin")), t.read("src/Документы/deep/data.bin"));
+    }
+    t.write("big.log", &b"line of text\n".repeat(10_000));
+    t.write("big.log.zst", &zstd(&t.read("big.log")));
+    assert_eq!(names(&t.fs("big.log.zst")).unwrap(), vec![("big.log".to_owned(), 130_000, false)]);
+    let out = extract(&t.fs("big.log.zst"), &t.fs("single"), Place::Here);
+    assert!(out.error.is_none(), "{:?}", out.error);
+    assert_eq!(t.read("single/big.log"), t.read("big.log"));
+    let mut sized = vec![0x28, 0xb5, 0x2f, 0xfd, 0xa0];
+    sized.extend_from_slice(&0x1234_5678u32.to_le_bytes());
+    assert_eq!(crate::zstd::content_size(&sized), Some(0x1234_5678));
+    assert_eq!(crate::zstd::content_size(&[0x28, 0xb5, 0x2f, 0xfd, 0x20, 0x7f]), Some(0x7f));
+    assert_eq!(crate::zstd::content_size(&[0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x00]), None);
+    assert_eq!(crate::zstd::content_size(&[0x28, 0xb5, 0x2f, 0xfd, 0xe0]), None);
+    t.write("broken.tar.zst", &packed[..packed.len() / 2]);
+    let out = extract(&t.fs("broken.tar.zst"), &t.fs("broken"), Place::Here);
+    assert!(out.error.is_some());
+}
+
 #[test]
 fn rar_archives_are_listed_and_extracted() {
     let t = Temp::new("rar");

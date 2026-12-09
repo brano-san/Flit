@@ -371,7 +371,7 @@ fn write_all(sink: Sink, sources: Vec<Source>, format: Format, options: &Compres
             let gz = crate::pzip::Gzip::new(BufWriter::new(sink), options.level, threads(options) as usize, None, 0).map_err(write_error)?;
             flush(write_tar(gz, &sources, job)?.finish().map_err(write_error)?)
         }
-        Format::Rar | Format::Lzh => Err(corrupt("RAR and LZH archives cannot be created")),
+        Format::Rar | Format::Lzh | Format::Zst | Format::TarZst => Err(corrupt("RAR, LZH and Zstandard archives cannot be created")),
     }
 }
 

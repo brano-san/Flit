@@ -247,6 +247,22 @@ fn gz_has_tar(f: &mut (impl Read + Seek)) -> bool {
     ok && &head[257..262] == b"ustar"
 }
 
+fn zst_has_tar(f: &mut (impl Read + Seek)) -> bool {
+    let mut head = [0u8; 512];
+    let _ = f.seek(SeekFrom::Start(0));
+    let ok = crate::zstd::reader(BufReader::new(&mut *f)).read_exact(&mut head).is_ok();
+    ok && &head[257..262] == b"ustar"
+}
+
+fn zst_counted(path: &Path, len: u64) -> Option<u64> {
+    const COUNT_LIMIT: u64 = 32 << 20;
+    (len <= COUNT_LIMIT).then(|| zst_file(path).ok().and_then(|mut r| std::io::copy(&mut r, &mut std::io::sink()).ok())).flatten()
+}
+
+pub(crate) fn zst_file(path: &Path) -> Result<crate::zstd::ZstdReader<BufReader<File>>, PlatformError> {
+    Ok(crate::zstd::reader(BufReader::new(File::open(path).map_err(io_error)?)))
+}
+
 pub fn sniff(path: &Path, name: &[u8]) -> Result<Format, PlatformError> {
     let mut f = File::open(path).map_err(io_error)?;
     sniff_reader(&mut f, name)
@@ -261,6 +277,8 @@ fn sniff_reader(f: &mut (impl Read + Seek), name: &[u8]) -> Result<Format, Platf
         [b'R', b'a', b'r', b'!', 0x1A, 0x07, ..] => Format::Rar,
         [0x1f, 0x8b, ..] if archive::format_of(name) == Some(Format::TarGz) || gz_has_tar(f) => Format::TarGz,
         [0x1f, 0x8b, ..] => Format::Gz,
+        [0x28, 0xb5, 0x2f, 0xfd, ..] if archive::format_of(name) == Some(Format::TarZst) || zst_has_tar(f) => Format::TarZst,
+        [0x28, 0xb5, 0x2f, 0xfd, ..] => Format::Zst,
         _ if head.len() >= 262 && &head[257..262] == b"ustar" => Format::Tar,
         [b'P', b'K', ..] => Format::Zip,
         [_, _, b'-', b'l', b'h' | b'z', _, b'-', ..] => Format::Lzh,
@@ -344,8 +362,15 @@ fn build(archive: &FsPath, path: &Path, len: u64, offset_min: i32) -> Result<Ind
         }
         Format::Tar => (tar_index(BufReader::new(File::open(path).map_err(io_error)?))?, None),
         Format::TarGz => (tar_index(flate2::read::MultiGzDecoder::new(BufReader::new(File::open(path).map_err(io_error)?)))?, None),
+        Format::TarZst => (tar_index(zst_file(path)?)?, None),
         Format::Rar => (rar_index(path, password.as_ref(), offset_min)?, None),
         Format::Lzh => (lzh_index(path, offset_min)?, None),
+        Format::Zst => {
+            let mut f = File::open(path).map_err(io_error)?;
+            let head = read_at(&mut f, 0, len.min(32) as usize).map_err(io_error)?;
+            let modified = f.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| unix_ticks(d.as_secs() as i64));
+            (vec![Raw { name: archive::stem(archive.file_name()).to_vec(), utf8: false, size: crate::zstd::content_size(&head).or_else(|| zst_counted(path, len)).unwrap_or(0), modified, dir: false, link: false }], None)
+        }
         Format::Gz => {
             let mut f = File::open(path).map_err(io_error)?;
             let head = read_at(&mut f, 0, len.min(64 * 1024) as usize).map_err(io_error)?;
@@ -363,7 +388,7 @@ fn build(archive: &FsPath, path: &Path, len: u64, offset_min: i32) -> Result<Ind
     }
     let legacy = chosen.or(detected);
     let unpacked = raws.iter().filter(|r| !r.dir).fold(0u64, |total, r| total.saturating_add(r.size));
-    let mut index = Index { format, items: Vec::with_capacity(raws.len()), rejected: Vec::new(), declared: format != Format::Gz, entries: raws.len(), packed: len, unpacked, sevenz, links: Vec::new(), legacy };
+    let mut index = Index { format, items: Vec::with_capacity(raws.len()), rejected: Vec::new(), declared: !matches!(format, Format::Gz | Format::Zst), entries: raws.len(), packed: len, unpacked, sevenz, links: Vec::new(), legacy };
     for (ordinal, r) in raws.into_iter().enumerate() {
         let text = entry_text(&r.name, r.utf8, legacy);
         let zip_name = if format == Format::Zip {

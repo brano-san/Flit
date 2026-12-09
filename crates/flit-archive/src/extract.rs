@@ -295,8 +295,12 @@ fn stream(plan: &Plan<'_>, out: &mut Out<'_>, password: Option<&Secret>) -> Resu
                 result.map_err(|e| sevenz_error(e, password.is_some()))?;
             }
         }
-        Format::Tar | Format::TarGz => {
-            let reader: Box<dyn Read> = if plan.index.format == Format::Tar { Box::new(open()?) } else { Box::new(flate2::read::MultiGzDecoder::new(open()?)) };
+        Format::Tar | Format::TarGz | Format::TarZst => {
+            let reader: Box<dyn Read> = match plan.index.format {
+                Format::Tar => Box::new(open()?),
+                Format::TarZst => Box::new(crate::zstd::reader(std::io::BufReader::new(open()?))),
+                _ => Box::new(flate2::read::MultiGzDecoder::new(open()?)),
+            };
             let mut a = tar::Archive::new(reader);
             for (o, e) in a.entries().map_err(io_error)?.enumerate() {
                 if o > last {
@@ -311,6 +315,11 @@ fn stream(plan: &Plan<'_>, out: &mut Out<'_>, password: Option<&Secret>) -> Resu
         Format::Gz => {
             if let Some(&(i, rel)) = by_ordinal.get(&0) {
                 put(out, i, rel, &mut flate2::read::MultiGzDecoder::new(open()?))?;
+            }
+        }
+        Format::Zst => {
+            if let Some(&(i, rel)) = by_ordinal.get(&0) {
+                put(out, i, rel, &mut crate::zstd::reader(std::io::BufReader::new(open()?)))?;
             }
         }
         Format::Rar => rar(plan, out, &by_ordinal, last, password)?,

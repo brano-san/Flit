@@ -93,7 +93,8 @@ pub fn members(path: &Path) -> Result<Vec<Member>, PlatformError> {
         Format::Rar => named(index::rar_index(path, None, 0)?),
         Format::Tar => tar_members(tar::Archive::new(tar_file(path)?).entries_with_seek().map_err(io_error)?)?,
         Format::TarGz => tar_members(tar::Archive::new(flate2::read::MultiGzDecoder::new(tar_file(path)?)).entries().map_err(io_error)?)?,
-        Format::Gz | Format::Lzh => return Err(corrupt("This archive format has no member listing")),
+        Format::TarZst => tar_members(tar::Archive::new(index::zst_file(path)?).entries().map_err(io_error)?)?,
+        Format::Gz | Format::Zst | Format::Lzh => return Err(corrupt("This archive format has no member listing")),
     })
 }
 
@@ -164,7 +165,8 @@ pub fn read_member(path: &Path, name: &str, max: u64) -> Result<Vec<u8>, Platfor
         }
         Format::Tar => tar_member(tar::Archive::new(tar_file(path)?).entries_with_seek().map_err(io_error)?, name, max, false),
         Format::TarGz => tar_member(tar::Archive::new(flate2::read::MultiGzDecoder::new(tar_file(path)?)).entries().map_err(io_error)?, name, max, true),
-        Format::Gz | Format::Lzh => Err(corrupt("This archive format has no member listing")),
+        Format::TarZst => tar_member(tar::Archive::new(index::zst_file(path)?).entries().map_err(io_error)?, name, max, true),
+        Format::Gz | Format::Zst | Format::Lzh => Err(corrupt("This archive format has no member listing")),
     }
 }
 

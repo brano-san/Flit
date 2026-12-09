@@ -16,6 +16,8 @@ pub enum Format {
     TarGz,
     Rar,
     Lzh,
+    Zst,
+    TarZst,
 }
 
 impl Format {
@@ -30,6 +32,8 @@ impl Format {
             Format::TarGz => "TAR.GZ",
             Format::Rar => "RAR",
             Format::Lzh => "LZH",
+            Format::Zst => "Zstandard",
+            Format::TarZst => "TAR.ZST",
         }
     }
 
@@ -42,19 +46,21 @@ impl Format {
             Format::TarGz => "tar.gz",
             Format::Rar => "rar",
             Format::Lzh => "lzh",
+            Format::Zst => "zst",
+            Format::TarZst => "tar.zst",
         }
     }
 
     pub fn max_level(self) -> u8 {
         match self {
-            Format::Tar | Format::Rar | Format::Lzh => 0,
+            Format::Tar | Format::Rar | Format::Lzh | Format::Zst | Format::TarZst => 0,
             _ => 9,
         }
     }
 
     pub fn default_level(self) -> u8 {
         match self {
-            Format::Tar | Format::Rar | Format::Lzh => 0,
+            Format::Tar | Format::Rar | Format::Lzh | Format::Zst | Format::TarZst => 0,
             Format::SevenZ => 5,
             _ => 6,
         }
@@ -76,6 +82,8 @@ const BROWSABLE: &[(&str, Format)] = &[
     ("tar", Format::Tar),
     ("tgz", Format::TarGz),
     ("gz", Format::Gz),
+    ("tzst", Format::TarZst),
+    ("zst", Format::Zst),
     ("lzh", Format::Lzh),
     ("lha", Format::Lzh),
     ("jar", Format::Zip),
@@ -117,6 +125,9 @@ pub fn sweep_temp(root: &std::path::Path, keep: std::time::Duration, now: std::t
 pub fn browsable(name: &[u8]) -> Option<Format> {
     if is_tar_gz(name) {
         return Some(Format::TarGz);
+    }
+    if name.len() > 8 && name[name.len() - 8..].eq_ignore_ascii_case(b".tar.zst") {
+        return Some(Format::TarZst);
     }
     let ext = ext_of(name);
     BROWSABLE.iter().find(|(e, _)| ext.eq_ignore_ascii_case(e.as_bytes())).map(|&(_, f)| f)

@@ -355,3 +355,30 @@ fn xz_compressed_modules_are_unpacked() {
         let _ = super::super::xz_module(&mut Cursor::new(bytes));
     }
 }
+
+#[test]
+fn zstd_compressed_modules_are_unpacked() {
+    let module = sign_module(build(module_spec()), &kernel_signature());
+    let frame = ruzstd::encoding::compress_to_vec(module.as_slice(), ruzstd::encoding::CompressionLevel::Fastest);
+    let mut packed = vec![0x50, 0x2a, 0x4d, 0x18, 3, 0, 0, 0, 1, 2, 3];
+    packed.extend_from_slice(&frame);
+    let found = super::super::zst_module(&mut Cursor::new(packed.clone())).unwrap();
+    assert_eq!(value(&found, Field::Compression).as_deref(), Some("Zstandard"));
+    assert_eq!(value(&found, Field::FileDescription).as_deref(), Some("Test driver"));
+    assert_eq!(value(&found, Field::Signature).as_deref(), Some("Linux module signature (PKCS#7, SHA-512)"));
+    assert!(super::super::zst_module(&mut Cursor::new(b"\x28\xb5\x2f\xfdgarbage".to_vec())).is_none());
+    assert!(super::super::compressed_module(b"loop.KO.ZST") && !super::super::compressed_module(b"data.zst"));
+    for cut in (0..packed.len()).step_by(5) {
+        let _ = super::super::zst_module(&mut Cursor::new(packed[..cut].to_vec()));
+    }
+    let mut seed = 0x2e57_2e57_2e57_2e57u64;
+    for _ in 0..300 {
+        let mut bytes = packed.clone();
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        let at = (seed as usize) % bytes.len();
+        bytes[at] ^= (seed >> 40) as u8 | 1;
+        let _ = super::super::zst_module(&mut Cursor::new(bytes));
+    }
+}
