@@ -21,6 +21,7 @@ pub struct Item {
     pub size: u64,
     pub modified: i64,
     pub dir: bool,
+    pub mode: Option<u16>,
     pub ordinal: usize,
     pub zip_name: String,
 }
@@ -45,6 +46,7 @@ pub(crate) struct Raw {
     pub(crate) size: u64,
     modified: i64,
     pub(crate) dir: bool,
+    mode: Option<u16>,
     pub(crate) link: bool,
 }
 
@@ -172,7 +174,8 @@ pub(crate) fn zip_entries(f: &mut (impl Read + Seek), len: u64, offset_min: i32)
         if modified == 0 {
             modified = dos_ticks(date, time, offset_min);
         }
-        out.push(Raw { name, utf8, size, modified, dir, link });
+        let mode = (made_by == 3 && ext >> 16 != 0).then_some((ext >> 16) as u16 & 0o7777);
+        out.push(Raw { name, utf8, size, modified, dir, link, mode });
         remaining = remaining.saturating_sub(xlen);
         let skip = clen.min(remaining);
         cd.seek_relative(skip as i64).map_err(io_error)?;
@@ -195,7 +198,7 @@ pub(crate) fn sevenz_index(path: &Path, password: Option<&Secret>) -> Result<(Ve
             let unix = if e.windows_attributes & 0x8000 != 0 { (e.windows_attributes >> 16) & 0o170_000 } else { 0 };
             let link = e.windows_attributes & 0x400 != 0 || unix == 0o120_000;
             let modified = if e.has_last_modified_date { u64::from(e.last_modified_date) as i64 } else { 0 };
-            Raw { name: e.name.clone().into_bytes(), utf8: true, size: e.size, modified, dir: e.is_directory, link }
+            Raw { name: e.name.clone().into_bytes(), utf8: true, size: e.size, modified, dir: e.is_directory, link, mode: (e.windows_attributes & 0x8000 != 0).then_some((e.windows_attributes >> 16) as u16 & 0o7777) }
         })
         .collect();
     Ok((raws, a))
@@ -217,7 +220,7 @@ fn tar_index(r: impl Read) -> Result<Vec<Raw>, PlatformError> {
         let h = e.header();
         let kind = h.entry_type();
         let regular = kind.is_file() || kind.is_contiguous() || kind.is_dir();
-        out.push(Raw { name: e.path_bytes().into_owned(), utf8: false, size: e.size(), modified: unix_ticks(h.mtime().unwrap_or(0) as i64), dir: kind.is_dir(), link: !regular });
+        out.push(Raw { name: e.path_bytes().into_owned(), utf8: false, size: e.size(), modified: unix_ticks(h.mtime().unwrap_or(0) as i64), dir: kind.is_dir(), link: !regular, mode: h.mode().ok().map(|m| m as u16 & 0o7777) });
     }
     Ok(out)
 }
@@ -313,7 +316,7 @@ pub(crate) fn rar_index(path: &Path, password: Option<&Secret>, offset_min: i32)
         let h = h.map_err(|e| rar_error(e, password.is_some()))?;
         let name = h.filename.to_string_lossy().into_owned().into_bytes();
         let modified = dos_ticks((h.file_time >> 16) as u16, h.file_time as u16, offset_min);
-        out.push(Raw { name, utf8: true, size: h.unpacked_size, modified, dir: h.is_directory(), link: h.file_attr & 0x400 != 0 });
+        out.push(Raw { name, utf8: true, size: h.unpacked_size, modified, dir: h.is_directory(), mode: None, link: h.file_attr & 0x400 != 0 });
     }
     Ok(out)
 }
@@ -328,7 +331,7 @@ fn lzh_index(path: &Path, offset_min: i32) -> Result<Vec<Raw>, PlatformError> {
     loop {
         let h = r.header();
         let modified = if h.level < 2 { dos_ticks((h.last_modified >> 16) as u16, h.last_modified as u16, offset_min) } else { unix_ticks(h.last_modified as i64) };
-        out.push(Raw { name: h.parse_pathname_to_str().into_bytes(), utf8: true, size: h.original_size, modified, dir: h.is_directory(), link: false });
+        out.push(Raw { name: h.parse_pathname_to_str().into_bytes(), utf8: true, size: h.original_size, modified, dir: h.is_directory(), mode: None, link: false });
         if !r.seek_next_file().map_err(lzh_error)? {
             return Ok(out);
         }
@@ -369,7 +372,7 @@ fn build(archive: &FsPath, path: &Path, len: u64, offset_min: i32) -> Result<Ind
             let mut f = File::open(path).map_err(io_error)?;
             let head = read_at(&mut f, 0, len.min(32) as usize).map_err(io_error)?;
             let modified = f.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| unix_ticks(d.as_secs() as i64));
-            (vec![Raw { name: archive::stem(archive.file_name()).to_vec(), utf8: false, size: crate::zstd::content_size(&head).or_else(|| zst_counted(path, len)).unwrap_or(0), modified, dir: false, link: false }], None)
+            (vec![Raw { name: archive::stem(archive.file_name()).to_vec(), utf8: false, size: crate::zstd::content_size(&head).or_else(|| zst_counted(path, len)).unwrap_or(0), modified, dir: false, mode: None, link: false }], None)
         }
         Format::Gz => {
             let mut f = File::open(path).map_err(io_error)?;
@@ -378,7 +381,7 @@ fn build(archive: &FsPath, path: &Path, len: u64, offset_min: i32) -> Result<Ind
             let h = gz_head(&head).ok_or_else(|| corrupt("The GZip header is damaged"))?;
             let stem = archive::stem(archive.file_name()).to_vec();
             let name = h.name.map(|n| n.rsplit(|&c| c == b'/' || c == b'\\').next().unwrap_or(&[]).to_vec()).filter(|n| !n.is_empty()).unwrap_or(stem);
-            (vec![Raw { name, utf8: false, size: le32(&tail, 0) as u64, modified: h.modified, dir: false, link: false }], None)
+            (vec![Raw { name, utf8: false, size: le32(&tail, 0) as u64, modified: h.modified, dir: false, mode: None, link: false }], None)
         }
     };
     let chosen = archive::chosen_encoding(archive);
@@ -408,7 +411,7 @@ fn build(archive: &FsPath, path: &Path, len: u64, offset_min: i32) -> Result<Ind
         match names::safe_path(&text).filter(|_| !r.link) {
             Some(path) => {
                 let key = fold(&path);
-                index.items.push(Item { path, key, size: if r.dir { 0 } else { r.size }, modified: r.modified, dir: r.dir, ordinal, zip_name });
+                index.items.push(Item { path, key, size: if r.dir { 0 } else { r.size }, modified: r.modified, dir: r.dir, mode: r.mode, ordinal, zip_name });
             }
             None if text.trim_matches(['/', '\\', '.']).is_empty() => {}
             None => index.rejected.push(text),

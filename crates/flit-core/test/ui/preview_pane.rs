@@ -9,12 +9,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 fn app(size: (u32, u32)) -> App {
+    fixture(size, "a.rs", 1.0)
+}
+
+fn fixture(size: (u32, u32), file: &str, scale: f32) -> App {
     let state = Persisted { path: Location::parse(r"C:\work").unwrap(), ..Default::default() };
-    let mut app = App::new(state, Vec::new(), 0, false, 1.0, size, Instant::now());
+    let mut app = App::new(state, Vec::new(), 0, false, scale, size, Instant::now());
     let t = app.tab();
     let mut listing = Listing::default();
     let mut keys = SortKeys::new(CaseMode::Insensitive);
-    for (n, attrs) in [("docs", attr::DIR), ("a.rs", 0), ("b.png", 0), ("c.docx", 0)] {
+    for (n, attrs) in [("docs", attr::DIR), (file, 0), ("b.png", 0), ("c.docx", 0)] {
         let i = listing.push(n.as_bytes(), Meta { attrs, size: 100, modified: 1, ..Default::default() });
         keys.push(listing.name(i));
     }
@@ -343,7 +347,7 @@ fn a_pdf_requests_visible_pages_and_cancels_pages_scrolled_out_of_view() {
     let initial = requests(&mut a).pop().unwrap();
     let mut pages = vec![None; 10];
     pages[0] = Some(preview::pdf::Size { width: 300.0, height: 500.0 });
-    a.on_preview(initial.gen, PreviewData::Pdf(pages));
+    a.on_preview(initial.gen, PreviewData::Pdf(preview::pdf::Document { pages, ..Default::default() }));
     frame(&mut a);
     let get_pages = |a: &mut App| {
         a.drain_effects()
@@ -678,15 +682,15 @@ fn documents_wrap_to_the_pane_width() {
     let mut g = Gfx::new(Mono, 1024);
     let mut widths = FxHashMap::default();
     let d = preview::text_doc("aaaa bbbb cccc\nverylongwordthatbreaks", None);
-    let lay = layout_doc(&mut g, &d, 95.0, (1.0, 12.5), &mut widths, true, "");
+    let lay = layout_doc(&mut g, &d, (95.0, 0.0), (1.0, 12.5), &mut widths, true, "");
     let lines: Vec<String> = lay.lines.iter().map(|l| lay.pieces[l.pieces.start as usize..l.pieces.end as usize].iter().map(|p| &d.text[p.start as usize..p.end as usize]).collect()).collect();
     assert_eq!(lines, ["aaaa bbbb ", "cccc", "verylongw", "ordthatbr", "eaks"]);
     let code = preview::text_doc("fn main() { let x = 1; }", Some(preview::syntax::by_ext("rs").unwrap()));
-    assert_eq!(layout_doc(&mut g, &code, 50.0, (1.0, 12.5), &mut widths, false, "").lines.len(), 1);
-    let lay = layout_doc(&mut g, &d, 95.0, (1.0, 12.5), &mut widths, false, "long");
+    assert_eq!(layout_doc(&mut g, &code, (50.0, 0.0), (1.0, 12.5), &mut widths, false, "").lines.len(), 1);
+    let lay = layout_doc(&mut g, &d, (95.0, 0.0), (1.0, 12.5), &mut widths, false, "long");
     assert_eq!((lay.shown, lay.lines.len(), lay.lines[0].num), (1, 1, 2));
     let md = preview::markdown_doc("# Title\n\nbody text here");
-    let lay = layout_doc(&mut g, &md, 400.0, (1.0, 12.5), &mut widths, true, "");
+    let lay = layout_doc(&mut g, &md, (400.0, 0.0), (1.0, 12.5), &mut widths, true, "");
     assert_eq!(lay.lines.len(), 2);
     assert!(lay.lines[0].h > 0.0 && lay.height > lay.lines[1].y);
 }
@@ -697,7 +701,7 @@ fn markdown_tables_wrap_cells_inside_the_pane_and_paint_the_header() {
     let d = preview::markdown_doc("| L | C | R |\n|:---|:---:|---:|\n| ab | ABCDEFGHIJKLMNO | 1234 |\n\nafter");
     assert!(line_matches(&d, 0, "fghij"));
     assert!(!line_matches(&d, 0, "lcr"));
-    let wide = layout_doc(&mut Gfx::new(Mono, 1024), &d, 400.0, (1.0, 12.5), &mut FxHashMap::default(), true, "");
+    let wide = layout_doc(&mut Gfx::new(Mono, 1024), &d, (400.0, 0.0), (1.0, 12.5), &mut FxHashMap::default(), true, "");
     let header = &wide.pieces[0..3];
     let values = &wide.pieces[3..6];
     assert_eq!(header[0].x, values[0].x);
@@ -735,7 +739,7 @@ fn markdown_tables_wrap_cells_inside_the_pane_and_paint_the_header() {
 #[test]
 fn markdown_table_headers_stay_whole_when_each_word_can_fit() {
     let d = preview::markdown_doc("Name | Progress | Score\n--- | :---: | ---:\nParser | Wrapped content with words that span multiple lines | 123");
-    let lay = layout_doc(&mut Gfx::new(Mono, 1024), &d, 320.0, (1.0, 12.5), &mut FxHashMap::default(), true, "");
+    let lay = layout_doc(&mut Gfx::new(Mono, 1024), &d, (320.0, 0.0), (1.0, 12.5), &mut FxHashMap::default(), true, "");
     let header: Vec<_> = lay.pieces[lay.lines[0].pieces.start as usize..lay.lines[0].pieces.end as usize].iter().map(|p| &d.text[p.start as usize..p.end as usize]).collect();
     assert_eq!(header, ["Name", "Progress", "Score"]);
     assert!(lay.lines.len() > 2);
@@ -745,7 +749,7 @@ fn markdown_table_headers_stay_whole_when_each_word_can_fit() {
 fn markdown_tables_keep_every_column_visible_when_only_one_glyph_fits() {
     let mut g = Gfx::new(Mono, 1024);
     let d = preview::markdown_doc("A|B|C\n---|---|---\nx|y|z");
-    let lay = layout_doc(&mut g, &d, 10.0, (1.0, 12.5), &mut FxHashMap::default(), true, "");
+    let lay = layout_doc(&mut g, &d, (10.0, 0.0), (1.0, 12.5), &mut FxHashMap::default(), true, "");
     let lines: Vec<_> = lay
         .lines
         .iter()
@@ -764,7 +768,7 @@ fn markdown_tables_keep_every_column_visible_when_only_one_glyph_fits() {
 fn markdown_hard_breaks_start_new_visual_lines_in_the_same_paragraph() {
     let mut g = Gfx::new(Mono, 512);
     let d = preview::markdown_doc("one  \ntwo\\\n**three**");
-    let lay = layout_doc(&mut g, &d, 400.0, (1.0, 12.5), &mut FxHashMap::default(), true, "");
+    let lay = layout_doc(&mut g, &d, (400.0, 0.0), (1.0, 12.5), &mut FxHashMap::default(), true, "");
     let lines: Vec<String> = lay
         .lines
         .iter()
@@ -1626,4 +1630,203 @@ fn review_dragging_document_text_replaces_card_selection() {
     assert!(!a.preview.r.card.contains(spot_xy(&a, 0, 5).0, spot_xy(&a, 0, 5).1));
     drag_spots(&mut a, (0, 0), (0, 5));
     assert_eq!(copied(&mut a, Key::Char('C'), CTRL).0, ["hello"]);
+}
+
+#[test]
+fn inspector_summary_precedes_the_code_without_entering_copied_text() {
+    let mut a = text_preview((1080, 620), "one\ntwo");
+    let tree = a.accessibility();
+    let pane = tree.by_name(S::A11yRegionPreview.t()).unwrap();
+    assert!(pane.children.iter().any(|&i| tree.nodes[i].name == "a.rs"));
+    assert!(a.preview.doc.as_ref().unwrap().lines[0].y > 0.0);
+    click_spot(&mut a, (0, 0), MouseButton::Left, 1);
+    press(&mut a, Key::Char('A'), CTRL);
+    assert_eq!(copied(&mut a, Key::Char('C'), CTRL).0, [if a.caps.unix_paths { "one\ntwo" } else { "one\r\ntwo" }]);
+}
+
+fn summarized_file(file: &str, doc: Doc, scale: f32) -> App {
+    let mut a = fixture((1200, 750), file, scale);
+    a.set_pane_state(PaneState { visible: true, right_w: 200.0, ..Default::default() });
+    select(&mut a, file);
+    frame(&mut a);
+    let req = requests(&mut a).pop().unwrap();
+    a.on_preview(req.gen, PreviewData::Doc(doc));
+    frame(&mut a);
+    a
+}
+
+#[test]
+fn archive_preview_shows_real_sizes_and_modes_and_copies_filtered_paths() {
+    use crate::a11y::Role;
+    let mut rows = vec![preview::ArchiveRow { name: "bin".into(), dir: true, size: None, mode: Some(0o755) }];
+    rows.extend((0..40).map(|k| preview::ArchiveRow { name: format!("file-{k}.txt"), dir: false, size: Some(3), mode: None }));
+    let archive = preview::ArchivePreview { format: crate::archive::Format::TarZst, packed: 24, unpacked: Some(120), rows, truncated: false };
+    for scale in [1.0, 1.5] {
+        let mut a = summarized_file("backup.tar.zst", archive.clone().into_doc().unwrap(), scale);
+        let tree = a.accessibility();
+        assert_eq!(tree.by_name(S::PreviewSummarySavings.t()).unwrap().value, "80%");
+        let grid = tree.nodes.iter().find(|n| n.role == Role::DataGrid && n.name.contains("Zstandard")).unwrap();
+        assert!(grid.children.len() < 41);
+        let dir = &tree.nodes[grid.children[1]];
+        assert_eq!(dir.name, "bin");
+        assert_eq!(dir.children.iter().map(|&i| tree.nodes[i].name.as_str()).collect::<Vec<_>>(), ["bin", "—", "0755"]);
+        assert!(dir.children.iter().all(|&i| tree.nodes[i].bounds.right() <= a.preview.r.body.right() + 0.1));
+        a.focus = Focus::Preview;
+        press(&mut a, Key::PageDown, NO);
+        frame(&mut a);
+        assert!(a.preview.scroll > 0.0);
+        a.open_inspector_filter();
+        assert!(a.inspector_insert("file-13"));
+        frame(&mut a);
+        assert_eq!(a.preview.doc.as_ref().unwrap().shown, 1);
+        a.preview.filtering = false;
+        press(&mut a, Key::Char('A'), CTRL);
+        assert_eq!(copied(&mut a, Key::Char('C'), CTRL).0, ["file-13.txt"]);
+    }
+}
+
+#[test]
+fn archive_preview_does_not_claim_savings_for_empty_unknown_or_expanded_payloads() {
+    for (unpacked, saved) in [(None, "—"), (Some(0), "—"), (Some(1), "0%")] {
+        let archive = preview::ArchivePreview { format: crate::archive::Format::Zip, packed: 32, unpacked, rows: Vec::new(), truncated: false };
+        let mut a = summarized_file("sample.zip", archive.into_doc().unwrap(), 1.0);
+        assert_eq!(a.accessibility().by_name(S::PreviewSummarySavings.t()).unwrap().value, saved);
+        a.on_preview(a.preview.gen, PreviewData::Basic { poster: None, note: Some(Note::Message("broken".into())) });
+        frame(&mut a);
+        assert!(a.accessibility().by_name(S::PreviewSummarySavings.t()).is_none());
+    }
+}
+
+#[test]
+fn only_valid_delimited_tables_report_rows_and_columns() {
+    for (name, ext, text) in [("items.CSV", "CSV", "a,b,c\n1,2,3"), ("items.tsv", "tsv", "a\tb\tc\n1\t2\t3")] {
+        let mut a = summarized_file(name, preview::build_file(Kind::Text, ext.as_bytes(), text.as_bytes()), 1.0);
+        let tree = a.accessibility();
+        assert_eq!(tree.by_name(S::PreviewSummaryRows.t()).unwrap().value, "2");
+        let pane = tree.by_name(S::A11yRegionPreview.t()).unwrap();
+        let columns = pane.children.iter().map(|&i| &tree.nodes[i]).find(|n| n.name == S::PreviewSummaryColumns.t()).unwrap();
+        assert_eq!(columns.value, "3");
+        mouse(&mut a, (columns.bounds.x + 4.0, columns.bounds.y + 4.0), MouseButton::Left, 1);
+        assert_eq!(copied(&mut a, Key::Char('C'), CTRL).0, ["3"]);
+        press(&mut a, Key::Home, NO);
+        assert_eq!(copied(&mut a, Key::Char('C'), CTRL).0, ["2"]);
+        press(&mut a, Key::Escape, NO);
+        press(&mut a, Key::Char('A'), CTRL);
+        assert!(copied(&mut a, Key::Char('C'), CTRL).0[0].starts_with("a\tb\tc"));
+        let bad = preview::build_file(Kind::Text, ext.as_bytes(), b"one column");
+        a.on_preview(a.preview.gen, PreviewData::Doc(bad));
+        frame(&mut a);
+        assert!(a.accessibility().by_name(S::PreviewSummaryRows.t()).is_none());
+    }
+}
+
+fn visual_preview(name: &str, data: PreviewData, group: Option<S>, rows: &[(S, &str)]) -> App {
+    let mut a = fixture((900, 600), name, 1.0);
+    a.set_pane_state(PaneState { visible: true, right_w: 200.0, ..Default::default() });
+    select(&mut a, name);
+    frame(&mut a);
+    let req = requests(&mut a).pop().unwrap();
+    a.on_preview(req.gen, data);
+    assert!(a.drain_effects().any(|e| matches!(e, Effect::PreviewFacts(r) if r.gen == req.gen)));
+    a.on_preview(req.gen, PreviewData::Facts { poster: None, groups: vec![PropGroup { title: group.map_or_else(String::new, |s| s.t().to_owned()), rows: rows.iter().map(|(s, v)| (s.t().to_owned(), v.to_string())).collect() }] });
+    frame(&mut a);
+    a
+}
+
+fn check_summary(a: &mut App, label: S, expected: &str) {
+    let tree = a.accessibility();
+    let pane = tree.by_name(S::A11yRegionPreview.t()).unwrap();
+    let field = pane.children.iter().map(|&k| &tree.nodes[k]).find(|n| n.name == label.t()).unwrap();
+    assert_eq!(field.value, expected);
+    assert!(field.bounds.y >= a.preview.r.body.y && field.bounds.bottom() < a.preview.r.body.y + 215.0);
+    mouse(a, (field.bounds.x + 3.0, field.bounds.y + 3.0), MouseButton::Left, 1);
+    assert_eq!(copied(a, Key::Char('C'), CTRL).0, [expected]);
+    press(a, Key::Escape, NO);
+}
+
+#[test]
+fn rich_image_keeps_original_dimensions_and_ignores_stale_facts() {
+    let mut a = visual_preview("island.jpg", PreviewData::Image(video_frame(12)), None, &[(S::DetailsColumnDimensions, "4032 × 2688"), (S::DetailsColumnCameraModel, "R6"), (S::DetailsColumnDateTaken, "")]);
+    a.on_preview(a.preview.gen + 1, PreviewData::Facts { poster: None, groups: Vec::new() });
+    frame(&mut a);
+    check_summary(&mut a, S::DetailsColumnDimensions, "4032 × 2688");
+    check_summary(&mut a, S::PreviewSummaryCamera, "R6");
+    assert!(!a.preview.fields.rows.is_empty());
+    assert!(a.shows_image());
+}
+
+#[test]
+fn rich_video_keeps_seek_and_volume_below_resolution() {
+    let mut a = visual_preview("coast.mp4", PreviewData::Media { video: true, poster: None }, None, &[(S::FileinfoFieldResolution, "1920 × 1080")]);
+    check_summary(&mut a, S::FileinfoFieldResolution, "1920 × 1080");
+    let gen = a.preview.gen;
+    a.on_hosted(HostEvent::Metadata { gen, rows: vec![(S::PreviewSummaryCodec, "H.264".into())] });
+    a.on_hosted(HostEvent::Metadata { gen: gen + 1, rows: Vec::new() });
+    frame(&mut a);
+    check_summary(&mut a, S::PreviewSummaryCodec, "H.264");
+    let r = a.preview.r;
+    assert!(r.media.y > r.body.y && r.seek.w > 0.0 && r.volume.w > 0.0 && r.media.bottom() <= r.play.y);
+}
+
+#[test]
+fn rich_audio_shows_artist_and_opens_the_cover_without_losing_playback() {
+    let mut a = visual_preview("waves.mp3", PreviewData::Media { video: false, poster: Some(video_frame(4)) }, None, &[(S::DetailsColumnArtist, "North Coast"), (S::DetailsColumnAlbum, "Tides")]);
+    check_summary(&mut a, S::PreviewSummaryArtist, "North Coast");
+    a.preview_click(PaneHit::Play);
+    press(&mut a, Key::Enter, NO);
+    frame(&mut a);
+    assert!(a.shows_cover());
+    press(&mut a, Key::Escape, NO);
+    frame(&mut a);
+    assert!(a.preview.media.playing && a.preview_rect(PaneHit::Cover).is_some());
+}
+
+#[test]
+fn rich_pdf_exposes_page_count_and_author_without_stealing_page_scroll() {
+    let mut a = visual_preview("atlas.pdf", PreviewData::Pdf(preview::pdf::Document { pages: vec![None; 14], ..Default::default() }), None, &[(S::DetailsColumnAuthors, "Mira")]);
+    check_summary(&mut a, S::FileinfoFieldPages, "14");
+    check_summary(&mut a, S::DetailsColumnAuthors, "Mira");
+    press(&mut a, Key::PageDown, NO);
+    frame(&mut a);
+    assert!(a.preview.scroll > 0.0);
+}
+
+#[test]
+fn rich_book_places_authors_above_cover_and_keeps_details() {
+    let mut a = visual_preview("harbour.epub", PreviewData::Basic { poster: Some(video_frame(4)), note: None }, Some(S::FileinfoSectionBook), &[(S::FileinfoFieldAuthors, "Mira"), (S::FileinfoFieldIsbn, "0123")]);
+    check_summary(&mut a, S::FileinfoFieldAuthors, "Mira");
+    assert!(a.preview_rect(PaneHit::Cover).unwrap().y > a.preview.r.body.y);
+    assert_eq!(a.accessibility().by_name(S::FileinfoFieldIsbn.t()).unwrap().value, "0123");
+}
+
+#[test]
+fn rich_program_surfaces_architecture_and_version_and_retains_other_fields() {
+    let mut a = visual_preview("editor.exe", PreviewData::Basic { poster: None, note: None }, Some(S::FileinfoSectionProgram), &[(S::FileinfoFieldArchitecture, "x64"), (S::FileinfoFieldFileVersion, "1.7.2"), (S::FileinfoFieldSubsystem, "Console")]);
+    assert!(a.accessibility().by_name(S::FileinfoFieldArchitecture.t()).unwrap().bounds.y < a.preview.r.body.y + 95.0);
+    check_summary(&mut a, S::FileinfoFieldArchitecture, "x64");
+    check_summary(&mut a, S::FileinfoFieldFileVersion, "1.7.2");
+    let tree = a.accessibility();
+    let mut versions = tree.nodes.iter().filter(|n| n.name == S::FileinfoFieldFileVersion.t());
+    let row = versions.next().unwrap().bounds;
+    assert!(versions.next().is_none());
+    drag(&mut a, (row.right() - 50.0, row.y + 4.0), (row.right() - 20.0, row.y + 4.0));
+    assert_eq!(copied(&mut a, Key::Char('C'), CTRL).0, ["1.7"]);
+    assert_eq!(a.accessibility().by_name(S::FileinfoFieldSubsystem.t()).unwrap().value, "Console");
+}
+
+#[test]
+fn rich_archive_elides_a_long_path_in_one_row_but_preserves_the_path() {
+    let path = "usr/share/data/configuration.json";
+    let rows = vec![preview::ArchiveRow { name: path.into(), dir: false, size: Some(124), mode: None }];
+    let doc = preview::ArchivePreview { format: crate::archive::Format::Zip, packed: 40, unpacked: Some(124), rows, truncated: false }.into_doc().unwrap();
+    let mut a = summarized_file("bundle.zip", doc, 1.0);
+    let lay = a.preview.doc.as_ref().unwrap();
+    assert_eq!(lay.lines.len(), 1);
+    let b = a.preview.r.body;
+    let hit = a.preview_hit(b.x + 24.0, b.y + lay.lines[0].y + 4.0).unwrap();
+    assert_eq!(a.tip_text(hit).unwrap().line, path);
+    assert!(a.accessibility().by_name(path).is_some());
+    a.focus = Focus::Preview;
+    press(&mut a, Key::Char('A'), CTRL);
+    assert_eq!(copied(&mut a, Key::Char('C'), CTRL).0, [path]);
 }

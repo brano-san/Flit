@@ -279,6 +279,7 @@ impl App {
                 PaneHit::Tool(PaneTool::Scale(Scale::Original)) => text(S::TooltipInspectorOriginal, "inspector.scale"),
                 PaneHit::Tool(PaneTool::Scale(Scale::Custom)) => text(S::TooltipInspectorCustom, "inspector.scale"),
                 PaneHit::Tool(PaneTool::Grid) => text(S::TooltipInspectorGrid, "inspector.grid"),
+                PaneHit::ArchivePath(index) => (self.archive_path_tip(index)?, None),
                 PaneHit::Title => text(S::TooltipInspectorTitle, ""),
                 PaneHit::CardDetails => text(S::TooltipInspectorDetails, "inspector.details"),
                 PaneHit::CardClose => text(S::TooltipInspectorCardClose, ""),

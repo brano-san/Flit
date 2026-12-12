@@ -13,6 +13,42 @@ pub fn sniff(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
+pub fn dimensions(bytes: &[u8]) -> Option<(u32, u32, u8)> {
+    let (w, h, bits) = match sniff(bytes)? {
+        "jpeg" => {
+            use jpeg_decoder::{Decoder, PixelFormat};
+            let mut decoder = Decoder::new(Cursor::new(bytes));
+            decoder.read_info().ok()?;
+            let info = decoder.info()?;
+            let bits = match info.pixel_format {
+                PixelFormat::L8 => 8,
+                PixelFormat::L16 => 16,
+                PixelFormat::RGB24 => 24,
+                PixelFormat::CMYK32 => 32,
+            };
+            (u32::from(info.width), u32::from(info.height), bits)
+        }
+        "png" if bytes.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR") => {
+            let w = u32::from_be_bytes(bytes.get(16..20)?.try_into().ok()?);
+            let h = u32::from_be_bytes(bytes.get(20..24)?.try_into().ok()?);
+            let channels = match *bytes.get(25)? {
+                0 | 3 => 1,
+                2 => 3,
+                4 => 2,
+                6 => 4,
+                _ => return None,
+            };
+            let bits = bytes[24];
+            if !matches!(bits, 1 | 2 | 4 | 8 | 16) {
+                return None;
+            }
+            (w, h, channels * bits)
+        }
+        _ => return None,
+    };
+    (w > 0 && h > 0).then_some((w, h, bits))
+}
+
 pub fn decode(bytes: &[u8], px: u32) -> Option<Bitmap> {
     let image = match sniff(bytes)? {
         "jpeg" => jpeg(bytes, px),

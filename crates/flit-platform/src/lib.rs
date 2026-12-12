@@ -381,7 +381,7 @@ pub trait Shell: Sized {
     fn poster(&mut self, _path: &FsPath, _size: u32) -> Option<Bitmap> {
         None
     }
-    fn pdf_document(&mut self, _req: &flit_core::preview::PreviewRequest) -> Option<Vec<Option<flit_core::preview::pdf::Size>>> {
+    fn pdf_document(&mut self, _req: &flit_core::preview::PreviewRequest) -> Option<flit_core::preview::pdf::Document> {
         None
     }
     fn pdf_page(&mut self, _req: &flit_core::preview::PreviewRequest, _page: u32) -> Option<Bitmap> {
@@ -391,6 +391,9 @@ pub trait Shell: Sized {
         flit_core::listing::ColumnValues::default()
     }
     fn properties(&mut self, _path: &FsPath) -> Vec<PropGroup> {
+        Vec::new()
+    }
+    fn inspector_values(&mut self, _path: &FsPath, _keys: &[(&str, flit_core::i18n::S)]) -> Vec<(String, String)> {
         Vec::new()
     }
     fn summary(&mut self, _path: &FsPath) -> Vec<(String, String)> {

@@ -14,7 +14,13 @@ impl App {
         g.dl.rect(line, if hot { t.accent } else { t.separator });
         g.dl.set_clip(Some(r.body));
         self.preview.hmax = 0.0;
-        let extent = self.draw_preview_body(g, t);
+        let icon = self.icon_font(23.0);
+        let head = self.preview.draw_visual_summary(g, t, self.scale, icon);
+        let fixed = self.preview.visual.is_some() && !matches!(self.preview.content, Content::Basic(_));
+        if fixed {
+            g.dl.set_clip(Some(self.preview.canvas()));
+        }
+        let extent = self.draw_preview_body(g, t) + if fixed { head } else { 0.0 };
         g.dl.set_clip(None);
         let p = &mut self.preview;
         p.extent = extent;
@@ -49,7 +55,9 @@ impl App {
         let r = self.preview.r.tools;
         g.dl.rect(r, t.chrome);
         g.dl.rect(Rect::new(r.x, r.bottom() - 1.0, r.w, 1.0), t.separator);
-        let bw = self.s(TOOL_W);
+        let summary = self.preview.visual.as_ref().or_else(|| self.preview.doc.as_ref()?.summary.as_ref());
+        let rich = summary.is_some_and(|s| !s.short);
+        let bw = if summary.is_some() { self.s(TOOL_W).min(((r.w - self.s(if self.shows_image() { 80.0 } else { 71.0 })) / if self.shows_image() { 8.0 } else { 7.0 }).floor().max(self.s(14.0))) } else { self.s(TOOL_W) };
         let y = r.y + ((r.h - bw) / 2.0).round();
         let mut x = r.x + self.s(4.0);
         self.tool_button(g, t, Rect::new(x, y, bw, bw), if self.shows_cover() { super::super::G_BACK } else { G_CLOSE }, PaneHit::Close, false);
@@ -72,6 +80,7 @@ impl App {
         x += self.s(8.0);
         let look = self.preview.look;
         let mut tools: Vec<(&str, PaneHit, bool)> = match &self.preview.content {
+            Content::Doc(d) if d.archive.is_some() => Vec::new(),
             Content::Doc(d) => {
                 let wrap = self.preview.effective_wrap(d);
                 let mut v = vec![(G_WRAP, PaneHit::Tool(PaneTool::Wrap), wrap)];
@@ -110,11 +119,11 @@ impl App {
             }
             x += bw;
         }
-        let title = self.preview.subject.as_ref().map(|s| s.title.clone()).unwrap_or_default();
+        let title = self.preview.subject.as_ref().filter(|_| !rich).map(|s| s.title.clone()).unwrap_or_default();
         let font = self.ui_font(12.5);
         let room = (r.right() - x - self.s(16.0)).max(0.0);
         let tw = g.measure(&title, font).min((room - self.s(20.0)).max(0.0));
-        let w = tw + self.s(22.0);
+        let w = tw + self.s(if rich { 42.0 } else { 22.0 });
         let tr = Rect::new(r.right() - self.s(4.0) - w, y, w, bw);
         let open = self.preview.look.card;
         let state = self.button(Hit::Preview(PaneHit::Title), open, true);
@@ -124,6 +133,9 @@ impl App {
         }
         let ink = p.ink_of(state, t.text);
         let m = g.metrics(font);
+        if rich {
+            centered(g, Rect { w: self.s(24.0), ..tr }, G_DETAILS_OFF, self.icon_font(13.0), ink);
+        }
         g.text(tr.x + self.s(6.0), (tr.y + (tr.h + m.ascent - m.descent) / 2.0).round(), &title, font, ink, tw);
         let now = self.last_frame.unwrap_or_else(std::time::Instant::now);
         self.motion |= self.preview.turn.aim(if open { 90.0 } else { 0.0 }, self.animations, now, crate::ui::address::TURN);
@@ -135,6 +147,10 @@ impl App {
 
     fn foot_blocks(&self) -> (Vec<FootBlock>, Option<(P, usize)>) {
         match &self.preview.content {
+            Content::Doc(d) if d.archive.is_some() => {
+                let shown = self.preview.doc.as_ref().map_or(d.paras.len(), |l| l.shown);
+                (vec![("", self.settings.opts.inspector_size.to_string(), Some(PaneHit::Size))], Some((P::PreviewFilterFiles, shown)))
+            }
             Content::Doc(d) => {
                 let mut v = vec![("", self.settings.opts.inspector_size.to_string(), Some(PaneHit::Size)), (G_LINES, crate::ui::thousands(d.paras.len() as u64), None)];
                 if self.pretty_available() {
@@ -152,7 +168,7 @@ impl App {
             }
             Content::Image => {
                 let Some((w, h)) = self.preview.image.as_ref().map(|i| (i.width as f32, i.height as f32)) else { return (Vec::new(), None) };
-                let b = self.preview.r.body;
+                let b = self.preview.canvas();
                 let k = image_factor(self.preview.look.scale, self.preview.look.zoom, (w, h), (b.w, b.h));
                 let mut blocks = vec![("", format!("{}%", (k * 100.0).round()), Some(PaneHit::Size)), ("", format!("{} \u{D7} {}", w as u32, h as u32), None)];
                 if self.preview_is_svg() {
@@ -359,11 +375,18 @@ impl App {
         let groups = std::mem::take(&mut self.preview.facts);
         let bold = FontStyle::new(FontFamily::Ui, 12.5 * self.scale, true);
         for grp in &groups {
-            *y += self.s(6.0);
-            if !grp.title.is_empty() {
-                self.text_line(g, y, &grp.title, bold, t.text);
-            }
+            let mut heading = true;
             for (k, v) in &grp.rows {
+                if self.preview.visual.as_ref().is_some_and(|s| s.contains(k, v)) {
+                    continue;
+                }
+                if heading {
+                    heading = false;
+                    *y += self.s(6.0);
+                    if !grp.title.is_empty() {
+                        self.text_line(g, y, &grp.title, bold, t.text);
+                    }
+                }
                 self.wrapped_field(g, y, k, v, t);
             }
         }
@@ -589,6 +612,9 @@ impl App {
             }
             _ => {}
         }
+        if let Some(summary) = &self.preview.visual {
+            y = summary.height();
+        }
         let note = match &self.preview.content {
             Content::Basic(n) => n.as_ref().map(Note::text),
             Content::Handler if !self.preview.host.ready => Some(S::PreviewLoading.t().to_owned()),
@@ -597,7 +623,7 @@ impl App {
         if let Some((w, h)) = dims {
             let k = (b.w / w).min(self.s(220.0) / h).min(1.0);
             let (dw, dh) = ((w * k).round(), (h * k).round());
-            let cover = Rect::new((b.x + (b.w - dw) / 2.0).round(), b.y - self.preview.scroll, dw, dh);
+            let cover = Rect::new((b.x + (b.w - dw) / 2.0).round(), b.y + y - self.preview.scroll, dw, dh);
             g.dl.preview(cover);
             if matches!(self.preview.content, Content::Basic(_)) && !self.preview.look.card {
                 let top = b.y.max(cover.y);
@@ -611,7 +637,9 @@ impl App {
             }
             y += dh + self.s(12.0);
         }
-        self.header(g, t, &s, &mut y);
+        if self.preview.visual.is_none() {
+            self.header(g, t, &s, &mut y);
+        }
         let mut rows: Vec<(&str, String)> = Vec::new();
         if let Some((total, free)) = s.drive {
             let bar = Rect::new(b.x, b.y + y - self.preview.scroll, b.w, self.s(8.0));
@@ -691,7 +719,7 @@ impl App {
 
     pub(super) fn draw_image<B: TextBackend>(&mut self, g: &mut Gfx<B>, t: &Theme, w: f32, h: f32) -> f32 {
         use preview::SvgBackground as Bg;
-        let b = self.preview.r.body;
+        let b = self.preview.canvas();
         let look = self.preview.look;
         let k = image_factor(look.scale, look.zoom, (w, h), (b.w, b.h));
         let (dw, dh) = ((w * k).round(), (h * k).round());
@@ -806,18 +834,25 @@ impl App {
     }
 
     fn draw_media<B: TextBackend>(&mut self, g: &mut Gfx<B>, t: &Theme, s: &Subject, video: bool) -> f32 {
-        let b = self.preview.r.body;
-        let ch = self.s(CONTROLS_H);
+        let b = self.preview.canvas();
+        let ch = self.s(CONTROLS_H).min(b.h);
         let area = Rect::new(b.x, b.y, b.w, (b.h - ch - self.s(8.0)).max(0.0));
         self.preview.r.media = if video { area } else { Rect::default() };
         if let Some((w, h)) = self.preview.image.as_ref().map(|i| (i.width as f32, i.height as f32)) {
             let k = (area.w / w).min(area.h / h).min(1.0);
             let (dw, dh) = ((w * k).round(), (h * k).round());
-            g.dl.preview(Rect::new((area.x + (area.w - dw) / 2.0).round(), (area.y + (area.h - dh) / 2.0).round(), dw, dh));
+            let cover = Rect::new((area.x + (area.w - dw) / 2.0).round(), (area.y + (area.h - dh) / 2.0).round(), dw, dh);
+            g.dl.preview(cover);
+            if !video && !self.preview.look.card && dh > 0.0 {
+                self.preview.buttons.push((cover, PaneHit::Cover));
+                if self.hover == Hit::Preview(PaneHit::Cover) {
+                    g.dl.outline(cover, t.accent, self.s(2.0), self.s(2.0));
+                }
+            }
         } else {
             self.draw_icon(g, s, Rect::new((area.x + (area.w - self.s(ICON_PX)) / 2.0).round(), (area.y + (area.h - self.s(ICON_PX)) / 2.0).round(), self.s(ICON_PX), self.s(ICON_PX)));
         }
-        let row = Rect::new(b.x, area.bottom() + self.s(8.0), b.w, ch);
+        let row = Rect::new(b.x, b.bottom() - ch, b.w, ch);
         let m = &self.preview.media;
         let play = Rect::new(row.x, row.y, ch, ch);
         let icons = self.icon_font(12.0);
@@ -831,7 +866,11 @@ impl App {
         clock(&mut time, m.position);
         time.push_str(" / ");
         clock(&mut time, m.duration);
-        let tw = g.measure(&time, font);
+        if row.w < self.s(266.0) {
+            time.clear();
+            clock(&mut time, m.position);
+        }
+        let tw = g.measure(&time, font).min((row.w - self.s(128.0)).max(0.0));
         let vol_w = self.s(64.0).min(row.w / 4.0);
         let vol = Rect::new(row.right() - vol_w, row.y + (ch - self.s(6.0)) / 2.0, vol_w, self.s(6.0));
         let glyph = Rect::new(vol.x - self.s(24.0), row.y, self.s(20.0), ch);
@@ -843,7 +882,7 @@ impl App {
             g.dl.round_rect(Rect { w: (r.w * f).round(), ..r }, t.accent, r.h / 2.0);
         }
         let fm = g.metrics(font);
-        g.text(tx, (row.y + (ch + fm.ascent - fm.descent) / 2.0).round(), &time, font, t.text_dim, f32::INFINITY);
+        g.text(tx, (row.y + (ch + fm.ascent - fm.descent) / 2.0).round(), &time, font, t.text_dim, tw);
         centered(g, glyph, G_VOLUME, self.icon_font(11.0), t.text_dim);
         let grow = |r: Rect| Rect::new(r.x, row.y, r.w, ch);
         let pr = &mut self.preview.r;
@@ -852,6 +891,8 @@ impl App {
     }
 
     pub(super) fn draw_doc<B: TextBackend>(&mut self, g: &mut Gfx<B>, t: &Theme) -> f32 {
+        let (summary_icon, member_icon) = (self.icon_font(23.0), self.icon_font(12.0));
+        let decimal = self.style.decimal;
         let (sc, dark, mono) = (self.scale, self.dark, crate::ui::options::mono_px(self.settings.opts.inspector_size));
         let b = self.preview.r.body;
         let note_font = self.ui_font(12.0);
@@ -865,17 +906,44 @@ impl App {
         let wrap = p.effective_wrap(d);
         let numbers = d.mono && look.lines;
         let digits = (d.paras.len().max(1).ilog10() + 1) as usize;
-        let gutter = if numbers { char_w(g, &mut p.widths, '0', num_font) * digits as f32 + (12.0 * sc).round() } else { 0.0 };
-        let width = (b.w - gutter).max(0.0);
-        let key = hash::hash(&(width.to_bits(), sc.to_bits(), mono.to_bits(), wrap, &query));
+        let columns = d.archive.as_ref().map(|_| summary::Columns::new(b.w, sc));
+        let gutter = if numbers { char_w(g, &mut p.widths, '0', num_font) * digits as f32 + (12.0 * sc).round() } else { columns.map_or(0.0, |c| c.gutter) };
+        let width = (columns.map_or(b.w, |c| c.name - (4.0 * sc).round()) - gutter).max(0.0);
+        let short = p.r.pane.h < 238.0 * sc;
+        let key = hash::hash(&(short, b.w.to_bits(), width.to_bits(), sc.to_bits(), mono.to_bits(), wrap, &query, decimal, crate::i18n::lang()));
         if p.doc.as_ref().is_none_or(|l| l.key != key) {
-            let mut lay = layout_doc(g, d, width, (sc, mono), &mut p.widths, wrap, &query);
+            let summary = p.subject.as_ref().and_then(|s| summary::Summary::new(g, s, d, b.w, sc, decimal, short));
+            let top = summary.as_ref().map_or(0.0, |s| s.height()) + columns.map_or(0.0, |c| c.head);
+            let mut lay = layout_doc(g, d, (width, top), (sc, mono), &mut p.widths, wrap, &query);
+            lay.summary = summary;
             lay.key = key;
             p.doc = Some(lay);
         }
         p.r.gutter = gutter;
         let Some(lay) = &p.doc else { return 0.0 };
         let scroll = p.scroll;
+        if let (Some(summary), Some(subject)) = (&lay.summary, &p.subject) {
+            let body = Rect { y: b.y - scroll, ..b };
+            summary.record(&mut p.fields, b, body, g, t);
+            if summary.height() > scroll {
+                summary.draw(g, t, body, &subject.title, summary_icon);
+            }
+            if let Some(cols) = columns {
+                let top = body.y + summary.height();
+                if top + cols.head >= b.y {
+                    cols.header(g, t, b, top);
+                }
+                for line in lay.visible(b.h, scroll) {
+                    if line.num > 0 {
+                        let r = Rect { y: body.y + line.y, h: line.h, ..b };
+                        g.dl.rect(Rect::new(b.x, r.y - (6.0 * sc).round(), b.w, 1.0), t.separator);
+                        if let Some(row) = d.archive.as_ref().and_then(|a| a.rows.get(line.para as usize)) {
+                            cols.row(g, t, r, row, member_icon, decimal);
+                        }
+                    }
+                }
+            }
+        }
         let first = lay.lines.partition_point(|l| l.y + l.h < scroll);
         let last = lay.lines.partition_point(|l| b.y + l.y - scroll <= b.bottom()).max(first);
         let x0 = b.x + gutter;
@@ -903,7 +971,7 @@ impl App {
                 g.text(x0 - (8.0 * sc).round() - nw, top + line.base, &n, num_font, t.text_dim.alpha(0xA0), f32::INFINITY);
             }
         }
-        if shift > 0.0 {
+        if shift > 0.0 || columns.is_some() {
             g.dl.set_clip(Some(Rect::new(x0, b.y, width, b.h)));
         }
         for (k, line) in lay.lines.iter().enumerate().take(last).skip(first) {
@@ -921,6 +989,18 @@ impl App {
                 if let Some((a, z)) = span {
                     g.dl.rect(Rect::new(x0 + a - shift, top, z - a, line.h), ink);
                 }
+            }
+            if let Some(archive) = &d.archive {
+                let (start, end) = line_text(d, lay, line);
+                let name = &d.text[start as usize..end as usize];
+                let font = para_font(line.block, true, sc, mono);
+                if !p.look.card && g.measure(name, font) > width && (line.para as usize) < archive.rows.len() {
+                    let y = top.max(b.y);
+                    let h = ((top + line.h).min(b.bottom()) - y).max(0.0);
+                    p.buttons.push((Rect::new(x0, y, width, h), PaneHit::ArchivePath(line.para)));
+                }
+                g.text(x0, top + line.base, name, font, t.text, width);
+                continue;
             }
             let grid = if matches!(line.block, Block::Table(_)) { Grid::at(&lay.grids, line.y) } else { None };
             for piece in &lay.pieces[line.pieces.start as usize..line.pieces.end as usize] {
@@ -952,14 +1032,27 @@ impl App {
                 }
             }
         }
-        if shift > 0.0 {
+        if shift > 0.0 || columns.is_some() {
             g.dl.set_clip(Some(b));
         }
         let mut h = lay.height;
-        if d.truncated {
+        if d.truncated || columns.is_some() && lay.shown == 0 {
+            let note = if columns.is_some() {
+                if d.truncated {
+                    S::PreviewSummaryPartial
+                } else if d.paras.is_empty() {
+                    S::PreviewSummaryEmpty
+                } else {
+                    S::SearchNoMatch
+                }
+                .t()
+                .to_owned()
+            } else {
+                crate::trn!(P::PreviewTruncated, preview::TEXT_CHARS)
+            };
             let m = g.metrics(note_font);
             let top = b.y + h - scroll + (8.0 * sc).round();
-            g.text(x0, top + m.ascent, &crate::trn!(P::PreviewTruncated, preview::TEXT_CHARS), note_font, t.text_dim, width);
+            g.text(b.x, top + m.ascent, &note, note_font, t.text_dim, b.w);
             h += (8.0 * sc).round() + m.ascent + m.descent + (4.0 * sc).round();
         }
         h

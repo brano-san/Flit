@@ -135,6 +135,35 @@ unsafe fn number_value(store: &IPropertyStore, key: Option<PROPERTYKEY>) -> Opti
     n
 }
 
+pub(crate) fn inspector_values(path: &FsPath, keys: &[(&str, S)]) -> Vec<(String, String)> {
+    unsafe {
+        let name = path.to_wide(false);
+        let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem2>(PCWSTR(name.as_ptr()), None) else { return Vec::new() };
+        let Ok(store) = item.GetPropertyStore::<IPropertyStore>(store_flags(crate::fs::not_local(path))) else { return Vec::new() };
+        keys.iter()
+            .filter_map(|(name, label)| {
+                let wide = wide_str(name);
+                let mut key = PROPERTYKEY::default();
+                PSGetPropertyKeyFromName(PCWSTR(wide.as_ptr()), &mut key).ok()?;
+                let text = if *name == "System.Video.FrameWidth" {
+                    let w = number_value(&store, Some(key))?;
+                    let mut height = PROPERTYKEY::default();
+                    let wide = wide_str("System.Video.FrameHeight");
+                    PSGetPropertyKeyFromName(PCWSTR(wide.as_ptr()), &mut height).ok()?;
+                    let h = number_value(&store, Some(height))?;
+                    if w == 0 || h == 0 {
+                        return None;
+                    }
+                    format!("{w} × {h}")
+                } else {
+                    display_value(&store, &key)
+                };
+                (!text.is_empty()).then(|| (label.t().to_owned(), text))
+            })
+            .collect()
+    }
+}
+
 pub(crate) fn column_props(path: &FsPath) -> ColumnValues {
     unsafe {
         let name = path.to_wide(false);

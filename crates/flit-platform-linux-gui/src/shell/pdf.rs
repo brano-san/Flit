@@ -55,8 +55,8 @@ fn output(args: &[OsString], max: u64, req: &PreviewRequest) -> Option<Vec<u8>> 
     None
 }
 
-pub(super) fn document(path: &Path, req: &PreviewRequest) -> Option<Vec<Option<pdf::Size>>> {
-    let sizes = |last| pdf::sizes(&output(&document_command(path, last), MAX_INFO, req)?);
+pub(super) fn document(path: &Path, req: &PreviewRequest) -> Option<pdf::Document> {
+    let sizes = |last| pdf::document(&output(&document_command(path, last), MAX_INFO, req)?);
     sizes(INITIAL_PAGES).or_else(|| sizes(1))
 }
 

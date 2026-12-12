@@ -178,6 +178,7 @@ impl App {
         p.doc = None;
         p.pick = Pick::default();
         p.media = Media::default();
+        p.media_rows.clear();
         p.types = types;
         if dirs + files > 0 {
             if let Some(s) = p.subject.as_mut() {
@@ -258,6 +259,7 @@ impl App {
             return;
         }
         self.dirty = true;
+        p.visual_key = 0;
         if let PreviewData::Facts { poster, groups } = data {
             p.facts = groups;
             if let (Some(b), None, Content::Basic(_) | Content::Handler) = (poster, &p.image, &p.content) {
@@ -280,6 +282,7 @@ impl App {
             PreviewData::Facts { .. } => return,
         };
         p.content = content;
+        p.doc = None;
         p.pick = Pick::default();
         if let Some(b) = bitmap {
             p.image = Some(b);
@@ -296,7 +299,8 @@ impl App {
 
     fn request_facts(&mut self) {
         let p = &mut self.preview;
-        let wanted = matches!(p.content, Content::Basic(None | Some(Note::Message(_) | Note::CannotPlay(_) | Note::TooLarge)) | Content::Handler);
+        let wanted =
+            matches!(p.content, Content::Basic(None | Some(Note::Message(_) | Note::CannotPlay(_) | Note::TooLarge)) | Content::Handler | Content::Image | Content::Media { .. }) || matches!(&p.content,Content::Pdf(pdf) if pdf.title.is_empty() && pdf.author.is_empty());
         if !wanted || p.facts_gen == p.gen || p.gen == 0 {
             return;
         }
@@ -316,11 +320,16 @@ impl App {
                 tracing::debug!("hosted preview shown {total:.1} ms after selection, {ms} ms in the handler");
             }
             HostEvent::Failed { gen, message } if gen == p.host.gen => {
+                p.restore_cover();
                 let media = !p.host.handler;
                 p.host = Host::default();
                 p.content = if media { Content::Basic(Some(Note::CannotPlay(message))) } else { Content::Basic(Some(Note::Message(message))) };
             }
             HostEvent::Media { gen, position, duration, playing } if gen == p.host.gen => p.media = Media { position, duration, playing },
+            HostEvent::Metadata { gen, rows } if gen == p.host.gen && gen != 0 => {
+                p.media_rows = rows;
+                p.visual_key = 0;
+            }
             HostEvent::Frame(frames) => match frames.take() {
                 Some((gen, frame)) if gen == p.host.gen && p.host.video => {
                     p.image = Some(frame);
@@ -329,6 +338,7 @@ impl App {
                 _ => return,
             },
             HostEvent::Released { gen } if gen == p.host.gen => {
+                p.restore_cover();
                 p.host = Host::default();
                 p.content = Content::Basic(None);
                 p.released = true;

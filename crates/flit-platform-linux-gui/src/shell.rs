@@ -768,7 +768,7 @@ impl Shell for LinuxShell {
         poster(host(path)?, size)
     }
 
-    fn pdf_document(&mut self, req: &flit_core::preview::PreviewRequest) -> Option<Vec<Option<flit_core::preview::pdf::Size>>> {
+    fn pdf_document(&mut self, req: &flit_core::preview::PreviewRequest) -> Option<flit_core::preview::pdf::Document> {
         pdf::document(host(&req.path)?, req)
     }
 

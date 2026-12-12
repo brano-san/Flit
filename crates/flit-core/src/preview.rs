@@ -261,8 +261,46 @@ pub struct Para {
     pub runs: Range<u32>,
 }
 
+#[derive(Clone, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+pub struct ArchiveRow {
+    pub name: String,
+    pub dir: bool,
+    pub size: Option<u64>,
+    pub mode: Option<u16>,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+pub struct ArchivePreview {
+    pub format: crate::archive::Format,
+    pub packed: u64,
+    pub unpacked: Option<u64>,
+    pub rows: Vec<ArchiveRow>,
+    pub truncated: bool,
+}
+
+impl ArchivePreview {
+    pub fn into_doc(self) -> Option<Doc> {
+        let mut doc = Doc { wrap: true, truncated: self.truncated, ..Default::default() };
+        let mut remaining = TEXT_CHARS;
+        for row in &self.rows {
+            remaining = remaining.checked_sub(row.name.chars().count() + 1 + usize::from(row.dir))?;
+            if row.name.is_empty() || row.name.contains(['\n', '\r', '\0']) || row.mode.is_some_and(|mode| mode > 0o7777) || row.dir && row.size.is_some() {
+                return None;
+            }
+            doc.run(&row.name, Tone::Plain, false, true);
+            if row.dir {
+                doc.run("/", Tone::Plain, false, true);
+            }
+            doc.para(Block::Body);
+        }
+        doc.archive = Some(Box::new(self));
+        Some(doc)
+    }
+}
+
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
 pub struct Doc {
+    pub archive: Option<Box<ArchivePreview>>,
     pub text: String,
     pub runs: Vec<Run>,
     pub paras: Vec<Para>,
@@ -652,7 +690,7 @@ pub enum PreviewData {
     Handler(String),
     Basic { poster: Option<Bitmap>, note: Option<Note> },
     Props(Vec<PropGroup>),
-    Pdf(Vec<Option<pdf::Size>>),
+    Pdf(pdf::Document),
     Facts { poster: Option<Bitmap>, groups: Vec<PropGroup> },
 }
 
@@ -747,6 +785,7 @@ pub enum HostEvent {
     Ready { gen: u64, ms: u32 },
     Failed { gen: u64, message: String },
     Media { gen: u64, position: f64, duration: f64, playing: bool },
+    Metadata { gen: u64, rows: Vec<(crate::i18n::S, String)> },
     Frame(Frames),
     Released { gen: u64 },
     Hung { gen: u64, handler: String },

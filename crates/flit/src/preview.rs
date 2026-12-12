@@ -122,7 +122,7 @@ fn cannot_open() -> PreviewData {
 
 fn archive<S: Shell>(shell: &mut S, req: &PreviewRequest) -> Option<PreviewData> {
     let current = || req.cancel.is_current(req.gen);
-    let result = parse_process::run(&std_path(&req.path), "archive", &[], TEXT_BYTES + parse_process::ARCHIVE_HEADER.len(), &current);
+    let result = parse_process::run(&std_path(&req.path), "archive", &[], TEXT_BYTES * 2 + parse_process::ARCHIVE_HEADER.len(), &current);
     if !current() {
         return None;
     }
@@ -133,8 +133,8 @@ fn archive_preview<S: Shell>(shell: &mut S, req: &PreviewRequest, result: Result
     use parse_process::Error;
     match result {
         Ok(bytes) => {
-            let names = bytes.strip_prefix(parse_process::ARCHIVE_HEADER).filter(|names| (names.is_empty() || names.ends_with(b"\n")) && std::str::from_utf8(names).is_ok());
-            Some(names.map_or_else(cannot_open, |names| PreviewData::Doc(preview::build(Kind::Text, names))))
+            let doc = bytes.strip_prefix(parse_process::ARCHIVE_HEADER).and_then(|payload| postcard::take_from_bytes::<preview::ArchivePreview>(payload).ok()).filter(|(_, trailing)| trailing.is_empty()).and_then(|(archive, _)| archive.into_doc());
+            Some(doc.map_or_else(cannot_open, PreviewData::Doc))
         }
         Err(Error::TooLarge) => Some(basic(shell, req, Some(Note::TooLarge))),
         Err(Error::TimedOut | Error::PasswordRequired) => Some(basic(shell, req, None)),
@@ -171,6 +171,34 @@ fn is_ours(ext: &[u8]) -> bool {
     matches!(flit_fileinfo::kind(ext), Some(flit_fileinfo::Kind::Book | flit_fileinfo::Kind::Certificate))
 }
 
+fn inspector_rows<ShellType: Shell>(shell: &mut ShellType, req: &PreviewRequest) -> Vec<(String, String)> {
+    use flit_core::i18n::S;
+    let keys: &[(&str, S)] = match req.kind {
+        Kind::Image => &[("System.Image.Dimensions", S::DetailsColumnDimensions), ("System.Image.BitDepth", S::PreviewSummaryDepth), ("System.Photo.CameraModel", S::DetailsColumnCameraModel), ("System.Photo.DateTaken", S::DetailsColumnDateTaken)],
+        Kind::Video => &[("System.Media.Duration", S::DetailsColumnDuration), ("System.Video.FrameWidth", S::FileinfoFieldResolution), ("System.Video.Compression", S::PreviewSummaryCodec), ("System.Video.FrameRate", S::PreviewSummaryFrameRate)],
+        Kind::Audio => &[
+            ("System.Title", S::DetailsColumnTitle),
+            ("System.Music.Artist", S::DetailsColumnArtist),
+            ("System.Music.AlbumTitle", S::DetailsColumnAlbum),
+            ("System.Media.Duration", S::DetailsColumnDuration),
+            ("System.Audio.EncodingBitrate", S::PreviewSummaryBitrate),
+            ("System.Audio.SampleRate", S::PreviewSummarySampleRate),
+        ],
+        _ if extension(&req.path).eq_ignore_ascii_case(b"pdf") => &[("System.Title", S::DetailsColumnTitle), ("System.Author", S::DetailsColumnAuthors)],
+        _ => return Vec::new(),
+    };
+    let mut rows = shell.inspector_values(&req.path, keys);
+    if req.kind == Kind::Image && !rows.iter().any(|(label, _)| label == S::DetailsColumnDimensions.t()) && req.cancel.is_current(req.gen) {
+        if let Some((w, h, bits)) = head(&req.path, TEXT_BYTES).and_then(|b| flit_fileinfo::picture::dimensions(&b)) {
+            rows.push((S::DetailsColumnDimensions.t().to_owned(), format!("{w} × {h}")));
+            if !rows.iter().any(|(label, _)| label == S::PreviewSummaryDepth.t()) {
+                rows.push((S::PreviewSummaryDepth.t().to_owned(), bits.to_string()));
+            }
+        }
+    }
+    rows
+}
+
 pub fn facts<S: Shell>(shell: &mut S, req: &PreviewRequest) -> Option<PreviewData> {
     let current = || req.cancel.is_current(req.gen);
     if !current() {
@@ -186,7 +214,10 @@ pub fn facts<S: Shell>(shell: &mut S, req: &PreviewRequest) -> Option<PreviewDat
     }
     let mut groups = info.as_ref().map(info::groups).unwrap_or_default();
     if groups.is_empty() {
-        let rows = shell.summary(&req.path);
+        let mut rows = inspector_rows(shell, req);
+        if rows.is_empty() && current() {
+            rows = shell.summary(&req.path);
+        }
         if !rows.is_empty() {
             groups.push(PropGroup { title: String::new(), rows });
         }

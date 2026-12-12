@@ -507,6 +507,10 @@ impl Shell for ShellCom {
         crate::preview::properties(path)
     }
 
+    fn inspector_values(&mut self, path: &FsPath, keys: &[(&str, flit_core::i18n::S)]) -> Vec<(String, String)> {
+        crate::preview::inspector_values(path, keys)
+    }
+
     fn summary(&mut self, path: &FsPath) -> Vec<(String, String)> {
         crate::preview::summary(path)
     }
@@ -519,8 +523,8 @@ impl Shell for ShellCom {
         crate::preview::handler(ext)
     }
 
-    fn pdf_document(&mut self, req: &flit_core::preview::PreviewRequest) -> Option<Vec<Option<flit_core::preview::pdf::Size>>> {
-        crate::pdf::document(req)
+    fn pdf_document(&mut self, req: &flit_core::preview::PreviewRequest) -> Option<flit_core::preview::pdf::Document> {
+        crate::pdf::document(req).map(|pages| flit_core::preview::pdf::Document { pages, ..Default::default() })
     }
 
     fn pdf_page(&mut self, req: &flit_core::preview::PreviewRequest, page: u32) -> Option<Bitmap> {

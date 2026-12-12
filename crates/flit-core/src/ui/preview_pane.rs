@@ -1,6 +1,7 @@
 mod content;
 mod paint;
 mod facts;
+mod summary;
 
 mod document_layout;
 mod pdf_view;
@@ -116,6 +117,7 @@ pub enum PaneHit {
     At(InspectorAt),
     Tool(PaneTool),
     Title,
+    ArchivePath(u32),
     Cover,
     CardDetails,
     CardClose,
@@ -271,6 +273,7 @@ impl Pick {
 
 #[derive(Default)]
 struct DocLayout {
+    summary: Option<summary::Summary>,
     key: u64,
     lines: Vec<VLine>,
     pieces: Vec<Piece>,
@@ -334,7 +337,10 @@ pub(super) struct PreviewPane {
     props_key: u64,
     props_loading: bool,
     facts: Vec<PropGroup>,
-    cover_origin: Option<(Option<Note>, Scale, f32, f32)>,
+    visual: Option<summary::Summary>,
+    visual_key: u64,
+    media_rows: Vec<(S, String)>,
+    cover_origin: Option<(Box<Content>, Scale, f32, f32)>,
     fields: facts::Fields,
     facts_gen: u64,
     types: Vec<(String, usize)>,
@@ -397,6 +403,7 @@ impl PreviewPane {
 
 fn doc_capacity(d: &Doc) -> usize {
     d.text.capacity()
+        + d.archive.as_ref().map_or(0, |a| a.rows.capacity() * size_of::<preview::ArchiveRow>() + a.rows.iter().map(|r| r.name.capacity()).sum::<usize>())
         + d.runs.capacity() * size_of::<Run>()
         + d.paras.capacity() * size_of::<preview::Para>()
         + d.tables.capacity() * size_of::<preview::Table>()
@@ -581,9 +588,9 @@ fn spot_on_line(d: &Doc, lay: &DocLayout, line: &VLine, widths: &FxHashMap<(char
     Spot { para, at }
 }
 
-fn layout_doc<B: TextBackend>(g: &mut Gfx<B>, d: &Doc, width: f32, (sc, mono): (f32, f32), widths: &mut FxHashMap<(char, FontStyle), f32>, wrap: bool, query: &str) -> DocLayout {
+fn layout_doc<B: TextBackend>(g: &mut Gfx<B>, d: &Doc, (width, top): (f32, f32), (sc, mono): (f32, f32), widths: &mut FxHashMap<(char, FontStyle), f32>, wrap: bool, query: &str) -> DocLayout {
     let mut out = DocLayout::default();
-    let mut y = 0.0;
+    let mut y = top;
     for (k, para) in d.paras.iter().enumerate() {
         if !line_matches(d, k, query) {
             continue;
@@ -591,7 +598,7 @@ fn layout_doc<B: TextBackend>(g: &mut Gfx<B>, d: &Doc, width: f32, (sc, mono): (
         out.shown += 1;
         let block = para.block;
         let num = k as u32 + 1;
-        let base_font = para_font(block, d.mono, sc, mono);
+        let base_font = para_font(block, d.mono || d.archive.is_some(), sc, mono);
         let m = g.metrics(base_font);
         let lh = ((m.ascent + m.descent) * if d.mono { 1.25 } else { 1.4 }).round();
         let base = ((lh + m.ascent - m.descent) / 2.0).round();
@@ -612,8 +619,11 @@ fn layout_doc<B: TextBackend>(g: &mut Gfx<B>, d: &Doc, width: f32, (sc, mono): (
                 Block::Code if !d.mono => (8.0 * sc).round(),
                 _ => 0.0,
             };
+        if d.archive.is_some() {
+            y += (6.0 * sc).round();
+        }
         let mut number = num;
-        flow.lines(para.runs.clone(), indent..width, wrap, &mut out.pieces, |pieces, end| {
+        flow.lines(para.runs.clone(), indent..width, wrap && d.archive.is_none(), &mut out.pieces, |pieces, end| {
             out.lines.push(VLine { y, h: lh, base, block, num: number, para: k as u32, pieces });
             out.wide = out.wide.max(end);
             y += lh;
@@ -748,7 +758,7 @@ impl App {
     pub(super) fn inspector_available(&self, id: &str) -> bool {
         let shown = self.preview.state.visible;
         match id {
-            "inspector.wrap" | "inspector.line_numbers" | "inspector.whitespace" => shown && self.shows_doc(),
+            "inspector.wrap" | "inspector.line_numbers" | "inspector.whitespace" => shown && matches!(&self.preview.content, Content::Doc(d) if d.archive.is_none()),
             "inspector.grid" => shown && self.shows_image() && !self.preview_is_svg(),
             "inspector.scale" => shown && self.shows_image(),
             "inspector.filter" => shown && (self.shows_doc() || self.shows_folder()),
@@ -760,7 +770,7 @@ impl App {
     pub(super) fn inspector_zoom(&mut self, up: bool) {
         if self.shows_image() {
             let (w, h) = self.preview.image.as_ref().map_or((1.0, 1.0), |i| (i.width as f32, i.height as f32));
-            let b = self.preview.r.body;
+            let b = self.preview.canvas();
             let now = image_factor(self.preview.look.scale, self.preview.look.zoom, (w, h), (b.w, b.h));
             let next = if up { now * ZOOM_STEP } else { now / ZOOM_STEP };
             let look = &mut self.preview.look;
@@ -1009,7 +1019,7 @@ impl App {
         let fonts = (self.scale, super::options::mono_px(self.settings.opts.inspector_size));
         let b = p.r.body;
         let along = y - b.y + p.scroll;
-        if along < 0.0 {
+        if along < lay.lines[0].y {
             return Some(spot_on_line(d, lay, &lay.lines[0], &p.widths, fonts, f32::NEG_INFINITY));
         }
         if along >= lay.height {
@@ -1045,8 +1055,9 @@ impl App {
         }
         self.focus = Focus::Preview;
         self.preview.filtering = false;
-        if self.preview.fields.card {
-            self.preview.fields.clear_selection();
+        self.preview.fields.clear_selection();
+        if self.preview.doc.as_ref().is_some_and(|lay| lay.summary.is_some() && lay.lines.first().is_none_or(|first| y - self.preview.r.body.y + self.preview.scroll < first.y)) {
+            return;
         }
         if button == MouseButton::Right {
             return self.preview_menu(x, y);
@@ -1241,7 +1252,7 @@ impl App {
                 }
             }
             PaneHit::Body | PaneHit::Card if self.press_fact(x, y, button) => {}
-            PaneHit::Body => self.press_preview_body((x, y), button, clicks, now),
+            PaneHit::Body | PaneHit::ArchivePath(_) => self.press_preview_body((x, y), button, clicks, now),
             _ => {}
         }
     }

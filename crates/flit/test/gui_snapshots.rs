@@ -177,7 +177,7 @@ fn capture_frame() {
             })
             .expect("selected text file should start a preview");
         let text = fs::read_to_string(dir.join(SAMPLE)).unwrap();
-        app.on_preview(request.gen, PreviewData::Doc(preview::text_doc(&text, None)));
+        app.on_preview(request.gen, PreviewData::Doc(preview::build_file(request.kind, b"txt", text.as_bytes())));
         app.frame(&mut gfx, now);
     }
 

@@ -7,7 +7,9 @@ use std::ops::Range;
 const PENDING_LIMIT: usize = 2;
 
 pub(super) struct PdfView {
-    pages: Vec<Option<Size>>,
+    pub(super) pages: Vec<Option<Size>>,
+    pub(super) title: String,
+    pub(super) author: String,
     estimate: Size,
     tops: Vec<f32>,
     geometry: (f32, f32),
@@ -16,13 +18,14 @@ pub(super) struct PdfView {
 }
 
 impl PdfView {
-    pub(super) fn new(pages: Vec<Option<Size>>) -> Self {
+    pub(super) fn new(document: crate::preview::pdf::Document) -> Self {
+        let crate::preview::pdf::Document { pages, title, author } = document;
         let estimate = pages.iter().flatten().copied().next().unwrap_or(Size { width: 612.0, height: 792.0 });
-        Self { pages, estimate, tops: Vec::new(), geometry: (0.0, 0.0), pending: FxHashMap::default(), failed: FxHashSet::default() }
+        Self { pages, title, author, estimate, tops: Vec::new(), geometry: (0.0, 0.0), pending: FxHashMap::default(), failed: FxHashSet::default() }
     }
 
     pub(super) fn retained_bytes(&self) -> usize {
-        self.pages.capacity() * size_of::<Option<Size>>() + self.tops.capacity() * size_of::<f32>() + self.pending.capacity() * size_of::<(usize, u64, GenToken)>() + self.failed.capacity() * size_of::<usize>()
+        self.title.capacity() + self.author.capacity() + self.pages.capacity() * size_of::<Option<Size>>() + self.tops.capacity() * size_of::<f32>() + self.pending.capacity() * size_of::<(usize, u64, GenToken)>() + self.failed.capacity() * size_of::<usize>()
     }
 
     fn arrange(&mut self, width: f32, gap: f32, scroll: f32, height: f32) -> Range<usize> {
@@ -100,7 +103,7 @@ impl App {
     pub(super) fn draw_pdf<B: TextBackend>(&mut self, g: &mut Gfx<B>, t: &Theme) -> f32 {
         let font = self.ui_font(12.5);
         let gap = self.s(super::PAD);
-        let body = self.preview.r.body;
+        let body = self.preview.canvas();
         let width = (body.w - 2.0 * gap).min(self.s(720.0)).max(1.0);
         let p = &mut self.preview;
         let Content::Pdf(pdf) = &mut p.content else { return 0.0 };

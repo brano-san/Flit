@@ -7,6 +7,20 @@ pub struct Size {
     pub height: f32,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct Document {
+    pub pages: Vec<Option<Size>>,
+    pub title: String,
+    pub author: String,
+}
+
+pub fn document(output: &[u8]) -> Option<Document> {
+    let pages = sizes(output)?;
+    let text = String::from_utf8_lossy(output);
+    let value = |key: &str| text.lines().find_map(|line| line.strip_prefix(key)).unwrap_or_default().trim().chars().take(600).collect();
+    Some(Document { pages, title: value("Title:"), author: value("Author:") })
+}
+
 pub fn sizes(output: &[u8]) -> Option<Vec<Option<Size>>> {
     let text = String::from_utf8_lossy(output);
     let count: usize = text.lines().find_map(|line| line.strip_prefix("Pages:"))?.trim().parse().ok()?;

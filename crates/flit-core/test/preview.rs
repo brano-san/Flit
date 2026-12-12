@@ -193,3 +193,12 @@ fn inspector_formats_render_delimited_records_and_highlight_without_executing_li
     assert_eq!(build_file(Kind::Text, b"vcf", b"FN:Alice").runs[0].tone, Tone::Keyword);
     assert_eq!(build_file(Kind::Text, b"srt", b"1 --> 2").runs[0].tone, Tone::Keyword);
 }
+
+#[test]
+fn pdf_metadata_is_optional_and_comes_from_the_same_page_report() {
+    let doc = pdf::document(b"Title: Places\nAuthor:  M. Lee \nPages: 12\n").unwrap();
+    assert_eq!((doc.title.as_str(), doc.author.as_str(), doc.pages.len()), ("Places", "M. Lee", 12));
+    let blank = pdf::document(b"Pages: 1\n").unwrap();
+    assert!(blank.title.is_empty() && blank.author.is_empty());
+    assert!(pdf::document(b"Title: broken\n").is_none());
+}

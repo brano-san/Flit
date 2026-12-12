@@ -321,5 +321,24 @@ fn archive_preview_uses_basic_details_for_time_size_and_password_limits() {
         assert!(matches!(archive_preview(&mut shell, &req, broken), Some(PreviewData::Basic { note: Some(Note::Message(_)), .. })));
     }
     assert!(archive_preview(&mut shell, &req, Err(Error::Cancelled)).is_none());
-    assert!(matches!(archive_preview(&mut shell, &req, Ok(response(b"sample.txt\n"))), Some(PreviewData::Doc(_))));
+    let row = preview::ArchiveRow { name: "sample.txt".into(), dir: false, size: Some(12), mode: None };
+    let archive = preview::ArchivePreview { format: flit_core::archive::Format::SevenZ, packed: 64, unpacked: Some(12), rows: vec![row], truncated: false };
+    let mut data = postcard::to_allocvec(&archive).unwrap();
+    assert!(matches!(archive_preview(&mut shell, &req, Ok(response(&data))), Some(PreviewData::Doc(doc)) if doc.text == "sample.txt" && doc.archive.as_deref() == Some(&archive)));
+    data.push(0);
+    assert!(matches!(archive_preview(&mut shell, &req, Ok(response(&data))), Some(PreviewData::Basic { note: Some(Note::Message(_)), .. })));
+}
+
+#[test]
+fn rich_picture_facts_use_original_header_and_obey_cancellation() {
+    use flit_core::i18n::S;
+    let d = temp();
+    std::fs::write(d.0.join("photo.png"), b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\x10\0\0\0\x08\0\x08\x06\0\0\0").unwrap();
+    let r = req(&d, "photo.png", false);
+    let Some(PreviewData::Facts { groups, .. }) = facts(&mut Fake, &r) else { panic!() };
+    let find = |key: S| groups.iter().flat_map(|group| &group.rows).find(|(k, _)| k == key.t()).map(|r| r.1.as_str());
+    assert_eq!(find(S::DetailsColumnDimensions), Some("4096 × 2048"));
+    assert_eq!(find(S::PreviewSummaryDepth), Some("32"));
+    r.cancel.set(0);
+    assert!(facts(&mut Fake, &r).is_none());
 }

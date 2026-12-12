@@ -204,6 +204,11 @@ impl App {
         let pane = self.preview_area();
         if pane.w > 0.0 {
             let k = t.add(0, PREVIEW, Role::Pane, S::A11yRegionPreview.t(), pane);
+            self.summary_accessibility(&mut t, k);
+            let details = super::preview_pane::PaneHit::Title;
+            if let Some(r) = self.preview_rect(details) {
+                put(&mut t, &mut targets, k, Hit::Preview(details), Role::Button, S::TooltipInspectorTitle.t(), r);
+            }
             self.facts_accessibility(&mut t, &mut targets, k);
             if self.focus == Focus::Preview {
                 focus = Some(k);
@@ -284,7 +289,7 @@ impl App {
 
     pub(super) fn a11y_invoke(&mut self, id: u64, now: Instant) {
         match self.a11y_hit(id) {
-            Some(Hit::Preview(super::preview_pane::PaneHit::Cover)) => self.preview_click(super::preview_pane::PaneHit::Cover),
+            Some(Hit::Preview(hit)) => self.preview_click(hit),
             Some(Hit::OpsButton) => self.toggle_jobs(),
             Some(Hit::DropdownItem(k)) => self.dropdown_a11y_item(k, true, now),
             Some(Hit::Form(k)) => self.form_a11y_invoke(k),

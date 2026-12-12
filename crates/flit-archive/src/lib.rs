@@ -18,6 +18,7 @@ pub use names::{decode, detect, safe_path};
 use flit_core::archive::{self, ArchiveOp, PASSWORD_CODE};
 use flit_core::listing::{attr, FsError, FsErrorKind, ListingBuilder, Meta};
 use flit_core::path::FsPath;
+use flit_core::preview::{ArchivePreview, ArchiveRow, TEXT_CHARS};
 use flit_core::provider::FileOp;
 use flit_platform::{Job, OpOutcome, PlatformError, PlatformErrorKind};
 use std::cell::RefCell;
@@ -162,7 +163,13 @@ pub enum PreviewError {
     PasswordRequired,
 }
 
-pub fn preview_paths(path: &FsPath) -> Result<String, PreviewError> {
+fn stream_size(input: impl std::io::Read) -> Result<Option<u64>, PreviewError> {
+    const LIMIT: u64 = 256 << 20;
+    let size = std::io::copy(&mut input.take(LIMIT + 1), &mut std::io::sink()).map_err(|_| PreviewError::Failed)?;
+    Ok((size <= LIMIT).then_some(size))
+}
+
+pub fn preview(path: &FsPath) -> Result<ArchivePreview, PreviewError> {
     let meta = std::fs::metadata(std_path(path)).map_err(|_| PreviewError::Failed)?;
     const MAX_PREVIEW_ARCHIVE: u64 = 256 << 20;
     if !meta.is_file() {
@@ -172,19 +179,26 @@ pub fn preview_paths(path: &FsPath) -> Result<String, PreviewError> {
         return Err(PreviewError::TooLarge);
     }
     let index = index::open(path, 0).map_err(|error| if archive::needs_password(error.kind) { PreviewError::PasswordRequired } else { PreviewError::Failed })?;
-    let mut out = String::new();
+    let unpacked = match index.format {
+        archive::Format::Zst => stream_size(index::zst_file(&std_path(path)).map_err(|_| PreviewError::Failed)?)?,
+        archive::Format::Gz => stream_size(flate2::read::MultiGzDecoder::new(std::fs::File::open(std_path(path)).map_err(|_| PreviewError::Failed)?))?,
+        _ => (index.unpacked != u64::MAX).then_some(index.unpacked),
+    };
+    let mut remaining = TEXT_CHARS;
+    let mut rows = Vec::new();
     for item in &index.items {
-        let bytes = item.path.len() + 2;
-        if out.len() + bytes > flit_core::preview::TEXT_BYTES {
-            break;
-        }
-        out.push_str(&item.path);
-        if item.dir {
-            out.push('/');
-        }
-        out.push('\n');
+        let Some(left) = remaining.checked_sub(item.path.chars().count() + 1 + usize::from(item.dir)) else { break };
+        remaining = left;
+        let size = if item.dir {
+            None
+        } else if index.declared {
+            Some(item.size)
+        } else {
+            unpacked
+        };
+        rows.push(ArchiveRow { name: item.path.replace(['\r', '\n'], "�"), dir: item.dir, size, mode: item.mode });
     }
-    Ok(out)
+    Ok(ArchivePreview { format: index.format, packed: index.packed, unpacked, truncated: rows.len() < index.items.len(), rows })
 }
 
 pub fn forget(archive: &FsPath) {

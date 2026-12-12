@@ -30,7 +30,7 @@ fn archive(path: &Path) {
     {
         use std::io::Write;
         let mut archive = zip::ZipWriter::new(File::create(path).unwrap());
-        archive.start_file("sample.txt", zip::write::SimpleFileOptions::default()).unwrap();
+        archive.start_file("sample.txt", zip::write::SimpleFileOptions::default().system(zip::System::Unix).unix_permissions(0o644)).unwrap();
         archive.write_all(b"sample").unwrap();
         archive.finish().unwrap();
     }
@@ -57,7 +57,12 @@ fn the_archive_preview_subcommand_reads_names_and_handles_damaged_archives() {
     archive(&path);
     let output = helper("archive", &path, &[]);
     assert!(output.status.success(), "{:?}", output.stderr);
-    assert_eq!(output.stdout.strip_prefix(flit_platform::parse_process::ARCHIVE_HEADER), Some(&b"sample.txt\n"[..]));
+    let payload = output.stdout.strip_prefix(flit_platform::parse_process::ARCHIVE_HEADER).unwrap();
+    let preview: flit_core::preview::ArchivePreview = postcard::from_bytes(payload).unwrap();
+    assert_eq!(preview.packed, path.metadata().unwrap().len());
+    assert_eq!(preview.unpacked, Some(6));
+    assert_eq!(preview.rows, [flit_core::preview::ArchiveRow { name: "sample.txt".into(), dir: false, size: Some(6), mode: Some(0o644) }]);
+    assert!(!preview.truncated);
 
     std::fs::write(&path, b"damaged archive").unwrap();
     let output = helper("archive", &path, &[]);

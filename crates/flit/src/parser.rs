@@ -13,13 +13,14 @@ pub(crate) fn serve(mut args: impl Iterator<Item = OsString>) -> i32 {
         Some("archive") if args.next().is_none() => {
             use flit_archive::PreviewError;
             let Some(path) = FsPath::parse_bytes(&crate::wtf8(&input)) else { return 2 };
-            flit_archive::preview_paths(&path)
+            flit_archive::preview(&path)
                 .map_err(|error| match error {
                     PreviewError::TooLarge => EXIT_TOO_LARGE,
                     PreviewError::PasswordRequired => EXIT_PASSWORD_REQUIRED,
                     PreviewError::Failed => 1,
                 })
-                .and_then(|text| out.write_all(ARCHIVE_HEADER).and_then(|()| out.write_all(text.as_bytes())).map_err(|_| 1))
+                .and_then(|preview| postcard::to_allocvec(&preview).map_err(|_| 1))
+                .and_then(|bytes| out.write_all(ARCHIVE_HEADER).and_then(|()| out.write_all(&bytes)).map_err(|_| 1))
         }
         #[cfg(target_os = "linux")]
         Some("webp") => {

@@ -370,6 +370,44 @@ impl Core {
         }
     }
 
+    fn metadata(&self, video: bool) -> Vec<(flit_core::i18n::S, String)> {
+        use flit_core::i18n::S;
+        let mut rows = Vec::new();
+        let value = |name: &CStr| {
+            let ptr = unsafe { (self.api.get_property_string)(self.handle, name.as_ptr()) };
+            if ptr.is_null() {
+                return None;
+            }
+            let text = unsafe { CStr::from_ptr(ptr) }.to_string_lossy().trim().chars().take(600).collect::<String>();
+            unsafe { (self.api.free)(ptr.cast()) };
+            (!text.is_empty()).then_some(text)
+        };
+        if video {
+            if let Some((w, h)) = self.int(c"width").zip(self.int(c"height")) {
+                rows.push((S::FileinfoFieldResolution, format!("{w} × {h}")));
+            }
+            if let Some(codec) = value(c"video-format") {
+                rows.push((S::PreviewSummaryCodec, codec));
+            }
+            if let Some(fps) = value(c"container-fps").and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite() && *v > 0.0) {
+                rows.push((S::PreviewSummaryFrameRate, format!("{fps:.2}")));
+            }
+        } else {
+            for (key, name) in [(S::DetailsColumnArtist, c"metadata/by-key/artist"), (S::DetailsColumnAlbum, c"metadata/by-key/album"), (S::DetailsColumnTitle, c"metadata/by-key/title")] {
+                if let Some(text) = value(name) {
+                    rows.push((key, text))
+                }
+            }
+            if let Some(hz) = self.int(c"audio-params/samplerate") {
+                rows.push((S::PreviewSummarySampleRate, flit_core::tr!(S::PreviewSummaryHertz, value = hz)));
+            }
+            if let Some(rate) = self.int(c"audio-bitrate").filter(|r| *r >= 1000) {
+                rows.push((S::PreviewSummaryBitrate, flit_core::tr!(S::PreviewSummaryKbps, value = rate / 1000)));
+            }
+        }
+        rows
+    }
+
     fn source_is_hdr(&self) -> Option<bool> {
         let value = unsafe { (self.api.get_property_string)(self.handle, c"video-params/gamma".as_ptr()) };
         if value.is_null() {
@@ -672,6 +710,7 @@ fn run(s: &Start, shared: &Arc<Shared>, report: &Report) {
         progress.finish();
         report(progress.event(s.gen));
     }
+    let mut metadata_sent = false;
     while !progress.ended {
         let (orders, placed) = {
             let mut inbox = lock(&shared.inbox);
@@ -692,6 +731,13 @@ fn run(s: &Start, shared: &Arc<Shared>, report: &Report) {
             }
         }
         let drained = core.drain(&mut progress, &mut video, &mut color, initial_pause.is_some());
+        if !metadata_sent && (drained.ready || (!s.video && progress.duration > 0.0)) {
+            metadata_sent = true;
+            let rows = core.metadata(s.video);
+            if !rows.is_empty() {
+                report(HostEvent::Metadata { gen: s.gen, rows });
+            }
+        }
         if placed.is_some() || drained.resized {
             area = placed.or(area);
             canvas.resize(frame_size(video, area));

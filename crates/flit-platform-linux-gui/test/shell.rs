@@ -145,7 +145,7 @@ fn pdf_pages_are_loaded_at_their_own_crop_and_rotation() {
     cancel.set(7);
     let req = flit_core::preview::PreviewRequest { gen: 7, cancel, path, kind: flit_core::preview::Kind::Other, size: document.len() as u64, details: false, px: 256 };
     let mut shell = LinuxShell;
-    let pages = shell.pdf_document(&req).unwrap();
+    let pages = shell.pdf_document(&req).unwrap().pages;
     use flit_core::preview::pdf::Size;
     assert_eq!(pages, [Some(Size { width: 160.0, height: 240.0 }), Some(Size { width: 500.0, height: 320.0 })]);
     let first = shell.pdf_page(&req, 1).unwrap();

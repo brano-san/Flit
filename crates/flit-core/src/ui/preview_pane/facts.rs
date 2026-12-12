@@ -58,7 +58,7 @@ impl Fields {
         self.rows.iter().position(|f| f.bounds.contains(x, y))
     }
 
-    fn includes(&self, k: usize) -> bool {
+    pub(super) fn includes(&self, k: usize) -> bool {
         self.selected.is_some_and(|(a, b)| (a.min(b)..=a.max(b)).contains(&k))
     }
 
@@ -71,9 +71,58 @@ impl Fields {
         Some(rows.iter().map(|f| format!("{}\t{}", f.label, f.value)).collect::<Vec<_>>().join(if unix { "\n" } else { "\r\n" }))
     }
 
+    pub(super) fn record(&mut self, b: Rect, r: Rect, label: &str, value: &str) -> Option<usize> {
+        if self.overlay != self.card {
+            return None;
+        }
+        self.viewport = b;
+        let k = self.count;
+        self.count += 1;
+        if k == self.rows.len() {
+            self.rows.push(Fact::default());
+        }
+        let selected = self.includes(k);
+        let row = &mut self.rows[k];
+        row.bounds = r;
+        if row.value != value || row.label != label {
+            label.clone_into(&mut row.label);
+            value.clone_into(&mut row.value);
+            if selected {
+                self.selected = None;
+                self.portion = None;
+            }
+        }
+        row.stops.clear();
+        Some(k)
+    }
+
+    pub(super) fn metric_selection<B: TextBackend>(&mut self, g: &mut Gfx<B>, k: usize, x: f32, font: FontStyle) -> Option<Rect> {
+        let selected = self.includes(k);
+        let row = &mut self.rows[k];
+        let mut px = x;
+        row.stops.push((x, 0));
+        for (i, c) in row.value.char_indices() {
+            px += g.measure(c.encode_utf8(&mut [0; 4]), font);
+            if px > row.bounds.right() + 1.0 {
+                break;
+            }
+            row.stops.push((px, i + c.len_utf8()));
+        }
+        if !selected {
+            return None;
+        }
+        let mut area = row.bounds;
+        if let Some(range) = &self.portion {
+            let at = |n| row.stops.iter().find(|p| p.1 == n).map_or(x, |p| p.0);
+            area.x = at(range.start);
+            area.w = (at(range.end) - area.x).max(0.0);
+        }
+        Some(area)
+    }
+
     pub fn drag(&mut self, x: f32, y: f32) -> bool {
         let (Some((a, _)), Some(origin)) = (self.selected, self.origin) else { return false };
-        let Some(k) = self.rows.iter().position(|f| y < f.bounds.bottom()).or_else(|| self.rows.len().checked_sub(1)) else { return false };
+        let Some(k) = self.at(x, y).or_else(|| self.rows.iter().position(|f| y < f.bounds.bottom())).or_else(|| self.rows.len().checked_sub(1)) else { return false };
         self.selected = Some((a, k));
         let row = &self.rows[k];
         let (start, end) = (row.offset(origin), row.offset(x));
@@ -84,8 +133,8 @@ impl Fields {
 
 impl PreviewPane {
     pub(super) fn restore_cover(&mut self) {
-        if let Some((note, scale, zoom, scroll)) = self.cover_origin.take() {
-            self.content = Content::Basic(note);
+        if let Some((content, scale, zoom, scroll)) = self.cover_origin.take() {
+            self.content = *content;
             self.look.scale = scale;
             self.look.zoom = zoom;
             self.scroll = scroll;
@@ -103,11 +152,11 @@ impl App {
         let p = &mut self.preview;
         if p.cover_origin.is_some() {
             p.restore_cover();
-        } else if let Content::Basic(note) = &mut p.content {
+        } else if matches!(p.content, Content::Basic(_) | Content::Media { video: false }) {
             if p.image.is_none() || p.look.card {
                 return;
             }
-            p.cover_origin = Some((note.take(), p.look.scale, p.look.zoom, p.scroll));
+            p.cover_origin = Some((Box::new(std::mem::take(&mut p.content)), p.look.scale, p.look.zoom, p.scroll));
             p.content = Content::Image;
             p.look.scale = Scale::Fit;
             p.scroll = 0.0;
@@ -127,7 +176,7 @@ impl App {
         }
         let p = &mut self.preview;
         let f = &mut p.fields;
-        if f.card && f.selected.is_none() && matches!(p.content, Content::Doc(_)) {
+        if f.selected.is_none() && (matches!(p.content, Content::Doc(_)) || p.visual.is_some() && !matches!(p.content, Content::Basic(_))) && (f.card || key != Key::Home || m.shift) {
             return false;
         }
         let Some(last) = f.rows.len().checked_sub(1) else { return false };
@@ -149,6 +198,9 @@ impl App {
                 *scroll = (*scroll + (r.bottom() - area.bottom()).max(0.0) + (r.y - top).min(0.0)).max(0.0);
             }
             _ => return false,
+        }
+        if f.selected.is_some() && !f.card && matches!(p.content, Content::Doc(_)) {
+            p.pick = Pick::default();
         }
         f.origin = None;
         f.portion = None;
@@ -184,27 +236,9 @@ impl App {
         let font = self.ui_font(12.5);
         let single = h == self.s(ROW);
         let f = &mut self.preview.fields;
-        if f.overlay != f.card {
-            return;
-        }
-        f.viewport = b;
-        let k = f.count;
-        f.count += 1;
-        if k == f.rows.len() {
-            f.rows.push(Fact::default());
-        }
+        let Some(k) = f.record(b, r, label, value) else { return };
         let selected = f.includes(k);
         let row = &mut f.rows[k];
-        row.bounds = r;
-        if row.value != value || row.label != label {
-            label.clone_into(&mut row.label);
-            value.clone_into(&mut row.value);
-            if selected {
-                f.selected = None;
-                f.portion = None;
-            }
-        }
-        row.stops.clear();
         if r.bottom() < b.y || r.y > b.bottom() {
             return;
         }

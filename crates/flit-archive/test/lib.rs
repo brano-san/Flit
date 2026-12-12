@@ -662,3 +662,40 @@ fn archive_cli_route_reads_the_zip_as_a_folder() {
     assert_eq!(names(routes[0].folder.path()).unwrap(), vec![("entry.txt".into(), 6, false)]);
     assert!(flit_core::archive::browsable(b"entry.txt").is_none());
 }
+
+#[test]
+fn archive_preview_reads_modes_and_counts_files_beyond_the_visible_prefix() {
+    let dir = Temp::new("preview");
+    let mut tar = tar::Builder::new(Vec::new());
+    for (name, mode, size) in [("bin/", 0o755, 0), ("bin/start", 0o751, 4)] {
+        let mut h = tar::Header::new_ustar();
+        h.set_mode(mode);
+        h.set_size(size);
+        if name.ends_with('/') {
+            h.set_entry_type(tar::EntryType::Directory);
+        }
+        h.set_cksum();
+        tar.append_data(&mut h, name, &b"data"[..size as usize]).unwrap();
+    }
+    let payload = tar.into_inner().unwrap();
+    dir.write("bundle.tar", &payload);
+    dir.write("backup.tar.zst", &zstd(&payload));
+    let info = preview(&dir.fs("bundle.tar")).unwrap();
+    assert_eq!(info.unpacked, Some(4));
+    assert_eq!(info.rows[0], ArchiveRow { name: "bin".into(), dir: true, size: None, mode: Some(0o755) });
+    assert_eq!(info.rows[1], ArchiveRow { name: "bin/start".into(), dir: false, size: Some(4), mode: Some(0o751) });
+    let zst = preview(&dir.fs("backup.tar.zst")).unwrap();
+    assert_eq!(zst.format, Format::TarZst);
+    assert_eq!(zst.unpacked, info.unpacked);
+    assert_eq!(zst.rows, info.rows);
+    let stream = [zstd(b"part one"), zstd(b"part two")].concat();
+    dir.write("notes.txt.zst", &stream);
+    assert_eq!(preview(&dir.fs("notes.txt.zst")).unwrap().unpacked, Some(16));
+    let names: Vec<_> = (0..400).map(|k| format!("long-name-of-an-archive-entry-{k}.txt")).collect();
+    dir.write("large.zip", &raw_zip(&names.iter().map(|name| (name.as_bytes(), b"hi".as_slice(), 0)).collect::<Vec<_>>()));
+    let info = preview(&dir.fs("large.zip")).unwrap();
+    assert!(info.truncated && info.rows.len() < names.len());
+    assert_eq!(info.unpacked, Some(800));
+    assert_eq!(info.rows[0].mode, None);
+    assert!(info.into_doc().is_some());
+}
