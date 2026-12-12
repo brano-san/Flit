@@ -321,7 +321,7 @@ pub(super) struct Jobs {
     r: Rects,
     opened: Option<Instant>,
     notice: Option<(OpId, String, Instant)>,
-    pending_hint: Option<(OpId, Instant)>,
+    pending_hints: VecDeque<(OpId, Instant)>,
 }
 
 impl Jobs {
@@ -516,7 +516,7 @@ impl App {
         }
         if !self.ops.jobs.open && matches!(job.kind, JobKind::File(_)) {
             let at = created + Duration::from_millis(450);
-            self.ops.jobs.pending_hint = Some((id, at));
+            self.ops.jobs.pending_hints.push_back((id, at));
             self.arm_timer(created, at);
         }
         self.ops.jobs.list.push(job);
@@ -746,7 +746,7 @@ impl App {
         if self.ops.jobs.notice.as_ref().is_some_and(|n| n.0 == id) {
             self.ops.jobs.notice = None;
         }
-        self.ops.jobs.pending_hint.take_if(|hint| hint.0 == id);
+        self.ops.jobs.pending_hints.retain(|hint| hint.0 != id);
         if announced && took >= NOTIFY_AFTER {
             let text = if failed {
                 crate::tr!(S::UiJobNotifyFailed, title = title)
@@ -872,15 +872,15 @@ impl App {
     }
 
     pub(super) fn job_notice_timer(&mut self, now: Instant) {
-        if let Some((id, at)) = self.ops.jobs.pending_hint {
+        while let Some(&(id, at)) = self.ops.jobs.pending_hints.front() {
             if now < at {
                 self.arm_timer(now, at);
-            } else {
-                self.ops.jobs.pending_hint = None;
-                if self.active && !self.jobs_open() && self.ops.jobs.notice.is_none() {
-                    if let Some(job) = self.ops.jobs.list.iter().find(|j| j.id == id && j.state == JobState::Running && !j.asking && !j.ctl.is_cancelled()) {
-                        self.show_job_notice(id, crate::tr!(S::UiJobViewProgress, title = job.title()), now, 4);
-                    }
+                break;
+            }
+            self.ops.jobs.pending_hints.pop_front();
+            if self.active && !self.jobs_open() && self.ops.jobs.notice.is_none() {
+                if let Some(job) = self.ops.jobs.list.iter().find(|j| j.id == id && j.state == JobState::Running && !j.asking && !j.ctl.is_cancelled()) {
+                    self.show_job_notice(id, crate::tr!(S::UiJobViewProgress, title = job.title()), now, 4);
                 }
             }
         }
@@ -908,7 +908,7 @@ impl App {
 
     pub fn toggle_jobs(&mut self) {
         self.ops.jobs.notice = None;
-        self.ops.jobs.pending_hint = None;
+        self.ops.jobs.pending_hints.clear();
         self.ops.jobs.open = !self.ops.jobs.open;
         self.ops.jobs.menu = None;
         if self.ops.jobs.open {

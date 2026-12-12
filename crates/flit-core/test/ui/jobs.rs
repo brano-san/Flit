@@ -1009,3 +1009,16 @@ fn operation_feedback_paste_hint_opens_jobs_but_short_pastes_stay_quiet() {
     assert!(app.jobs_open());
     assert!(hint(&mut app).is_none());
 }
+
+#[test]
+fn review_short_second_paste_does_not_hide_the_running_transfer() {
+    let mut a = app_at(r"C:\x");
+    a.on_event(&Event::Focus(true), t0());
+    let (long, _) = paste(&mut a);
+    let (short, _) = paste(&mut a);
+    finish(&mut a, short, None);
+    a.on_event(&Event::Timer, t0() + Duration::from_secs(1));
+    assert!(a.job_notice().is_some(), "missing progress hint");
+    finish(&mut a, long, None);
+    assert!(a.job_notice().is_none());
+}
