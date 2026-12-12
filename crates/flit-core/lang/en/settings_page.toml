@@ -24,6 +24,7 @@ report_bug = "Report a bug"
 request_feature = "Request a feature"
 repository = "GitHub repository"
 privacy = "Privacy statement"
+modified = "Modified"
 
 [pick]
 text = "New value"

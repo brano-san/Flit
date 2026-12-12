@@ -24,6 +24,7 @@ report_bug = "Signaler un bogue"
 request_feature = "Proposer une fonctionnalité"
 repository = "Dépôt GitHub"
 privacy = "Déclaration de confidentialité"
+modified = "Modifiés"
 
 [pick]
 text = "Nouvelle valeur"

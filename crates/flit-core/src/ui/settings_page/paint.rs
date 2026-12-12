@@ -74,6 +74,22 @@ impl App {
         let query = ui.query().to_owned();
         let describe = self.settings.opts.describe;
         let sr = ui.search_rect;
+        if ui.nav.w > 0.0 {
+            g.dl.round_rect(Rect::new(p.x + s4, p.y + s4, ui.nav.w - s4, ui.nav.bottom() - p.y - s4), t.chrome, s6);
+            if !ui.rail {
+                let title = FontStyle::new(FontFamily::Ui, 17.0 * sc, true);
+                let tm = g.metrics(title);
+                g.text(p.x + s(PAD), mid(sr, tm), S::SettingsPageLineTitle.t(), title, t.text, ui.nav.w - 2.0 * s(PAD));
+            }
+        }
+        let hot = self.lit(Hit::Settings(SHit::Modified));
+        let label = if ui.modified.w > ui.modified.h { S::SettingsPageButtonModified.t() } else { "≠" };
+        let fill = if ui.changed_only { t.selection } else { t.input_bg };
+        g.dl.round_rect(ui.modified, fill, s6);
+        if hot > 0.0 || ui.changed_only {
+            g.dl.outline(ui.modified, t.accent, s6, 1.0);
+        }
+        centered(g, ui.modified, label, font, t.text);
         let focused_search = ui.searching() && self.active && self.nav.palette.is_none();
         Paint::new(g, t, sc).field(sr, focused_search);
         centered(g, Rect::new(sr.x + s4, sr.y, s(24.0), sr.h), G_SEARCH, icons, t.text_dim);
@@ -122,6 +138,10 @@ impl App {
                 }
                 Line::Setting(i) | Line::Off(i) => {
                     let set = &SETTINGS[*i];
+                    if set.get(self) != settings::defaults()[*i] {
+                        g.dl.round_rect(Rect::new(r.x + s(7.0), r.y + (r.h - s(4.0)) * 0.5, s(4.0), s(4.0)), t.accent, s(2.0));
+                    }
+                    g.dl.rect(Rect::new(r.x + s(PAD), r.bottom() - 1.0, (r.w - 2.0 * s(PAD)).max(0.0), 1.0), t.separator);
                     let tx = r.x + s(PAD) + s(indent(*i));
                     let restart = RESTART.contains(&set.id);
                     let text_w = label_w(*i, r, s);
@@ -267,12 +287,13 @@ impl App {
         let icons = self.icon_font(13.0);
         let mid = |r: Rect, m: crate::text::FontMetrics| (r.y + (r.h + m.ascent - m.descent) / 2.0).round();
         let focused = ui.zone == Zone::Nav && self.active && self.nav.palette.is_none();
-        let searching = !ui.query().is_empty();
+        let searching = ui.changed_only || !ui.query().is_empty();
         g.dl.set_clip(Some(nav));
         for (k, (&r, st)) in ui.nav_rects.iter().zip(&ui.starts).enumerate() {
             let glow = self.lit(Hit::Settings(SHit::Nav(k)));
             if st.page == ui.page && glow < 1.0 {
                 g.dl.round_rect(r, t.selection, s(4.0));
+                g.dl.round_rect(Rect::new(r.x, r.y + s(6.0), s(3.0), r.h - s(12.0)), t.accent, s(1.0));
             }
             if glow > 0.0 {
                 g.dl.round_rect(r, crate::ui::widgets::faded(t.accent_fill, glow), s(4.0));
@@ -322,6 +343,7 @@ impl App {
 }
 
 fn paint_group<B: TextBackend>(g: &mut Gfx<B>, t: &Theme, r: Rect, title: &str, bold: FontStyle, s: impl Fn(f32) -> f32) {
+    let bold = FontStyle::new(FontFamily::Ui, s(16.0).max(bold.px()), true);
     let mb = g.metrics(bold);
     g.text(r.x + s(PAD), (r.bottom() - s(10.0) - mb.descent).round(), title, bold, t.text, r.w - 2.0 * s(PAD));
 }

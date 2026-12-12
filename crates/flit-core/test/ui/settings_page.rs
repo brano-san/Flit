@@ -1432,3 +1432,22 @@ fn unavailable_system_integration_disables_settings_and_explains_the_missing_jou
     assert!(a.settings_lines().iter().any(|line| line == S::SettingsPageSystemUnavailable.t()));
     assert!(!ui(&a).lines.iter().any(|line| line.buttons().contains(&Btn::RegisterArchive)));
 }
+
+#[test]
+fn settings_review_filters_changed_preferences_without_resetting_them() {
+    let mut a = app();
+    let i = index("files.show_hidden").unwrap();
+    let Value::Bool(old) = SETTINGS[i].get(&a) else { panic!() };
+    a.change_setting(i, Value::Bool(!old));
+    a.open_settings(None);
+    key(&mut a, Key::Char('M'), Mods { alt: true, ..NO });
+    let lines = a.settings_lines();
+    assert!(lines.contains(&"files.show_hidden".to_owned()));
+    assert!(!lines.contains(&"general.startup".to_owned()));
+    typed(&mut a, "zzzz");
+    assert_eq!(a.settings_lines(), [S::OptionsNoMatch.t()]);
+    key(&mut a, Key::Escape, NO);
+    key(&mut a, Key::Escape, NO);
+    assert!(a.settings_lines().contains(&"general.startup".to_owned()));
+    assert_eq!(SETTINGS[i].get(&a), Value::Bool(!old));
+}

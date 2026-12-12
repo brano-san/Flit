@@ -42,14 +42,14 @@ const MAX_W: f32 = 960.0;
 const FIELD_H: f32 = 32.0;
 const HINT_H: f32 = 36.0;
 const EDGE: f32 = 12.0;
-const SETTING_H: f32 = 46.0;
+const SETTING_H: f32 = 52.0;
 const CONTROL_H: f32 = 30.0;
 const ROW_GAP: f32 = 6.0;
 const TEXT_GAP: f32 = 3.0;
 const TEXT_PAD: f32 = 10.0;
 const BUTTON_GAP: f32 = 8.0;
 const BUTTON_PAD: f32 = 24.0;
-const GROUP_H: f32 = 34.0;
+const GROUP_H: f32 = 40.0;
 const NOTE_H: f32 = 32.0;
 const ITEM_H: f32 = 32.0;
 const TAG_H: f32 = 40.0;
@@ -295,6 +295,7 @@ pub enum SHit {
     Outside,
     Panel,
     Close,
+    Modified,
     Describe,
     Search,
     Nav(usize),
@@ -422,6 +423,8 @@ pub(super) struct SettingsUi {
     search_rect: Rect,
     list: Rect,
     bar: Rect,
+    pub(super) modified: Rect,
+    changed_only: bool,
     describe: Rect,
     close: Rect,
     hints: Rect,
@@ -458,6 +461,8 @@ impl SettingsUi {
             search_rect: Rect::default(),
             list: Rect::default(),
             bar: Rect::default(),
+            modified: Rect::default(),
+            changed_only: false,
             describe: Rect::default(),
             close: Rect::default(),
             hints: Rect::default(),
@@ -725,6 +730,7 @@ impl App {
         let ui = self.settings.screen.get_or_insert_with(|| SettingsUi::new(page.unwrap_or(Page::Interface), self.scale));
         if let Some(p) = page {
             ui.page = p;
+            ui.changed_only = false;
             ui.jump = Some((p, false));
             ui.search.edit.set("");
             ui.focus = usize::MAX;
@@ -996,10 +1002,12 @@ impl App {
         }
     }
 
-    fn search_lines(&self, query: &str, out: &mut Vec<Line>, starts: &mut Vec<Start>) {
+    fn search_lines(&self, query: &str, changed_only: bool, out: &mut Vec<Line>, starts: &mut Vec<Start>) {
         for page in Page::ALL {
             let start = out.len();
-            for (i, _) in SETTINGS.iter().enumerate().filter(|(_, s)| s.page == page && option_matches(query, s)) {
+            for (i, _) in
+                SETTINGS.iter().enumerate().filter(|(i, s)| s.page == page && (query.is_empty() || option_matches(query, s)) && (!changed_only || !matches!(s.kind, Kind::Keys(..) | Kind::Menu(..) | Kind::Strings(..)) && s.get(self) != settings::defaults()[*i]))
+            {
                 self.setting_lines(i, out);
             }
             let extra: &[&'static [Btn]] = match page {
@@ -1010,7 +1018,7 @@ impl App {
                 Page::About => &[&[Btn::CopyAbout], &[Btn::CheckUpdates], HELP_BUTTONS, LINK_BUTTONS],
                 _ => &[],
             };
-            for b in extra.iter().filter(|b| b.iter().any(|b| matches(query, &b.label().to_lowercase()))) {
+            for b in extra.iter().filter(|b| !changed_only && b.iter().any(|b| matches(query, &b.label().to_lowercase()))) {
                 out.push(Line::Buttons(None, b));
             }
             if out.len() > start {
@@ -1099,6 +1107,16 @@ impl App {
         let line = |k: usize| ui.lines.get(k).cloned();
         match sh {
             SHit::Outside | SHit::Close => self.close_settings(),
+            SHit::Modified => {
+                ui.changed_only = !ui.changed_only;
+                ui.focus = usize::MAX;
+                ui.held = None;
+                ui.jump = None;
+                ui.scroll.snap(0.0);
+                ui.zone = Zone::List;
+                self.layout();
+                self.dirty = true;
+            }
             SHit::Describe => {
                 self.settings.opts.describe = !self.settings.opts.describe;
                 if let Some(ui) = &mut self.settings.screen {
@@ -1297,6 +1315,8 @@ impl App {
                 ui.search.edit.set("");
                 ui.focus = usize::MAX;
             }
+            Key::Escape if ui.changed_only => self.settings_click(SHit::Modified, 0.0, 0.0),
+            Key::Char('M') if m.alt && !m.ctrl && !m.shift => self.settings_click(SHit::Modified, 0.0, 0.0),
             Key::Escape => return self.close_settings_handled(),
             _ if closes => return self.close_settings_handled(),
             Key::Char('F') if m.ctrl => {

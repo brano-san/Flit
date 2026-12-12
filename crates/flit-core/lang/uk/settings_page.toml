@@ -24,6 +24,7 @@ report_bug = "Повідомити про помилку"
 request_feature = "Запропонувати функцію"
 repository = "Репозиторій на GitHub"
 privacy = "Заява про конфіденційність"
+modified = "Змінені"
 
 [pick]
 text = "Нове значення"

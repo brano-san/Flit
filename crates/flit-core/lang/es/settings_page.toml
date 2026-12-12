@@ -24,6 +24,7 @@ report_bug = "Informar de un error"
 request_feature = "Solicitar una función"
 repository = "Repositorio en GitHub"
 privacy = "Declaración de privacidad"
+modified = "Modificados"
 
 [pick]
 text = "Nuevo valor"

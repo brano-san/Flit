@@ -24,6 +24,7 @@ report_bug = "报告问题"
 request_feature = "建议新功能"
 repository = "GitHub 仓库"
 privacy = "隐私声明"
+modified = "已修改"
 
 [pick]
 text = "新值"

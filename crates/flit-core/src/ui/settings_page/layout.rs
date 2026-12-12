@@ -6,21 +6,21 @@ impl App {
         let mut lines = Vec::new();
         let mut starts = Vec::new();
         match ui.query().to_owned().as_str() {
-            "" => {
+            "" if !ui.changed_only => {
                 for page in Page::ALL {
                     starts.push(Start { line: lines.len(), page, matches: 0 });
                     lines.push(Line::Group(page.title()));
                     self.page_lines(page, &mut lines);
                 }
             }
-            q => self.search_lines(q, &mut lines, &mut starts),
+            q => self.search_lines(q, ui.changed_only, &mut lines, &mut starts),
         }
         ui.lines = lines;
         ui.starts = starts;
         let (w, h, sc, describe) = (self.size.0, self.size.1, self.scale, self.settings.opts.describe);
         let s = |v: f32| (v * sc).round();
         let room_w = w - 2.0 * s(EDGE);
-        let want = (w / 2.0).round().max(s(MIN_W)).min(s(MAX_W));
+        let want = (w * 0.68).round().max(s(MIN_W)).min(s(MAX_W));
         let full = ui.fit.nav_w(s);
         let nav_w = match room_w {
             r if r - full >= s(MIN_W) => full,
@@ -28,7 +28,7 @@ impl App {
             _ => 0.0,
         };
         ui.rail = nav_w == s(RAIL_W);
-        let pw = want.min(room_w - nav_w).max(s(320.0));
+        let pw = want.min(room_w - nav_w).max(s(320.0).min(w));
         let total = pw + nav_w;
         let mut y = 0.0;
         let mut offsets = Vec::with_capacity(ui.lines.len());
@@ -45,8 +45,12 @@ impl App {
         let fixed = s(8.0) + s(FIELD_H) + s(6.0) + s(HINT_H);
         let top = crate::ui::palette::popup_top(sc, h, fixed + s(SETTING_H) * 4.0);
         let list_h = (h - 2.0 * top - fixed).max(s(SETTING_H) * 4.0).min((h - top - s(EDGE) - fixed).max(0.0));
-        ui.search_rect = Rect::new(x + s(8.0), top + s(8.0), total - s(16.0) - 2.0 * (s(FIELD_H) + s(4.0)), s(FIELD_H));
-        ui.describe = Rect::new(ui.search_rect.right() + s(4.0), ui.search_rect.y, s(FIELD_H), s(FIELD_H));
+        let title = if ui.rail { 0.0 } else { nav_w };
+        let filter = if total - title >= s(450.0) { s(124.0) } else { s(FIELD_H) };
+        let buttons = 2.0 * (s(FIELD_H) + s(4.0)) + filter + s(4.0);
+        ui.search_rect = Rect::new(x + title + s(8.0), top + s(8.0), (total - title - s(16.0) - buttons).max(0.0), s(FIELD_H));
+        ui.modified = Rect::new(ui.search_rect.right() + s(4.0), ui.search_rect.y, filter, s(FIELD_H));
+        ui.describe = Rect::new(ui.modified.right() + s(4.0), ui.search_rect.y, s(FIELD_H), s(FIELD_H));
         ui.close = Rect::new(ui.describe.right() + s(4.0), ui.search_rect.y, s(FIELD_H), s(FIELD_H));
         let body = ui.search_rect.bottom() + s(6.0);
         ui.nav = Rect::new(x, body, nav_w, list_h);
@@ -127,6 +131,9 @@ impl App {
         if ui.close.contains(x, y) {
             return h(SHit::Close);
         }
+        if ui.modified.contains(x, y) {
+            return h(SHit::Modified);
+        }
         if ui.describe.contains(x, y) {
             return h(SHit::Describe);
         }
@@ -180,7 +187,10 @@ impl App {
         put(t, targets, d, at(SHit::Close), Role::Button, S::A11yButtonClose.t(), ui.close);
         let search = put(t, targets, d, at(SHit::Search), Role::Edit, S::SettingsPageLineSearch.t(), ui.search_rect);
         t.nodes[search].value = ui.search.text().to_owned();
-        let searching = !ui.query().is_empty();
+        let searching = ui.changed_only || !ui.query().is_empty();
+        let modified = put(t, targets, d, at(SHit::Modified), Role::Button, S::SettingsPageButtonModified.t(), ui.modified);
+        t.nodes[modified].selected = ui.changed_only;
+        t.nodes[modified].help = "Alt+M".to_owned();
         let describe = put(t, targets, d, at(SHit::Describe), Role::Button, S::OptionsDescriptions.t(), ui.describe);
         t.nodes[describe].selected = self.settings.opts.describe;
         let mut focus = if ui.searching() { search } else { d };
