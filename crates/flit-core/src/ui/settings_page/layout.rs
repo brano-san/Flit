@@ -30,8 +30,6 @@ impl App {
         }
         ui.lines = lines;
         ui.starts = starts;
-        ui.select_page();
-        let range = ui.active_range();
         let (w, h, sc, describe) = (self.size.0, self.size.1, self.scale, self.settings.opts.describe);
         let s = |v: f32| (v * sc).round();
         let room_w = w - 2.0 * s(EDGE);
@@ -42,6 +40,12 @@ impl App {
             r if r - s(RAIL_W) >= s(RAIL_CONTENT_MIN) => s(RAIL_W),
             _ => 0.0,
         };
+        if (ui.nav.w == 0.0) != (nav_w == 0.0) && !ui.filtered && ui.jump.is_none() && ui.destination.is_none() {
+            ui.jump = Some((ui.page, false));
+        }
+        ui.nav.w = nav_w;
+        ui.select_page();
+        let range = ui.active_range();
         ui.rail = nav_w == s(RAIL_W);
         let pw = want.min(room_w - nav_w).max(s(320.0).min(w));
         let total = pw + nav_w;
@@ -112,11 +116,12 @@ impl App {
             ui.scroll.snap(ui.scroll.target);
         }
         ui.context = if ui.filtered && matches!(ui.lines.get(ui.focus), Some(Line::Setting(_) | Line::Off(_))) { Rect::new(ui.hints.right() - s(158.0), ui.hints.y + s(5.0), s(150.0), s(24.0)) } else { Rect::default() };
-        if !ui.filtered {
+        if !ui.filtered && nav_w > 0.0 {
             ui.positions[ui.page as usize] = Some((ui.focus.saturating_sub(range.start), ui.scroll.target));
         } else {
             ui.page = match ui.held {
                 Some((p, at)) if (ui.scroll.target - at).abs() < 0.5 => p,
+                _ if !ui.filtered && max > 0.0 && ui.scroll.target >= max => ui.starts.last().map_or(ui.page, |st| st.page),
                 _ => {
                     ui.held = None;
                     let target = ui.scroll.target;

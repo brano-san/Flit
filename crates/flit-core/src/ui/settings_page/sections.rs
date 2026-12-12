@@ -62,7 +62,7 @@ impl SettingsUi {
     }
 
     pub(super) fn active_range(&self) -> std::ops::Range<usize> {
-        if self.filtered || self.starts.is_empty() {
+        if self.filtered || self.nav.w == 0.0 || self.starts.is_empty() {
             return 0..self.lines.len();
         }
         let at = self.page_at();
@@ -79,7 +79,7 @@ impl SettingsUi {
                 self.reveal = true;
             }
         }
-        if self.filtered {
+        if self.filtered || self.nav.w == 0.0 {
             return;
         }
         if let Some((page, restore)) = self.jump.take() {

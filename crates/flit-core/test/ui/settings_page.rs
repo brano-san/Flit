@@ -1472,3 +1472,20 @@ fn settings_review_the_smallest_window_exposes_all_sections_and_keeps_help_clear
     assert!(u.nav_rects.iter().all(|r| r.bottom() <= u.nav.bottom() && r.h >= 18.0));
     assert!(u.hints.h >= 48.0 && u.hints.y >= u.list.bottom());
 }
+
+#[test]
+fn review_narrow_settings_can_scroll_to_the_last_page_without_a_sidebar() {
+    let mut a = app();
+    a.animations = false;
+    a.on_event(&Event::Resized { width: 400, height: 600 }, Instant::now());
+    a.open_settings(Some(Page::Interface));
+    a.frame(&mut Gfx::new(Mono, 1024), Instant::now());
+    assert!(ui(&a).nav_rects.is_empty());
+    scroll_to(&mut a, 100000.0);
+    let u = ui(&a);
+    let k = u.lines.iter().rposition(|line| line.buttons() == LINK_BUTTONS).unwrap();
+    let r = u.rects[k];
+    assert!(u.list.contains(r.x + 1.0, r.y + r.h / 2.0), "About links are unreachable");
+    a.on_event(&Event::Resized { width: 1100, height: 720 }, Instant::now());
+    assert_eq!(a.settings_page(), Some(Page::About));
+}
