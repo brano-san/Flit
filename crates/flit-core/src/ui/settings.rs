@@ -138,7 +138,7 @@ pub enum Page {
 }
 
 impl Page {
-    pub const ALL: [Page; 10] = [Page::Interface, Page::Menu, Page::Colors, Page::Files, Page::Data, Page::Input, Page::Windows, Page::Tags, Page::Advanced, Page::About];
+    pub const ALL: [Page; 10] = [Page::Interface, Page::Colors, Page::Windows, Page::Files, Page::Data, Page::Input, Page::Menu, Page::Tags, Page::Advanced, Page::About];
 
     pub fn label(self) -> S {
         match self {

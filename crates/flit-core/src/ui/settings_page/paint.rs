@@ -52,7 +52,7 @@ impl App {
             self.motion = true;
         }
         ui.knob_motion = false;
-        if ui.lines.iter().any(|l| matches!(l, Line::Entry(_))) {
+        if ui.lines[ui.active_range()].iter().any(|l| matches!(l, Line::Entry(_))) {
             self.request_user_line_images(g);
         }
         self.paint_settings(g, t, &mut ui);
@@ -99,7 +99,36 @@ impl App {
         Paint::new(g, t, sc).toggle_button(ui.describe, G_DESCRIBE, big_icons, describe, self.lit(Hit::Settings(SHit::Describe)));
         Paint::new(g, t, sc).icon_button(ui.close, G_CLOSE, icons, self.button(Hit::Settings(SHit::Close), false, true), t.text_dim);
         let hints = ui.hints;
-        {
+        let detail = match hover {
+            Hit::Settings(SHit::Line(k) | SHit::Control(k) | SHit::Step(k, _)) if ui.context.w == 0.0 && ui.active_range().contains(&k) => k,
+            _ => ui.focus,
+        };
+        let row = ui.lines.get(detail).filter(|l| matches!(l, Line::Setting(_) | Line::Off(_)));
+        g.dl.rect(hints, t.chrome);
+        if ui.context.w > 0.0 {
+            let hot = hover == Hit::Settings(SHit::Context);
+            Paint::new(g, t, sc).button(ui.context, S::SettingsPageLineContext.t(), small, hot.then_some(t.accent));
+        }
+        if let Some(line @ (Line::Setting(i) | Line::Off(i))) = row.filter(|_| describe || ui.context.w > 0.0) {
+            let w = hints.w - 2.0 * s(PAD);
+            let x = hints.x + s(PAD);
+            let title = if ui.filtered { format!("{} · {}", SETTINGS[*i].page.title(), SETTINGS[*i].title.t()) } else { SETTINGS[*i].title.t().to_owned() };
+            let step = line_h(ms);
+            let help = self.setting_help(line);
+            let lines = wrap(g, &help, small, w);
+            let two = hints.h >= line_h(mf) + 2.0 * step + s(12.0) && lines.len() > 1;
+            let block = Rect { h: hints.h - if two { step } else { 0.0 }, ..hints };
+            let (ty, hy) = text_baselines(block, mf, ms, s);
+            let ty = if describe { ty } else { mid(hints, mf) };
+            g.text(x, ty, &title, font, t.accent, (w - ui.context.w).max(0.0));
+            if describe {
+                let max = if two { 2 } else { 1 };
+                for (n, text) in lines.iter().take(max).enumerate() {
+                    let text = if n + 1 == max && lines.len() > max { format!("{text}…") } else { text.to_string() };
+                    g.text(x, hy + n as f32 * step, &text, small, t.text_dim, w);
+                }
+            }
+        } else {
             let mut w = Paint::new(g, t, sc);
             w.separator(hints.x + s(12.0), hints.y, hints.w - s(24.0));
             let keys = [S::WidgetsKeyUp.t(), S::WidgetsKeyDown.t()];
@@ -109,6 +138,7 @@ impl App {
         self.paint_settings_nav(g, t, ui, (font, small), (mf, ms));
         let list = ui.list;
         g.dl.set_clip(Some(list));
+        g.dl.rect(list, t.chrome);
         let mut cut = Vec::new();
         let list_focused = ui.zone == Zone::List && self.active && self.nav.palette.is_none();
         for (k, (line, &r)) in ui.lines.iter().zip(&ui.rects).enumerate() {
@@ -117,6 +147,10 @@ impl App {
             }
             let focused = list_focused && k == ui.focus;
             let row = Rect::new(r.x + s4, r.y + 1.0, r.w - s8, r.h - 2.0);
+            if !matches!(line, Line::Group(_)) {
+                let surface = Rect::new(r.x + s(5.0), r.y, r.w - s(10.0), r.h);
+                g.dl.rect(surface, t.popup);
+            }
             if line.focusable() && !matches!(line, Line::Buttons(..)) {
                 let lit = self.lit(Hit::Settings(SHit::Line(k)));
                 if lit > 0.0 {
@@ -127,7 +161,20 @@ impl App {
                 }
             }
             match line {
-                Line::Group(title) => paint_group(g, t, r, title, bold, s),
+                Line::Group(title) => {
+                    if ui.starts.iter().any(|st| st.line == k) {
+                        paint_group(g, t, r, title, bold, s);
+                        if ui.filtered {
+                            let count = crate::trn!(P::SettingsPageMatches, ui.starts.iter().map(|st| st.matches).sum::<usize>());
+                            let w = g.measure(&count, small);
+                            if g.measure(title, bold) + w + s(64.0) < r.w {
+                                g.text(r.right() - s(PAD) - w, mid(r, ms), &count, small, t.text_dim, w + 1.0);
+                            }
+                        }
+                    } else {
+                        g.text(r.x + s(PAD), mid(r, mf), title, font, t.accent, r.w - 2.0 * s(PAD));
+                    }
+                }
                 Line::Note(text) => {
                     g.text(r.x + s(PAD), mid(r, mf), text, font, t.text_dim, r.w - 2.0 * s(PAD));
                 }
@@ -138,23 +185,17 @@ impl App {
                 }
                 Line::Setting(i) | Line::Off(i) => {
                     let set = &SETTINGS[*i];
-                    if set.get(self) != settings::defaults()[*i] {
+                    if ui.changed[*i] {
                         g.dl.round_rect(Rect::new(r.x + s(7.0), r.y + (r.h - s(4.0)) * 0.5, s(4.0), s(4.0)), t.accent, s(2.0));
                     }
                     g.dl.rect(Rect::new(r.x + s(PAD), r.bottom() - 1.0, (r.w - 2.0 * s(PAD)).max(0.0), 1.0), t.separator);
                     let tx = r.x + s(PAD) + s(indent(*i));
                     let restart = RESTART.contains(&set.id);
                     let text_w = label_w(*i, r, s);
-                    let (tm, hm) = (title_marks(&query, set.title.t()), help_marks(&query, set.help.t()));
-                    let (ty, help_y) = if describe { text_baselines(r, mf, ms, s) } else { (mid(r, mf), 0.0) };
-                    Paint::new(g, t, sc).marked((tx, ty), set.title.t(), &tm, font, (t.text, t.accent), text_w);
-                    if describe {
-                        let help = self.setting_help(line);
-                        let marks = if matches!(line, Line::Setting(_)) { hm } else { Vec::new() };
-                        Paint::new(g, t, sc).marked((tx, help_y), &help, &marks, small, (t.text_dim, t.accent), text_w);
-                        if g.measure(&help, small) > text_w {
-                            cut.push((k, Rect::new(tx, help_y - ms.ascent, text_w, ms.ascent + ms.descent)));
-                        }
+                    let tm = title_marks(&query, set.title.t());
+                    Paint::new(g, t, sc).marked((tx, mid(r, mf)), set.title.t(), &tm, font, (t.text, t.accent), text_w);
+                    if describe && (g.measure(&self.setting_help(line), small) > ui.hints.w - 2.0 * s(PAD) || g.measure(set.title.t(), font) > text_w) {
+                        cut.push((k, Rect::new(tx, r.y, text_w, r.h)));
                     }
                     if restart {
                         let c = control_rect(r, s);
@@ -257,7 +298,7 @@ impl App {
             }
         }
         if let Some((k, r)) = ui.sticky {
-            g.dl.rect(r, t.popup);
+            g.dl.rect(r, t.chrome);
             if let Some(Line::Group(title)) = ui.lines.get(k) {
                 paint_group(g, t, r, title, bold, s);
             }
@@ -291,6 +332,9 @@ impl App {
         g.dl.set_clip(Some(nav));
         for (k, (&r, st)) in ui.nav_rects.iter().zip(&ui.starts).enumerate() {
             let glow = self.lit(Hit::Settings(SHit::Nav(k)));
+            if !ui.filtered && matches!(k, 3 | 6 | 8) && r.h >= s(26.0) {
+                Paint::new(g, t, self.scale).separator(r.x + s(5.0), r.y - 1.0, r.w - s(10.0));
+            }
             if st.page == ui.page && glow < 1.0 {
                 g.dl.round_rect(r, t.selection, s(4.0));
                 g.dl.round_rect(Rect::new(r.x, r.y + s(6.0), s(3.0), r.h - s(12.0)), t.accent, s(1.0));

@@ -5,6 +5,19 @@ impl App {
         let Some(mut ui) = self.settings.screen.take() else { return };
         let mut lines = Vec::new();
         let mut starts = Vec::new();
+        let defaults = settings::defaults();
+        ui.changed.clear();
+        ui.changed.extend(SETTINGS.iter().enumerate().map(|(i, set)| !matches!(set.kind, Kind::Keys(..) | Kind::Menu(..) | Kind::Strings(..)) && set.get(self) != defaults[i]));
+        let filtered = ui.changed_only || !ui.query().is_empty();
+        if ui.filtered != filtered {
+            ui.scroll.snap(0.0);
+            ui.held = None;
+            ui.focus = usize::MAX;
+            ui.filtered = filtered;
+            if !filtered && ui.jump.is_none() {
+                ui.jump = Some((ui.page, true));
+            }
+        }
         match ui.query().to_owned().as_str() {
             "" if !ui.changed_only => {
                 for page in Page::ALL {
@@ -13,10 +26,12 @@ impl App {
                     self.page_lines(page, &mut lines);
                 }
             }
-            q => self.search_lines(q, ui.changed_only, &mut lines, &mut starts),
+            q => self.search_lines(q, ui.changed_only, &ui.changed, &mut lines, &mut starts),
         }
         ui.lines = lines;
         ui.starts = starts;
+        ui.select_page();
+        let range = ui.active_range();
         let (w, h, sc, describe) = (self.size.0, self.size.1, self.scale, self.settings.opts.describe);
         let s = |v: f32| (v * sc).round();
         let room_w = w - 2.0 * s(EDGE);
@@ -32,18 +47,23 @@ impl App {
         let total = pw + nav_w;
         let mut y = 0.0;
         let mut offsets = Vec::with_capacity(ui.lines.len());
-        for l in &ui.lines {
+        for (k, l) in ui.lines.iter().enumerate() {
             let lh = match l {
                 Line::Buttons(..) => buttons_height(l, pw, &ui.fit, s),
                 _ => l.height(describe, &ui.fit, s),
             };
-            offsets.push((y, lh));
-            y += lh;
+            if range.contains(&k) {
+                offsets.push((y, lh));
+                y += lh;
+            } else {
+                offsets.push((h + lh, lh));
+            }
         }
         ui.content_h = y;
         let x = ((w - total) / 2.0).round().max(0.0);
-        let fixed = s(8.0) + s(FIELD_H) + s(6.0) + s(HINT_H);
-        let top = crate::ui::palette::popup_top(sc, h, fixed + s(SETTING_H) * 4.0);
+        let footer = if describe { s(if h < s(440.0) { 52.0 } else { 72.0 }) } else { s(HINT_H) };
+        let fixed = s(8.0) + s(FIELD_H) + s(6.0) + footer;
+        let top = crate::ui::palette::popup_top(sc, h, fixed + s(SETTING_H) * 4.0).min((h * 0.06).round().max(s(EDGE)).max(if h >= s(720.0) { s(100.0) } else { 0.0 }));
         let list_h = (h - 2.0 * top - fixed).max(s(SETTING_H) * 4.0).min((h - top - s(EDGE) - fixed).max(0.0));
         let title = if ui.rail { 0.0 } else { nav_w };
         let filter = if total - title >= s(450.0) { s(124.0) } else { s(FIELD_H) };
@@ -53,9 +73,9 @@ impl App {
         ui.describe = Rect::new(ui.modified.right() + s(4.0), ui.search_rect.y, s(FIELD_H), s(FIELD_H));
         ui.close = Rect::new(ui.describe.right() + s(4.0), ui.search_rect.y, s(FIELD_H), s(FIELD_H));
         let body = ui.search_rect.bottom() + s(6.0);
-        ui.nav = Rect::new(x, body, nav_w, list_h);
+        ui.nav = Rect::new(x, body, nav_w, list_h + footer);
         ui.list = Rect::new(x + nav_w, body, pw, list_h);
-        ui.hints = Rect::new(x, ui.list.bottom(), total, s(HINT_H));
+        ui.hints = Rect::new(ui.list.x, ui.list.bottom(), pw, footer);
         ui.panel = Rect::new(x, top, total, ui.hints.bottom() - top);
         let max = (ui.content_h - ui.list.h).max(0.0);
         if let Some((p, smooth)) = ui.jump.take() {
@@ -71,8 +91,8 @@ impl App {
                 ui.sub = 0;
             }
         }
-        if ui.focus >= ui.lines.len() || !ui.lines[ui.focus].focusable() {
-            ui.focus = ui.first_focusable();
+        if !range.contains(&ui.focus) || !ui.lines[ui.focus].focusable() {
+            ui.focus = range.clone().find(|&k| ui.lines[k].focusable()).unwrap_or(range.start);
             ui.sub = 0;
         }
         ui.sub = ui.sub.min(ui.lines.get(ui.focus).map_or(0, |l| l.count().saturating_sub(1)));
@@ -88,17 +108,26 @@ impl App {
             }
         }
         ui.scroll.clamp(max);
-        ui.page = match ui.held {
-            Some((p, at)) if (ui.scroll.target - at).abs() < 0.5 => p,
-            _ => {
-                ui.held = None;
-                let target = ui.scroll.target;
-                ui.starts.iter().rev().find(|st| offsets[st.line].0 <= target + 0.5).or(ui.starts.first()).map_or(ui.page, |st| st.page)
-            }
-        };
+        if !self.animations {
+            ui.scroll.snap(ui.scroll.target);
+        }
+        ui.context = if ui.filtered && matches!(ui.lines.get(ui.focus), Some(Line::Setting(_) | Line::Off(_))) { Rect::new(ui.hints.right() - s(158.0), ui.hints.y + s(5.0), s(150.0), s(24.0)) } else { Rect::default() };
+        if !ui.filtered {
+            ui.positions[ui.page as usize] = Some((ui.focus.saturating_sub(range.start), ui.scroll.target));
+        } else {
+            ui.page = match ui.held {
+                Some((p, at)) if (ui.scroll.target - at).abs() < 0.5 => p,
+                _ => {
+                    ui.held = None;
+                    let target = ui.scroll.target;
+                    ui.starts.iter().rev().find(|st| offsets[st.line].0 <= target + 0.5).or(ui.starts.first()).map_or(ui.page, |st| st.page)
+                }
+            };
+        }
         let n = ui.starts.len();
         ui.nav_rects = if nav_w > 0.0 && n > 0 {
-            let item_h = ((list_h - 2.0 * s(NAV_PAD)) / n as f32).floor().clamp(s(NAV_ITEM_MIN), s(NAV_ITEM_H));
+            let room = ((ui.nav.h - 2.0 * s(NAV_PAD)) / n as f32).floor();
+            let item_h = room.clamp(s(NAV_ITEM_MIN), s(NAV_ITEM_H)).min(room.max(1.0));
             (0..n).map(|k| Rect::new(ui.nav.x + s(NAV_PAD), ui.nav.y + s(NAV_PAD) + k as f32 * item_h, nav_w - 2.0 * s(NAV_PAD), item_h)).collect()
         } else {
             Vec::new()
@@ -109,7 +138,7 @@ impl App {
         }
         ui.bar = if ui.content_h > ui.list.h { Rect::new(ui.list.right() - s(BAR_W), ui.list.y, s(BAR_W), ui.list.h) } else { Rect::default() };
         let row_w = ui.list.w - ui.bar.w;
-        ui.rects = offsets.into_iter().map(|(ly, lh)| Rect::new(ui.list.x, ui.list.y + ly - ui.scroll.pos, row_w, lh)).collect();
+        ui.rects = offsets.into_iter().enumerate().map(|(k, (ly, lh))| Rect::new(ui.list.x, ui.list.y + ly - if range.contains(&k) { ui.scroll.pos } else { 0.0 }, row_w, lh)).collect();
         ui.sticky = ui.starts.iter().rposition(|st| ui.rects[st.line].y <= ui.list.y + 0.5).filter(|&at| ui.rects[ui.starts[at].line].y < ui.list.y - 0.5).map(|at| {
             let line = ui.starts[at].line;
             let next = ui.starts.get(at + 1).map_or(f32::INFINITY, |st| ui.rects[st.line].y);
@@ -130,6 +159,9 @@ impl App {
         }
         if ui.close.contains(x, y) {
             return h(SHit::Close);
+        }
+        if ui.context.contains(x, y) {
+            return h(SHit::Context);
         }
         if ui.modified.contains(x, y) {
             return h(SHit::Modified);
@@ -191,6 +223,13 @@ impl App {
         let modified = put(t, targets, d, at(SHit::Modified), Role::Button, S::SettingsPageButtonModified.t(), ui.modified);
         t.nodes[modified].selected = ui.changed_only;
         t.nodes[modified].help = "Alt+M".to_owned();
+        if ui.context.w > 0.0 {
+            let context = put(t, targets, d, at(SHit::Context), Role::Button, S::SettingsPageLineContext.t(), ui.context);
+            t.nodes[context].help = "Ctrl+Enter".to_owned();
+        }
+        if searching {
+            t.nodes[search].help = crate::trn!(P::SettingsPageMatches, ui.starts.iter().map(|s| s.matches).sum::<usize>());
+        }
         let describe = put(t, targets, d, at(SHit::Describe), Role::Button, S::OptionsDescriptions.t(), ui.describe);
         t.nodes[describe].selected = self.settings.opts.describe;
         let mut focus = if ui.searching() { search } else { d };

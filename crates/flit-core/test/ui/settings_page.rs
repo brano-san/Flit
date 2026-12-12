@@ -489,7 +489,8 @@ fn appearance_page_has_no_toolbar_options() {
     let mut a = listed(&[("a.txt", false)]);
     a.open_settings(Some(Page::Interface));
     let lines = page(&a, Page::Interface);
-    assert_eq!(lines[..6], ["appearance.font", "appearance.scale", settings::CONTENT_SCALE, "appearance.inspector_font", "appearance.inspector_font_size", settings::SPACING]);
+    assert_eq!(lines[1..5], ["appearance.font", "appearance.scale", settings::CONTENT_SCALE, settings::SPACING]);
+    assert!(lines.windows(2).any(|s| s == ["appearance.inspector_font", "appearance.inspector_font_size"]));
     assert!(index("appearance.toolbar").is_none());
     assert!(!lines.iter().any(|l| l.contains("toolbar")), "{lines:?}");
     a.drain_effects().for_each(drop);
@@ -806,7 +807,7 @@ fn options_open_where_the_command_palette_does_and_stay_inside_the_window() {
 fn a_switch_slides_its_knob_and_blends_its_track() {
     let t0 = Instant::now();
     let mut a = app();
-    a.open_settings(Some(Page::Interface));
+    a.open_settings(Some(Page::Files));
     a.frame(&mut Gfx::new(Mono, 1024), t0);
     let knob = |a: &App, i: usize, at: Instant| a.settings.screen.as_ref().unwrap().knobs.iter().find(|k| k.0 == i).unwrap().1.value(at, KNOB);
     let i = a.settings.screen.as_ref().unwrap().knobs.iter().map(|k| k.0).find(|&i| SETTINGS[i].id != "appearance.animations").expect("the page shows a switch");
@@ -863,6 +864,7 @@ fn check_layout<B: crate::text::TextBackend>(mut g: Gfx<B>, (w, h): (u32, u32), 
             };
             assert!(c.y - r.y >= 2.0 && r.bottom() - c.bottom() >= 2.0, "{at}: {} {c:?} has no gap inside {r:?}", SETTINGS[*i].id);
             if describe {
+                let r = u.hints;
                 let (title, help) = text_baselines(r, mf, ms, s);
                 assert!(title - mf.ascent >= r.y && help + ms.descent <= r.bottom() + 0.5, "{at}: {} text leaves {r:?}", SETTINGS[*i].id);
                 assert!(title + mf.descent + 2.0 <= help - ms.ascent, "{at}: {} title and help collide", SETTINGS[*i].id);
@@ -979,50 +981,33 @@ fn the_categories_are_the_setting_groups_in_order() {
 }
 
 #[test]
-fn a_category_click_glides_to_its_section_and_lights_it() {
-    let t0 = Instant::now();
-    let mut a = wide();
-    a.open_settings(None);
-    a.frame(&mut Gfx::new(Mono, 1024), t0);
-    let goal = offset(&a, Page::Files);
-    click_nav(&mut a, Page::Files);
-    assert_eq!(ui(&a).scroll.target, goal);
-    assert_eq!(a.settings_page(), Some(Page::Files), "the clicked category lights at once");
-    a.frame(&mut Gfx::new(Mono, 1024), t0 + Duration::from_millis(16));
-    let first = ui(&a).scroll.pos;
-    assert!(first > 0.0 && first < goal, "the list glides: {first} of {goal}");
-    for k in 2..80 {
-        a.frame(&mut Gfx::new(Mono, 1024), t0 + Duration::from_millis(16 * k));
-    }
-    let start = start_of(&a, Page::Files).line;
-    assert_eq!(rect(&a, start).y, ui(&a).list.y, "the section title lands at the top");
-    assert!(matches!(ui(&a).lines[ui(&a).focus], Line::Setting(i) if SETTINGS[i].page == Page::Files), "the keyboard continues in the section");
-    click_nav(&mut a, Page::About);
-    a.frame(&mut Gfx::new(Mono, 1024), t0 + Duration::from_secs(5));
-    assert_eq!(a.settings_page(), Some(Page::About), "the last category stays lit although its section cannot reach the top");
-    a.animations = false;
-    click_nav(&mut a, Page::Colors);
-    a.frame(&mut Gfx::new(Mono, 1024), t0 + Duration::from_secs(6));
-    assert_eq!(ui(&a).scroll.pos, offset(&a, Page::Colors), "without animations the jump is instant");
-    assert_eq!(rect(&a, start_of(&a, Page::Colors).line).y, ui(&a).list.y);
-}
-
-#[test]
-fn the_category_at_the_top_of_the_list_is_lit_while_scrolling() {
+fn a_category_click_switches_the_content_and_moves_the_keyboard_to_the_section() {
     let mut a = wide();
     a.open_settings(None);
     a.frame(&mut Gfx::new(Mono, 1024), Instant::now());
-    let files = offset(&a, Page::Files);
-    let data = offset(&a, Page::Data);
-    for (pos, page) in [(0.0, Page::Interface), (files - 1.0, Page::Colors), (files, Page::Files), ((files + data) / 2.0, Page::Files), (data, Page::Data)] {
-        scroll_to(&mut a, pos);
-        assert_eq!(a.settings_page(), Some(page), "at {pos}");
+    for page in [Page::Files, Page::About, Page::Colors] {
+        click_nav(&mut a, page);
+        let u = ui(&a);
+        assert_eq!(a.settings_page(), Some(page));
+        assert_eq!(rect(&a, start_of(&a, page).line).y, u.list.y);
+        assert!(u.active_range().contains(&u.focus));
+        assert!(u.lines[u.focus].focusable());
+        assert!(u.starts.iter().all(|st| st.page == page || u.rects[st.line].y > u.list.bottom()));
     }
+}
+
+#[test]
+fn the_wheel_stays_inside_the_active_section() {
+    let mut a = wide();
+    a.open_settings(Some(Page::Files));
+    a.frame(&mut Gfx::new(Mono, 1024), Instant::now());
     let list = ui(&a).list;
-    a.on_event(&Event::MouseMove { x: list.x + list.w / 2.0, y: list.y + list.h / 2.0 }, Instant::now());
-    let to_top = ui(&a).scroll.pos / (3.0 * s(ITEM_H)) + 1.0;
-    a.on_event(&Event::Wheel { dx: 0.0, dy: to_top }, Instant::now());
-    assert_eq!(a.settings_page(), Some(Page::Interface), "the wheel moves the light too");
+    a.on_event(&Event::MouseMove { x: list.x + 15.0, y: list.y + 15.0 }, Instant::now());
+    for dy in [-1000.0, 1000.0] {
+        a.on_event(&Event::Wheel { dx: 0.0, dy }, Instant::now());
+        assert_eq!(a.settings_page(), Some(Page::Files));
+    }
+    assert_eq!(ui(&a).scroll.target, 0.0);
 }
 
 #[test]
@@ -1127,6 +1112,7 @@ fn section_titles_stick_to_the_top_and_keyboard_rows_stay_below_them() {
     let mut a = wide();
     a.open_settings(None);
     a.frame(&mut Gfx::new(Mono, 1024), Instant::now());
+    click_nav(&mut a, Page::Files);
     let files = offset(&a, Page::Files);
     scroll_to(&mut a, files);
     assert_eq!(ui(&a).sticky, None, "a title already at the top needs no copy");
@@ -1134,10 +1120,9 @@ fn section_titles_stick_to_the_top_and_keyboard_rows_stay_below_them() {
     let (k, r) = ui(&a).sticky.expect("the Files title sticks");
     assert_eq!((k, r.y), (start_of(&a, Page::Files).line, ui(&a).list.y));
     assert_eq!(a.settings_hit(r.x + r.w / 2.0, r.y + r.h / 2.0), Some(Hit::Settings(SHit::Panel)), "rows under the title take no clicks");
-    let next = offset(&a, Page::Data);
-    scroll_to(&mut a, next - r.h / 2.0);
-    let (_, pushed) = ui(&a).sticky.unwrap();
-    assert!(pushed.y < ui(&a).list.y && pushed.bottom() <= rect(&a, start_of(&a, Page::Data).line).y + 0.5, "the next title pushes it up");
+    scroll_to(&mut a, 100000.0);
+    assert_eq!(ui(&a).sticky.unwrap().1.y, ui(&a).list.y);
+    assert!(rect(&a, start_of(&a, Page::Data).line).y > ui(&a).list.bottom());
     scroll_to(&mut a, 0.0);
     let first = ui(&a).first_focusable();
     ui_focus(&mut a, first);
@@ -1352,7 +1337,7 @@ fn about_page_lists_missing_helper_programs_with_their_packages() {
 fn a_finger_scrolls_the_settings_page_a_flick_glides_on_and_a_tap_still_toggles() {
     let t0 = Instant::now();
     let mut a = app();
-    a.open_settings(Some(Page::Interface));
+    a.open_settings(Some(Page::Files));
     a.frame(&mut Gfx::new(Mono, 1024), t0);
     let list = ui(&a).list;
     let (x, y) = (list.x + 30.0, list.bottom() - 30.0);
@@ -1450,4 +1435,40 @@ fn settings_review_filters_changed_preferences_without_resetting_them() {
     key(&mut a, Key::Escape, NO);
     assert!(a.settings_lines().contains(&"general.startup".to_owned()));
     assert_eq!(SETTINGS[i].get(&a), Value::Bool(!old));
+}
+
+#[test]
+fn settings_review_pages_scroll_independently_and_reopen_search_hits_in_context() {
+    let mut a = wide();
+    a.animations = false;
+    a.open_settings(Some(Page::Files));
+    a.frame(&mut Gfx::new(Mono, 1024), Instant::now());
+    assert!(page(&a, Page::Files).contains(&"Columns".to_owned()));
+    scroll_to(&mut a, 320.0);
+    let at = ui(&a).scroll.pos;
+    click_nav(&mut a, Page::Colors);
+    assert_eq!(ui(&a).scroll.pos, 0.0);
+    click_nav(&mut a, Page::Files);
+    assert_eq!(ui(&a).scroll.pos, at);
+    scroll_to(&mut a, 100000.0);
+    assert_eq!(a.settings_page(), Some(Page::Files));
+    typed(&mut a, "column_git_status");
+    assert!(a.settings_lines().contains(&"layout.column_git_status".into()));
+    key(&mut a, Key::Enter, Mods { ctrl: true, ..NO });
+    assert_eq!(ui(&a).query(), "");
+    assert_eq!(a.settings_page(), Some(Page::Files));
+    assert_eq!(ui(&a).lines[ui(&a).focus], Line::Setting(index("layout.column_git_status").unwrap()));
+    assert!(rect(&a, ui(&a).focus).bottom() <= ui(&a).list.bottom() + 1.0);
+}
+
+#[test]
+fn settings_review_the_smallest_window_exposes_all_sections_and_keeps_help_clear() {
+    let mut a = app();
+    a.on_event(&Event::Resized { width: 520, height: 320 }, Instant::now());
+    a.open_settings(None);
+    a.frame(&mut Gfx::new(Mono, 1024), Instant::now());
+    let u = ui(&a);
+    assert_eq!(u.nav_rects.len(), Page::ALL.len());
+    assert!(u.nav_rects.iter().all(|r| r.bottom() <= u.nav.bottom() && r.h >= 18.0));
+    assert!(u.hints.h >= 48.0 && u.hints.y >= u.list.bottom());
 }

@@ -1,4 +1,5 @@
 mod layout;
+mod sections;
 mod paint;
 
 use super::actions::Chord;
@@ -35,21 +36,21 @@ const NAV_TEXT_ROOM: f32 = 88.0;
 const RAIL_W: f32 = 48.0;
 const RAIL_CONTENT_MIN: f32 = 400.0;
 const NAV_ITEM_H: f32 = 34.0;
-const NAV_ITEM_MIN: f32 = 24.0;
+const NAV_ITEM_MIN: f32 = 18.0;
 const NAV_PAD: f32 = 6.0;
 const MIN_W: f32 = 560.0;
 const MAX_W: f32 = 960.0;
 const FIELD_H: f32 = 32.0;
 const HINT_H: f32 = 36.0;
 const EDGE: f32 = 12.0;
-const SETTING_H: f32 = 52.0;
+const SETTING_H: f32 = 40.0;
 const CONTROL_H: f32 = 30.0;
 const ROW_GAP: f32 = 6.0;
 const TEXT_GAP: f32 = 3.0;
 const TEXT_PAD: f32 = 10.0;
 const BUTTON_GAP: f32 = 8.0;
 const BUTTON_PAD: f32 = 24.0;
-const GROUP_H: f32 = 40.0;
+const GROUP_H: f32 = 34.0;
 const NOTE_H: f32 = 32.0;
 const ITEM_H: f32 = 32.0;
 const TAG_H: f32 = 40.0;
@@ -263,7 +264,7 @@ impl Line {
         match self {
             Line::Group(_) => room(GROUP_H, fit.bold + s(TEXT_PAD)),
             Line::Note(_) => room(NOTE_H, fit.body),
-            Line::Setting(_) | Line::Off(_) if describe => room(SETTING_H, fit.body + s(TEXT_GAP) + fit.small).max(control),
+            Line::Setting(_) | Line::Off(_) if describe => s(SETTING_H).max(fit.body + s(20.0)).max(control),
             Line::Setting(_) | Line::Off(_) => room(0.0, fit.body).max(control),
             Line::Path(..) | Line::MenuItem(_) => room(ITEM_H, fit.body),
             Line::Buttons(..) => 0.0,
@@ -296,6 +297,7 @@ pub enum SHit {
     Panel,
     Close,
     Modified,
+    Context,
     Describe,
     Search,
     Nav(usize),
@@ -406,6 +408,11 @@ pub(super) struct SettingsUi {
     starts: Vec<Start>,
     jump: Option<(Page, bool)>,
     held: Option<(Page, f32)>,
+    positions: [Option<(usize, f32)>; Page::ALL.len()],
+    filtered: bool,
+    destination: Option<usize>,
+    changed: Vec<bool>,
+    pub(super) context: Rect,
     nav: Rect,
     nav_rects: Vec<Rect>,
     nav_at: usize,
@@ -444,6 +451,11 @@ impl SettingsUi {
             starts: Vec::new(),
             jump: None,
             held: None,
+            positions: [None; Page::ALL.len()],
+            filtered: false,
+            destination: None,
+            changed: Vec::new(),
+            context: Rect::default(),
             nav: Rect::default(),
             nav_rects: Vec::new(),
             nav_at: 0,
@@ -499,6 +511,9 @@ impl SettingsUi {
         loop {
             k += step;
             let line = self.lines.get(usize::try_from(k).ok()?)?;
+            if !self.active_range().contains(&(k as usize)) {
+                return None;
+            }
             if line.focusable() {
                 return Some(k as usize);
             }
@@ -506,7 +521,7 @@ impl SettingsUi {
     }
 
     fn first_focusable(&self) -> usize {
-        self.lines.iter().position(Line::focusable).unwrap_or(0)
+        self.active_range().find(|&k| self.lines[k].focusable()).unwrap_or(0)
     }
 }
 
@@ -889,9 +904,7 @@ impl App {
     }
 
     fn page_lines(&self, page: Page, out: &mut Vec<Line>) {
-        for (i, _) in SETTINGS.iter().enumerate().filter(|(_, s)| s.page == page && page != Page::Menu && s.id != settings::LOG_LEVEL && s.id != settings::CHECK_UPDATES) {
-            self.setting_lines(i, out);
-        }
+        self.section_rows(page, out);
         match page {
             Page::Tags => {
                 if self.tag_defs().is_empty() {
@@ -1002,12 +1015,10 @@ impl App {
         }
     }
 
-    fn search_lines(&self, query: &str, changed_only: bool, out: &mut Vec<Line>, starts: &mut Vec<Start>) {
+    fn search_lines(&self, query: &str, changed_only: bool, changed: &[bool], out: &mut Vec<Line>, starts: &mut Vec<Start>) {
         for page in Page::ALL {
             let start = out.len();
-            for (i, _) in
-                SETTINGS.iter().enumerate().filter(|(i, s)| s.page == page && (query.is_empty() || option_matches(query, s)) && (!changed_only || !matches!(s.kind, Kind::Keys(..) | Kind::Menu(..) | Kind::Strings(..)) && s.get(self) != settings::defaults()[*i]))
-            {
+            for (i, _) in SETTINGS.iter().enumerate().filter(|(i, s)| s.page == page && (query.is_empty() || sections::search(query, s)) && (!changed_only || changed[*i])) {
                 self.setting_lines(i, out);
             }
             let extra: &[&'static [Btn]] = match page {
@@ -1107,6 +1118,10 @@ impl App {
         let line = |k: usize| ui.lines.get(k).cloned();
         match sh {
             SHit::Outside | SHit::Close => self.close_settings(),
+            SHit::Context => {
+                ui.show_context();
+                self.layout();
+            }
             SHit::Modified => {
                 ui.changed_only = !ui.changed_only;
                 ui.focus = usize::MAX;
@@ -1311,6 +1326,7 @@ impl App {
         let plain = !m.ctrl && !m.alt;
         let line = ui.lines.get(ui.focus).cloned();
         match key {
+            Key::Enter if m.ctrl && ui.filtered => ui.show_context(),
             Key::Escape if !ui.search.text().is_empty() => {
                 ui.search.edit.set("");
                 ui.focus = usize::MAX;
@@ -1327,8 +1343,8 @@ impl App {
             Key::PageUp | Key::PageDown if m.ctrl => {
                 let at = Page::ALL.iter().position(|p| *p == ui.page).unwrap_or(0);
                 let n = Page::ALL.len();
-                ui.page = Page::ALL[if key == Key::PageUp { (at + n - 1) % n } else { (at + 1) % n }];
-                ui.jump = Some((ui.page, true));
+                ui.jump = Some((Page::ALL[if key == Key::PageUp { (at + n - 1) % n } else { (at + 1) % n }], true));
+                ui.changed_only = false;
                 ui.search.edit.set("");
                 (ui.focus, ui.zone) = (usize::MAX, Zone::List);
             }
