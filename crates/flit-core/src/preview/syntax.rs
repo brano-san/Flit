@@ -439,7 +439,7 @@ pub static SYNTAXES: &[Syntax] = &[
     Syntax { nocase: true, ..syn("Batch", &["bat", "cmd"], &["::"], &[], DQ, BATCH) },
     Syntax { nocase: true, ..syn("SQL", &["sql"], &["--"], C_BLOCK, DQ_SQ, SQL) },
     syn("Lua", &["lua"], &["--"], &[("--[[", "]]")], DQ_SQ, LUA),
-    syn("JSON", &["json", "jsonc", "json5", "geojson", "ipynb", "webmanifest"], SLASH, C_BLOCK, DQ, LITERALS),
+    syn("JSON", &["json", "jsonc", "json5", "geojson", "ndjson", "jsonl", "har", "ipynb", "webmanifest"], SLASH, C_BLOCK, DQ, LITERALS),
     syn("TOML", &["toml", "lock"], HASH, &[], DQ_SQ, LITERALS),
     syn("YAML", &["yml", "yaml"], HASH, &[], DQ_SQ, LITERALS),
     syn("INI", &["ini", "cfg", "conf", "inf", "reg", "url", "desktop", "properties", "gitconfig", "editorconfig", "env"], &[";", "#"], &[], DQ, LITERALS),

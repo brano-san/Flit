@@ -170,3 +170,26 @@ fn elf_program_recognizes_executables_and_pie_but_excludes_shared_objects() {
     assert!(!elf_program(&elf));
     assert!(!elf_program(b"plain file"));
 }
+
+#[test]
+fn inspector_formats_cover_common_sidecars_and_keep_unknown_binary_extensions_unclassified() {
+    for ext in ["M3U8", "ass", "lrc", "cue", "ndjson", "ics", "vcf", "sha256", "smi", "properties", "env"] {
+        assert!(matches!(kind(ext.as_bytes()), Kind::Code(_) | Kind::Text), "{ext}");
+    }
+    assert_eq!(kind(b"blobunknown"), Kind::Other);
+    assert_eq!(kind(b"epub"), Kind::Other);
+}
+
+#[test]
+fn inspector_formats_render_delimited_records_and_highlight_without_executing_links() {
+    let csv = build_file(Kind::Text, b"CSV", b"name,n\n\"red, \"\"hot\"\"\",2");
+    assert_eq!(csv.tables[0].rows.len(), 2);
+    assert_eq!(csv.text, "name\tn\nred, \"hot\"\t2");
+    for bad in ["a,b\nc", "a,b\n\"oops,b", "one", ""] {
+        assert_eq!(build_file(Kind::Text, b"csv", bad.as_bytes()), build(Kind::Text, bad.as_bytes()));
+    }
+    assert_eq!(build_file(Kind::Text, b"log", b"[ERROR] io").runs[0].tone, Tone::Removed);
+    assert_eq!(build_file(Kind::Text, b"m3u8", b"#EXTM3U\nsong").paras[1].block, Block::Item { depth: 0 });
+    assert_eq!(build_file(Kind::Text, b"vcf", b"FN:Alice").runs[0].tone, Tone::Keyword);
+    assert_eq!(build_file(Kind::Text, b"srt", b"1 --> 2").runs[0].tone, Tone::Keyword);
+}

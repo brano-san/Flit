@@ -1,3 +1,5 @@
+mod formats;
+pub use formats::build_file;
 pub mod markdown;
 pub mod pdf;
 pub mod syntax;
@@ -78,9 +80,91 @@ impl SvgBackground {
         }
     }
 }
-const AUDIO: &[&str] = &["mp3", "wav", "wma", "flac", "m4a", "aac", "ogg", "oga", "opus", "aif", "aiff", "amr", "ac3"];
-const VIDEO: &[&str] = &["mp4", "m4v", "mov", "wmv", "avi", "mkv", "webm", "mpg", "mpeg", "3gp", "3g2", "m2ts", "mts", "asf"];
-const TEXT: &[&str] = &["txt", "log", "csv", "tsv", "nfo", "diz", "srt", "vtt", "lst", "text", "readme", "gitignore", "gitattributes"];
+const AUDIO: &[&str] = &["mp3", "wav", "wma", "flac", "m4a", "aac", "ogg", "oga", "opus", "aif", "aiff", "amr", "ac3", "m4b", "mka", "weba", "alac", "ape", "wv", "caf", "mid", "midi", "dts", "eac3"];
+const VIDEO: &[&str] = &["mp4", "m4v", "mov", "wmv", "avi", "mkv", "webm", "mpg", "mpeg", "3gp", "3g2", "m2ts", "mts", "asf", "ogv", "flv", "vob", "m2v", "m2t", "divx", "f4v"];
+const TEXT: &[&str] = &[
+    "txt",
+    "log",
+    "csv",
+    "tsv",
+    "nfo",
+    "diz",
+    "srt",
+    "vtt",
+    "lst",
+    "text",
+    "readme",
+    "gitignore",
+    "gitattributes",
+    "m3u",
+    "m3u8",
+    "cue",
+    "pls",
+    "ass",
+    "ssa",
+    "smi",
+    "lrc",
+    "sbv",
+    "ics",
+    "vcs",
+    "vcf",
+    "vcard",
+    "sha1",
+    "sha256",
+    "sha512",
+    "md5",
+    "sfv",
+    "crc",
+    "out",
+    "err",
+    "trace",
+    "tex",
+    "bib",
+    "rst",
+    "org",
+    "adoc",
+    "asciidoc",
+    "http",
+    "graphql",
+    "gql",
+    "po",
+    "pot",
+    "service",
+    "timer",
+    "mount",
+    "rules",
+    "apacheconf",
+    "hcl",
+    "tf",
+    "tfvars",
+    "proto",
+    "edn",
+    "clj",
+    "ex",
+    "exs",
+    "zig",
+    "nim",
+    "v",
+    "vhd",
+    "elm",
+    "hs",
+    "fs",
+    "fsx",
+    "pas",
+    "vb",
+    "vbs",
+    "r",
+    "jl",
+    "pl",
+    "pm",
+    "tcl",
+    "asm",
+    "s",
+    "sol",
+    "gd",
+    "glsl",
+    "hlsl",
+];
 const MARKDOWN: &[&str] = &["md", "markdown", "mdown", "mkd", "mdx"];
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]

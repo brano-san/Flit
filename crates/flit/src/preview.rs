@@ -280,7 +280,7 @@ pub fn load<S: Shell>(shell: &mut S, req: &PreviewRequest) -> Option<PreviewData
             if preview::looks_binary(&bytes) {
                 return other(shell, req, ext);
             }
-            Some(PreviewData::Doc(preview::build(req.kind, &bytes)))
+            Some(PreviewData::Doc(preview::build_file(req.kind, ext, &bytes)))
         }
         Kind::Other if flit_core::archive::browsable(req.path.file_name()).is_some() => archive(shell, req),
         Kind::Other => other(shell, req, ext),
