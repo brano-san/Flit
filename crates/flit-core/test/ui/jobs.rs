@@ -969,6 +969,7 @@ fn operation_feedback_bin_refreshes_just_the_bin_and_uses_the_report() {
     app.on_event(&Event::Focus(false), t0());
     let path = p(r"C:\bin\a");
     app.op_done(app.tab().id, id, None, Some(OpReport::new(FileOp::EmptyBin, vec![(path.clone(), path)])), t0() + Duration::from_secs(300));
+    assert!(app.ops.jobs.list.iter().find(|job| job.id == id).unwrap().detail(false).contains("1 item"));
     assert_ne!(before.0, icon(Location::recycle_bin()));
     assert_eq!(before.1, icon(folder));
     assert!(app.drain_effects().any(|e| matches!(e, Effect::Notify(text) if text.contains("1 item") && !text.contains("0 items"))));

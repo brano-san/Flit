@@ -1128,3 +1128,28 @@ fn undoing_a_deduplication_keeps_its_own_identity_checks() {
     assert_eq!(report.undo.checked, None);
     assert_eq!(undo::inverse(&report), Some(Step::Run(FileOp::RestoreDedup { keep, backups: vec![backup] })));
 }
+
+#[test]
+fn bin_review_watches_without_a_listing_and_coalesces_bursts() {
+    struct BinWatch(Sender<ProviderEvent>);
+    impl Watcher for BinWatch {
+        fn new(events: Sender<ProviderEvent>, _: Wake) -> Result<Self, PlatformError> {
+            Ok(Self(events))
+        }
+        fn watch(&mut self, tab: TabId, gen: u64, path: Option<&FsPath>) {
+            assert_eq!(path, Some(&FsPath::recycle_bin()));
+            self.0.send(ProviderEvent::Rescan { tab, gen }).unwrap();
+        }
+    }
+    let (tx, rx) = unbounded();
+    let local = LocalProvider::new::<_, BinWatch, NoShell>(fs(), 1, tx, Arc::new(|| {})).unwrap();
+    local.watch_bin();
+    let next = || rx.recv_timeout(Duration::from_secs(3)).unwrap();
+    assert!(matches!(next(), ProviderEvent::Rescan { tab: LocalProvider::BIN_WATCH, gen: 1 }));
+    for _ in 0..50 {
+        local.bin_changed();
+    }
+    assert!(matches!(next(), ProviderEvent::Rescan { tab: LocalProvider::BIN_WATCH, gen: 2 }));
+    assert!(matches!(next(), ProviderEvent::Rescan { tab: LocalProvider::BIN_WATCH, gen: 0 }));
+    assert!(rx.recv_timeout(Duration::from_millis(240)).is_err());
+}

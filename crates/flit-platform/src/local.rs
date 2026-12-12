@@ -251,6 +251,8 @@ impl Drop for PathTurn {
 }
 
 enum WatchCmd {
+    Bin,
+    BinChanged,
     Arm { tab: TabId, gen: u64, path: FsPath, cancel: GenToken, armed: Sender<()> },
     Stop { tab: TabId, gen: u64 },
 }
@@ -276,13 +278,52 @@ fn spawn(name: String, body: impl FnOnce() + Send + 'static) -> Result<(), Platf
 }
 
 impl LocalProvider {
+    pub const BIN_WATCH: TabId = TabId::MAX;
+
+    pub fn watch_bin(&self) {
+        let _ = self.watch.send(WatchCmd::Bin);
+    }
+
+    pub fn bin_changed(&self) {
+        let _ = self.watch.send(WatchCmd::BinChanged);
+    }
+
     pub fn new<F: Fs, W: Watcher, S: Shell + FileOps + 'static>(fs: F, threads: usize, events: Sender<ProviderEvent>, wake: Wake) -> Result<Self, PlatformError> {
         let fs = Arc::new(fs);
         let mut watcher = W::new(events.clone(), wake.clone())?;
         let (watch, watch_rx) = unbounded::<WatchCmd>();
+        let (bin_events, bin_wake) = (events.clone(), wake.clone());
         spawn("flit-watch-ctl".into(), move || {
-            for cmd in watch_rx {
+            let mut deadline = None;
+            let mut generation = 0;
+            loop {
+                let cmd = if let Some(at) = deadline {
+                    if Instant::now() >= at {
+                        deadline = None;
+                        generation += 1;
+                        watcher.watch(Self::BIN_WATCH, generation, Some(&FsPath::recycle_bin()));
+                        let _ = bin_events.send(ProviderEvent::Rescan { tab: Self::BIN_WATCH, gen: 0 });
+                        bin_wake();
+                        continue;
+                    }
+                    match watch_rx.recv_deadline(at) {
+                        Ok(cmd) => cmd,
+                        Err(crossbeam_channel::RecvTimeoutError::Timeout) => continue,
+                        Err(_) => break,
+                    }
+                } else if let Ok(cmd) = watch_rx.recv() {
+                    cmd
+                } else {
+                    break;
+                };
                 match cmd {
+                    WatchCmd::Bin => {
+                        generation += 1;
+                        watcher.watch(Self::BIN_WATCH, generation, Some(&FsPath::recycle_bin()));
+                    }
+                    WatchCmd::BinChanged => {
+                        deadline.get_or_insert_with(|| Instant::now() + Duration::from_millis(180));
+                    }
                     WatchCmd::Arm { tab, gen, path, cancel, armed } => {
                         if cancel.is_current(gen) {
                             watcher.watch(tab, gen, Some(&path));

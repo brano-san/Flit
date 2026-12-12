@@ -203,7 +203,7 @@ fn emptying_a_fake_bin_removes_items_and_orphans_but_keeps_desktop_ini() {
     std::fs::write(bin.root.join("$IORPHAN.txt"), info_bytes(2, 1, 1, r"C:\gone.txt")).unwrap();
     std::fs::write(bin.root.join("$RLONELY"), b"").unwrap();
     std::fs::write(bin.root.join("desktop.ini"), b"").unwrap();
-    let out = empty(&[bin.path()]);
+    let out = empty(&[bin.path()], &flit_platform::Job::detached(flit_core::provider::Resolve::Skip));
     assert!(out.error.is_none(), "{:?}", out.error);
     assert_eq!(bin.names(), ["desktop.ini"]);
     assert_eq!(count(&[bin.path()]), 0);
@@ -231,11 +231,40 @@ fn recycling_a_staged_duplicate_records_the_live_name_and_folder() {
 }
 
 #[test]
-fn emptying_a_bin_without_readable_items_leaves_unpaired_payloads_alone() {
+fn bin_review_removes_unpaired_payloads_and_broken_records() {
     let bin = FakeBin::new("unpaired");
+    assert!(!full(&[bin.path()]));
     std::fs::write(bin.root.join("$RLOST"), b"payload").unwrap();
     std::fs::write(bin.root.join("$ILOST"), b"invalid").unwrap();
-    let out = empty(&[bin.path()]);
-    assert!(out.items.is_empty());
-    assert_eq!(bin.names(), ["$ILOST", "$RLOST"]);
+    assert!(full(&[bin.path()]));
+    let out = empty(&[bin.path()], &flit_platform::Job::detached(flit_core::provider::Resolve::Skip));
+    assert_eq!(out.items.len(), 1);
+    assert!(!full(&[bin.path()]));
+    assert!(bin.names().is_empty());
+}
+
+#[test]
+fn bin_review_progress_counts_children_and_cancel_keeps_payload_and_record() {
+    let bin = FakeBin::new("progress");
+    bin.recycle("A", r"C:\folder", 2, true);
+    bin.recycle("B", r"C:\file", 2, false);
+    let cancel = flit_core::provider::OpCtl::new(None);
+    let stop = cancel.clone();
+    let job = flit_platform::Job::new(
+        cancel,
+        Box::new(move |progress| {
+            if progress.total_items == 2 {
+                stop.cancel();
+            }
+        }),
+        Box::new(|_| {}),
+    );
+    let out = empty(&[bin.path()], &job);
+    assert!(job.cancelled() && out.items.is_empty() && out.error.is_some());
+    assert_eq!(bin.names().len(), 4);
+    let job = flit_platform::Job::detached(flit_core::provider::Resolve::Skip);
+    let out = empty(&[bin.path()], &job);
+    assert_eq!(out.items.len(), 2);
+    assert!(bin.names().is_empty());
+    assert_eq!((job.progress().items, job.progress().total_items), (4, 4));
 }

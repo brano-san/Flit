@@ -406,6 +406,7 @@ fn quick(job: &Job, files: &[(FsPath, FsPath, u64)], across: bool) -> Vec<bool> 
 }
 
 pub(crate) struct Engine<'a> {
+    bin: bool,
     job: &'a Job,
     done: Pairs,
     failed: usize,
@@ -427,6 +428,7 @@ pub(crate) struct Engine<'a> {
 impl<'a> Engine<'a> {
     pub(crate) fn new(job: &'a Job) -> Self {
         Self {
+            bin: false,
             job,
             done: Vec::new(),
             failed: 0,
@@ -1173,6 +1175,23 @@ impl<'a> Engine<'a> {
         None
     }
 
+    pub(crate) fn delete_payloads(items: Vec<(FsPath, Meta)>, job: &'a Job) -> flit_platform::OpOutcome {
+        let mut engine = Self { bin: true, ..Engine::new(job) };
+        job.update(|p| {
+            p.stage = Stage::Running;
+            p.total_items = items.len() as u64;
+        });
+        for (path, meta) in items {
+            if engine.stopped() {
+                break;
+            }
+            if engine.delete_tree(&path, &meta, false) {
+                engine.done.push((path.clone(), path));
+            }
+        }
+        flit_platform::OpOutcome { error: engine.error(), items: engine.done }
+    }
+
     fn delete_tree(&mut self, p: &FsPath, m: &Meta, top: bool) -> bool {
         if self.stopped() {
             return false;
@@ -1181,7 +1200,13 @@ impl<'a> Engine<'a> {
         if is_dir(m) && !is_dir_link(m) {
             match children(p) {
                 Ok(l) => {
+                    if self.bin {
+                        self.job.update(|p| p.total_items += l.len() as u64);
+                    }
                     for i in 0..l.len() as u32 {
+                        if self.stopped() {
+                            return false;
+                        }
                         self.delete_tree(&p.join(l.name(i)), &l.entries[i as usize].meta(), false);
                     }
                 }

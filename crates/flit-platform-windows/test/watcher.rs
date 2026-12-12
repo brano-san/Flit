@@ -241,3 +241,19 @@ fn a_volume_without_extended_notices_still_reports_changes_with_metadata() {
     worker.join().unwrap();
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn bin_review_notices_first_use_before_the_sid_folder_exists() {
+    let (base, parent) = temp_dir("first-bin");
+    let (tx, rx) = crossbeam_channel::unbounded();
+    let mut w = DirWatcher::new(tx, Arc::new(|| {})).unwrap();
+    let roots = [parent.join(b"test-sid")];
+    w.watch_bins(7, 1, &roots);
+    std::fs::create_dir(base.join("test-sid")).unwrap();
+    assert!(matches!(next_event(&rx), ProviderEvent::Rescan { tab: 7, gen: 1 }));
+    w.watch_bins(7, 2, &roots);
+    std::fs::write(base.join("test-sid/$Rfoo"), b"x").unwrap();
+    assert!(matches!(next_event(&rx), ProviderEvent::Rescan { tab: 7, gen: 2 }));
+    drop(w);
+    std::fs::remove_dir_all(base).unwrap();
+}

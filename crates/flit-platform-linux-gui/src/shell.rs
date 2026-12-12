@@ -692,6 +692,21 @@ impl Shell for LinuxShell {
     }
 
     fn icon(&mut self, req: &IconRequest) -> Option<Bitmap> {
+        if req.kind == IconKind::Place && req.path.kind() == PathKind::RecycleBin && places::trash().is_ok_and(|t| places::trash_full(&t, &places::storage_tops())) {
+            if let Some(full) = crate::icons::icon(&["user-trash-full".into(), "user-trash-full-symbolic".into()], req.size) {
+                return Some(full);
+            }
+            let mut image = crate::icons::icon(&icon_names(req), req.size)?;
+            let ink = image.rgba.chunks_exact(4).max_by_key(|p| p[3]).map(|p| [p[0], p[1], p[2], 255]).unwrap_or([0, 0, 0, 255]);
+            let side = image.width.min(image.height) / 3;
+            for y in 0..side {
+                for x in image.width - side..image.width {
+                    let i = ((y * image.width + x) * 4) as usize;
+                    image.rgba[i..i + 4].copy_from_slice(&ink);
+                }
+            }
+            return Some(image);
+        }
         if req.kind == IconKind::CustomFolder {
             return host(&req.path).and_then(|p| crate::folder_icons::icon(p, req.size));
         }
@@ -919,7 +934,7 @@ impl FileOps for LinuxShell {
             (FileOp::PasteDropped { dest, data: Some(data), .. }, _) => crate::dropped::queued(dest, data, job),
             (FileOp::InstallFonts(fonts), _) => install_fonts(fonts, crate::xdg::data_home().map(|d| d.join("fonts"))),
             (FileOp::Purge(pairs), Ok(t)) => places::purge(t, pairs),
-            (FileOp::EmptyBin, Ok(t)) => places::empty(t, &places::storage_tops()),
+            (FileOp::EmptyBin, Ok(t)) => places::empty(t, &places::storage_tops(), job),
             (FileOp::Purge(_) | FileOp::EmptyBin, Err(e)) => OpOutcome { items: Vec::new(), error: Some(e.clone()) },
             (FileOp::SetAccess { .. } | FileOp::Access(_), _) => crate::elevated::access_op(op, job, || run_op(op, job, None)),
             (FileOp::GrantAccess(dir), _) => crate::elevated::grant_access(dir),

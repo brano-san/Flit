@@ -612,9 +612,9 @@ fn purge(pairs: &[(FsPath, FsPath)]) -> OpOutcome {
     out
 }
 
-fn empty_bin() -> OpOutcome {
+fn empty_bin(job: &Job) -> OpOutcome {
     let roots = recycle::roots();
-    let out = recycle::empty(&roots);
+    let out = recycle::empty(&roots, job);
     if out.items.is_empty() && out.error.is_none() {
         return OpOutcome { items: Vec::new(), error: Some(PlatformError::new(-1, S::ErrorsEngineBinEmpty.en())) };
     }
@@ -744,7 +744,7 @@ impl FileOps for ShellCom {
             FileOp::NewStream { item, name } => new_stream(item, name),
             FileOp::FolderIcon { folder, icon, index } => folder_icon(folder, icon.as_ref(), *index),
             FileOp::Purge(pairs) => purge(pairs),
-            FileOp::EmptyBin => empty_bin(),
+            FileOp::EmptyBin => empty_bin(job),
             FileOp::InstallFonts(fonts) => crate::install::install_fonts(fonts, job),
             FileOp::LockScreen(image) => crate::install::lock_screen(image),
             FileOp::Paste { dest } => crate::transfer::paste(dest, job),

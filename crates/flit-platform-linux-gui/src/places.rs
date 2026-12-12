@@ -514,14 +514,19 @@ pub fn purge(trash: &Trash, pairs: &[(flit_core::FsPath, flit_core::FsPath)]) ->
     out
 }
 
-pub fn empty(trash: &Trash, tops: &[PathBuf]) -> OpOutcome {
-    let dirs = trash.dirs(tops);
-    let (removed, error) = trash.empty(&dirs);
-    if removed.is_empty() && error.is_none() {
-        return OpOutcome { items: Vec::new(), error: Some(PlatformError::new(-1, flit_core::tr_en!(S::ErrorsOpsTrashAlreadyEmpty))) };
+pub fn trash_full(trash: &Trash, tops: &[PathBuf]) -> bool {
+    trash.dirs(tops).iter().any(|dir| std::fs::read_dir(dir.join("files")).is_ok_and(|mut entries| entries.next().is_some()))
+}
+
+pub fn empty(trash: &Trash, tops: &[PathBuf], job: &flit_platform::Job) -> OpOutcome {
+    let mut out = trash.empty_with(&trash.dirs(tops), job);
+    if out.items.is_empty() && out.error.is_none() {
+        out.error = Some(PlatformError::new(-1, flit_core::tr_en!(S::ErrorsOpsTrashAlreadyEmpty)));
     }
-    let items = removed.iter().filter_map(|p| crate::xdg::fs_path(p)).map(|p| (p.clone(), p)).collect();
-    OpOutcome { items, error: error.map(|e| PlatformError::from_io(&e, flit_core::tr_en!(S::ErrorsOpsTrashPartial, error = flit_core::fmt::io_reason(&e)))) }
+    if let Some(error) = out.error.as_mut().filter(|_| !job.cancelled()) {
+        error.message = flit_core::tr_en!(S::ErrorsOpsTrashPartial, error = error.message);
+    }
+    out
 }
 
 fn utc_ticks(s: &[u8]) -> Option<i64> {

@@ -65,7 +65,10 @@ impl Watcher for DirWatcher {
 
     fn watch(&mut self, tab: TabId, gen: u64, dir: Option<&FsPath>) {
         match dir {
-            Some(d) if d.kind() == PathKind::RecycleBin => self.watch_all(tab, gen, Some(&crate::recycle::roots()), true),
+            Some(d) if d.kind() == PathKind::RecycleBin => {
+                let roots = crate::recycle::roots();
+                self.watch_bins(tab, gen, &roots);
+            }
             Some(d) if flit_core::library::is_library(d) => self.watch_all(tab, gen, Some(&crate::library::folders(d)), true),
             _ => self.watch_all(tab, gen, dir.map(std::slice::from_ref), false),
         }
@@ -73,6 +76,20 @@ impl Watcher for DirWatcher {
 }
 
 impl DirWatcher {
+    fn watch_bins(&mut self, tab: TabId, gen: u64, roots: &[FsPath]) {
+        let dirs: Vec<_> = roots
+            .iter()
+            .filter_map(|root| {
+                let mut path = root.clone();
+                while !path.is_root() && open_dir(&path, FILE_LIST_DIRECTORY.0, true).map(Handle).is_err() {
+                    path = path.parent()?;
+                }
+                Some(path)
+            })
+            .collect();
+        self.watch_all(tab, gen, Some(&dirs), true);
+    }
+
     pub(crate) fn watch_all(&mut self, tab: TabId, gen: u64, dirs: Option<&[FsPath]>, rescan: bool) {
         let rank = (gen, dirs.is_none());
         {

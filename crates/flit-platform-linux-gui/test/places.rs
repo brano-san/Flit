@@ -265,13 +265,20 @@ fn restore_purge_and_empty_on_home_and_volume_trash() {
     std::fs::write(shared.join("info/dir.trashinfo"), "[Trash Info]\nPath=dir\nDeletionDate=2026-01-01T00:00:00\n").unwrap();
     std::fs::write(shared.join("info/stale.trashinfo"), "[Trash Info]\nPath=stale\n").unwrap();
     trash.trash(&t.file("c.txt", 1)).unwrap();
-    let done = empty(&trash, std::slice::from_ref(&volume));
+    assert!(trash_full(&trash, std::slice::from_ref(&volume)));
+    let cancel = flit_platform::Job::detached(flit_core::provider::Resolve::Skip);
+    cancel.ctl().cancel();
+    assert!(empty(&trash, std::slice::from_ref(&volume), &cancel).items.is_empty());
+    assert!(shared.join("info/dir.trashinfo").exists());
+    let done = empty(&trash, std::slice::from_ref(&volume), &job);
+    assert!(!trash_full(&trash, std::slice::from_ref(&volume)));
+    assert_eq!(job.progress().items, 3);
     assert!(done.error.is_none(), "{:?}", done.error);
     assert_eq!(done.items.len(), 2);
     assert_eq!(std::fs::read_dir(shared.join("files")).unwrap().count(), 0);
     assert_eq!(std::fs::read_dir(shared.join("info")).unwrap().count(), 0);
     assert_eq!(std::fs::read_dir(t.path().join("home/.local/share/Trash/info")).unwrap().count(), 0);
-    let again = empty(&trash, &[volume]);
+    let again = empty(&trash, &[volume], &job);
     assert!(again.error.is_some_and(|e| e.message.contains("already empty")));
 }
 

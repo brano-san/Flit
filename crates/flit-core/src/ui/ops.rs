@@ -1389,7 +1389,7 @@ impl App {
         let error = error.map(|e| crate::redact::passwords(&crate::i18n::localize(&e.message)).into_owned());
         if let Some(report) = &report {
             if matches!(report.op, FileOp::EmptyBin | FileOp::Trash(_) | FileOp::Restore(_) | FileOp::Purge(_)) {
-                super::sidebar::invalidate_bin_icon();
+                self.bin_changed();
             }
             if matches!(report.op, FileOp::EmptyBin) {
                 if let Some(job) = self.ops.jobs.list.iter_mut().find(|job| job.id == id) {

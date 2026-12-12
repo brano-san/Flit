@@ -247,6 +247,10 @@ impl Job {
             JobState::Cancelled if matches!(self.kind, JobKind::Git { .. }) => s.push_str(S::GitOpCancelled.t()),
             JobState::Cancelled => s.push_str(S::UiJobCancelledDetail.t()),
         }
+        if matches!(self.kind, JobKind::File(FileOp::EmptyBin)) && self.finished.is_some() {
+            s.push_str(" · ");
+            crate::trn_into!(&mut s, P::DetailsCountItems, self.progress.items);
+        }
         let rate = self.ctl.copy_limit();
         if rate != 0 && self.can_limit_speed() {
             s.push_str(" · ");

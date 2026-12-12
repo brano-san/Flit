@@ -1336,6 +1336,13 @@ pub(super) fn place_icon_request(it: &Item, places: &Places, px: u32) -> Option<
 
 pub(super) type SystemIcon = (u64, IconKind, FsPath);
 
+impl App {
+    pub fn bin_changed(&mut self) {
+        invalidate_bin_icon();
+        self.dirty = true;
+    }
+}
+
 static BIN_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 pub(super) fn invalidate_bin_icon() {

@@ -1444,6 +1444,7 @@ impl<P: Platform> Handler<P> {
     fn drain(&mut self) {
         let now = Instant::now();
         let mut sizes: Option<SizeBatch> = None;
+        let mut bin_changed = false;
         loop {
             let ev = self.events.try_recv().ok();
             if let (Some(ProviderEvent::DirSize { tab, gen, idx, stats }), Some((batch_tab, batch_gen, items))) = (&ev, &mut sizes) {
@@ -1457,9 +1458,18 @@ impl<P: Platform> Handler<P> {
             }
             match ev {
                 Some(ProviderEvent::DirSize { tab, gen, idx, stats }) => sizes = Some((tab, gen, vec![(idx, stats)])),
+                Some(ProviderEvent::Rescan { tab: LocalProvider::BIN_WATCH, gen: 0 }) => {
+                    for app in self.windows.values_mut().map(|st| &mut st.app).chain(self.pending.iter_mut()) {
+                        app.bin_changed();
+                    }
+                }
+                Some(ProviderEvent::Rescan { tab: LocalProvider::BIN_WATCH, .. }) => bin_changed = true,
                 Some(ev) => self.dispatch(ev, now),
                 None => break,
             }
+        }
+        if bin_changed {
+            self.local.bin_changed();
         }
         self.drain_done(now);
     }
@@ -1913,6 +1923,9 @@ impl<P: Platform> WindowHandler<Ws<P>> for Handler<P> {
     }
 
     fn event(&mut self, window: &Win<P>, event: Event) {
+        if matches!(event, Event::DevicesChanged) && P::recycle_bin() && self.picker_result.is_none() {
+            self.local.bin_changed();
+        }
         let id = window.id();
         if event == Event::Focus(true) {
             self.active = Some(id);
@@ -2242,6 +2255,9 @@ pub fn run<P: Platform>(open: Open, instance: Option<P::Instance>, metrics: Opti
     let local = LocalProvider::new::<_, P::Watcher, P::Shell>(P::fs(), FS_THREADS, events_tx.clone(), wake.clone())?;
     #[cfg(target_os = "linux")]
     let local = if picker.as_ref().is_some_and(|(request, _)| !request.directories() && request.filters.iter().any(|filter| !filter.mime_types.is_empty())) { local.with_picker_mime(flit_platform_linux_gui::file_chooser::picker_mime) } else { local };
+    if P::recycle_bin() && !picking {
+        local.watch_bin();
+    }
     let local = Arc::new(local);
     let (sink, opens) = open_inbox(instance, wake.clone());
     let thumb_cache: Cache = P::cache_dir().filter(|_| !picking).map(|d| Arc::new(Mutex::new(ThumbCache::new(d.join("thumbs"), saved.persisted.prefs.thumb_cache_mb))));

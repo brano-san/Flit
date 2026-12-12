@@ -274,28 +274,40 @@ pub(crate) fn count(roots: &[FsPath]) -> usize {
     b.listing.len()
 }
 
-pub(crate) fn empty(roots: &[FsPath]) -> OpOutcome {
-    let mut out = OpOutcome::default();
+pub(crate) fn full(roots: &[FsPath]) -> bool {
+    roots.iter().any(|root| std::fs::read_dir(std_path(root)).is_ok_and(|entries| entries.flatten().any(|e| e.file_name().as_encoded_bytes().starts_with(b"$R"))))
+}
+
+pub(crate) fn empty(roots: &[FsPath], job: &flit_platform::Job) -> OpOutcome {
+    let mut items = Vec::new();
+    let mut infos = Vec::new();
     for root in roots {
-        let Some(l) = entries(root) else { continue };
-        let names = (0..l.len() as u32).map(|i| l.name(i));
-        let (payloads, infos): (Vec<&[u8]>, Vec<&[u8]>) = names.filter(|n| n.starts_with(b"$R") || n.starts_with(b"$I")).partition(|n| n.starts_with(b"$R"));
-        let Ok(dir) = open_dir(root, FILE_LIST_DIRECTORY.0, false).map(Handle) else { continue };
-        let ids: std::collections::HashSet<&[u8]> = payloads.iter().map(|name| &name[2..]).collect();
-        if !infos.iter().any(|name| ids.contains(&name[2..]) && read_info(&dir, name).and_then(|info| FsPath::from_utf16(&info.path)).and_then(|path| path.parent()).is_some()) {
+        if job.cancelled() {
+            break;
+        }
+        if std::fs::symlink_metadata(std_path(root)).is_ok_and(|m| m.file_attributes() & 0x400 != 0) {
             continue;
         }
-        drop(dir);
-        for n in payloads {
-            let p = root.join(n);
-            match remove(&p) {
-                Ok(()) => out.items.push((p.clone(), p)),
-                Err(e) => out.error = Some(failure(&p, e)),
+        let Some(l) = entries(root) else { continue };
+        for i in 0..l.len() as u32 {
+            if job.cancelled() {
+                break;
+            }
+            let name = l.name(i);
+            if name.starts_with(b"$R") {
+                items.push((root.join(name), l.entries[i as usize].meta()));
+            } else if name.starts_with(b"$I") {
+                infos.push((root.join(name), root.join(&[&b"$R"[..], &name[2..]].concat())));
             }
         }
-        for n in infos {
-            if std::fs::symlink_metadata(std_path(&root.join(&[&b"$R"[..], &n[2..]].concat()))).is_err() {
-                let _ = remove(&root.join(n));
+    }
+    let mut out = crate::engine::Engine::delete_payloads(items, job);
+    for (info, payload) in infos {
+        if std::fs::symlink_metadata(std_path(&payload)).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+            if let Err(e) = remove(&info) {
+                if e.kind() != std::io::ErrorKind::NotFound && out.error.is_none() {
+                    out.error = Some(failure(&info, e));
+                }
             }
         }
     }

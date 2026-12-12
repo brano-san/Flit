@@ -355,6 +355,7 @@ fn open_parent(to: &FsPath, create: bool) -> io::Result<OwnedFd> {
 }
 
 struct Engine<'a> {
+    bin: bool,
     job: &'a Job,
     done: Pairs,
     failed: usize,
@@ -374,6 +375,7 @@ struct Engine<'a> {
 impl<'a> Engine<'a> {
     fn new(job: &'a Job) -> Self {
         Self {
+            bin: false,
             job,
             done: Vec::new(),
             failed: 0,
@@ -1322,6 +1324,14 @@ impl<'a> Engine<'a> {
         if node.is_dir() {
             match open_dir_at(dir, name).and_then(|fd| names(fd.as_raw_fd()).map(|l| (fd, l))) {
                 Ok((fd, list)) => {
+                    if self.bin {
+                        if node.uid == unsafe { libc::getuid() } && node.mode & 0o700 != 0o700 {
+                            unsafe {
+                                libc::fchmod(fd.as_raw_fd(), ((node.mode & 0o7777) | 0o700) as libc::mode_t);
+                            }
+                        }
+                        self.job.update(|p| p.total_items += list.len() as u64);
+                    }
                     for n in list {
                         if self.stopped() {
                             return false;
@@ -1551,6 +1561,30 @@ fn delete_pending(path: &FsPath) -> io::Result<()> {
         return Err(errno(libc::EBUSY));
     }
     unlink_at(item.dir.as_raw_fd(), &item.name, item.node.is_dir())
+}
+
+pub(crate) fn delete_payloads(items: Vec<FsPath>, job: &Job) -> OpOutcome {
+    let mut engine = Engine { bin: true, ..Engine::new(job) };
+    job.update(|p| {
+        p.stage = Stage::Running;
+        p.items = 0;
+        p.total_items = items.len() as u64;
+    });
+    for path in items {
+        if engine.stopped() {
+            break;
+        }
+        match top(&path) {
+            Ok(t) if t.node.mounted_on(t.parent_dev) => engine.fail(&path, &errno(libc::EBUSY)),
+            Ok(t) => {
+                if engine.delete_at(t.dir.as_raw_fd(), &t.name, &path, &t.node) {
+                    engine.done.push((path.clone(), path));
+                }
+            }
+            Err(e) => engine.fail(&path, &e),
+        }
+    }
+    OpOutcome { error: engine.error(), items: engine.done }
 }
 
 pub fn run(op: &FileOp, job: &Job, trash: Option<&Trash>) -> OpOutcome {

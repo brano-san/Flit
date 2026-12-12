@@ -274,6 +274,14 @@ impl ShellCom {
         self.lists.iter().find(|l| l.0 >= size).or(self.lists.last()).map(|l| &l.1)
     }
 
+    fn bin_icon(&mut self, size: u32) -> Option<Bitmap> {
+        let kind = if crate::recycle::full(&crate::recycle::roots()) { SIID_RECYCLERFULL } else { SIID_RECYCLER };
+        let mut info = SHSTOCKICONINFO { cbSize: size_of::<SHSTOCKICONINFO>() as u32, ..Default::default() };
+        unsafe { SHGetStockIconInfo(kind, SHGSI_SYSICONINDEX, &mut info) }.ok()?;
+        let icon = unsafe { self.list_for(size)?.GetIcon(info.iSysImageIndex, ILD_TRANSPARENT.0) }.ok()?;
+        unsafe { icon_bitmap(icon) }.map(|b| fit(unpad(b), size))
+    }
+
     fn generic_icon(&mut self, path: &FsPath, dir: bool, size: u32) -> Option<Bitmap> {
         let attrs = if dir { FILE_ATTRIBUTE_DIRECTORY } else { FILE_ATTRIBUTE_NORMAL };
         let w = wide(path);
@@ -386,6 +394,7 @@ impl Shell for ShellCom {
                 Location::Wsl { distro, .. } => crate::places::wsl_shortcut(&distro).and_then(|lnk| self.item_image(&lnk, req.size, SIIGBF_ICONONLY)),
                 _ => self.item_image(&req.path, req.size, SIIGBF_ICONONLY).or_else(|| self.generic_icon(&req.path, false, req.size)),
             },
+            IconKind::Place if req.path.kind() == PathKind::RecycleBin => self.bin_icon(req.size).or_else(|| self.item_image(&req.path, req.size, SIIGBF_ICONONLY)),
             IconKind::Place => self.item_image(&req.path, req.size, SIIGBF_ICONONLY).or_else(|| self.generic_icon(&req.path, true, req.size)),
             IconKind::File => self.item_image(&req.path, req.size, icon_flags(crate::fs::not_local(&req.path))).or_else(|| self.generic_icon(&req.path, false, req.size)),
             IconKind::CustomFolder => desktop_ini(&req.path).filter(|ini| ini.icon).and_then(|_| self.item_image(&req.path, req.size, SIIGBF_ICONONLY)).or_else(|| self.generic_icon(&req.path, true, req.size)),

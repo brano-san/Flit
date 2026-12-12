@@ -232,25 +232,56 @@ impl Trash {
     }
 
     pub fn empty(&self, dirs: &[PathBuf]) -> (Vec<PathBuf>, Option<io::Error>) {
-        let (mut removed, mut error) = (Vec::new(), None);
+        let job = flit_platform::Job::detached(flit_core::provider::Resolve::Skip);
+        let result = self.empty_with(dirs, &job);
+        (result.items.iter().filter_map(|(path, _)| crate::fs::host(path).map(Path::to_owned)).collect(), result.error.map(|e| io::Error::other(e.message)))
+    }
+
+    pub fn empty_with(&self, dirs: &[PathBuf], job: &flit_platform::Job) -> flit_platform::OpOutcome {
+        let mut items = Vec::new();
+        let mut error = None;
         for dir in dirs {
-            let (files, info) = (dir.join("files"), dir.join("info"));
-            for entry in fs::read_dir(&files).into_iter().flatten().flatten() {
-                match remove_any(&entry.path()) {
-                    Ok(()) => removed.push(entry.path()),
+            let files = dir.join("files");
+            let entries = match fs::read_dir(&files) {
+                Ok(list) => list,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => {
+                    error = Some(e);
+                    continue;
+                }
+            };
+            for entry in entries {
+                if job.cancelled() {
+                    break;
+                }
+                match entry {
+                    Ok(entry) => {
+                        if let Some(path) = FsPath::parse_exact(entry.path().as_os_str().as_bytes()) {
+                            items.push(path);
+                        }
+                    }
                     Err(e) => error = Some(e),
                 }
             }
-            for entry in fs::read_dir(&info).into_iter().flatten().flatten() {
+        }
+        let mut out = crate::ops::delete_payloads(items, job);
+        for dir in dirs {
+            let files = dir.join("files");
+            for entry in fs::read_dir(dir.join("info")).into_iter().flatten().flatten() {
                 let name = entry.file_name();
                 let payload = name.as_bytes().strip_suffix(b".trashinfo").map(|n| files.join(OsStr::from_bytes(n)));
-                if payload.is_none_or(|p| fs::symlink_metadata(p).is_err()) {
-                    let _ = fs::remove_file(entry.path());
+                if payload.is_some_and(|p| fs::symlink_metadata(p).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)) {
+                    if let Err(e) = fs::remove_file(entry.path()) {
+                        error = Some(e);
+                    }
                 }
             }
             let _ = fs::remove_file(dir.join("directorysizes"));
         }
-        (removed, error)
+        if out.error.is_none() {
+            out.error = error.map(|e| flit_platform::PlatformError::from_io(&e, e.to_string()));
+        }
+        out
     }
 
     fn record(&self, trashed: &Path) -> io::Result<(PathBuf, PathBuf, i64)> {
