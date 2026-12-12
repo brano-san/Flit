@@ -13,8 +13,7 @@ use crate::undo::Origin;
 fn split_plan(form: &Form, bytes: u64) -> Option<(u64, u64)> {
     let unit = [1u64 << 10, 1 << 20, 1 << 30].get(form.choice(2)).copied()?;
     let size = form.text(1).trim().parse::<u64>().ok()?.checked_mul(unit)?;
-    let count = bytes.checked_div(size).map(|_| bytes.div_ceil(size).max(1))?;
-    (count <= 999).then_some((size, count))
+    Some((size, crate::segments::part_count(bytes, size)?))
 }
 
 fn update_plan(form: &mut Form) {
@@ -33,7 +32,7 @@ impl App {
         }
     }
 
-    fn segment_source(&self) -> Option<FsPath> {
+    fn segment_source(&self) -> Option<(FsPath, u64)> {
         let tab = self.tab();
         if tab.view_loc.provider() != ProviderId::Local || tab.view_loc.is_recycle_bin() || self.archive_view().is_some() {
             return None;
@@ -44,11 +43,11 @@ impl App {
         if entry.is_dir() {
             return None;
         }
-        tab.entry_location(index)?.to_windows()
+        Some((tab.entry_location(index)?.to_windows()?, entry.size))
     }
 
     pub(super) fn segments_menu(&self, menu: &mut Menu) {
-        let Some(item) = self.segment_source() else { return };
+        let Some((item, _)) = self.segment_source() else { return };
         menu.action("file.split", S::SegmentsSplit.t());
         if std::str::from_utf8(item.file_name()).ok().and_then(set_stem).is_some() {
             menu.action("file.join", S::SegmentsJoin.t());
@@ -56,18 +55,14 @@ impl App {
     }
 
     pub(super) fn segments_dialog(&mut self, split: bool) {
-        let Some(source) = self.segment_source() else { return self.status(S::SegmentsInvalidSource.t()) };
+        let Some((source, bytes)) = self.segment_source() else { return self.status(S::SegmentsInvalidSource.t()) };
         if !split && std::str::from_utf8(source.file_name()).ok().and_then(set_stem).is_none() {
             return self.status(S::SegmentsInvalidSet.t());
         }
         let Some(parent) = source.parent() else { return };
         let cmd = if split { S::SegmentsSplit } else { S::SegmentsJoin };
         let mut controls = vec![Control::text(if split { S::SegmentsDestination.t() } else { S::ArchiveExtractTo.t() }, &parent.display(), S::ArchiveExtractToHint.t())];
-        let mut bytes = 0;
         if split {
-            let Some(index) = self.selected_items().first().copied() else { return };
-            let Some(view) = &self.tab().view else { return };
-            bytes = view.listing().entries[index as usize].size;
             let mut size = Control::text(S::SegmentsSize.t(), "100", S::SegmentsSize.t());
             if let Control::Text { field, .. } = &mut size {
                 field.edit.select_all();

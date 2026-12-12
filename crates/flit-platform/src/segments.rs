@@ -9,7 +9,6 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const BUFFER: usize = 256 * 1024;
-const MAX_PARTS: u64 = 999;
 const MAX_MANIFEST: u64 = 16 * 1024;
 
 #[path = "segment_manifest.rs"]
@@ -125,9 +124,7 @@ fn split(source: &FsPath, dest: &FsPath, size: u64, job: &Job) -> io::Result<Pre
     let mut from = open_regular(&std_path(source))?;
     let meta = from.metadata()?;
     let len = meta.len();
-    if size == 0 || len.div_ceil(size) > MAX_PARTS {
-        return Err(err(io::ErrorKind::InvalidInput, S::SegmentsInvalidSize));
-    }
+    let count = flit_core::segments::part_count(len, size).ok_or_else(|| err(io::ErrorKind::InvalidInput, S::SegmentsInvalidSize))?;
     for_set(dest, stem, job, |_, suffix| {
         if part_number(suffix).is_some() || suffix.eq_ignore_ascii_case("crc") {
             return Err(err(io::ErrorKind::AlreadyExists, S::SegmentsCollision));
@@ -138,7 +135,6 @@ fn split(source: &FsPath, dest: &FsPath, size: u64, job: &Job) -> io::Result<Pre
     let mut buffer = vec![0; BUFFER];
     let mut crc = Hasher::new();
     let mut names = Vec::new();
-    let count = len.div_ceil(size).max(1);
     begin(job, len, count + 1);
     for k in 1..=count {
         let name = format!("{stem}.{k:03}");

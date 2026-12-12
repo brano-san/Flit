@@ -3006,3 +3006,19 @@ fn space_map_paths_preserve_nested_names_on_both_platforms() {
     }
 }
 
+#[test]
+fn split_plan_checks_the_last_part_and_overflow_before_submission() {
+    let mut app = app_at(r"C:\x");
+    deliver(&mut app, &[("part.bin", false)]);
+    select(&mut app, &["part.bin"]);
+    app.run_action("file.split", t0());
+    let f = app.dialogs.form.as_mut().unwrap();
+    f.set_text(1, "18446744073709551615");
+    app.choose_form_option(2, 2);
+    app.form_submit(0);
+    assert!(app.dialogs.form.as_ref().unwrap().error && op_list(&mut app).is_empty());
+    assert_eq!(crate::segments::part_count(0, 1024), Some(1));
+    assert_eq!(crate::segments::part_count(999 * 1024, 1024), Some(999));
+    assert_eq!(crate::segments::part_count(999 * 1024 + 1, 1024), None);
+    assert_eq!(crate::segments::part_count(u64::MAX, u64::MAX), Some(1));
+}
