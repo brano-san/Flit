@@ -180,3 +180,22 @@ fn a_staged_duplicate_records_its_original_path_for_restore() {
     assert_eq!(std::fs::metadata(&original).unwrap().len(), 9);
     assert_eq!(std::fs::metadata(&recycled).unwrap().len(), 7);
 }
+
+#[test]
+fn emptying_can_read_a_trashed_private_directory_without_read_permission() {
+    use std::os::unix::fs::PermissionsExt;
+    if as_root() {
+        return;
+    }
+    let t = Temp::new("trash-unreadable");
+    let trash = home(&t);
+    let path = t.path().join("locked");
+    std::fs::create_dir(&path).unwrap();
+    std::fs::write(path.join("item"), b"file").unwrap();
+    let moved = trash.trash(&path).unwrap();
+    std::fs::set_permissions(&moved, std::fs::Permissions::from_mode(0o300)).unwrap();
+    let (removed, error) = trash.empty(&[t.path().join("data/Trash")]);
+    assert!(error.is_none(), "{error:?}");
+    assert_eq!(removed, std::slice::from_ref(&moved));
+    assert!(!moved.exists());
+}

@@ -1316,20 +1316,36 @@ impl<'a> Engine<'a> {
         }
     }
 
+    fn deletion_directory(&self, dir: RawFd, name: &CStr, node: &Node) -> io::Result<OwnedFd> {
+        if !self.bin || node.uid != unsafe { libc::getuid() } || node.mode & 0o700 == 0o700 {
+            return open_dir_at(dir, name);
+        }
+        let mode = (node.mode & 0o7777) | 0o700;
+        match open_dir_at(dir, name) {
+            Ok(fd) => {
+                check(unsafe { libc::fchmod(fd.as_raw_fd(), mode as libc::mode_t) })?;
+                Ok(fd)
+            }
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                use std::os::unix::fs::PermissionsExt;
+                let held = open_at(dir, name, libc::O_PATH | libc::O_DIRECTORY, 0)?;
+                let fd = held.as_raw_fd();
+                std::fs::set_permissions(format!("/proc/self/fd/{fd}"), std::fs::Permissions::from_mode(mode))?;
+                open_dir_at(fd, c".")
+            }
+            Err(e) => Err(e),
+        }
+    }
+
     fn delete_at(&mut self, dir: RawFd, name: &CStr, path: &FsPath, node: &Node) -> bool {
         if self.stopped() {
             return false;
         }
         let before = self.failed;
         if node.is_dir() {
-            match open_dir_at(dir, name).and_then(|fd| names(fd.as_raw_fd()).map(|l| (fd, l))) {
+            match self.deletion_directory(dir, name, node).and_then(|fd| names(fd.as_raw_fd()).map(|l| (fd, l))) {
                 Ok((fd, list)) => {
                     if self.bin {
-                        if node.uid == unsafe { libc::getuid() } && node.mode & 0o700 != 0o700 {
-                            unsafe {
-                                libc::fchmod(fd.as_raw_fd(), ((node.mode & 0o7777) | 0o700) as libc::mode_t);
-                            }
-                        }
                         self.job.update(|p| p.total_items += list.len() as u64);
                     }
                     for n in list {
