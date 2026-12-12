@@ -45,6 +45,7 @@ mod segments;
 mod dedup;
 mod portable_meta;
 mod disk_changes;
+pub mod space_map;
 mod settings_page;
 mod setting_editor;
 pub mod sidebar;
@@ -444,6 +445,7 @@ pub enum Effect {
     StartDrag(Vec<FsPath>),
     ShellProps { tab: TabId, gen: u64, ask: u64, dir: FsPath, names: Vec<(Vec<u8>, bool)>, shell: bool, portable: bool },
     PortableMetadata { id: u64, req: crate::portable_meta::Request },
+    SpaceMap { id: u64, path: crate::path::FsPath, ctl: crate::provider::OpCtl },
     DiskChanges { id: u64, request: crate::disk_changes::Request },
     Pinned(Vec<Location>),
     PinnedCleared,

@@ -1067,6 +1067,7 @@ impl<P: Platform> Handler<P> {
                     let _ = self.previews.send(PreviewJob::ColumnProps { window: id, tab, gen, ask, dir, names, system: shell, portable });
                 }
                 Effect::PortableMetadata { id: request, req } => self.settings.send(Job::Portable(id, request, req)),
+                Effect::SpaceMap { id: request, path, ctl } => self.settings.send(Job::SpaceMap(id, request, path, ctl)),
                 Effect::DiskChanges { id: request, request: req } => self.settings.send(Job::DiskChanges(id, request, req)),
                 effect @ (Effect::Pinned(_) | Effect::PinnedCleared | Effect::PinnedFiles(_)) => {
                     let wake = !matches!(&effect, Effect::PinnedFiles(_));
@@ -1358,6 +1359,11 @@ impl<P: Platform> Handler<P> {
                 settings::Reply::Portable(target, request, result) => {
                     if let Some(st) = self.windows.get_mut(&target) {
                         st.app.on_portable_metadata(request, result);
+                    }
+                }
+                settings::Reply::SpaceMap(target, request, result) => {
+                    if let Some(st) = self.windows.get_mut(&target) {
+                        st.app.on_space_map(request, result);
                     }
                 }
                 settings::Reply::DiskChanges(target, request, result) => {

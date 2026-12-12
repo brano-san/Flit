@@ -85,6 +85,7 @@ const SECTION_9: &[(&str, &[(&str, &str)])] = &[
             ("Join parts…", ""),
             ("Replace duplicates with hard links…", ""),
             ("File metadata…", ""),
+            ("Space map", ""),
             ("What changed on this disk…", ""),
         ],
     ),

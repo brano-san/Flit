@@ -9,6 +9,7 @@ mod layouts;
 mod logs;
 mod portable_meta;
 mod disk_changes;
+mod space_map;
 mod metrics;
 mod overlays;
 mod parser;

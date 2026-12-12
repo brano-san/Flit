@@ -18,6 +18,7 @@ pub enum Job {
     Export(PathBuf, String, bool),
     Import(WindowId, PathBuf),
     Portable(WindowId, u64, flit_core::portable_meta::Request),
+    SpaceMap(WindowId, u64, flit_core::path::FsPath, flit_core::provider::OpCtl),
     DiskChanges(WindowId, u64, flit_core::disk_changes::Request),
     BackupImport(WindowId, Box<settings::ImportPlan>, String),
     CacheSize,
@@ -45,6 +46,7 @@ pub enum Reply {
     SaveFailed(String),
     Imported(WindowId, Result<Doc, String>),
     Portable(WindowId, u64, Result<flit_core::portable_meta::Metadata, String>),
+    SpaceMap(WindowId, u64, Result<flit_core::ui::space_map::Report, String>),
     DiskChanges(WindowId, u64, flit_core::disk_changes::Reply),
     ImportBackedUp(WindowId, Box<settings::ImportPlan>, Result<PathBuf, String>),
     Exported(Result<PathBuf, String>),
@@ -176,6 +178,19 @@ fn work<P: ProfilePlatform>(path: Option<PathBuf>, cache: Option<Arc<Mutex<Thumb
                 Job::Export(to, text, replace) => reply(export(to, &text, replace)),
                 Job::Import(id, from) => reply(Reply::Imported(id, read_import(&from))),
                 Job::Portable(id, request, req) => reply(Reply::Portable(id, request, crate::portable_meta::request(req).map_err(|e| e.to_string()))),
+                Job::SpaceMap(id, request, path, ctl) => {
+                    let (tx, wake) = (replies.clone(), wake.clone());
+                    let started = std::thread::Builder::new().name("flit-space-map".into()).spawn(move || {
+                        let result = crate::space_map::scan(&flit_platform::std_path(&path), &ctl).map_err(|e| e.to_string());
+                        if !ctl.is_cancelled() {
+                            let _ = tx.send(Reply::SpaceMap(id, request, result));
+                            wake();
+                        }
+                    });
+                    if let Err(e) = started {
+                        reply(Reply::SpaceMap(id, request, Err(e.to_string())));
+                    }
+                }
                 Job::DiskChanges(id, request, req) => {
                     let exporting = matches!(req, flit_core::disk_changes::Request::Export { .. });
                     let (tx, wake) = (replies.clone(), wake.clone());

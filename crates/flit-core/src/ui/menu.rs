@@ -870,6 +870,9 @@ impl App {
             m.action("file.paste", S::MenuPaste.t());
             m.action("app.terminal", S::MenuOpenInTerminal.t());
             m.action("folder.file_manager", S::ActionsFolderFileManager.t());
+            if self.map_path().is_some() {
+                m.action("folder.space_map", S::SpaceMapTitle.t());
+            }
             if !t.location().is_admin() {
                 m.action("folder.open_admin", S::ActionsFolderOpenAdmin.t());
             }

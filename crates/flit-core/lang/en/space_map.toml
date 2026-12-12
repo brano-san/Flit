@@ -1,0 +1,7 @@
+
+title = "Space map"
+describe = "Compare file and folder sizes in this folder."
+other = "Other items"
+partial = "Some items could not be read"
+local = "Choose a local folder"
+show = "Show in folder"

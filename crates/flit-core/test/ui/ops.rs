@@ -2896,3 +2896,51 @@ fn split_preview_checks_size_and_uses_the_selected_unit() {
     assert!(matches!(op_list(&mut app).as_slice(), [FileOp::Segments { part_size: Some(25600), .. }]));
 }
 
+#[test]
+fn space_map_opens_from_actions_and_escape_returns_to_files() {
+    let mut app = app_at(r"C:\x");
+    deliver(&mut app, &[("file.txt", false)]);
+    assert!(app.run_action("folder.space_map", t0()));
+    let show = |app: &mut App| app.accessibility().nodes.into_iter().find(|node| node.name == crate::i18n::S::SpaceMapShow.t()).unwrap().enabled;
+    assert!(!show(&mut app));
+    let id = app.drain_effects().find_map(|e| if let Effect::SpaceMap { id, .. } = e { Some(id) } else { None }).unwrap();
+    app.on_space_map(id, Ok(Default::default()));
+    assert!(!show(&mut app));
+    assert!(app.dialogs.form.is_some());
+    key(&mut app, Key::Escape, Mods::default());
+    assert!(app.dialogs.form.is_none());
+    assert!(op_list(&mut app).is_empty());
+}
+
+#[test]
+fn space_map_preserves_area_drills_down_and_ignores_old_replies() {
+    use crate::ui::space_map::{Item, Report};
+    let mut a = app_at(r"C:\x");
+    a.space_map();
+    let (id, ctl) = a.drain_effects().find_map(|e| if let Effect::SpaceMap { id, ctl, .. } = e { Some((id, ctl)) } else { None }).unwrap();
+    a.on_space_map(id, Ok(Report { partial: false, items: vec![Item { name: b"big".to_vec(), directory: true, bytes: 75 }, Item { name: b"small".to_vec(), directory: false, bytes: 25 }] }));
+    a.frame(&mut Gfx::new(Mono, 2048), t0());
+    let tree = a.accessibility();
+    let area = |name: &str| {
+        let r = tree.nodes.iter().find(|n| n.name.ends_with(name)).unwrap().bounds;
+        r.w * r.h
+    };
+    assert!((area("big/") / area("small") - 3.0).abs() < 0.05);
+    key(&mut a, Key::Enter, NO);
+    assert!(ctl.is_cancelled());
+    let next = a
+        .drain_effects()
+        .find_map(|e| {
+            if let Effect::SpaceMap { path, ctl, .. } = e {
+                assert_eq!(path, p(r"C:\x\big"));
+                Some(ctl)
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    a.on_space_map(id, Err("stale".into()));
+    assert_ne!(a.dialogs.form.as_ref().unwrap().note, "stale");
+    key(&mut a, Key::Escape, NO);
+    assert!(next.is_cancelled());
+}
