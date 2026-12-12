@@ -78,6 +78,7 @@ copy_limit_title = "Обмеження швидкості копіювання"
 copy_limit_unit = "МБ/с (0 — без ліміту)"
 copy_limit_invalid = "Введіть ціле невід’ємне число."
 copy_limit_active = "Ліміт {rate} МБ/с"
+view_progress = "Перебіг в «Операціях» · {title}"
 
 [job_title]
 copying = "Копіювання {what} в {dest}"

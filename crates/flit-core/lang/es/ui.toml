@@ -78,6 +78,7 @@ copy_limit_title = "Límite de velocidad de copia"
 copy_limit_unit = "MB/s (0 = sin límite)"
 copy_limit_invalid = "Introduzca un número entero no negativo."
 copy_limit_active = "Límite {rate} MB/s"
+view_progress = "Ver progreso en Operaciones · {title}"
 
 [job_title]
 copying = "Copiando {what} en {dest}"

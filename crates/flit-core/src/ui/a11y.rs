@@ -91,6 +91,10 @@ impl App {
         put(&mut t, &mut targets, tabs, Hit::Menu, Role::Button, S::A11yButtonMainMenu.t(), self.tabs.panels.menu);
         put(&mut t, &mut targets, tabs, Hit::QuickToggle, Role::Button, S::A11yButtonQuickAccess.t(), self.tabs.panels.quick);
 
+        if l.ops_button.w > 0.0 {
+            let (r, label) = self.job_notice().unwrap_or((l.ops_button, S::UiJobOperations.t()));
+            put(&mut t, &mut targets, tabs, Hit::OpsButton, Role::Button, label, r);
+        }
         let nav = t.add(0, NAV, Role::ToolBar, S::A11yRegionNavigation.t(), union(l.nav.iter().copied().chain([l.view, l.bookmark, l.more])));
         let tab = self.tab();
         let enabled = [tab.history.can_back(), tab.history.can_forward(), tab.location().parent().is_some(), true, true, true, true];
@@ -274,6 +278,7 @@ impl App {
 
     pub(super) fn a11y_invoke(&mut self, id: u64, now: Instant) {
         match self.a11y_hit(id) {
+            Some(Hit::OpsButton) => self.toggle_jobs(),
             Some(Hit::DropdownItem(k)) => self.dropdown_a11y_item(k, true, now),
             Some(Hit::Form(k)) => self.form_a11y_invoke(k),
             Some(Hit::FormFlag(k, j)) => self.form_a11y_flag(k, j, true),

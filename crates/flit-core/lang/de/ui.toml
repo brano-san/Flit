@@ -78,6 +78,7 @@ copy_limit_title = "Kopiertempo begrenzen"
 copy_limit_unit = "MB/s (0 = unbegrenzt)"
 copy_limit_invalid = "Geben Sie eine nichtnegative ganze Zahl ein."
 copy_limit_active = "Limit {rate} MB/s"
+view_progress = "Fortschritt unter „Vorgänge“ · {title}"
 
 [job_title]
 copying = "{what} wird nach {dest} kopiert"

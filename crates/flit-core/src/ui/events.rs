@@ -176,6 +176,7 @@ impl App {
                 self.timer_at = None;
                 self.listing_retry_timer(now);
                 self.ops_timer(now);
+                self.job_notice_timer(now);
                 self.hover_timer(now);
                 self.history_timer(now);
                 self.strip_timer(now);

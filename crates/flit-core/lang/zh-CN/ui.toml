@@ -78,6 +78,7 @@ copy_limit_title = "复制速度限制"
 copy_limit_unit = "MB/s（0 表示不限速）"
 copy_limit_invalid = "请输入非负整数。"
 copy_limit_active = "限速 {rate} MB/s"
+view_progress = "在“操作”中查看进度 · {title}"
 
 [job_title]
 copying = "正在将 {what} 复制到 {dest}"

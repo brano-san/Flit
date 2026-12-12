@@ -78,6 +78,7 @@ copy_limit_title = "Copy speed limit"
 copy_limit_unit = "MB/s (0 = unlimited)"
 copy_limit_invalid = "Enter a non-negative whole number."
 copy_limit_active = "Limit {rate} MB/s"
+view_progress = "View progress in Operations · {title}"
 
 [job_title]
 copying = "Copying {what} to {dest}"

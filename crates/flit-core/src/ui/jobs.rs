@@ -316,6 +316,8 @@ pub(super) struct Jobs {
     unseen_failure: bool,
     r: Rects,
     opened: Option<Instant>,
+    notice: Option<(OpId, String, Instant)>,
+    pending_hint: Option<(OpId, Instant)>,
 }
 
 impl Jobs {
@@ -507,6 +509,11 @@ impl App {
         let job = Job { id, kind, wsl, dest, ctl: ctl.clone(), state: JobState::Running, progress: OpProgress::default(), asking: false, erred: false, created, started, finished: None, mark: None, speed: 0.0, samples: VecDeque::new() };
         if let Some(k) = self.ops.jobs.list.iter().position(|j| j.state != JobState::Running).filter(|_| self.ops.jobs.list.len() >= MAX_JOBS) {
             self.ops.jobs.list.remove(k);
+        }
+        if !self.ops.jobs.open && matches!(job.kind, JobKind::File(_)) {
+            let at = created + Duration::from_millis(450);
+            self.ops.jobs.pending_hint = Some((id, at));
+            self.arm_timer(created, at);
         }
         self.ops.jobs.list.push(job);
         self.layout();
@@ -724,7 +731,7 @@ impl App {
             Some(e) => JobState::Failed(e.to_owned()),
             None => JobState::Done,
         };
-        j.started.get_or_insert(now);
+        j.started.get_or_insert(j.created);
         j.finished = Some(now);
         j.asking = false;
         let took = now.saturating_duration_since(j.created);
@@ -732,15 +739,23 @@ impl App {
         let announced = !matches!(j.state, JobState::Cancelled);
         let (items, title) = (j.progress.items, j.title());
         let git = matches!(j.kind, JobKind::Git { .. });
-        if !self.active && announced && took >= NOTIFY_AFTER {
+        if self.ops.jobs.notice.as_ref().is_some_and(|n| n.0 == id) {
+            self.ops.jobs.notice = None;
+        }
+        self.ops.jobs.pending_hint.take_if(|hint| hint.0 == id);
+        if announced && took >= NOTIFY_AFTER {
             let text = if failed {
                 crate::tr!(S::UiJobNotifyFailed, title = title)
-            } else if git {
+            } else if git || items == 0 {
                 crate::tr!(S::GitDoneNotify, title = title)
             } else {
                 crate::trn!(P::UiJobNotifyDone, items, title = title)
             };
-            self.effects.push(super::Effect::Notify(text));
+            if self.active {
+                self.show_job_notice(id, text, now, 6);
+            } else {
+                self.effects.push(super::Effect::Notify(text));
+            }
         }
         if took.as_millis() > super::bottom::ELAPSED_MIN_MS {
             self.tab_mut().stats.op = Some(took);
@@ -845,7 +860,51 @@ impl App {
         }
     }
 
+    fn show_job_notice(&mut self, id: OpId, text: String, now: Instant, seconds: u64) {
+        let until = now + Duration::from_secs(seconds);
+        self.ops.jobs.notice = Some((id, text, until));
+        self.arm_timer(now, until);
+        self.dirty = true;
+    }
+
+    pub(super) fn job_notice_timer(&mut self, now: Instant) {
+        if let Some((id, at)) = self.ops.jobs.pending_hint {
+            if now < at {
+                self.arm_timer(now, at);
+            } else {
+                self.ops.jobs.pending_hint = None;
+                if self.active && !self.jobs_open() && self.ops.jobs.notice.is_none() {
+                    if let Some(job) = self.ops.jobs.list.iter().find(|j| j.id == id && j.state == JobState::Running && !j.asking && !j.ctl.is_cancelled()) {
+                        self.show_job_notice(id, crate::tr!(S::UiJobViewProgress, title = job.title()), now, 4);
+                    }
+                }
+            }
+        }
+        if let Some((_, _, until)) = self.ops.jobs.notice {
+            if now < until {
+                self.arm_timer(now, until);
+            } else {
+                self.ops.jobs.notice = None;
+                self.layout();
+                self.dirty = true;
+            }
+        }
+    }
+
+    pub(super) fn job_notice(&self) -> Option<(Rect, &str)> {
+        let (_, text, _) = self.ops.jobs.notice.as_ref()?;
+        if self.dialogs.modal() || self.jobs_open() || self.search.active || self.nav.palette.is_some() {
+            return None;
+        }
+        let pad = self.s(8.0);
+        let w = self.s(PANEL_W).min((self.size.0 - 2.0 * pad).max(0.0));
+        let x = (self.layout.ops_button.right() - w).max(pad);
+        Some((Rect::new(x, self.layout.toolbar.bottom() + self.s(2.0), w, self.s(40.0)), text))
+    }
+
     pub fn toggle_jobs(&mut self) {
+        self.ops.jobs.notice = None;
+        self.ops.jobs.pending_hint = None;
         self.ops.jobs.open = !self.ops.jobs.open;
         self.ops.jobs.menu = None;
         if self.ops.jobs.open {
@@ -1121,7 +1180,7 @@ impl App {
     }
 
     pub(super) fn ops_button_visible(&self) -> bool {
-        self.ops_button_always || self.ops.jobs.running() || self.ops.jobs.open || self.ops.jobs.unseen_failure
+        self.ops_button_always || self.ops.jobs.notice.is_some() || self.ops.jobs.running() || self.ops.jobs.open || self.ops.jobs.unseen_failure
     }
 
     pub(super) fn layout_jobs(&mut self) {
@@ -1215,7 +1274,7 @@ impl App {
             }
             return Some(if r.dialog.contains(x, y) { Hit::Dialog } else { Hit::Modal });
         }
-        if self.nav.palette.is_none() && r.button.contains(x, y) {
+        if self.job_notice().is_some_and(|(r, _)| r.contains(x, y)) || self.nav.palette.is_none() && r.button.contains(x, y) {
             return Some(Hit::OpsButton);
         }
         if !self.ops.jobs.open {
@@ -1322,6 +1381,23 @@ impl App {
 
     pub(super) fn draw_jobs<B: TextBackend>(&mut self, g: &mut Gfx<B>, t: &Theme) {
         let now = self.last_frame.unwrap_or_else(Instant::now);
+        if let Some((r, text)) = self.job_notice() {
+            super::widgets::Paint::new(g, t, self.scale).frame(r);
+            let font = self.ui_font(13.0);
+            let m = g.metrics(font);
+            g.dl.rect(Rect::new(r.x, r.y + self.s(6.0), self.s(3.0), r.h - self.s(12.0)), t.accent);
+            let x = r.x + self.s(12.0);
+            let y = (r.y + (r.h + m.ascent - m.descent) / 2.0).round();
+            let width = (r.w - self.s(24.0)).max(0.0);
+            let finished = self.ops.jobs.notice.as_ref().and_then(|n| self.ops.jobs.list.iter().find(|j| j.id == n.0 && j.finished.is_some()));
+            if let Some(job) = finished.filter(|_| g.measure(text, font) > width) {
+                let (state, color) = if matches!(job.state, JobState::Failed(_)) { (S::UiJobFailed.t(), t.error) } else { (S::UiJobDone.t(), t.text) };
+                let w = g.text(x, y, state, font, color, width) + self.s(12.0);
+                g.text(x + w, y, &job.title(), font, t.text_dim, (width - w).max(0.0));
+            } else {
+                g.text(x, y, text, font, t.text, width);
+            }
+        }
         if let Some(since) = self.ops.jobs.opened(now).filter(|_| !self.search.active) {
             let from = g.dl.instances.len();
             self.draw_panel(g, t);

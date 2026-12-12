@@ -974,3 +974,37 @@ fn operation_feedback_bin_refreshes_just_the_bin_and_uses_the_report() {
     assert!(app.drain_effects().any(|e| matches!(e, Effect::Notify(text) if text.contains("1 item") && !text.contains("0 items"))));
 }
 
+#[test]
+fn operation_feedback_finished_in_front_expires_and_cancellation_is_quiet() {
+    let mut app = app_at(r"C:\x");
+    app.on_event(&Event::Focus(true), t0());
+    let (id, _) = paste(&mut app);
+    let at = t0() + Duration::from_secs(11);
+    app.op_done(1, id, None, None, at);
+    let finished = |a: &mut App| a.accessibility().nodes.iter().any(|n| n.name.contains("finished") && !n.name.contains("0 items"));
+    assert!(finished(&mut app));
+    app.on_event(&Event::Timer, at + Duration::from_secs(8));
+    assert!(!finished(&mut app));
+    let (id, ctl) = paste(&mut app);
+    ctl.cancel();
+    app.op_done(1, id, None, None, at);
+    assert!(!finished(&mut app));
+}
+
+#[test]
+fn operation_feedback_paste_hint_opens_jobs_but_short_pastes_stay_quiet() {
+    let mut app = app_at(r"C:\x");
+    app.on_event(&Event::Focus(true), t0());
+    let hint = |a: &mut App| a.accessibility().nodes.into_iter().find(|n| n.name.contains("View progress"));
+    let (id, _) = paste(&mut app);
+    assert!(hint(&mut app).is_none());
+    finish(&mut app, id, None);
+    app.on_event(&Event::Timer, t0() + Duration::from_secs(1));
+    assert!(hint(&mut app).is_none());
+    paste(&mut app);
+    app.on_event(&Event::Timer, t0() + Duration::from_secs(1));
+    let r = hint(&mut app).unwrap().bounds;
+    click(&mut app, |_| r);
+    assert!(app.jobs_open());
+    assert!(hint(&mut app).is_none());
+}
