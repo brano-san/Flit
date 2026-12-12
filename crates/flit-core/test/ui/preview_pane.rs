@@ -1615,3 +1615,15 @@ fn review_csv_select_all_keeps_empty_edge_cells() {
     assert_eq!(copied(&mut a, Key::Char('C'), CTRL).0, [expected]);
 }
 
+#[test]
+fn review_dragging_document_text_replaces_card_selection() {
+    let mut a = text_preview((1600, 780), "hello world");
+    press(&mut a, Key::Char('I'), CTRL);
+    frame(&mut a);
+    let row = a.accessibility().nodes.into_iter().find(|n| n.value == r"C:\work\a.rs").unwrap().bounds;
+    mouse(&mut a, (row.x + row.w / 2.0, row.y + 5.0), MouseButton::Left, 1);
+    assert_eq!(copied(&mut a, Key::Char('C'), CTRL).0, [r"C:\work\a.rs"]);
+    assert!(!a.preview.r.card.contains(spot_xy(&a, 0, 5).0, spot_xy(&a, 0, 5).1));
+    drag_spots(&mut a, (0, 0), (0, 5));
+    assert_eq!(copied(&mut a, Key::Char('C'), CTRL).0, ["hello"]);
+}

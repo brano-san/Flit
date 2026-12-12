@@ -985,7 +985,7 @@ impl App {
     }
 
     fn preview_menu(&mut self, x: f32, y: f32) {
-        let image = self.shows_image() && self.preview.fields.rows.is_empty();
+        let image = self.shows_image() && self.preview.fields.selected.is_none();
         let (a, b) = self.preview.pick.range();
         let disabled = a == b && self.preview.fields.selected.is_none();
         let menu = self.collect(|_, m| {
@@ -1045,6 +1045,9 @@ impl App {
         }
         self.focus = Focus::Preview;
         self.preview.filtering = false;
+        if self.preview.fields.card {
+            self.preview.fields.clear_selection();
+        }
         if button == MouseButton::Right {
             return self.preview_menu(x, y);
         }

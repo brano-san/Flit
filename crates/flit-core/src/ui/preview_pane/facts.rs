@@ -6,6 +6,7 @@ pub(super) struct Fields {
     pub rows: Vec<Fact>,
     pub selected: Option<(usize, usize)>,
     pub card: bool,
+    viewport: Rect,
     overlay: bool,
     origin: Option<f32>,
     portion: Option<Range<usize>>,
@@ -44,7 +45,16 @@ impl Fields {
         }
     }
 
+    pub fn clear_selection(&mut self) {
+        self.selected = None;
+        self.origin = None;
+        self.portion = None;
+    }
+
     pub fn at(&self, x: f32, y: f32) -> Option<usize> {
+        if !self.viewport.contains(x, y) {
+            return None;
+        }
         self.rows.iter().position(|f| f.bounds.contains(x, y))
     }
 
@@ -117,6 +127,9 @@ impl App {
         }
         let p = &mut self.preview;
         let f = &mut p.fields;
+        if f.card && f.selected.is_none() && matches!(p.content, Content::Doc(_)) {
+            return false;
+        }
         let Some(last) = f.rows.len().checked_sub(1) else { return false };
         let (anchor, cur) = f.selected.unwrap_or_default();
         match key {
@@ -149,6 +162,8 @@ impl App {
             self.preview_menu(x, y);
             return true;
         }
+        self.preview.pick = Pick::default();
+        self.preview.filtering = false;
         let anchor = if self.mods.shift { f.selected.map_or(k, |s| s.0) } else { k };
         f.selected = Some((anchor, k));
         f.origin = Some(x);
@@ -172,6 +187,7 @@ impl App {
         if f.overlay != f.card {
             return;
         }
+        f.viewport = b;
         let k = f.count;
         f.count += 1;
         if k == f.rows.len() {
