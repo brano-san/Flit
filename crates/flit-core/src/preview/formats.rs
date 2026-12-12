@@ -108,9 +108,7 @@ fn grid(text: &str, separator: char) -> Option<(Table, Vec<Run>, String)> {
             }
             let at = runs.len() as u32;
             let end = data.len() as u32;
-            if end > start {
-                runs.push(Run { start, end, tone: Tone::Plain, bold: table.rows.is_empty(), mono: false, strike: false });
-            }
+            runs.push(Run { start, end, tone: Tone::Plain, bold: table.rows.is_empty(), mono: false, strike: false });
             row.push(at..runs.len() as u32);
             if chars.next().is_none() {
                 break;

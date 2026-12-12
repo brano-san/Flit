@@ -503,7 +503,12 @@ pub(super) fn picked_text(d: &Doc, (a, b): (Spot, Spot), query: &str, line_break
             out.push_str(line_break);
         }
         first = false;
-        out.push_str(d.text.get(lo as usize..hi as usize).unwrap_or_default());
+        let text = d.text.get(lo as usize..hi as usize).unwrap_or_default();
+        if line_break != "\n" && matches!(d.paras[k].block, Block::Table(_)) {
+            out.push_str(&text.replace('\n', line_break));
+        } else {
+            out.push_str(text);
+        }
     }
     out
 }

@@ -1602,3 +1602,16 @@ fn inspector_facts_select_one_or_all_and_forget_the_selection_on_navigation() {
     frame(&mut a);
     assert!(copied(&mut a, Key::Char('C'), CTRL).0.is_empty());
 }
+
+#[test]
+fn review_csv_select_all_keeps_empty_edge_cells() {
+    let mut a = text_preview((1200, 780), "");
+    let doc = preview::build_file(Kind::Text, b"csv", ",名\nx,".as_bytes());
+    a.on_preview(a.preview.gen, PreviewData::Doc(doc));
+    frame(&mut a);
+    a.focus = Focus::Preview;
+    press(&mut a, Key::Char('A'), CTRL);
+    let expected = if a.caps.unix_paths { "\t名\nx\t" } else { "\t名\r\nx\t" };
+    assert_eq!(copied(&mut a, Key::Char('C'), CTRL).0, [expected]);
+}
+
