@@ -46,6 +46,7 @@ pub enum Reply {
     SaveFailed(String),
     Imported(WindowId, Result<Doc, String>),
     Portable(WindowId, u64, Result<flit_core::portable_meta::Metadata, String>),
+    SpaceProgress(WindowId, u64, u64, u64),
     SpaceMap(WindowId, u64, Result<flit_core::ui::space_map::Report, String>),
     DiskChanges(WindowId, u64, flit_core::disk_changes::Reply),
     ImportBackedUp(WindowId, Box<settings::ImportPlan>, Result<PathBuf, String>),
@@ -181,7 +182,11 @@ fn work<P: ProfilePlatform>(path: Option<PathBuf>, cache: Option<Arc<Mutex<Thumb
                 Job::SpaceMap(id, request, path, ctl) => {
                     let (tx, wake) = (replies.clone(), wake.clone());
                     let started = std::thread::Builder::new().name("flit-space-map".into()).spawn(move || {
-                        let result = crate::space_map::scan(&flit_platform::std_path(&path), &ctl).map_err(|e| e.to_string());
+                        let result = crate::space_map::scan(&path, &ctl, |count, size| {
+                            let _ = tx.send(Reply::SpaceProgress(id, request, count, size));
+                            wake();
+                        })
+                        .map_err(|e| e.to_string());
                         if !ctl.is_cancelled() {
                             let _ = tx.send(Reply::SpaceMap(id, request, result));
                             wake();

@@ -688,7 +688,7 @@ impl App {
         self.start_op_on(provider, self.tab().id, op, Origin::Fresh, Then::Nothing);
     }
 
-    fn delete_or_ask(&mut self, provider: ProviderId, op: FileOp) {
+    pub(super) fn delete_or_ask(&mut self, provider: ProviderId, op: FileOp) {
         let ask = match self.confirm_delete {
             ConfirmDelete::Always => true,
             ConfirmDelete::Permanent => !matches!(op, FileOp::Trash(_)),

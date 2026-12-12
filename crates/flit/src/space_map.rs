@@ -1,110 +1,95 @@
 use flit_core::provider::OpCtl;
-use flit_core::ui::space_map::{Item, Report};
-use std::fs::{self, Metadata};
+use flit_core::ui::space_map::{Report, Summary};
+use flit_core::FsPath;
+#[cfg(not(windows))]
+use flit_platform_linux_gui::space_entries;
+#[cfg(windows)]
+use flit_platform_windows::space_entries;
+use std::collections::{HashMap, HashSet};
 use std::io;
-use std::path::Path;
+use std::time::{Duration, Instant};
 
-const LIMIT: usize = 128;
-
-fn linked(meta: &Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        meta.file_attributes() & 0x400 != 0
+fn kind(name: &[u8], kinds: &mut Vec<Summary>, ids: &mut HashMap<String, u16>) -> u16 {
+    let n = flit_core::name::ext_len(name);
+    if n == 0 || n + 1 >= name.len() {
+        return 1;
     }
-    #[cfg(not(windows))]
-    {
-        meta.is_symlink()
+    if n > 64 {
+        return 2;
     }
+    let ext = flit_core::name::display(&name[name.len() - n..]).to_lowercase();
+    if let Some(&k) = ids.get(&ext) {
+        return k;
+    }
+    if ids.len() >= 4096 {
+        return 2;
+    }
+    let k = kinds.len() as u16;
+    ids.insert(ext.clone(), k);
+    kinds.push(Summary { ext, ..Summary::default() });
+    k
 }
 
-fn check(ctl: &OpCtl) -> io::Result<()> {
+pub fn scan(path: &FsPath, ctl: &OpCtl, mut progress: impl FnMut(u64, u64)) -> io::Result<Report> {
+    let mut report = Report::new();
+    let mut ids = HashMap::new();
+    let mut seen = HashSet::new();
+    let mut last = Instant::now();
+    let (mut files, mut bytes) = (0u64, 0u64);
+    let mut i = 0;
+    while i < report.items.len() {
+        if ctl.is_cancelled() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        let at = i as u32;
+        i += 1;
+        if report.items[at as usize].kind != 0 {
+            continue;
+        }
+        let dir = report.path(path, at);
+        let result = space_entries(&dir, |name, directory, len, id| {
+            if ctl.is_cancelled() {
+                return false;
+            }
+            if id != 0 {
+                if seen.len() >= 4_000_000 {
+                    report.partial = true;
+                    return false;
+                }
+                if !seen.insert(id) {
+                    return true;
+                }
+            }
+            if directory {
+                report.push(at, name, 0, 0);
+            } else {
+                files += 1;
+                bytes = bytes.saturating_add(len);
+                let k = kind(name, &mut report.kinds, &mut ids);
+                report.push(at, name, k, len);
+            }
+            if last.elapsed() >= Duration::from_millis(120) {
+                progress(files, bytes);
+                last = Instant::now();
+            }
+            true
+        });
+        match result {
+            Ok(true) => {}
+            Err(e) if at == 0 => return Err(e),
+            _ => report.partial = true,
+        }
+        if report.partial && seen.len() >= 4_000_000 {
+            break;
+        }
+    }
+    drop(seen);
+    progress(files, bytes);
+    report.finish(ctl);
     if ctl.is_cancelled() {
-        Err(io::ErrorKind::Interrupted.into())
-    } else {
-        Ok(())
+        return Err(io::ErrorKind::Interrupted.into());
     }
-}
-
-fn folder_size(path: &Path, ctl: &OpCtl, partial: &mut bool) -> io::Result<u64> {
-    let mut stack = vec![path.to_owned()];
-    let mut size = 0u64;
-    while let Some(dir) = stack.pop() {
-        check(ctl)?;
-        let Ok(entries) = fs::read_dir(dir) else {
-            *partial = true;
-            continue;
-        };
-        for entry in entries {
-            check(ctl)?;
-            let Ok(entry) = entry else {
-                *partial = true;
-                continue;
-            };
-            let Ok(meta) = entry.metadata() else {
-                *partial = true;
-                continue;
-            };
-            if linked(&meta) {
-                continue;
-            }
-            if meta.is_dir() {
-                stack.push(entry.path())
-            } else if meta.is_file() {
-                size = size.saturating_add(meta.len())
-            }
-        }
-    }
-    Ok(size)
-}
-
-fn trim(items: &mut Vec<Item>, other: &mut u64) {
-    items.sort_unstable_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.name.cmp(&b.name)));
-    for item in items.drain(items.len().min(LIMIT)..) {
-        *other = other.saturating_add(item.bytes);
-    }
-}
-
-pub fn scan(path: &Path, ctl: &OpCtl) -> io::Result<Report> {
-    check(ctl)?;
-    if linked(&fs::symlink_metadata(path)?) {
-        return Err(io::ErrorKind::InvalidInput.into());
-    }
-    let mut result = Report::default();
-    let mut other = 0;
-    for entry in fs::read_dir(path)? {
-        check(ctl)?;
-        let Ok(entry) = entry else {
-            result.partial = true;
-            continue;
-        };
-        let Ok(meta) = entry.metadata() else {
-            result.partial = true;
-            continue;
-        };
-        if linked(&meta) {
-            continue;
-        }
-        let directory = meta.is_dir();
-        let bytes = if directory {
-            folder_size(&entry.path(), ctl, &mut result.partial)?
-        } else if meta.is_file() {
-            meta.len()
-        } else {
-            0
-        };
-        if bytes > 0 {
-            result.items.push(Item { name: entry.file_name().into_encoded_bytes(), directory, bytes });
-            if result.items.len() >= 2 * LIMIT {
-                trim(&mut result.items, &mut other);
-            }
-        }
-    }
-    trim(&mut result.items, &mut other);
-    if other > 0 {
-        result.items.push(Item { name: Vec::new(), directory: false, bytes: other });
-    }
-    Ok(result)
+    Ok(report)
 }
 
 #[cfg(test)]

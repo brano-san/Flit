@@ -18,7 +18,7 @@ mod io_priority;
 #[path = "../test/temp.rs"]
 mod temp;
 
-pub use fs::{host, rename_local_noreplace, stat_path, xattr, xattr_names, LinuxFs};
+pub use fs::{space_entries, host, rename_local_noreplace, stat_path, xattr, xattr_names, LinuxFs};
 pub use inotify::{Inotify, Notice, Notify};
 pub use ops::run as run_op;
 pub use ops::start_pending_recovery;

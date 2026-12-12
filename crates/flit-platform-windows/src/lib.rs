@@ -56,7 +56,7 @@ mod io_priority;
 
 pub use d3d::{D3dDevice, D3dRenderer};
 pub use dwrite::DWriteText;
-pub use fs::NtFs;
+pub use fs::{NtFs, space_entries};
 pub use instance::PipeInstance;
 pub use mft::MftIndex;
 pub use pipe::PipeConn;

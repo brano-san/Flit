@@ -690,3 +690,25 @@ impl Fs for LinuxFs {
 #[cfg(test)]
 #[path = "../test/fs.rs"]
 mod tests;
+
+pub fn space_entries(dir: &FsPath, mut visit: impl FnMut(&[u8], bool, u64, u64) -> bool) -> io::Result<bool> {
+    let path = host(dir).ok_or(io::ErrorKind::InvalidInput)?;
+    let fd = open_dir_at(libc::AT_FDCWD, &cstring(path.as_os_str().as_bytes())?)?;
+    let fd = fd.as_raw_fd();
+    let dev = node_at(fd, c".", false)?.dev;
+    let mut complete = true;
+    dents(fd, |name, ty| {
+        if ty == libc::DT_LNK || flit_platform::pending::is_stage_name(name.to_bytes()) {
+            return true;
+        }
+        let Ok(node) = node_at(fd, name, false) else {
+            complete = false;
+            return true;
+        };
+        if node.dev != dev || node.mounted_on(dev) || !(node.is_dir() || node.kind() == libc::S_IFREG) {
+            return true;
+        }
+        visit(name.to_bytes(), node.is_dir(), node.size, node.ino)
+    })?;
+    Ok(complete)
+}

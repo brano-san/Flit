@@ -2914,11 +2914,16 @@ fn space_map_opens_from_actions_and_escape_returns_to_files() {
 
 #[test]
 fn space_map_preserves_area_drills_down_and_ignores_old_replies() {
-    use crate::ui::space_map::{Item, Report};
+    use crate::ui::space_map::Report;
     let mut a = app_at(r"C:\x");
     a.space_map();
     let (id, ctl) = a.drain_effects().find_map(|e| if let Effect::SpaceMap { id, ctl, .. } = e { Some((id, ctl)) } else { None }).unwrap();
-    a.on_space_map(id, Ok(Report { partial: false, items: vec![Item { name: b"big".to_vec(), directory: true, bytes: 75 }, Item { name: b"small".to_vec(), directory: false, bytes: 25 }] }));
+    let mut r = Report::new();
+    r.push(0, b"big", 0, 0);
+    r.push(0, b"small", 1, 25);
+    r.push(1, b"child", 1, 75);
+    r.finish(&ctl);
+    a.on_space_map(id, Ok(r));
     a.frame(&mut Gfx::new(Mono, 2048), t0());
     let tree = a.accessibility();
     let area = |name: &str| {
@@ -2927,20 +2932,65 @@ fn space_map_preserves_area_drills_down_and_ignores_old_replies() {
     };
     assert!((area("big/") / area("small") - 3.0).abs() < 0.05);
     key(&mut a, Key::Enter, NO);
-    assert!(ctl.is_cancelled());
-    let next = a
-        .drain_effects()
-        .find_map(|e| {
-            if let Effect::SpaceMap { path, ctl, .. } = e {
-                assert_eq!(path, p(r"C:\x\big"));
-                Some(ctl)
-            } else {
-                None
-            }
-        })
-        .unwrap();
-    a.on_space_map(id, Err("stale".into()));
-    assert_ne!(a.dialogs.form.as_ref().unwrap().note, "stale");
+    assert!(!ctl.is_cancelled());
+    key(&mut a, Key::Backspace, NO);
+    assert!(a.drain_effects().all(|e| !matches!(e, Effect::SpaceMap { .. })));
     key(&mut a, Key::Escape, NO);
-    assert!(next.is_cancelled());
+    assert!(ctl.is_cancelled());
+}
+
+fn nested_space_map() -> App {
+    use crate::ui::space_map::{Report, Summary};
+    let mut a = app_at(r"C:\x");
+    deliver(&mut a, &[("work", true)]);
+    a.space_map();
+    let (id, ctl) = a.drain_effects().find_map(|e| if let Effect::SpaceMap { id, ctl, .. } = e { Some((id, ctl)) } else { None }).unwrap();
+    a.on_space_progress(id, 27, 42);
+    assert!(a.dialogs.form.as_ref().unwrap().note.contains("27"));
+    let mut report = Report::new();
+    report.kinds.push(Summary { ext: "png".into(), ..Summary::default() });
+    report.push(0, b"work", 0, 0);
+    report.push(1, b"art", 0, 0);
+    report.push(2, b"tile.png", 3, 300);
+    report.push(2, b"plain", 1, 100);
+    report.finish(&ctl);
+    a.on_space_map(id, Ok(report));
+    a.on_space_map(id, Err("stale".into()));
+    a.on_space_progress(id, 87, 10);
+    assert!(!a.dialogs.form.as_ref().unwrap().note.contains("stale"));
+    assert!(!a.dialogs.form.as_ref().unwrap().note.contains("87"));
+    a.frame(&mut Gfx::new(Mono, 2048), t0());
+    a
+}
+
+#[test]
+fn space_map_selects_nested_tiles_in_the_tree_and_trashes_the_exact_file() {
+    let mut a = nested_space_map();
+    let tree = a.accessibility();
+    let area = |s: &str| tree.nodes.iter().find(|node| node.name.ends_with(s)).unwrap().bounds;
+    let r = area("tile.png");
+    assert!(area("art/").contains(r.x, r.y) && area("work/").contains(r.x, r.y));
+    let Hit::FormTile(k, i) = a.form_hit(r.x + r.w / 2.0, r.y + r.h / 2.0).unwrap() else { panic!() };
+    a.form_tile(k, i, false);
+    assert_eq!(a.accessibility().nodes.iter().filter(|n| n.selected && n.name.ends_with("tile.png")).count(), 2);
+    a.confirm_delete = ConfirmDelete::Never;
+    key(&mut a, Key::Delete, NO);
+    assert!(matches!(op_list(&mut a).as_slice(),[FileOp::Trash(paths)] if paths==&[p(r"C:\x\work\art\tile.png")]));
+}
+
+#[test]
+fn space_map_extension_selection_does_not_delete_a_file_and_tree_opens_folders() {
+    let mut a = nested_space_map();
+    key(&mut a, Key::Tab, NO);
+    let summary = a.accessibility().nodes.into_iter().find(|node| node.name.starts_with(".png")).unwrap();
+    assert!(summary.name.contains("75.0%") && summary.name.contains("1 file"));
+    a.a11y_invoke(summary.id, t0());
+    assert!(a.accessibility().nodes.iter().any(|node| node.selected && node.name.starts_with(".png")));
+    key(&mut a, Key::Delete, NO);
+    assert!(op_list(&mut a).is_empty() && a.dialogs.asks.is_empty());
+    key(&mut a, Key::Left, NO);
+    key(&mut a, Key::Right, NO);
+    assert!(a.accessibility().nodes.iter().any(|node| node.selected && node.name.ends_with("art/")));
+    a.form_button(2);
+    assert_eq!(a.current_location(), &Location::from_local(p(r"C:\x\work\art")));
 }

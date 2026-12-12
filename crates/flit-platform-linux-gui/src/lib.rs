@@ -26,7 +26,7 @@ mod poll;
 mod preferences;
 mod player;
 mod props;
-pub use flit_platform_linux::portable_metadata;
+pub use flit_platform_linux::{portable_metadata, space_entries};
 mod svg;
 mod symbols;
 pub mod instance;

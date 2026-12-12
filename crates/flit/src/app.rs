@@ -1361,6 +1361,11 @@ impl<P: Platform> Handler<P> {
                         st.app.on_portable_metadata(request, result);
                     }
                 }
+                settings::Reply::SpaceProgress(target, request, count, size) => {
+                    if let Some(st) = self.windows.get_mut(&target) {
+                        st.app.on_space_progress(request, count, size);
+                    }
+                }
                 settings::Reply::SpaceMap(target, request, result) => {
                     if let Some(st) = self.windows.get_mut(&target) {
                         st.app.on_space_map(request, result);

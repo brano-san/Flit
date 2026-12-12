@@ -41,8 +41,15 @@ fn nt_error(st: NTSTATUS) -> FsError {
 }
 
 pub(crate) fn open_dir(dir: &FsPath, access: u32, overlapped: bool) -> Result<HANDLE, FsError> {
+    open_directory(dir, access, overlapped, false)
+}
+
+fn open_directory(dir: &FsPath, access: u32, overlapped: bool, nofollow: bool) -> Result<HANDLE, FsError> {
     let wide = dir.to_wide(true);
-    let flags = if overlapped { FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED } else { FILE_FLAG_BACKUP_SEMANTICS };
+    let mut flags = if overlapped { FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED } else { FILE_FLAG_BACKUP_SEMANTICS };
+    if nofollow {
+        flags |= FILE_FLAG_OPEN_REPARSE_POINT;
+    }
     unsafe { CreateFileW(PCWSTR(wide.as_ptr()), access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, None, OPEN_EXISTING, flags, None).map_err(|e| fs_error(WIN32_ERROR::from_error(&e).unwrap_or(ERROR_GEN_FAILURE))) }
 }
 
@@ -329,21 +336,21 @@ fn query_dir(h: HANDLE, buf: &mut [u64], first: bool) -> Result<bool, FsError> {
     Ok(true)
 }
 
-type EntryVisit<'a> = dyn FnMut(&[u16], Meta, u64, i64) + 'a;
+type EntryVisit<'a> = dyn FnMut(&[u16], Meta, u64, i64, bool) + 'a;
 
 fn each_entry(buf: &[u64], f: &mut EntryVisit) {
     let base = buf.as_ptr() as *const u8;
     let mut off = 0usize;
     loop {
         let e = unsafe { base.add(off) } as *const FILE_ID_BOTH_DIR_INFORMATION;
-        let (next, name, meta, id, accessed) = unsafe {
+        let (next, name, meta, id, accessed, reparse) = unsafe {
             let name_at = base.add(off + offset_of!(FILE_ID_BOTH_DIR_INFORMATION, FileName)) as *const u16;
             let name = std::slice::from_raw_parts(name_at, (*e).FileNameLength as usize / 2);
             let attrs = map_attrs((*e).FileAttributes, (*e).EaSize);
-            ((*e).NextEntryOffset, name, Meta { size: (*e).EndOfFile as u64, modified: (*e).LastWriteTime, created: (*e).CreationTime, attrs }, (*e).FileId as u64, (*e).LastAccessTime)
+            ((*e).NextEntryOffset, name, Meta { size: (*e).EndOfFile as u64, modified: (*e).LastWriteTime, created: (*e).CreationTime, attrs }, (*e).FileId as u64, (*e).LastAccessTime, (*e).FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0)
         };
         if name != [b'.' as u16] && name != [b'.' as u16, b'.' as u16] {
-            f(name, meta, id, accessed);
+            f(name, meta, id, accessed, reparse);
         }
         if next == 0 {
             return;
@@ -371,7 +378,7 @@ pub(crate) fn operation_entry(name: &[u16], mut meta: Meta) -> Option<Meta> {
 fn list_part(buf: &[u64], case: flit_core::sort::CaseMode, tagging: &Option<(Arc<flit_core::tags::Tags>, u32)>) -> (flit_core::listing::Listing, flit_core::sort::SortKeys) {
     let mut listing = flit_core::listing::Listing::default();
     let mut keys = flit_core::sort::SortKeys::new(case);
-    each_entry(buf, &mut |name, meta, id, accessed| {
+    each_entry(buf, &mut |name, meta, id, accessed, _| {
         let Some(meta) = operation_entry(name, meta) else { return };
         let i = listing.push_utf16(name, meta);
         listing.set_accessed(i, accessed);
@@ -483,7 +490,7 @@ impl NtFs {
                 Err(e) => break Err(e),
             }
             reads += 1;
-            each_entry(&buf, &mut |name, meta, id, accessed| {
+            each_entry(&buf, &mut |name, meta, id, accessed, _| {
                 let Some(meta) = operation_entry(name, meta) else { return };
                 out.push_utf16_id(name, meta, id);
                 out.set_accessed(accessed);
@@ -604,3 +611,26 @@ impl Fs for NtFs {
 #[cfg(test)]
 #[path = "../test/fs.rs"]
 mod tests;
+
+pub fn space_entries(dir: &FsPath, mut visit: impl FnMut(&[u8], bool, u64, u64) -> bool) -> std::io::Result<bool> {
+    let error = |e: FsError| std::io::Error::from_raw_os_error(e.code as i32);
+    let h = Handle(open_directory(dir, FILE_LIST_DIRECTORY.0, false, true).map_err(error)?);
+    let mut buf = LIST_BUFFER.take();
+    buf.resize(BUFFER / 8, 0);
+    let mut first = true;
+    let mut more = true;
+    let mut bytes = Vec::new();
+    while more && query_dir(h.0, &mut buf, first).map_err(error)? {
+        first = false;
+        each_entry(&buf, &mut |name, meta, id, _, reparse| {
+            if !more || reparse || operation_entry(name, meta).is_none() {
+                return;
+            }
+            bytes.clear();
+            flit_core::name::push_utf16(&mut bytes, name);
+            more = visit(&bytes, meta.attrs & attr::DIR != 0, meta.size, id);
+        });
+    }
+    LIST_BUFFER.set(buf);
+    Ok(true)
+}

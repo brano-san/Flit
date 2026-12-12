@@ -649,13 +649,13 @@ impl App {
     pub(super) fn form_tile(&mut self, k: usize, i: usize, apply: bool) {
         let Some(f) = &mut self.dialogs.form else { return };
         if let Kind::SpaceMap(map) = &mut f.kind {
-            if map.select(i) {
-                f.focus = 3;
-                self.dirty = true;
-                if apply {
-                    self.form_submit(3);
-                }
+            let activate = map.select(i);
+            f.focus = map.slot();
+            if apply && activate {
+                self.form_submit(super::space_map::TREE);
             }
+            self.layout();
+            self.dirty = true;
             return;
         }
         let Some(Control::Tiles(tiles)) = f.controls.get_mut(k) else { return };
@@ -676,6 +676,12 @@ impl App {
             _ => return false,
         };
         let Some(f) = &mut self.dialogs.form else { return false };
+        if let Kind::SpaceMap(map) = &mut f.kind {
+            map.scroll(delta);
+            self.layout();
+            self.dirty = true;
+            return true;
+        }
         let Some(Control::Tiles(tiles)) = f.controls.get_mut(k) else { return false };
         tiles.scroll_by(-delta * 48.0 * f.document.scale);
         let (x, y) = f.document.pointer;
