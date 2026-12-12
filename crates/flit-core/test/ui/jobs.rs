@@ -956,3 +956,21 @@ fn a_git_transfer_never_offers_a_speed_limit() {
     assert!(!app.job_menu(0).contains(&S::UiJobCopyLimit));
     assert!(!app.ops.jobs.list[0].detail(false).contains('5'));
 }
+
+#[test]
+fn operation_feedback_bin_refreshes_just_the_bin_and_uses_the_report() {
+    let mut app = app_at(r"C:\x");
+    let icon = |loc: Location| crate::ui::sidebar::location_icon(&loc, &Default::default(), 24).unwrap().0;
+    let folder = Location::parse(r"C:\x").unwrap();
+    let before = (icon(Location::recycle_bin()), icon(folder.clone()));
+    app.empty_bin();
+    click(&mut app, |a| a.ops.jobs.r.buttons[0]);
+    let (id, _) = started(&mut app).unwrap();
+    app.on_event(&Event::Focus(false), t0());
+    let path = p(r"C:\bin\a");
+    app.op_done(app.tab().id, id, None, Some(OpReport::new(FileOp::EmptyBin, vec![(path.clone(), path)])), t0() + Duration::from_secs(300));
+    assert_ne!(before.0, icon(Location::recycle_bin()));
+    assert_eq!(before.1, icon(folder));
+    assert!(app.drain_effects().any(|e| matches!(e, Effect::Notify(text) if text.contains("1 item") && !text.contains("0 items"))));
+}
+

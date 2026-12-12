@@ -229,3 +229,13 @@ fn recycling_a_staged_duplicate_records_the_live_name_and_folder() {
     assert_eq!(std::fs::read(std_path(&original)).unwrap(), b"replacement bytes");
     assert_eq!(std::fs::read(std_path(&recycled)).unwrap(), b"original bytes");
 }
+
+#[test]
+fn emptying_a_bin_without_readable_items_leaves_unpaired_payloads_alone() {
+    let bin = FakeBin::new("unpaired");
+    std::fs::write(bin.root.join("$RLOST"), b"payload").unwrap();
+    std::fs::write(bin.root.join("$ILOST"), b"invalid").unwrap();
+    let out = empty(&[bin.path()]);
+    assert!(out.items.is_empty());
+    assert_eq!(bin.names(), ["$ILOST", "$RLOST"]);
+}

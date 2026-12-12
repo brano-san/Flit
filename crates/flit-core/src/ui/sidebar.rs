@@ -1336,6 +1336,12 @@ pub(super) fn place_icon_request(it: &Item, places: &Places, px: u32) -> Option<
 
 pub(super) type SystemIcon = (u64, IconKind, FsPath);
 
+static BIN_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub(super) fn invalidate_bin_icon() {
+    BIN_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub(super) fn location_icon(loc: &Location, places: &Places, px: u32) -> Option<SystemIcon> {
     let place = |path: &FsPath, kind| Some((hash::hash(&("place", path.as_bytes(), px)), kind, path.clone()));
     match loc {
@@ -1343,6 +1349,7 @@ pub(super) fn location_icon(loc: &Location, places: &Places, px: u32) -> Option<
         Location::Wsl { distro, path } if path.is_root() => Some((hash::hash(&("vol", distro.as_bytes(), px)), IconKind::Volume, loc.to_windows()?)),
         Location::Wsl { .. } => Some((hash::hash(&("dir", px)), IconKind::Folder, loc.to_windows()?)),
         Location::Admin(_) => None,
+        Location::Local(path) if path.kind() == PathKind::RecycleBin => Some((hash::hash(&("bin", BIN_REVISION.load(std::sync::atomic::Ordering::Relaxed), px)), IconKind::Place, path.clone())),
         Location::Local(path) => match places.drives.iter().find(|d| d.path == *path) {
             Some(_) => place(path, IconKind::Volume),
             None if matches!(path.kind(), PathKind::Drive | PathKind::Unix) && path.is_root() => place(path, IconKind::Volume),

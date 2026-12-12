@@ -614,10 +614,10 @@ fn purge(pairs: &[(FsPath, FsPath)]) -> OpOutcome {
 
 fn empty_bin() -> OpOutcome {
     let roots = recycle::roots();
-    if recycle::count(&roots) == 0 {
+    let out = recycle::empty(&roots);
+    if out.items.is_empty() && out.error.is_none() {
         return OpOutcome { items: Vec::new(), error: Some(PlatformError::new(-1, S::ErrorsEngineBinEmpty.en())) };
     }
-    let out = recycle::empty(&roots);
     unsafe { SHUpdateRecycleBinIcon() };
     out
 }

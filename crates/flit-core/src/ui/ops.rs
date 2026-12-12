@@ -1387,6 +1387,16 @@ impl App {
         let error_kind = error.as_ref().map(|e| e.kind);
         let cancelled = error_kind == Some(crate::provider::PlatformErrorKind::Cancelled);
         let error = error.map(|e| crate::redact::passwords(&crate::i18n::localize(&e.message)).into_owned());
+        if let Some(report) = &report {
+            if matches!(report.op, FileOp::EmptyBin | FileOp::Trash(_) | FileOp::Restore(_) | FileOp::Purge(_)) {
+                super::sidebar::invalidate_bin_icon();
+            }
+            if matches!(report.op, FileOp::EmptyBin) {
+                if let Some(job) = self.ops.jobs.list.iter_mut().find(|job| job.id == id) {
+                    job.progress.items = report.items.len() as u64;
+                }
+            }
+        }
         self.job_done(id, error.as_deref().filter(|_| !cancelled), cancelled, now);
         self.reload_released_preview();
         if report.is_some() {

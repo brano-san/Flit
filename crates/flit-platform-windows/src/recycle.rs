@@ -266,6 +266,7 @@ pub(crate) fn trash(paths: &[FsPath]) -> (Vec<(FsPath, FsPath)>, Vec<FsPath>) {
     (done, left)
 }
 
+#[cfg(test)]
 pub(crate) fn count(roots: &[FsPath]) -> usize {
     let mut go = |_: &ListingBuilder<'_>| true;
     let mut b = ListingBuilder::new(CaseMode::Sensitive, &mut go);
@@ -279,6 +280,12 @@ pub(crate) fn empty(roots: &[FsPath]) -> OpOutcome {
         let Some(l) = entries(root) else { continue };
         let names = (0..l.len() as u32).map(|i| l.name(i));
         let (payloads, infos): (Vec<&[u8]>, Vec<&[u8]>) = names.filter(|n| n.starts_with(b"$R") || n.starts_with(b"$I")).partition(|n| n.starts_with(b"$R"));
+        let Ok(dir) = open_dir(root, FILE_LIST_DIRECTORY.0, false).map(Handle) else { continue };
+        let ids: std::collections::HashSet<&[u8]> = payloads.iter().map(|name| &name[2..]).collect();
+        if !infos.iter().any(|name| ids.contains(&name[2..]) && read_info(&dir, name).and_then(|info| FsPath::from_utf16(&info.path)).and_then(|path| path.parent()).is_some()) {
+            continue;
+        }
+        drop(dir);
         for n in payloads {
             let p = root.join(n);
             match remove(&p) {
