@@ -85,7 +85,7 @@ pub(super) enum Kind {
     ConflictTable { id: OpId, review: super::jobs::ConflictReview },
     SettingsImport(super::settings::ImportPlan),
     SettingsImportDone(super::settings_import::AppliedImport),
-    Segments { source: FsPath, split: bool },
+    Segments { source: FsPath, split: bool, bytes: u64 },
     Dedup { keep: FsPath, candidates: Vec<FsPath> },
     PortableMetaWait { id: u64, path: FsPath, sidecar: FsPath },
     PortableMeta { path: FsPath, sidecar: FsPath, value: crate::portable_meta::Metadata },
@@ -790,6 +790,7 @@ impl App {
     }
 
     pub(super) fn form_changed(&mut self, k: usize) {
+        self.segments_changed();
         self.compress_changed(k);
         self.extract_changed(k);
         self.permissions_changed(k);

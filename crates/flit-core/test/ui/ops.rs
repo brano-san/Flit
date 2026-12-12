@@ -2876,3 +2876,23 @@ fn content_drop_checks_the_provider_of_the_panel_at_the_final_pointer_position()
     assert_eq!(app.tabs.panels.active, 1);
     assert!(matches!(ops(&mut app).as_slice(), [(_, FileOp::PasteDropped { dest, data: Some(_), .. })] if dest == &p("/tmp/target")));
 }
+
+#[test]
+fn split_preview_checks_size_and_uses_the_selected_unit() {
+    let mut app = app_at(r"C:\x");
+    deliver(&mut app, &[("part.bin", false)]);
+    select(&mut app, &["part.bin"]);
+    app.run_action("file.split", t0());
+    let f = app.dialogs.form.as_mut().unwrap();
+    assert!(f.note.contains(".001") && f.note.contains(".crc"));
+    assert_eq!(f.focus, 1);
+    f.set_text(1, "0");
+    app.form_submit(0);
+    assert!(app.dialogs.form.as_ref().unwrap().error);
+    assert!(op_list(&mut app).is_empty());
+    app.dialogs.form.as_mut().unwrap().set_text(1, "25");
+    app.choose_form_option(2, 0);
+    app.form_submit(0);
+    assert!(matches!(op_list(&mut app).as_slice(), [FileOp::Segments { part_size: Some(25600), .. }]));
+}
+
