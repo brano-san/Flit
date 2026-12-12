@@ -4,6 +4,7 @@ impl App {
     pub(in crate::ui) fn draw_preview<B: TextBackend>(&mut self, g: &mut Gfx<B>, t: &Theme) {
         let r = self.preview.r;
         self.preview.buttons.clear();
+        self.preview.fields.begin(self.preview.look.card);
         if r.pane.w <= 0.0 || r.pane.h <= 0.0 {
             return;
         }
@@ -27,6 +28,7 @@ impl App {
         self.draw_inspector_tools(g, t);
         self.draw_inspector_foot(g, t);
         self.draw_card(g, t);
+        self.preview.fields.finish();
         self.place_host();
     }
 
@@ -50,7 +52,7 @@ impl App {
         let bw = self.s(TOOL_W);
         let y = r.y + ((r.h - bw) / 2.0).round();
         let mut x = r.x + self.s(4.0);
-        self.tool_button(g, t, Rect::new(x, y, bw, bw), G_CLOSE, PaneHit::Close, false);
+        self.tool_button(g, t, Rect::new(x, y, bw, bw), if self.shows_cover() { super::super::G_BACK } else { G_CLOSE }, PaneHit::Close, false);
         x += bw + self.s(8.0);
         let group = Rect::new(x - self.s(2.0), y - self.s(2.0), 3.0 * bw + self.s(4.0), bw + self.s(4.0));
         Paint::new(g, t, self.scale).dashed(group, t.input_border);
@@ -254,6 +256,7 @@ impl App {
         self.preview.scroll = self.preview.card_scroll;
         let from = g.dl.instances.len();
         g.dl.set_clip(Some(self.preview.r.body));
+        self.preview.fields.card = true;
         let extent = self.draw_details(g, t, &s);
         g.dl.set_clip(None);
         let used = (head_h + extent + self.s(10.0)).min(card.h);
@@ -292,7 +295,7 @@ impl App {
         *y += h;
     }
 
-    fn wrapped_field<B: TextBackend>(&self, g: &mut Gfx<B>, y: &mut f32, label: &str, value: &str, t: &Theme) {
+    fn wrapped_field<B: TextBackend>(&mut self, g: &mut Gfx<B>, y: &mut f32, label: &str, value: &str, t: &Theme) {
         let b = self.preview.r.body;
         let font = self.ui_font(12.5);
         let lw = (b.w * 0.34).round().min(self.s(110.0));
@@ -319,6 +322,7 @@ impl App {
             last.push('…');
         }
         let (m, h) = (g.metrics(font), self.s(ROW));
+        self.record_field(g, t, *y, h + (h * 0.8).round() * lines.len().saturating_sub(1) as f32, label, value);
         for (i, text) in lines.iter().enumerate() {
             let top = b.y + *y - self.preview.scroll;
             if top + h >= b.y && top <= b.bottom() {
@@ -366,11 +370,12 @@ impl App {
         self.preview.facts = groups;
     }
 
-    pub(super) fn field<B: TextBackend>(&self, g: &mut Gfx<B>, y: &mut f32, label: &str, value: &str, t: &Theme) {
+    pub(super) fn field<B: TextBackend>(&mut self, g: &mut Gfx<B>, y: &mut f32, label: &str, value: &str, t: &Theme) {
         let b = self.preview.r.body;
         let font = self.ui_font(12.5);
         let m = g.metrics(font);
         let h = self.s(ROW);
+        self.record_field(g, t, *y, h, label, value);
         let top = b.y + *y - self.preview.scroll;
         if top + h >= b.y && top <= b.bottom() {
             let base = (top + (h + m.ascent - m.descent) / 2.0).round();
@@ -592,7 +597,18 @@ impl App {
         if let Some((w, h)) = dims {
             let k = (b.w / w).min(self.s(220.0) / h).min(1.0);
             let (dw, dh) = ((w * k).round(), (h * k).round());
-            g.dl.preview(Rect::new((b.x + (b.w - dw) / 2.0).round(), b.y - self.preview.scroll, dw, dh));
+            let cover = Rect::new((b.x + (b.w - dw) / 2.0).round(), b.y - self.preview.scroll, dw, dh);
+            g.dl.preview(cover);
+            if matches!(self.preview.content, Content::Basic(_)) && !self.preview.look.card {
+                let top = b.y.max(cover.y);
+                let visible = Rect { y: top, h: (cover.bottom().min(b.bottom()) - top).max(0.0), ..cover };
+                if visible.h > 0.0 {
+                    self.preview.buttons.push((visible, PaneHit::Cover));
+                    if self.hover == Hit::Preview(PaneHit::Cover) {
+                        g.dl.outline(visible, t.accent, self.s(2.0), self.s(2.0));
+                    }
+                }
+            }
             y += dh + self.s(12.0);
         }
         self.header(g, t, &s, &mut y);

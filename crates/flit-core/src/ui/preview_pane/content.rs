@@ -148,6 +148,8 @@ impl App {
         let archived = self.archive_view().is_some();
         let (types, dirs, files) = if subject.as_ref().is_some_and(|s| s.many.is_some()) { self.selection_types() } else { (Vec::new(), 0, 0) };
         let p = &mut self.preview;
+        p.restore_cover();
+        p.fields = Default::default();
         let mut previous = p.previous.take().filter(|v| v.until > now);
         let cached = if previous.as_ref().is_some_and(|v| v.key == key) { previous.take() } else { None };
         let had_image = p.image.is_some();
@@ -264,6 +266,8 @@ impl App {
             }
             return;
         }
+        p.restore_cover();
+        p.fields = Default::default();
         let (content, bitmap, hosted) = match data {
             PreviewData::Doc(d) => (Content::Doc(d), None, None),
             PreviewData::Image(b) => (Content::Image, Some(b), None),

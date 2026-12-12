@@ -16,6 +16,7 @@ folders = ["{n} dossier", "{n} dossiers", "{n} dossiers"]
 files = ["{n} fichier", "{n} fichiers", "{n} fichiers"]
 cannot_open = "Impossible d’ouvrir ce fichier"
 handler_hung = "L’aperçu « {handler} » ne répond plus. Flit l’a fermé et affiche lui-même ces fichiers"
+open_cover = "Ouvrir la couverture"
 
 [field]
 path = "Chemin"

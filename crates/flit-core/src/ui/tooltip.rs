@@ -265,6 +265,8 @@ impl App {
             Hit::PaletteDescribe => text(if self.prefs.command_descriptions { S::TooltipPaletteDescriptionsOn } else { S::TooltipPaletteDescriptionsOff }, ""),
             Hit::PaletteScroll(down) => text(if down { S::TooltipScrollDown } else { S::TooltipScrollUp }, ""),
             Hit::Preview(ph) => match ph {
+                PaneHit::Cover => text(S::PreviewOpenCover, ""),
+                PaneHit::Close if self.shows_cover() => text(S::ActionsNavBack, ""),
                 PaneHit::Close => text(S::TooltipInspectorClose, "inspector.toggle"),
                 PaneHit::At(InspectorAt::Auto) => text(S::TooltipInspectorAuto, "inspector.layout"),
                 PaneHit::At(InspectorAt::Right) => text(S::TooltipInspectorRight, "inspector.layout"),

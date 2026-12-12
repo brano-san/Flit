@@ -1551,3 +1551,54 @@ fn a_dark_readme_at_normal_scale_wraps_text_and_keeps_table_cells_readable() {
         assert!(theme::contrast(Color(glyph.color), bg) >= 4.5, "glyph at {x},{y}");
     }
 }
+
+fn facts_preview(poster: bool) -> App {
+    let mut a = app((1200, 780));
+    a.set_pane_state(PaneState { visible: true, ..Default::default() });
+    select(&mut a, "c.docx");
+    frame(&mut a);
+    let r = requests(&mut a).pop().unwrap();
+    a.on_preview(r.gen, PreviewData::Basic { poster: None, note: None });
+    a.on_preview(
+        r.gen,
+        PreviewData::Facts { poster: poster.then(|| Bitmap { width: 240, height: 320, rgba: vec![255; 240 * 320 * 4] }), groups: vec![PropGroup { title: "Book".into(), rows: vec![("Author".into(), "李 Анна".into()), ("ISBN".into(), "12345".into())] }] },
+    );
+    frame(&mut a);
+    a
+}
+
+#[test]
+fn inspector_facts_cover_opens_in_image_tools_and_returns_without_reloading() {
+    let mut a = facts_preview(true);
+    let b = a.preview.r.body;
+    mouse(&mut a, (b.x + b.w / 2.0, b.y + 35.0), MouseButton::Left, 1);
+    assert!(a.shows_image());
+    frame(&mut a);
+    press(&mut a, Key::Escape, NO);
+    frame(&mut a);
+    assert!(!a.shows_image() && a.pane_state().visible);
+    assert!(requests(&mut a).is_empty());
+    let mut a = facts_preview(false);
+    a.focus = Focus::Preview;
+    press(&mut a, Key::Enter, NO);
+    assert!(!a.shows_image());
+}
+
+#[test]
+fn inspector_facts_select_one_or_all_and_forget_the_selection_on_navigation() {
+    let mut a = facts_preview(false);
+    let row = a.accessibility().nodes.into_iter().find(|n| n.name == "Author" && n.value == "李 Анна").unwrap().bounds;
+    mouse(&mut a, (row.x + row.w / 2.0, row.y + 5.0), MouseButton::Left, 1);
+    assert_eq!(copied(&mut a, Key::Char('C'), CTRL).0, ["李 Анна"]);
+    let x = row.x + (row.w * 0.34).round().min(a.s(110.0));
+    drag(&mut a, (x, row.y + 5.0), (x + 8.0, row.y + 5.0));
+    assert_eq!(copied(&mut a, Key::Char('C'), CTRL).0, ["李"]);
+    press(&mut a, Key::Down, Mods { shift: true, ..NO });
+    assert!(copied(&mut a, Key::Char('C'), CTRL).0[0].contains("ISBN"));
+    press(&mut a, Key::Char('A'), CTRL);
+    let all = copied(&mut a, Key::Char('C'), CTRL).0;
+    assert!(all[0].contains("Author") && all[0].contains("12345"));
+    select(&mut a, "a.rs");
+    frame(&mut a);
+    assert!(copied(&mut a, Key::Char('C'), CTRL).0.is_empty());
+}

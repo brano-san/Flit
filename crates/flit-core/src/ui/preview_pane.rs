@@ -1,5 +1,6 @@
 mod content;
 mod paint;
+mod facts;
 
 mod document_layout;
 mod pdf_view;
@@ -115,6 +116,7 @@ pub enum PaneHit {
     At(InspectorAt),
     Tool(PaneTool),
     Title,
+    Cover,
     CardDetails,
     CardClose,
     Card,
@@ -332,6 +334,8 @@ pub(super) struct PreviewPane {
     props_key: u64,
     props_loading: bool,
     facts: Vec<PropGroup>,
+    cover_origin: Option<(Option<Note>, Scale, f32, f32)>,
+    fields: facts::Fields,
     facts_gen: u64,
     types: Vec<(String, usize)>,
     filter: Option<Field>,
@@ -871,12 +875,16 @@ impl App {
     }
 
     fn preview_copyable(&self) -> bool {
-        self.shows_doc() || self.shows_image()
+        self.shows_doc() || self.shows_image() || !self.preview.fields.rows.is_empty()
     }
 
     fn preview_key(&mut self, key: Key, m: Mods) -> bool {
         if self.focus != Focus::Preview || self.preview.r.pane.w <= 0.0 {
             return false;
+        }
+        if self.facts_key(key, m) {
+            self.dirty = true;
+            return true;
         }
         let only_ctrl = m.ctrl && !m.shift && !m.alt;
         match key {
@@ -894,6 +902,10 @@ impl App {
     }
 
     fn copy_from_preview(&mut self) {
+        if let Some(text) = self.preview.fields.copy(self.caps.unix_paths) {
+            self.effects.push(Effect::SetClipboard(text));
+            return;
+        }
         if matches!(self.preview.content, Content::Image) && self.copy_full_image() {
             return;
         }
@@ -968,14 +980,15 @@ impl App {
     }
 
     fn preview_menu(&mut self, x: f32, y: f32) {
-        let image = self.shows_image();
+        let image = self.shows_image() && self.preview.fields.rows.is_empty();
         let (a, b) = self.preview.pick.range();
+        let disabled = a == b && self.preview.fields.selected.is_none();
         let menu = self.collect(|_, m| {
             let keys = m.keys.first_text("text.copy").unwrap_or_default();
             if image {
                 return m.entry(Cmd::Text(TextCmd::Copy), S::PreviewCopyImage.t(), keys, Mark::None, false, false);
             }
-            m.entry(Cmd::Text(TextCmd::Copy), S::MenuCopy.t(), keys, Mark::None, false, a == b);
+            m.entry(Cmd::Text(TextCmd::Copy), S::MenuCopy.t(), keys, Mark::None, false, disabled);
             m.separator();
             let keys = m.keys.first_text("text.select_all").unwrap_or_default();
             m.entry(Cmd::Text(TextCmd::SelectAll), S::MenuFieldSelectAll.t(), keys, Mark::None, false, false);
@@ -1018,7 +1031,7 @@ impl App {
     }
 
     pub(super) fn preview_text_at(&self, x: f32, y: f32) -> bool {
-        self.shows_doc() && self.preview.r.body.contains(x, y) && !self.preview.r.card.contains(x, y)
+        self.preview.fields.at(x, y).is_some() || self.shows_doc() && self.preview.r.body.contains(x, y) && !self.preview.r.card.contains(x, y)
     }
 
     fn press_preview_body(&mut self, (x, y): (f32, f32), button: MouseButton, clicks: u8, now: Instant) {
@@ -1044,6 +1057,10 @@ impl App {
     }
 
     fn drag_preview_pick(&mut self, x: f32, y: f32) {
+        if self.preview.fields.drag(x, y) {
+            self.dirty = true;
+            return;
+        }
         let b = self.preview.r.body;
         let x0 = b.x + self.preview.r.gutter;
         let p = &mut self.preview;
@@ -1215,6 +1232,7 @@ impl App {
                     f.click(x, 1, false);
                 }
             }
+            PaneHit::Body | PaneHit::Card if self.press_fact(x, y, button) => {}
             PaneHit::Body => self.press_preview_body((x, y), button, clicks, now),
             _ => {}
         }
@@ -1256,6 +1274,8 @@ impl App {
 
     pub(super) fn preview_click(&mut self, h: PaneHit) {
         match h {
+            PaneHit::Cover => self.toggle_cover(),
+            PaneHit::Close if self.preview.cover_origin.is_some() => self.toggle_cover(),
             PaneHit::Close => self.show_inspector(false),
             PaneHit::At(at) => self.set_inspector_at(at),
             PaneHit::Tool(t) => self.inspector_toggle(t),
