@@ -909,3 +909,18 @@ fn a_failed_git_transfer_hides_the_password_in_its_address() {
     assert!(shown.contains("ann:***@") && !shown.contains("secret"), "{shown}");
     assert!(!app.tab().error.clone().unwrap_or_default().contains("secret"));
 }
+
+#[test]
+fn git_status_column_is_next_to_names_and_can_move_only_in_repositories() {
+    let (mut app, _) = app_in(r"C:\x", &["a.txt", "b.txt"]);
+    let doc = crate::ui::settings::parse(r#"{"layout.column_git_status":true}"#);
+    app.apply_doc(&doc);
+    assert!(!app.columns().contains(&Column::GitStatus));
+    app.on_git(repo(&app));
+    assert_eq!(app.columns()[1], Column::GitStatus);
+    let kinds = app.column_kinds();
+    app.tab_mut().columns.shift(Column::GitStatus, kinds, true);
+    assert_eq!(app.columns()[2], Column::GitStatus);
+    app.set_git_integration(false);
+    assert!(!app.columns().contains(&Column::GitStatus));
+}

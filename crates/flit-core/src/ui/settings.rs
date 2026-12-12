@@ -488,6 +488,22 @@ pub static SETTINGS: &[Setting] = &[
     toggle("layout.column_created", Page::Files, S::SettingsTitleLayoutColumnCreated, S::SettingsHelpLayoutColumnCreated, |a| a.prefs.defaults.columns.shown(Column::Created), |a, on| set_column(a, Column::Created, on)),
     toggle("layout.column_type", Page::Files, S::SettingsTitleLayoutColumnType, S::SettingsHelpLayoutColumnType, |a| a.prefs.defaults.columns.shown(Column::Type), |a, on| set_column(a, Column::Type, on)),
     toggle("layout.column_size", Page::Files, S::SettingsTitleLayoutColumnSize, S::SettingsHelpLayoutColumnSize, |a| a.prefs.defaults.columns.shown(Column::Size), |a, on| set_column(a, Column::Size, on)),
+    toggle(
+        "layout.column_git_status",
+        Page::Files,
+        S::GitColumnStatus,
+        S::DescribeViewColumnGitStatus,
+        |a| a.prefs.defaults.columns.shown(Column::GitStatus),
+        |a, on| {
+            set_column(a, Column::GitStatus, on);
+            a.each_pane(|app, k| {
+                let tab = &app.tabs.items[k];
+                if !app.has_saved_view(tab.location()) && tab.columns.shown(Column::GitStatus) != on {
+                    app.tabs.items[k].columns.toggle(Column::GitStatus);
+                }
+            });
+        },
+    ),
     toggle("layout.column_tags", Page::Files, S::SettingsTitleLayoutColumnTags, S::SettingsHelpLayoutColumnTags, |a| a.prefs.defaults.columns.shown(Column::Tag), |a, on| set_column(a, Column::Tag, on)),
     toggle(
         "layout.auto_fit",

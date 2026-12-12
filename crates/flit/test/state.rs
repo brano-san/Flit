@@ -55,11 +55,14 @@ fn w3_command_usage_survives_restart_and_old_state_still_loads() {
 fn repository_columns_ride_in_their_own_record() {
     let mut persisted = Persisted { path: loc(r"D:\x"), ..Default::default() };
     persisted.view.columns.toggle(Column::GitStatus);
+    let kinds = [Column::Name, Column::GitStatus, Column::Size];
+    persisted.view.columns.shift(Column::GitStatus, &kinds, true);
     persisted.view.columns.set_width(Column::GitMessage, 333.0);
     persisted.prefs.defaults.columns.toggle(Column::GitDate);
     let s = Saved::new(persisted, None);
     let back = Saved::decode(&s.encode().unwrap()).unwrap();
     assert!(back.persisted.view.columns.shown(Column::GitStatus));
+    assert_eq!(back.persisted.view.columns.ordered(&kinds), [Column::Name, Column::Size, Column::GitStatus]);
     assert_eq!(back.persisted.view.columns.width(Column::GitMessage), 333.0);
     assert!(back.persisted.prefs.defaults.columns.shown(Column::GitDate));
     assert!(!back.persisted.prefs.defaults.columns.shown(Column::GitStatus));

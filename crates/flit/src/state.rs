@@ -115,7 +115,7 @@ fn with_zoom(mut v: FolderView, (zoom, subfolders, extra, widths, order): Zoomed
     v.columns.extra_widths[..7].copy_from_slice(&widths);
     let folders = order.iter().position(|&id| id == Column::Folders as u8).map_or(order.len(), |k| k + 1);
     let (head, tail) = order.split_at(folders);
-    for (slot, id) in v.columns.order.iter_mut().zip(head.iter().chain([&(Column::Files as u8)]).chain(tail)) {
+    for (slot, id) in v.columns.order.iter_mut().filter(|id| **id != Column::GitStatus as u8).zip(head.iter().chain([&(Column::Files as u8)]).chain(tail)) {
         *slot = *id;
     }
     v.sanitized()
@@ -170,7 +170,7 @@ fn with_attributes(mut v: FolderView, (extra, widths, order): Attributed) -> Fol
     let c = &mut v.columns;
     c.extra = (c.extra & !ATTRIBUTED_MASK) | (u32::from(extra) & ATTRIBUTED_MASK);
     c.extra_widths[..ATTRIBUTED_EXTRA].copy_from_slice(&widths);
-    for (slot, id) in c.order.iter_mut().zip(order.into_iter().chain(ATTRIBUTED_ORDER as u8..Column::GitStatus as u8).chain(Column::Rating as u8..=Column::PortableTags as u8)) {
+    for (slot, id) in c.order.iter_mut().filter(|id| **id != Column::GitStatus as u8).zip(order.into_iter().chain(ATTRIBUTED_ORDER as u8..Column::GitStatus as u8).chain(Column::Rating as u8..=Column::PortableTags as u8)) {
         *slot = id;
     }
     v.sanitized()
@@ -200,8 +200,10 @@ fn with_shell(mut v: FolderView, (extra, widths, order, sort, group): Shelled) -
     }
     if order.len() == ORDERED {
         c.order.copy_from_slice(&order);
-    } else if order.len() == Column::GitStatus as usize {
-        c.order[..order.len()].copy_from_slice(&order);
+    } else if order.len() == Column::GitStatus as usize || order.len() == ORDERED - 1 {
+        for (slot, id) in c.order.iter_mut().filter(|id| **id != Column::GitStatus as u8).zip(order) {
+            *slot = id;
+        }
     }
     if let Some(&f) = SortField::ALL.get(usize::from(sort)) {
         v.sort.field = f;
@@ -223,7 +225,7 @@ fn files_like_folders(mut v: FolderView) -> FolderView {
 
 fn with_wide(mut v: FolderView, (widths, order): Wide) -> FolderView {
     v.columns.extra_widths[..8].copy_from_slice(&widths);
-    for (slot, id) in v.columns.order.iter_mut().zip(order.iter().chain([&(Column::Attributes as u8)])) {
+    for (slot, id) in v.columns.order.iter_mut().filter(|id| **id != Column::GitStatus as u8).zip(order.iter().chain([&(Column::Attributes as u8)])) {
         *slot = *id;
     }
     v.sanitized()

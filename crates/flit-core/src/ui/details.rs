@@ -60,7 +60,7 @@ pub struct Columns {
 
 pub const GIT_WIDTHS: [f32; 5] = [100.0, 260.0, 140.0, 150.0, 130.0];
 pub const EXTRA: usize = 22;
-pub const ORDERED: usize = 30;
+pub const ORDERED: usize = 31;
 const FIRST_EXTRA: u8 = Column::Folders as u8;
 pub const EXTRA_WIDTHS: [f32; EXTRA] = [90.0, 150.0, 110.0, 110.0, 110.0, 90.0, 110.0, 90.0, 90.0, 110.0, 100.0, 160.0, 110.0, 140.0, 140.0, 160.0, 160.0, 140.0, 140.0, 96.0, 200.0, 150.0];
 const DEFAULT_HIDDEN: u8 = 1 << Column::Created as u8;
@@ -68,6 +68,7 @@ const DEFAULT_EXTRA: u32 = 1 << (Column::Folders as u8 - FIRST_EXTRA) | 1 << (Co
 const DEFAULT_WIDTHS: [f32; 7] = [0.0, 150.0, 140.0, 90.0, 220.0, 150.0, 150.0];
 pub const DEFAULT_ORDER: [Column; ORDERED] = [
     Column::Name,
+    Column::GitStatus,
     Column::Origin,
     Column::Deleted,
     Column::Type,
@@ -126,6 +127,7 @@ const ALL_COLUMNS: [Column; ORDERED] = [
     Column::Title,
     Column::Authors,
     Column::Company,
+    Column::GitStatus,
     Column::Rating,
     Column::Comment,
     Column::PortableTags,
