@@ -2933,10 +2933,24 @@ fn space_map_preserves_area_drills_down_and_ignores_old_replies() {
     assert!((area("big/") / area("small") - 3.0).abs() < 0.05);
     key(&mut a, Key::Enter, NO);
     assert!(!ctl.is_cancelled());
+    let inside = a.accessibility();
+    assert!(inside.nodes.iter().any(|n| n.selected && n.name.ends_with("child")));
+    assert!(!inside.nodes.iter().any(|n| n.name.ends_with("small")));
     key(&mut a, Key::Backspace, NO);
+    let outside = a.accessibility();
+    assert!(outside.nodes.iter().any(|n| n.selected && n.name.ends_with("big/")));
+    assert!(outside.nodes.iter().any(|n| n.name.ends_with("small")));
     assert!(a.drain_effects().all(|e| !matches!(e, Effect::SpaceMap { .. })));
     key(&mut a, Key::Escape, NO);
     assert!(ctl.is_cancelled());
+    a.space_map();
+    let next = a.drain_effects().find_map(|e| if let Effect::SpaceMap { id, .. } = e { Some(id) } else { None }).unwrap();
+    a.on_space_progress(id, 888, 42);
+    a.on_space_map(id, Err("stale".into()));
+    a.on_space_progress(next, 333, 42);
+    assert!(a.dialogs.form.as_ref().unwrap().note.contains("333"));
+    a.on_space_map(next, Err("fresh".into()));
+    assert_eq!(a.dialogs.form.as_ref().unwrap().note, "fresh");
 }
 
 fn nested_space_map() -> App {
