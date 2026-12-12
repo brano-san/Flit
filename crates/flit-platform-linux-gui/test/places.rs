@@ -280,7 +280,7 @@ fn restore_purge_and_empty_on_home_and_volume_trash() {
     assert_eq!(std::fs::read_dir(shared.join("info")).unwrap().count(), 0);
     assert_eq!(std::fs::read_dir(t.path().join("home/.local/share/Trash/info")).unwrap().count(), 0);
     let again = empty(&trash, &[volume], &job);
-    assert!(again.error.is_some_and(|e| e.message.contains("already empty")));
+    assert_eq!(again.error.unwrap().message, S::ErrorsOpsTrashAlreadyEmpty.en());
 }
 
 #[test]

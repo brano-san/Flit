@@ -522,8 +522,7 @@ pub fn empty(trash: &Trash, tops: &[PathBuf], job: &flit_platform::Job) -> OpOut
     let mut out = trash.empty_with(&trash.dirs(tops), job);
     if out.items.is_empty() && out.error.is_none() {
         out.error = Some(PlatformError::new(-1, flit_core::tr_en!(S::ErrorsOpsTrashAlreadyEmpty)));
-    }
-    if let Some(error) = out.error.as_mut().filter(|_| !job.cancelled()) {
+    } else if let Some(error) = out.error.as_mut().filter(|_| !job.cancelled()) {
         error.message = flit_core::tr_en!(S::ErrorsOpsTrashPartial, error = error.message);
     }
     out
