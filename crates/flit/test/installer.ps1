@@ -1,0 +1,19 @@
+$ErrorActionPreference = 'Stop'
+$root = (Resolve-Path (Join-Path $PSScriptRoot '../../..')).Path
+$flow = Get-Content -Raw -LiteralPath (Join-Path $root '.github/workflows/ci.yml')
+$recipe = Get-Content -Raw -LiteralPath (Join-Path $root 'packaging/windows/flit.iss')
+function Test-FlitInstallerContract([string]$spec) {
+    foreach ($required in @('PrivilegesRequired=lowest','ArchitecturesAllowed=x64compatible','{localappdata}\Programs\Flit','{userprograms}\Flit','{userdesktop}\Flit','Flags: unchecked','flit.exe','flit-indexd.exe','LICENSE','README.md','UninstallDisplayIcon={app}\flit.exe','--unregister')) {
+        if (-not $spec.Contains($required)) { return $false }
+    }
+    return $spec -notmatch '(?im)^\s*(\[Registry\]|\[UninstallDelete\]|PrivilegesRequired=admin|.*\{commonstartup\}|.*\{userstartup\})'
+}
+if (-not (Test-FlitInstallerContract $recipe)) { throw 'Unexpected installation scope or payload' }
+foreach ($broken in @($recipe.Replace('flit-indexd.exe','missing'), $recipe.Replace('lowest','admin'), $recipe.Replace('Flags: unchecked',''), ($recipe + "`n[Registry]"))) {
+    if (Test-FlitInstallerContract $broken) { throw 'Invalid installer definition accepted' }
+}
+if ($flow -notmatch 'flit\.iss' -or $flow -notmatch 'target/packages/flit-\*\.exe' -or $flow -notmatch 'target/packages/flit-\*\.zip') { throw 'Missing Windows release artifact' }
+$manifest = ($flow -split "`n" | Where-Object { $_ -match 'flit-sign -- manifest' })
+if (-not $manifest -or $manifest -match '\.exe' -or $manifest -notmatch '\*\.zip \*\.tar\.gz') { throw 'Unexpected auto-update payload' }
+if (($flow -split "`n" | Where-Object { $_ -match 'gh release (upload|create)' -and $_ -match '\*\.exe' } | Measure-Object).Count -ne 2) { throw 'Missing installer upload' }
+'Installer contract OK'

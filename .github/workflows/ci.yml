@@ -20,6 +20,7 @@ jobs:
       - if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         run: cargo build --workspace --release
       - run: cargo test --workspace
+      - run: ./crates/flit/test/installer.ps1
       - name: Replay parser corpora
         run: cargo test --manifest-path fuzz/Cargo.toml --locked --lib -- --test-threads=2
       - name: Clippy with warnings denied
@@ -40,10 +41,19 @@ jobs:
           $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"' | Select-Object -First 1).Matches[0].Groups[1].Value
           New-Item -ItemType Directory -Force target/packages | Out-Null
           Compress-Archive -Path target/dist/flit.exe, target/dist/flit-indexd.exe, LICENSE, README.md -DestinationPath "target/packages/flit-$version-x86_64-windows.zip"
+          $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
+          if (-not (Test-Path -LiteralPath $compiler)) {
+            choco install innosetup --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'Inno Setup installation failed' }
+          }
+          & $compiler "/DFlitVersion=$version" packaging/windows/flit.iss
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path "target/packages/flit-$version-x86_64-windows-setup.exe")) { throw 'Installer build failed' }
       - uses: actions/upload-artifact@v7
         with:
           name: flit-windows
-          path: target/packages/*.zip
+          path: |
+            target/packages/flit-*.zip
+            target/packages/flit-*.exe
           if-no-files-found: error
 
   linux:
@@ -170,9 +180,9 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" *.zip *.tar.gz --clobber
+            gh release upload "$GITHUB_REF_NAME" *.zip *.tar.gz *.exe --clobber
           else
-            gh release create "$GITHUB_REF_NAME" *.zip *.tar.gz --title "Flit ${GITHUB_REF_NAME#v}" --generate-notes
+            gh release create "$GITHUB_REF_NAME" *.zip *.tar.gz *.exe --title "Flit ${GITHUB_REF_NAME#v}" --generate-notes
           fi
       - env:
           GH_TOKEN: ${{ github.token }}
