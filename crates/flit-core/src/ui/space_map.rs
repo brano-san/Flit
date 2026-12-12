@@ -48,6 +48,7 @@ pub(super) struct Map {
     id: u64,
     ctl: OpCtl,
     path: FsPath,
+    title: String,
     report: Report,
     view: View,
     ready: bool,
@@ -129,6 +130,7 @@ impl Map {
     fn zoom(&mut self, root: u32, select: Option<u32>) {
         let selected = select.or_else(|| self.report.children(root).first().copied()).unwrap_or(root);
         let opened = if select.is_none() && !self.report.children(selected).is_empty() { selected } else { root };
+        self.title = format!("{} · {}", S::SpaceMapTitle.t(), self.report.path(&self.path, root).display());
         self.view = View { selected, root, opened, reveal: true, ..View::default() };
     }
 
@@ -261,7 +263,8 @@ impl App {
         let id = self.gen();
         let ctl = OpCtl::new(None);
         self.effects.push(Effect::SpaceMap { id, path: path.clone(), ctl: ctl.clone() });
-        let map = Map { id, ctl, path, report: Report::default(), view: View::default(), ready: false };
+        let title = format!("{} · {}", S::SpaceMapTitle.t(), path.display());
+        let map = Map { id, ctl, path, title, report: Report::default(), view: View::default(), ready: false };
         let mut f = Form::new(Kind::SpaceMap(Box::new(map)), S::SpaceMapTitle.t(), Vec::new(), vec![S::SpaceMapShow.t(), S::ActionsNavUp.t(), S::UiButtonOpenFolder.t(), S::ActionsItemDelete.t(), S::ArchiveClose.t()]);
         f.say(S::UiStatusLoading.t(), false);
         f.focus = TREE;

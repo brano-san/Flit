@@ -31,7 +31,7 @@ impl App {
         let bold = FontStyle::new(FontFamily::Ui, 15.0 * sc, true);
         let decimal = self.style.decimal;
         Paint::new(g, t, sc).frame(p);
-        g.text(area.x, p.y + s(22.0), &format!("{} · {}", f.title, data.path(&map.path, v.root).display()), bold, t.text, area.w);
+        g.text(area.x, p.y + s(22.0), &map.title, bold, t.text, area.w);
         g.text(area.x, p.y + s(44.0), &f.note, font, if f.error { t.error } else { t.text_dim }, area.w);
         g.dl.rect(area, t.input_bg);
         let mut detail = if v.types { data.ranking.get(v.cursor).copied().map(Target::Kind) } else { map.selected().map(Target::Tile) };

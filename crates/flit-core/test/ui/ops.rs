@@ -2994,3 +2994,15 @@ fn space_map_extension_selection_does_not_delete_a_file_and_tree_opens_folders()
     a.form_button(2);
     assert_eq!(a.current_location(), &Location::from_local(p(r"C:\x\work\art")));
 }
+
+#[test]
+fn space_map_paths_preserve_nested_names_on_both_platforms() {
+    let mut report = crate::ui::space_map::Report::new();
+    let parent = report.push(0, "文档".as_bytes(), 0, 0).unwrap();
+    let file = report.push(parent, "фото.png".as_bytes(), 1, 1).unwrap();
+    for (base, expected) in [(r"C:\", r"C:\文档\фото.png"), ("/tmp", "/tmp/文档/фото.png")] {
+        assert_eq!(report.path(&p(base), file), p(expected));
+        assert_eq!(report.path(&p(base), 0), p(base));
+    }
+}
+

@@ -104,11 +104,15 @@ impl Report {
     }
 
     pub fn path(&self, base: &FsPath, mut id: u32) -> FsPath {
+        if id == 0 {
+            return base.clone();
+        }
         let mut parts = Vec::new();
         while id != 0 {
             parts.push(self.name(id));
             id = self.items[id as usize].parent;
         }
-        parts.into_iter().rev().fold(base.clone(), |path, part| path.join(part))
+        parts.reverse();
+        base.join(&parts.join(&base.sep()))
     }
 }
