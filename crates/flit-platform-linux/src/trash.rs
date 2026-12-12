@@ -241,6 +241,9 @@ impl Trash {
         let mut items = Vec::new();
         let mut error = None;
         for dir in dirs {
+            if job.cancelled() {
+                break;
+            }
             let files = dir.join("files");
             let entries = match fs::read_dir(&files) {
                 Ok(list) => list,
@@ -266,8 +269,29 @@ impl Trash {
         }
         let mut out = crate::ops::delete_payloads(items, job);
         for dir in dirs {
+            if job.cancelled() {
+                break;
+            }
             let files = dir.join("files");
-            for entry in fs::read_dir(dir.join("info")).into_iter().flatten().flatten() {
+            let entries = match fs::read_dir(dir.join("info")) {
+                Ok(list) => list,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => {
+                    error = Some(e);
+                    continue;
+                }
+            };
+            for entry in entries {
+                if job.cancelled() {
+                    break;
+                }
+                let entry = match entry {
+                    Ok(entry) => entry,
+                    Err(e) => {
+                        error = Some(e);
+                        continue;
+                    }
+                };
                 let name = entry.file_name();
                 let payload = name.as_bytes().strip_suffix(b".trashinfo").map(|n| files.join(OsStr::from_bytes(n)));
                 if payload.is_some_and(|p| fs::symlink_metadata(p).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)) {
@@ -276,7 +300,12 @@ impl Trash {
                     }
                 }
             }
-            let _ = fs::remove_file(dir.join("directorysizes"));
+            if !job.cancelled() {
+                let _ = fs::remove_file(dir.join("directorysizes"));
+            }
+        }
+        if job.cancelled() && out.error.is_none() {
+            out.error = Some(flit_platform::PlatformError::cancelled(libc::ECANCELED as i64, flit_platform::CANCELLED));
         }
         if out.error.is_none() {
             out.error = error.map(|e| flit_platform::PlatformError::from_io(&e, e.to_string()));

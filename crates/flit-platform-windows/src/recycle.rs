@@ -332,6 +332,9 @@ pub(crate) fn empty(roots: &[FsPath], job: &flit_platform::Job) -> OpOutcome {
     let mut out = crate::engine::Engine::delete_payloads(items, job);
     out.error = out.error.or(error);
     for (info, payload) in infos {
+        if job.cancelled() {
+            break;
+        }
         if std::fs::symlink_metadata(std_path(&payload)).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
             if let Err(e) = remove(&info) {
                 if e.kind() != std::io::ErrorKind::NotFound && out.error.is_none() {

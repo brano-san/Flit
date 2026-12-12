@@ -337,6 +337,19 @@ fn review_bin_skips_an_unavailable_volume_but_reports_a_locked_sid_on_a_ready_vo
 }
 
 #[test]
+fn review_bin_cancellation_stops_orphan_cleanup() {
+    let bin = FakeBin::new("stop");
+    bin.recycle("A", r"C:\file", 2, false);
+    std::fs::write(bin.root.join("$IORPHAN"), b"orphan").unwrap();
+    let ctl = flit_core::provider::OpCtl::new(None);
+    let stop = ctl.clone();
+    let job = flit_platform::Job::new(ctl, Box::new(move |_| stop.cancel()), Box::new(|_| {}));
+    let out = empty(&[bin.path()], &job);
+    assert!(out.error.is_some() && out.items.is_empty());
+    assert!(bin.root.join("$IORPHAN").exists());
+}
+
+#[test]
 fn review_bin_keeps_the_root_in_place_until_cleanup_finishes() {
     let bin = FakeBin::new("held");
     bin.recycle("A", r"C:\folder", 2, true);

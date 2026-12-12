@@ -270,6 +270,7 @@ fn restore_purge_and_empty_on_home_and_volume_trash() {
     cancel.ctl().cancel();
     assert!(empty(&trash, std::slice::from_ref(&volume), &cancel).items.is_empty());
     assert!(shared.join("info/dir.trashinfo").exists());
+    assert!(shared.join("info/stale.trashinfo").exists());
     let done = empty(&trash, std::slice::from_ref(&volume), &job);
     assert!(!trash_full(&trash, std::slice::from_ref(&volume)));
     assert_eq!(job.progress().items, 3);
