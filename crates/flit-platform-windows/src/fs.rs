@@ -53,6 +53,22 @@ fn open_directory(dir: &FsPath, access: u32, overlapped: bool, nofollow: bool) -
     unsafe { CreateFileW(PCWSTR(wide.as_ptr()), access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, None, OPEN_EXISTING, flags, None).map_err(|e| fs_error(WIN32_ERROR::from_error(&e).unwrap_or(ERROR_GEN_FAILURE))) }
 }
 
+pub(crate) fn hold_bin_directory(dir: &FsPath) -> windows::core::Result<Handle> {
+    hold_directory(dir, FILE_READ_ATTRIBUTES.0 | FILE_TRAVERSE.0, FILE_SHARE_READ).map(|(h, _)| h)
+}
+
+pub(crate) fn hold_directory(dir: &FsPath, access: u32, share: FILE_SHARE_MODE) -> windows::core::Result<(Handle, BY_HANDLE_FILE_INFORMATION)> {
+    let wide = dir.to_wide(true);
+    let flags = FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT;
+    let folder = Handle(unsafe { CreateFileW(PCWSTR(wide.as_ptr()), access, share, None, OPEN_EXISTING, flags, None) }?);
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    unsafe { GetFileInformationByHandle(folder.0, &mut info) }?;
+    if info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT.0 | FILE_ATTRIBUTE_DIRECTORY.0) != FILE_ATTRIBUTE_DIRECTORY.0 {
+        return Err(windows::core::Error::from_hresult(ERROR_ACCESS_DENIED.to_hresult()));
+    }
+    Ok((folder, info))
+}
+
 const REPARSE_TAG_NAME_SURROGATE: u32 = 0x2000_0000;
 
 pub(crate) fn map_attrs(a: u32, reparse_tag: u32) -> u32 {
@@ -612,25 +628,41 @@ impl Fs for NtFs {
 #[path = "../test/fs.rs"]
 mod tests;
 
-pub fn space_entries(dir: &FsPath, mut visit: impl FnMut(&[u8], bool, u64, u64) -> bool) -> std::io::Result<bool> {
-    let error = |e: FsError| std::io::Error::from_raw_os_error(e.code as i32);
-    let h = Handle(open_directory(dir, FILE_LIST_DIRECTORY.0, false, true).map_err(error)?);
+fn visit_directory(dir: &FsPath, mut visit: impl FnMut(&[u16], Meta, u64, bool) -> bool) -> Result<(), FsError> {
+    let h = Handle(open_directory(dir, FILE_LIST_DIRECTORY.0, false, true)?);
     let mut buf = LIST_BUFFER.take();
     buf.resize(BUFFER / 8, 0);
     let mut first = true;
     let mut more = true;
-    let mut bytes = Vec::new();
-    while more && query_dir(h.0, &mut buf, first).map_err(error)? {
+    while more && query_dir(h.0, &mut buf, first)? {
         first = false;
         each_entry(&buf, &mut |name, meta, id, _, reparse| {
-            if !more || reparse || operation_entry(name, meta).is_none() {
-                return;
-            }
-            bytes.clear();
-            flit_core::name::push_utf16(&mut bytes, name);
-            more = visit(&bytes, meta.attrs & attr::DIR != 0, meta.size, id);
+            more = more && visit(name, meta, id, reparse);
         });
     }
     LIST_BUFFER.set(buf);
+    Ok(())
+}
+
+pub(crate) fn bin_entries(dir: &FsPath, job: &flit_platform::Job) -> Result<flit_core::listing::Listing, FsError> {
+    let mut listing = flit_core::listing::Listing::default();
+    visit_directory(dir, |name, meta, _, _| {
+        listing.push_utf16(name, meta);
+        !job.cancelled()
+    })?;
+    Ok(listing)
+}
+
+pub fn space_entries(dir: &FsPath, mut visit: impl FnMut(&[u8], bool, u64, u64) -> bool) -> std::io::Result<bool> {
+    let mut bytes = Vec::new();
+    visit_directory(dir, |name, meta, id, reparse| {
+        if reparse || operation_entry(name, meta).is_none() {
+            return true;
+        }
+        bytes.clear();
+        flit_core::name::push_utf16(&mut bytes, name);
+        visit(&bytes, meta.attrs & attr::DIR != 0, meta.size, id)
+    })
+    .map_err(|e| std::io::Error::from_raw_os_error(e.code as i32))?;
     Ok(true)
 }

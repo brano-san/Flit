@@ -109,7 +109,7 @@ pub(crate) fn undo_stamp(path: &FsPath) -> std::io::Result<(flit_core::undo::Sta
     Ok((stamp, directory))
 }
 
-fn io_error(error: windows::core::Error) -> std::io::Error {
+pub(crate) fn io_error(error: windows::core::Error) -> std::io::Error {
     std::io::Error::from_raw_os_error(code(&error).0 as i32)
 }
 
@@ -1198,7 +1198,19 @@ impl<'a> Engine<'a> {
         }
         let before = self.failed;
         if is_dir(m) && !is_dir_link(m) {
-            match children(p) {
+            let _guard = if self.bin {
+                match crate::fs::hold_bin_directory(p) {
+                    Ok(dir) => Some(dir),
+                    Err(e) => {
+                        self.fail(p, &e, false);
+                        return false;
+                    }
+                }
+            } else {
+                None
+            };
+            let entries = if self.bin { crate::fs::bin_entries(p, self.job) } else { children(p) };
+            match entries {
                 Ok(l) => {
                     if self.bin {
                         self.job.update(|p| p.total_items += l.len() as u64);

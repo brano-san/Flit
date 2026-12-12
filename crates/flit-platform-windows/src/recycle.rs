@@ -1,5 +1,5 @@
 use crate::fileops::std_path;
-use crate::fs::{open_dir, open_relative, NtFs, DRIVE_FIXED};
+use crate::fs::{hold_bin_directory, open_dir, open_relative, NtFs, DRIVE_FIXED};
 use crate::instance::user_sid;
 use crate::walk_index::Handle;
 use flit_core::listing::{attr, Listing, Meta};
@@ -14,7 +14,7 @@ use std::io::Write;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use windows::core::PCWSTR;
 use windows::Wdk::Storage::FileSystem::FILE_NON_DIRECTORY_FILE;
-use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives, MoveFileExW, ReadFile, FILE_ATTRIBUTE_DIRECTORY, FILE_FLAG_WRITE_THROUGH, FILE_LIST_DIRECTORY, FILE_READ_DATA, MOVE_FILE_FLAGS};
+use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives, MoveFileExW, ReadFile, FILE_ATTRIBUTE_DIRECTORY, FILE_FLAG_WRITE_THROUGH, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_READ, FILE_TRAVERSE, MOVE_FILE_FLAGS};
 
 const HEADER: usize = 24;
 const V1_PATH_UNITS: usize = 260;
@@ -278,17 +278,45 @@ pub(crate) fn full(roots: &[FsPath]) -> bool {
     roots.iter().any(|root| std::fs::read_dir(std_path(root)).is_ok_and(|entries| entries.flatten().any(|e| e.file_name().as_encoded_bytes().starts_with(b"$R"))))
 }
 
+fn bin_on_ready_volume(root: &FsPath) -> bool {
+    let Some(bin) = root.parent() else { return false };
+    let Some(volume) = bin.parent() else { return false };
+    if open_dir(&volume, FILE_TRAVERSE.0, false).map(Handle).is_err() {
+        return false;
+    }
+    let Ok(_parent) = crate::fs::hold_directory(&bin, FILE_READ_ATTRIBUTES.0, FILE_SHARE_READ) else { return true };
+    !std::fs::symlink_metadata(std_path(root)).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+}
+
 pub(crate) fn empty(roots: &[FsPath], job: &flit_platform::Job) -> OpOutcome {
     let mut items = Vec::new();
     let mut infos = Vec::new();
+    let mut guards = Vec::new();
+    let mut error = None;
     for root in roots {
         if job.cancelled() {
             break;
         }
-        if std::fs::symlink_metadata(std_path(root)).is_ok_and(|m| m.file_attributes() & 0x400 != 0) {
-            continue;
+        let held = root.parent().as_ref().map(hold_bin_directory).transpose().and_then(|parent| Ok((parent, hold_bin_directory(root)?)));
+        match held {
+            Ok(pair) => guards.push(pair),
+            Err(e) => {
+                let reason = crate::engine::io_error(e);
+                if reason.kind() != std::io::ErrorKind::NotFound && bin_on_ready_volume(root) {
+                    error.get_or_insert_with(|| failure(root, reason));
+                }
+                continue;
+            }
         }
-        let Some(l) = entries(root) else { continue };
+        let l = match crate::fs::bin_entries(root, job) {
+            Ok(listing) => listing,
+            Err(e) => {
+                if e.kind != flit_core::FsErrorKind::NotFound && bin_on_ready_volume(root) {
+                    error.get_or_insert_with(|| PlatformError::new(e.code, flit_core::tr_en!(flit_core::i18n::S::ErrorsEngineUnreadable, path = root.display(), code = e.code)));
+                }
+                continue;
+            }
+        };
         for i in 0..l.len() as u32 {
             if job.cancelled() {
                 break;
@@ -302,6 +330,7 @@ pub(crate) fn empty(roots: &[FsPath], job: &flit_platform::Job) -> OpOutcome {
         }
     }
     let mut out = crate::engine::Engine::delete_payloads(items, job);
+    out.error = out.error.or(error);
     for (info, payload) in infos {
         if std::fs::symlink_metadata(std_path(&payload)).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
             if let Err(e) = remove(&info) {

@@ -154,25 +154,8 @@ pub(crate) fn create(kind: LinkKind, target: &FsPath, path: &FsPath) -> windows:
     }
 }
 
-struct Folder(HANDLE);
-
-impl Drop for Folder {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = CloseHandle(self.0);
-        }
-    }
-}
-
-fn hold_folder(dir: &FsPath) -> windows::core::Result<(Folder, String)> {
-    let wide = dir.to_wide(true);
-    let handle = unsafe { CreateFileW(PCWSTR(wide.as_ptr()), FILE_READ_ATTRIBUTES.0, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, None) }?;
-    let folder = Folder(handle);
-    let mut info = BY_HANDLE_FILE_INFORMATION::default();
-    unsafe { GetFileInformationByHandle(folder.0, &mut info) }?;
-    if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 || info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 == 0 {
-        return Err(error(ERROR_ACCESS_DENIED));
-    }
+fn hold_folder(dir: &FsPath) -> windows::core::Result<(crate::walk_index::Handle, String)> {
+    let (folder, info) = crate::fs::hold_directory(dir, FILE_READ_ATTRIBUTES.0, FILE_SHARE_READ | FILE_SHARE_WRITE)?;
     let id = format!("{:08x}{:08x}{:08x}", info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow);
     Ok((folder, id))
 }

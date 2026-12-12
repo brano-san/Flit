@@ -268,3 +268,82 @@ fn bin_review_progress_counts_children_and_cancel_keeps_payload_and_record() {
     assert!(bin.names().is_empty());
     assert_eq!((job.progress().items, job.progress().total_items), (4, 4));
 }
+
+#[test]
+fn review_bin_rejects_a_directory_replaced_by_a_junction_after_listing() {
+    let bin = FakeBin::new("swapped");
+    let payload = bin.recycle("A", r"C:\folder", 2, true);
+    let meta = crate::engine::stat(&payload).unwrap();
+    let outside = bin.top.join("outside");
+    std::fs::rename(bin.root.join("$RA"), &outside).unwrap();
+    let target = FsPath::parse(outside.to_str().unwrap()).unwrap();
+    crate::links::create(flit_core::provider::LinkKind::Junction, &target, &payload).unwrap();
+    let job = flit_platform::Job::detached(flit_core::provider::Resolve::Skip);
+    let out = crate::engine::Engine::delete_payloads(vec![(payload, meta)], &job);
+    assert!(outside.join("inner/f.txt").exists(), "removed data outside the bin");
+    assert!(out.error.is_some() && out.items.is_empty());
+}
+
+#[test]
+fn review_bin_deletes_staging_names_inside_a_trashed_folder() {
+    let bin = FakeBin::new("stage");
+    bin.recycle("A", r"C:\folder", 2, true);
+    std::fs::write(bin.root.join("$RA/inner/.flit-stage-old.flit-partial"), b"stale").unwrap();
+    let out = empty(&[bin.path()], &flit_platform::Job::detached(flit_core::provider::Resolve::Skip));
+    assert!(out.error.is_none(), "{:?}", out.error);
+    assert!(bin.names().is_empty());
+}
+
+#[test]
+fn review_bin_reports_an_unreadable_root_but_allows_absent_bins() {
+    let bin = FakeBin::new("broken");
+    let job = flit_platform::Job::detached(flit_core::provider::Resolve::Skip);
+    assert!(empty(&[bin.path().join(b"missing")], &job).error.is_none());
+    std::fs::write(bin.root.join("file"), b"data").unwrap();
+    assert!(empty(&[bin.path().join(b"file")], &job).error.is_some());
+}
+
+#[test]
+fn review_bin_skips_an_unavailable_volume_but_reports_a_locked_sid_on_a_ready_volume() {
+    use windows::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_TRAVERSE};
+
+    let lock = |dir: &std::path::Path| std::fs::OpenOptions::new().access_mode(FILE_TRAVERSE.0).share_mode(0).custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0).open(dir).unwrap();
+    let offline = FakeBin::new("offline");
+    let ready = FakeBin::new("ready");
+    offline.recycle("A", r"C:\a", 2, false);
+    ready.recycle("B", r"D:\b", 2, false);
+    let roots = [offline.path(), ready.path()];
+    let sid = lock(&offline.root);
+    let parent = lock(offline.root.parent().unwrap());
+    let volume = lock(&offline.top);
+    let job = flit_platform::Job::detached(flit_core::provider::Resolve::Skip);
+    assert!(!full(&roots[..1]));
+    assert!(full(&roots));
+    let out = empty(&roots, &job);
+    assert_eq!(out.items.len(), 1);
+    assert!(out.error.is_none(), "{:?}", out.error);
+    assert!(!full(&roots));
+    drop(parent);
+    assert!(empty(&roots, &job).error.is_none());
+    drop(volume);
+    assert!(empty(&roots, &job).error.is_some());
+    drop(sid);
+    assert!(full(&roots));
+    assert_eq!(offline.names(), ["$IA", "$RA"]);
+    let _parent = lock(offline.root.parent().unwrap());
+    let missing = offline.path().parent().unwrap().join(b"missing");
+    assert!(empty(&[missing], &job).error.is_none());
+    assert!(empty(&roots, &job).error.is_some());
+}
+
+#[test]
+fn review_bin_keeps_the_root_in_place_until_cleanup_finishes() {
+    let bin = FakeBin::new("held");
+    bin.recycle("A", r"C:\folder", 2, true);
+    let root = bin.root.clone();
+    let moved = bin.top.join("moved");
+    let job = flit_platform::Job::new(flit_core::provider::OpCtl::new(None), Box::new(move |_| assert!(std::fs::rename(&root, &moved).is_err(), "bin root could be moved during cleanup")), Box::new(|_| {}));
+    let out = empty(&[bin.path()], &job);
+    assert!(out.error.is_none(), "{:?}", out.error);
+    std::fs::rename(&bin.root, bin.top.join("released")).unwrap();
+}
