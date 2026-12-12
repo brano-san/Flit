@@ -371,9 +371,9 @@ impl App {
         let trashed = tab.undo.as_ref().map(|(n, _)| *n);
         let mut s = bumpalo::collections::String::new_in(arena);
         let mut color = t.text_dim;
-        if let Some(err) = &tab.error {
-            s.push_str(err);
-            color = t.error;
+        if let Some(message) = &tab.status {
+            s.push_str(&message.text);
+            color = if message.error { t.error } else { t.text };
         } else if self.quick_tags {
             self.quick_tag_hint(&mut s);
             color = t.text;
@@ -470,7 +470,7 @@ impl App {
                 }
             }
             WatchLimit::Cancelled => {}
-            WatchLimit::Failed(e) if asked => self.status(crate::tr!(S::UiAppWatchLimitFailed, error = crate::i18n::localize(e))),
+            WatchLimit::Failed(e) if asked => self.status_error(crate::tr!(S::UiAppWatchLimitFailed, error = crate::i18n::localize(e))),
             WatchLimit::Failed(_) => {}
         }
         self.dirty = true;

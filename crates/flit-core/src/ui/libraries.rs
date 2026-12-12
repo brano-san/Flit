@@ -85,7 +85,7 @@ impl App {
         match pick {
             Pick::NewLibrary => match super::validate_name(text, true) {
                 Ok(name) => self.effects.push(Effect::Library(LibraryOp::Create(name))),
-                Err(e) => self.status(e),
+                Err(e) => self.status_error(e),
             },
             Pick::LibraryAdd(library) => match FsPath::parse(text.trim_matches('"')).filter(|p| matches!(p.kind(), PathKind::Drive | PathKind::Unc | PathKind::Verbatim)) {
                 Some(folder) => self.effects.push(Effect::Library(LibraryOp::Add { library, folder })),
@@ -96,7 +96,7 @@ impl App {
     }
 
     pub fn library_failed(&mut self, message: &str) {
-        self.status(crate::tr!(S::LibrariesNotChanged, message = i18n::localize(message)));
+        self.status_error(crate::tr!(S::LibrariesNotChanged, message = i18n::localize(message)));
     }
 }
 

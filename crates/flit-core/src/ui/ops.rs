@@ -57,7 +57,7 @@ const MIXED_PATHS: S = S::UiOpsMixedPaths;
 const MAX_TERMINALS: usize = 5;
 const RUNNABLE: [&[u8]; 4] = [b"exe", b"com", b"bat", b"cmd"];
 pub(super) const TIMER_SLACK: Duration = Duration::from_millis(16);
-pub(super) const ERROR_FOR: Duration = Duration::from_secs(5);
+pub(super) const STATUS_FOR: Duration = Duration::from_secs(5);
 const UNDO_BAR_FOR: Duration = Duration::from_secs(5);
 const DRAG_SCROLL_RATE: f32 = 15.0;
 
@@ -500,33 +500,34 @@ fn removal_count(op: &FileOp) -> usize {
 }
 
 impl App {
-    pub fn status(&mut self, msg: impl Into<String>) {
-        let msg = msg.into();
-        self.tab_mut().error = Some(crate::redact::passwords(&crate::i18n::localize(&msg)).into_owned());
+    pub fn status(&mut self, msg: impl AsRef<str>) {
+        self.tab_mut().notice(msg);
         self.dirty = true;
     }
 
-    pub(super) fn expire_error(&mut self, now: Instant) {
-        let (id, error) = (self.tab().id, self.tab().error.clone());
-        let Some(error) = error else {
-            self.error_shown = None;
+    pub fn status_error(&mut self, msg: impl AsRef<str>) {
+        self.tab_mut().status_error(msg);
+        self.dirty = true;
+    }
+
+    pub(super) fn expire_status(&mut self, now: Instant) {
+        let Some(issued) = self.tab().status.as_ref().map(|s| s.issued) else {
+            self.status_shown = None;
             return;
         };
-        match &self.error_shown {
-            Some((at, shown, since)) if *at == id && *shown == error => {
-                let until = *since + ERROR_FOR;
-                if now >= until {
-                    self.tab_mut().error = None;
-                    self.error_shown = None;
-                    self.dirty = true;
-                } else {
-                    self.arm_timer(now, until);
-                }
-            }
-            _ => {
-                self.error_shown = Some((id, error, now));
-                self.arm_timer(now, now + ERROR_FOR);
-            }
+        let id = self.tab().id;
+        let since = match self.status_shown {
+            Some((tab, stamp, since)) if tab == id && stamp == issued => since,
+            _ => now,
+        };
+        let until = since + STATUS_FOR;
+        if now >= until {
+            self.tab_mut().status = None;
+            self.status_shown = None;
+            self.dirty = true;
+        } else {
+            self.status_shown = Some((id, issued, since));
+            self.arm_timer(now, until);
         }
     }
 
@@ -641,7 +642,7 @@ impl App {
             t.undo = None;
         }
         let routed = if ctl.replay().is_some() { Some((provider, op)) } else { route(self.admin_route(provider, tab), op, self.caps.unix_paths) };
-        let Some((provider, op)) = routed else { return self.status(MIXED_PATHS.t()) };
+        let Some((provider, op)) = routed else { return self.status_error(MIXED_PATHS.t()) };
         let id = self.allocate_op_id();
         if self.settings.hide_companions
             && provider == ProviderId::Local
@@ -1236,7 +1237,7 @@ impl App {
         let op_before = self.ops.next_id;
         match self.ops.journal.begin(origin, entry) {
             None => self.status(if origin == Origin::Undo { S::UiOpsNothingToUndo } else { S::UiOpsNothingToRedo }.t()),
-            Some((_, Step::Refuse(msg))) => self.status(msg),
+            Some((_, Step::Refuse(msg))) => self.status_error(msg),
             Some((provider, Step::Run(op))) => self.start_op_on(provider, self.tab().id, op, origin, Then::Select),
             Some((provider, Step::Checked(mut replay))) => {
                 if let Some(op) = replay.steps.first().cloned() {
@@ -1411,7 +1412,7 @@ impl App {
                 self.dirty = true;
             } else {
                 let k = k.unwrap_or(self.tabs.cur);
-                self.tabs.items[k].error = Some(message.clone());
+                self.tabs.items[k].status_error(message);
                 self.dirty |= k == self.tabs.cur;
             }
         }
@@ -1498,13 +1499,13 @@ impl App {
             };
         }
         if let (FileOp::NewStream { item, name }, Some(k), None) = (&report.op, k, &error) {
-            self.tabs.items[k].error = Some(crate::tr!(S::UiOpsStreamCreated, name = format_args!("{}:{}", item.display(), crate::name::display(name))));
+            self.tabs.items[k].notice(crate::tr!(S::UiOpsStreamCreated, name = format_args!("{}:{}", item.display(), crate::name::display(name))));
             self.dirty |= k == self.tabs.cur;
         }
         if let (FileOp::FolderIcon { folder, icon, .. }, None) = (&report.op, &error) {
             self.icon_epoch += 1;
             let done = if icon.is_some() { S::UiOpsIconChanged } else { S::UiOpsIconRestored };
-            self.tabs.items[k.unwrap_or(self.tabs.cur)].error = Some(crate::tr!(done, folder = folder.display()));
+            self.tabs.items[k.unwrap_or(self.tabs.cur)].notice(crate::tr!(done, folder = folder.display()));
             self.dirty = true;
         }
         let Some(k) = k.filter(|_| p.then != Then::Nothing && !matches!(report.op, FileOp::Trash(_))) else { return };

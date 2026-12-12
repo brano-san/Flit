@@ -57,7 +57,7 @@ impl App {
         let value = match result {
             Ok(value) => value,
             Err(e) => {
-                self.status(crate::tr!(S::PortableMetaFailed, error = i18n::localize(&e)));
+                self.status_error(crate::tr!(S::PortableMetaFailed, error = i18n::localize(&e)));
                 self.layout();
                 self.dirty = true;
                 return;

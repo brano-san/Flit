@@ -425,7 +425,7 @@ fn inside_an_archive_cut_and_rename_are_refused_and_the_menu_is_flits_own() {
     deliver(&mut app, &[("x.txt", PACKED)]);
     select(&mut app, &["x.txt"]);
     app.cut_selection();
-    assert_eq!(app.tab().error.as_deref(), Some(crate::i18n::S::ErrorsArchiveInside.en()));
+    assert_eq!(app.tab().status_text(), Some(crate::i18n::S::ErrorsArchiveInside.en()));
     app.rename_focused();
     assert!(!app.is_renaming());
     let labels = |items: &[crate::ui::MenuItem]| items.iter().filter_map(|i| if let crate::ui::MenuItem::Command { label, .. } = i { Some(label.clone()) } else { None }).collect::<Vec<_>>();

@@ -12,7 +12,7 @@ fn connection_failure_hides_passwords_from_the_status_line() {
     let mut a = linux();
     let tab = a.tab().id;
     a.on_provider_event(ProviderEvent::OpDone { tab, id: 0, error: Some("Cannot connect to sftp://ann:secret@nas/docs (password=also-secret&port=22)".into()), report: None }, Instant::now());
-    assert_eq!(a.tab().error.as_deref(), Some("Cannot connect to sftp://ann:***@nas/docs (password=***&port=22)"));
+    assert_eq!(a.tab().status_text(), Some("Cannot connect to sftp://ann:***@nas/docs (password=***&port=22)"));
 }
 
 #[test]

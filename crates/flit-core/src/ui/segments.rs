@@ -57,7 +57,7 @@ impl App {
     pub(super) fn segments_dialog(&mut self, split: bool) {
         let Some((source, bytes)) = self.segment_source() else { return self.status(S::SegmentsInvalidSource.t()) };
         if !split && std::str::from_utf8(source.file_name()).ok().and_then(set_stem).is_none() {
-            return self.status(S::SegmentsInvalidSet.t());
+            return self.status_error(S::SegmentsInvalidSet.t());
         }
         let Some(parent) = source.parent() else { return };
         let cmd = if split { S::SegmentsSplit } else { S::SegmentsJoin };

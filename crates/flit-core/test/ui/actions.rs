@@ -514,7 +514,7 @@ fn help_and_log_shortcuts_open_the_documentation_the_log_file_and_its_folder() {
     assert_eq!(launched(&mut app), [Launch::Run { program: "https://github.com/brano-san/Flit#readme".into(), args: String::new(), dir: None }]);
     press(&mut app, ctrl(Key::Char('.')));
     assert!(app.drain_effects().all(|e| !matches!(e, Effect::Provider { req: ProviderRequest::Open { .. }, .. })), "no log folder, nothing opens");
-    assert_eq!(app.tab().error.as_deref(), Some("Flit has no log folder in this session"));
+    assert_eq!(app.tab().status_text(), Some("Flit has no log folder in this session"));
     app.about.logs = FsPath::parse(r"C:\Users\me\AppData\Local\Flit\logs");
     press(&mut app, ctrl(Key::Char('.')));
     let opened: Vec<FsPath> = app.drain_effects().filter_map(|e| if let Effect::Provider { req: ProviderRequest::Open { path, .. }, .. } = e { Some(path) } else { None }).collect();
@@ -535,7 +535,7 @@ fn shell_folders_flit_cannot_show_go_to_file_explorer_with_a_note() {
     let open = crate::open::Open { paths: vec![b"shell:ControlPanelFolder".to_vec()], ..Default::default() };
     app.open(&open, &|_| None, Instant::now());
     assert_eq!(launched(&mut app), [Launch::Run { program: "explorer.exe".into(), args: "\"shell:ControlPanelFolder\"".into(), dir: None }]);
-    assert_eq!(app.tab().error.as_deref(), Some("Flit cannot show shell:ControlPanelFolder, so it opens in File Explorer"));
+    assert_eq!(app.tab().status_text(), Some("Flit cannot show shell:ControlPanelFolder, so it opens in File Explorer"));
     assert_eq!(app.tabs().len(), 1);
     let known = crate::open::Open { paths: vec![b"shell:Downloads".to_vec()], ..Default::default() };
     app.open(&known, &|_| Location::parse(r"C:\Users\me\Downloads"), Instant::now());
@@ -597,7 +597,7 @@ fn undo_and_redo_chords_in_the_filter_edit_the_text_and_never_the_files() {
     assert_eq!(text(&app), "abc");
     press(&mut app, ctrl(Key::Char('Z')));
     assert_eq!(text(&app), "", "typing is one undo step");
-    assert_eq!(app.tab().error, None, "no file-level undo ran");
+    assert_eq!(app.tab().status_text(), None, "no file-level undo ran");
     press(&mut app, ctrl(Key::Char('Y')));
     assert_eq!(text(&app), "abc");
     press(&mut app, ctrl(Key::Char('Z')));
@@ -605,7 +605,7 @@ fn undo_and_redo_chords_in_the_filter_edit_the_text_and_never_the_files() {
     assert_eq!(text(&app), "abc");
     press(&mut app, ctrl(Key::Char('Z')));
     press(&mut app, ctrl(Key::Char('Z')));
-    assert_eq!(app.tab().error, None, "an empty text history swallows the chord too");
+    assert_eq!(app.tab().status_text(), None, "an empty text history swallows the chord too");
     assert_eq!(app.focus, crate::ui::Focus::Filter);
 }
 

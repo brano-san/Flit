@@ -232,6 +232,11 @@ impl App {
             }
         }
 
+        if let Some(message) = &self.tab().status {
+            let id = hash::hash(&("status", self.tab().id, message.issued)) | LEAF;
+            t.add(0, id, if message.error { Role::Alert } else { Role::Status }, &message.text, l.bar_pieces[1]);
+        }
+
         if self.tab().undo.is_some() {
             if let Some(&(_, r)) = l.bar.iter().find(|(b, _)| *b == super::bottom::BottomHit::Undo).filter(|(_, r)| r.w > 0.0) {
                 let k = put(&mut t, &mut targets, 0, Hit::Bottom(super::bottom::BottomHit::Undo), Role::Button, S::ActionsEditUndo.t(), r);

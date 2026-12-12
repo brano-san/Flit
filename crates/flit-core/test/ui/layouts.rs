@@ -400,11 +400,11 @@ fn adaptive_turns_off_the_shared_view_instead_of_refusing() {
     assert!(app.prefs.same_for_all);
     app.run_action("view.layout.list", Instant::now());
     assert!(app.prefs.same_for_all, "other layouts keep the shared view");
-    assert_eq!(app.tab().error, None);
+    assert_eq!(app.tab().status_text(), None);
     app.run_action("view.layout.adaptive", Instant::now());
     assert_eq!(app.tab().mode, LayoutMode::Adaptive);
     assert!(!app.prefs.same_for_all, "Adaptive needs its own view per folder");
-    assert_eq!(app.tab().error.as_deref(), Some(S::LayoutsAdaptiveShared.t()), "and says what it changed");
+    assert_eq!(app.tab().status_text(), Some(S::LayoutsAdaptiveShared.t()), "and says what it changed");
     app.run_action("view.layout.details", Instant::now());
     app.run_action("view.layout.adaptive", Instant::now());
     assert!(!app.prefs.same_for_all);

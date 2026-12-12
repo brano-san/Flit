@@ -113,9 +113,9 @@ impl App {
                     p.replace_text(doc);
                 }
             }
-            Err(preview::PrettyError::Invalid) => self.status(S::PreviewPrettyInvalid.t()),
+            Err(preview::PrettyError::Invalid) => self.status_error(S::PreviewPrettyInvalid.t()),
             Err(preview::PrettyError::TooLarge) => self.status(S::PreviewPrettyTooLarge.t()),
-            Err(preview::PrettyError::Unavailable) => self.status(S::PreviewPrettyUnavailable.t()),
+            Err(preview::PrettyError::Unavailable) => self.status_error(S::PreviewPrettyUnavailable.t()),
         }
     }
 
@@ -339,7 +339,7 @@ impl App {
                 p.content = Content::Basic(None);
                 p.key = 0;
                 self.effects.push(Effect::Host(HostCmd::Close));
-                self.status(crate::tr!(crate::i18n::S::PreviewHandlerHung, handler = handler));
+                self.status_error(crate::tr!(crate::i18n::S::PreviewHandlerHung, handler = handler));
             }
             _ => return,
         }

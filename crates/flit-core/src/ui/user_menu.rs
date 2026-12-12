@@ -583,7 +583,7 @@ impl App {
 
     pub(super) fn new_user_entry(&mut self, submenu: bool) {
         if self.settings.opts.user_menu.len() >= MAX_ENTRIES {
-            return self.status(S::UserMenuTooMany.t());
+            return self.status_error(S::UserMenuTooMany.t());
         }
         self.open_user_form(None, submenu);
     }

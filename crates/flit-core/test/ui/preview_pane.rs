@@ -63,7 +63,7 @@ fn a_handler_that_stops_responding_gives_way_to_flits_own_preview() {
     assert!(matches!(a.preview.content, Content::Handler), "a report about an earlier preview changes nothing");
     a.on_event(&Event::Hosted(HostEvent::Hung { gen: r.gen, handler: "Readest Preview Handler".into() }), Instant::now());
     assert!(a.drain_effects().any(|e| matches!(e, Effect::Host(HostCmd::Close))));
-    assert!(a.tab().error.as_deref().is_some_and(|e| e.contains("Readest Preview Handler")));
+    assert!(a.tab().status_text().is_some_and(|e| e.contains("Readest Preview Handler")));
     frame(&mut a);
     let again = requests(&mut a);
     assert!(again.iter().any(|q| q.path == r.path && q.gen > r.gen), "the same file is loaded again without the handler");

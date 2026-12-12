@@ -407,12 +407,12 @@ fn user_cancelled_operations_are_shown_as_cancelled_without_a_code() {
     let tab = app.tab().id;
     let error = crate::provider::OpError::new(crate::provider::PlatformErrorKind::Cancelled, "Отменено");
     app.on_provider_event(ProviderEvent::OpDone { tab, id, error: Some(error), report: None }, t0());
-    assert!(app.tab().error.is_none());
+    assert!(app.tab().status_text().is_none());
     let (other, _) = paste(&mut app);
     finish(&mut app, other, Some("Access is denied (0x800704C7)"));
     assert_eq!(states(&app), [JobState::Cancelled, JobState::Failed("Access is denied (0x800704C7)".into())]);
     assert_eq!(app.ops.jobs.list[0].status(), "Cancelled");
-    assert_eq!(app.tab().error.as_deref(), Some("Access is denied (0x800704C7)"), "only the real failure reaches the status bar");
+    assert_eq!(app.tab().status_text(), Some("Access is denied (0x800704C7)"), "only the real failure reaches the status bar");
 }
 
 #[test]

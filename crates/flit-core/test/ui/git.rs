@@ -120,7 +120,7 @@ fn git_clone_status_uses_the_url_while_operations_show_the_repository_name() {
     assert!(app.job_states()[0].0.contains("project"));
     assert!(!app.job_states()[0].0.contains(url));
     app.on_git(GitEvent::Started { tab, op });
-    assert!(app.tab().error.as_deref().is_some_and(|status| status.contains(url)));
+    assert!(app.tab().status_text().is_some_and(|status| status.contains(url)));
 }
 
 #[test]
@@ -593,7 +593,7 @@ fn sync_is_listed_but_disabled_without_an_upstream() {
     assert!(!app.available("git.sync"));
     assert!(app.run_action("git.sync", Instant::now()));
     assert!(git_requests(&app.drain_effects().collect::<Vec<_>>()).is_empty());
-    assert_eq!(app.tab().error.as_deref(), Some("No upstream branch"));
+    assert_eq!(app.tab().status_text(), Some("No upstream branch"));
 }
 
 #[test]
@@ -745,7 +745,7 @@ fn operations_need_a_repository_except_init_and_clone() {
     let (mut app, _) = app_in(r"C:\x", &[]);
     app.run_action("git.pull", Instant::now());
     assert!(git_requests(&app.drain_effects().collect::<Vec<_>>()).is_empty());
-    assert_eq!(app.tab().error.as_deref(), Some("This folder is not in a Git repository"));
+    assert_eq!(app.tab().status_text(), Some("This folder is not in a Git repository"));
     app.run_action("git.init", Instant::now());
     assert!(matches!(git_requests(&app.drain_effects().collect::<Vec<_>>()).as_slice(), [GitRequest::Run { op: GitOp::Init, .. }]));
     app.run_action("git.clone", Instant::now());
@@ -754,7 +754,7 @@ fn operations_need_a_repository_except_init_and_clone() {
     assert!(app.dialogs.form.is_some(), "an empty address keeps the dialog open");
     let tab = app.tab().id;
     app.on_git(GitEvent::Done { tab, op: GitOp::Push, error: Some("fatal: no remote".into()), url: None });
-    assert_eq!(app.tab().error.as_deref(), Some("Git: fatal: no remote"));
+    assert_eq!(app.tab().status_text(), Some("Git: fatal: no remote"));
     app.on_git(GitEvent::Done { tab, op: GitOp::OpenRemote, error: None, url: Some("https://github.com/o/r".into()) });
     assert!(app.drain_effects().any(|e| matches!(e, Effect::Provider { req: ProviderRequest::Launch { launch: crate::provider::Launch::Run { program, .. }, .. }, .. } if program == "https://github.com/o/r")));
 }
@@ -791,13 +791,13 @@ fn a_missing_git_says_how_to_install_it_and_other_failures_stay_as_they_were() {
     let (mut app, _) = app_in(r"C:\x", &[]);
     let tab = app.tab().id;
     app.on_git(GitEvent::Done { tab, op: GitOp::Init, error: Some(S::GitErrorMissing.en().into()), url: None });
-    assert_eq!(app.tab().error.as_deref(), Some(S::GitErrorInstallWindows.t()));
+    assert_eq!(app.tab().status_text(), Some(S::GitErrorInstallWindows.t()));
     app.caps.unix_paths = true;
     app.on_git(GitEvent::Done { tab, op: GitOp::Fetch, error: Some(S::GitErrorMissing.en().into()), url: None });
-    assert_eq!(app.tab().error.as_deref(), Some(S::GitErrorInstallLinux.t()));
+    assert_eq!(app.tab().status_text(), Some(S::GitErrorInstallLinux.t()));
     app.on_git(GitEvent::Done { tab, op: GitOp::Switch("dev".into()), error: Some("fatal: Authentication failed".into()), url: None });
     assert!(app.dialogs.form.is_none(), "a switch never talks to a server, so there is nothing to sign in to");
-    assert_eq!(app.tab().error.as_deref(), Some("Git: fatal: Authentication failed"));
+    assert_eq!(app.tab().status_text(), Some("Git: fatal: Authentication failed"));
     app.on_git(GitEvent::Done { tab, op: GitOp::Push, error: Some("error: failed to push some refs".into()), url: None });
     assert!(app.dialogs.form.is_none());
     assert_eq!(crate::git::failure("remote: Invalid username or password."), crate::git::Failure::Auth);
@@ -859,7 +859,7 @@ fn network_git_records_progress_errors_and_cancellation_in_operations() {
             let result = GitResult::Failed { error: error.clone(), auth: None };
             app.on_git(GitEvent::TrackedDone { tab: *tab, id: job.id, op, result });
             assert_eq!(app.job_states()[0].1, JobState::Failed(error));
-            assert_eq!(app.tab().error.as_deref(), Some("Git: fatal: upstream unavailable"));
+            assert_eq!(app.tab().status_text(), Some("Git: fatal: upstream unavailable"));
         }
     }
 }
@@ -907,7 +907,7 @@ fn a_failed_git_transfer_hides_the_password_in_its_address() {
     app.on_git(GitEvent::TrackedDone { tab: *tab, id: job.id, op: GitOp::Fetch, result: GitResult::Failed { error, auth: None } });
     let crate::ui::JobState::Failed(shown) = app.job_states()[0].1.clone() else { panic!("a failed job") };
     assert!(shown.contains("ann:***@") && !shown.contains("secret"), "{shown}");
-    assert!(!app.tab().error.clone().unwrap_or_default().contains("secret"));
+    assert!(!app.tab().status_text().map(str::to_owned).unwrap_or_default().contains("secret"));
 }
 
 #[test]

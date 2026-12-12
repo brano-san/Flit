@@ -401,7 +401,7 @@ impl App {
     }
 
     pub(super) fn save_layout(&mut self, name: &str) {
-        let Some(name) = clean_layout_name(name) else { return self.status(S::MenusBadLayoutName.t()) };
+        let Some(name) = clean_layout_name(name) else { return self.status_error(S::MenusBadLayoutName.t()) };
         let layout = self.saved_layout();
         if !self.settings.opts.layouts.contains(&name) {
             self.settings.opts.layouts.push(name.clone());

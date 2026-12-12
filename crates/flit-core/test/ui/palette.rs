@@ -294,7 +294,7 @@ fn pick(a: &App) -> Pick {
 }
 
 fn note(a: &App) -> String {
-    a.tab().error.clone().unwrap_or_default()
+    a.tab().status_text().map(str::to_owned).unwrap_or_default()
 }
 
 fn find_command(a: &mut App, id: &str) -> usize {

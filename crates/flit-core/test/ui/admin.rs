@@ -235,7 +235,7 @@ fn a_refused_password_closes_the_root_tab_and_says_why() {
     app.on_provider_event(ProviderEvent::Denied { tab, error }, t0());
     assert_eq!(app.tabs().len(), 1, "no empty root tab is left behind");
     assert_eq!(app.current_location(), &Location::parse("/home/u").unwrap());
-    assert_eq!(app.tab().error.as_deref(), Some("Cannot open the folder as administrator: the password prompt was dismissed"));
+    assert_eq!(app.tab().status_text(), Some("Cannot open the folder as administrator: the password prompt was dismissed"));
     assert!(app.tabs.closed.is_empty(), "the refused tab is not offered for reopening");
     open_root_tab(&mut app, "etc");
     assert_eq!(listed(&requests(&mut app)), [(ProviderId::Admin, p("/home/u/etc"))], "opening again asks the root agent, and so the password, again");
@@ -266,7 +266,7 @@ fn a_crashed_agent_leaves_the_tab_with_a_message_and_f5_asks_again() {
     let tab = app.tab().id;
     app.on_provider_event(ProviderEvent::OpDone { tab, id: 0, error: Some(S::ErrorsEngineAdminStopped.en().into()), report: None }, t0());
     assert_eq!(app.tabs().len(), 2, "a root tab that worked stays open");
-    assert!(app.tab().error.as_deref().is_some_and(|e| e.contains("Press F5")));
+    assert!(app.tab().status_text().is_some_and(|e| e.contains("Press F5")));
     key(&mut app, Key::F(5), NO);
     assert_eq!(listed(&requests(&mut app)), [(ProviderId::Admin, p("/home/u/etc"))]);
 }

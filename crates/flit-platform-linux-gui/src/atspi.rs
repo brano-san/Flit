@@ -321,6 +321,10 @@ pub(crate) fn changes(win: WindowId, old: Option<&Tree>, new: &Tree, out: &mut V
             }
         }
     }
+    if let Some(n) = new.announcement(old) {
+        let priority = if n.role == Role::Alert { 2 } else { 1 };
+        out.push(Ev::object(node(n.id), "Announcement", "", priority, V::S(n.name.clone())));
+    }
     picked.sort_unstable();
     picked.dedup();
     for p in picked {
@@ -362,6 +366,8 @@ fn role(t: &Tree, k: usize) -> (u32, &'static str) {
         Role::HeaderItem => (10, "column header"),
         Role::Text if k != 0 && t.nodes[n.parent].role == Role::DataItem => (56, "table cell"),
         Role::Text => (29, "label"),
+        Role::Status => (54, "status bar"),
+        Role::Alert => (2, "alert"),
     }
 }
 
@@ -373,7 +379,7 @@ fn states(t: &Tree, k: usize) -> [u32; 2] {
         (state::SENSITIVE, n.enabled),
         (state::VISIBLE, shown),
         (state::SHOWING, shown),
-        (state::FOCUSABLE, n.role != Role::Text),
+        (state::FOCUSABLE, !matches!(n.role, Role::Text | Role::Status | Role::Alert)),
         (state::FOCUSED, t.focus == Some(k)),
         (state::ACTIVE, k == 0 && t.focus.is_some()),
         (state::SELECTABLE, selectable(n.role)),

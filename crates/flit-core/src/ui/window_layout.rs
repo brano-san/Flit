@@ -15,7 +15,7 @@ impl App {
         let active = self.tabs.panels.here == self.tabs.panels.active;
         let (caption, inset) = self.panel_edges(area);
         let ops_button = active && self.ops_button_visible();
-        let status_bar = active && (self.dialogs.picker.is_some() || self.prefs.status_bar || self.tab().error.is_some() || self.tab().filter.is_some());
+        let status_bar = active && (self.dialogs.picker.is_some() || self.prefs.status_bar || self.tab().status_text().is_some() || self.tab().filter.is_some());
         let (n, actions) = (self.tabs.items.len(), self.tab_actions_button);
         let at = if active && self.focus == Focus::TabBar && self.kb < n { self.kb } else { self.tabs.cur };
         let target = (at, self.tabs.items[at].id);

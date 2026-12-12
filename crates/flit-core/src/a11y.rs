@@ -23,6 +23,8 @@ pub enum Role {
     Pane,
     Dialog,
     Text,
+    Status,
+    Alert,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -58,6 +60,12 @@ impl Tree {
         self.nodes.push(Node { id, role, name: name.into(), help: String::new(), value: String::new(), bounds, parent, children: Vec::new(), selected: false, enabled: true });
         self.nodes[parent].children.push(k);
         k
+    }
+
+    pub fn announcement(&self, old: Option<&Tree>) -> Option<&Node> {
+        let n = self.nodes.iter().find(|n| matches!(n.role, Role::Status | Role::Alert))?;
+        let previous = old.and_then(|t| t.find(n.id).map(|k| &t.nodes[k]));
+        (!previous.is_some_and(|o| o.role == n.role && o.name == n.name)).then_some(n)
     }
 
     pub fn find(&self, id: u64) -> Option<usize> {

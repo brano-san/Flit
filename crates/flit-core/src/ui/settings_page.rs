@@ -889,15 +889,15 @@ impl App {
         match pick {
             SettingPick::Text(i) => self.change_setting(i, Value::Text(text.to_owned())),
             SettingPick::Color(i) if Picker::Color.accepts(text) => self.change_setting(i, Value::Text(text.to_owned())),
-            SettingPick::Color(_) => self.status(S::SettingsPageStatusBadColor.t()),
+            SettingPick::Color(_) => self.status_error(S::SettingsPageStatusBadColor.t()),
             SettingPick::AddPath(i) => match settings::parse_path(text) {
                 Some(loc) => self.add_path(i, loc),
-                None => self.status(S::SettingsPageStatusBadFolder.t()),
+                None => self.status_error(S::SettingsPageStatusBadFolder.t()),
             },
             SettingPick::Export | SettingPick::Import => match self.caps.native_path(text) {
                 Some(path) if pick == SettingPick::Export => self.effects.push(Effect::Settings(SettingsCmd::Export { path, text: self.export_text(), replace: false })),
                 Some(path) => self.effects.push(Effect::Settings(SettingsCmd::Import(path))),
-                None => self.status(S::SettingsPageStatusBadFile.t()),
+                None => self.status_error(S::SettingsPageStatusBadFile.t()),
             },
             SettingPick::Reset | SettingPick::ResetKeys | SettingPick::RegisterArchive | SettingPick::Capture { .. } | SettingPick::Font(_) => {}
         }

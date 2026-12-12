@@ -93,7 +93,7 @@ impl App {
             return;
         }
         let k = self.tabs.items.iter().position(|t| t.id == tab).unwrap_or(self.tabs.cur);
-        self.tabs.items[k].error = Some(S::ErrorsFsWrongPassphrase.t().to_owned());
+        self.tabs.items[k].status_error(S::ErrorsFsWrongPassphrase.t());
         self.dirty |= k == self.tabs.cur;
     }
 

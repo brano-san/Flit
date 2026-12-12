@@ -781,7 +781,7 @@ pub struct App {
     quick_tags: bool,
     next_gen: u64,
     timer_at: Option<Instant>,
-    error_shown: Option<(TabId, String, Instant)>,
+    status_shown: Option<(TabId, Instant, Instant)>,
     own_menu: Option<own_menu::OwnMenu>,
     menu_owner: Option<MenuOwner>,
     menu_panel: u32,
@@ -917,7 +917,7 @@ impl App {
             quick_tags: false,
             next_gen: 0,
             timer_at: None,
-            error_shown: None,
+            status_shown: None,
             own_menu: None,
             menu_owner: None,
             menu_panel: 0,
@@ -987,7 +987,7 @@ impl App {
 
     pub fn report_dropped(&mut self, total: usize) {
         if total > MAX_ROUTES {
-            self.tab_mut().error = Some(crate::trn!(P::UiDroppedRoutes, total, shown = MAX_ROUTES));
+            self.tab_mut().notice(crate::trn!(P::UiDroppedRoutes, total, shown = MAX_ROUTES));
         }
     }
 

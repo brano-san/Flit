@@ -299,7 +299,7 @@ fn external_open_routes_through_dispatch() {
     assert!(app.drain_effects().any(|e| matches!(e, Effect::NewWindow(r) if r[0].folder == loc(r"D:\"))));
     app.open(&parse_args(&args(&["shell:Nope"]), None), &|_| None, t0());
     assert_eq!(app.tabs().len(), 2);
-    assert!(app.tab().error.is_some());
+    assert!(app.tab().status_text().is_some());
 }
 
 #[test]
@@ -425,11 +425,11 @@ fn open_caps_the_number_of_routes() {
     app.open(&Open { paths, target: OpenTarget::NewTab, ..Default::default() }, &|_| None, t0());
     assert_eq!(app.tabs().len(), 1 + MAX_ROUTES);
     deliver(&mut app, &[("f", false)]);
-    assert!(app.tab().error.as_deref().is_some_and(|e| e.contains("100")));
+    assert!(app.tab().status_text().is_some_and(|e| e.contains("100")));
     let start = (0..40).map(|i| Route { folder: loc(&format!(r"C:\s{i}")), select: None }).collect();
     let app = App::new(Persisted::default(), start, 0, false, 1.0, (1000, 600), t0());
     assert_eq!(app.tabs().len(), MAX_ROUTES);
-    assert!(app.tab().error.is_some());
+    assert!(app.tab().status_text().is_some());
 }
 
 #[test]

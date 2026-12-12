@@ -27,7 +27,7 @@ fn requests(app: &mut App) -> Vec<UpdateRequest> {
 }
 
 fn status(app: &App) -> Option<String> {
-    app.tab().error.clone()
+    app.tab().status_text().map(str::to_owned)
 }
 
 fn stage(app: &App) -> Option<Stage> {
@@ -198,4 +198,41 @@ fn w3_sys_a_managed_package_keeps_version_checks_and_shows_an_upgrade_command() 
     assert!(form.controls.iter().any(|control| matches!(control, Control::Line(value) if value == command)));
     key(&mut a, Key::Enter);
     assert!(requests(&mut a).is_empty());
+}
+
+#[test]
+fn status_announcements_distinguish_a_manual_check_from_failures() {
+    let mut a = app();
+    a.run_action("app.check_updates", Instant::now());
+    let checking = a.accessibility();
+    let node = checking.by_name(S::UpdateStatusChecking.t()).expect("the check is announced");
+    assert_ne!(checking.focus, checking.find(node.id));
+    a.on_update(UpdateEvent::Checked { manual: true, found: Err("offline".into()) });
+    let failure = a.accessibility();
+    let error = failure.nodes.iter().find(|n| n.name.contains("offline")).unwrap();
+    assert_eq!(node.role, crate::a11y::Role::Status);
+    assert_eq!(error.role, crate::a11y::Role::Alert);
+    assert!(failure.announcement(Some(&checking)).is_some());
+    assert!(a.accessibility().announcement(Some(&failure)).is_none());
+    a.on_update(found(true, None));
+    assert_eq!(a.accessibility().by_name(&status(&a).unwrap()).unwrap().role, node.role);
+}
+
+#[test]
+fn the_status_bar_paints_only_failed_checks_in_the_error_colour() {
+    use crate::text::{tests::Mono, Gfx};
+    let mut a = app();
+    let mut g = Gfx::new(Mono, 2048);
+    let mut red = |app: &mut App| {
+        app.frame(&mut g, Instant::now());
+        let bar = app.layout.bar_pieces[1];
+        assert!(bar.w > 0.0);
+        g.dl.instances.iter().any(|i| i.color == app.theme().error.0 && bar.contains(i.rect[0], i.rect[1]))
+    };
+    a.run_action("app.check_updates", Instant::now());
+    assert!(!red(&mut a));
+    a.on_update(UpdateEvent::Checked { manual: true, found: Err("offline".into()) });
+    assert!(red(&mut a));
+    a.on_update(found(true, None));
+    assert!(!red(&mut a));
 }

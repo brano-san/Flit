@@ -40,6 +40,7 @@ impl Access {
         let focused = cur.focus.map(|k| cur.nodes[k].id);
         let reshaped = old.nodes.len() != cur.nodes.len() || old.nodes.iter().zip(&cur.nodes).any(|(a, b)| a.id != b.id || a.parent != b.parent);
         let picked = cur.nodes.iter().find(|n| n.selected && matches!(n.role, Role::ListItem | Role::DataItem | Role::TreeItem | Role::Tab) && !old.find(n.id).is_some_and(|k| old.nodes[k].selected)).map(|n| n.id);
+        let announcement = cur.announcement(Some(&old)).map(|n| n.id);
         drop(cur);
         if reshaped {
             unsafe {
@@ -50,6 +51,7 @@ impl Access {
             self.raise(focused, UIA_AutomationFocusChangedEventId);
         }
         self.raise(picked, UIA_SelectionItem_ElementSelectedEventId);
+        self.raise(announcement, UIA_LiveRegionChangedEventId);
     }
 
     fn raise(&self, id: Option<u64>, event: UIA_EVENT_ID) {
@@ -93,6 +95,7 @@ fn control_type(role: Role) -> UIA_CONTROLTYPE_ID {
         Role::HeaderItem => UIA_HeaderItemControlTypeId,
         Role::Pane => UIA_PaneControlTypeId,
         Role::Text => UIA_TextControlTypeId,
+        Role::Status | Role::Alert => UIA_StatusBarControlTypeId,
     }
 }
 
@@ -170,7 +173,9 @@ impl IRawElementProviderSimple_Impl for Element_Impl {
                 UIA_ValueValuePropertyId => text(&n.value),
                 UIA_IsEnabledPropertyId => flag(n.enabled),
                 UIA_HasKeyboardFocusPropertyId => flag(t.focus == Some(k)),
-                UIA_IsKeyboardFocusablePropertyId => flag(n.role != Role::Text),
+                UIA_IsKeyboardFocusablePropertyId => flag(!matches!(n.role, Role::Text | Role::Status | Role::Alert)),
+                UIA_LiveSettingPropertyId if n.role == Role::Status => int(Polite.0),
+                UIA_LiveSettingPropertyId if n.role == Role::Alert => int(Assertive.0),
                 UIA_SelectionItemIsSelectedPropertyId => flag(n.selected),
                 UIA_ToggleToggleStatePropertyId => int(toggle_state(n.selected).0),
                 UIA_AutomationIdPropertyId if k != 0 => text(&format!("{:x}", n.id)),

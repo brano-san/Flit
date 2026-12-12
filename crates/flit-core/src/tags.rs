@@ -258,6 +258,7 @@ pub enum TagRequest {
 pub enum TagEvent {
     Changed { tags: Arc<Tags>, files: Vec<(FsPath, u32)>, dropped: Option<usize> },
     Status(String),
+    Error(String),
 }
 
 #[cfg(test)]

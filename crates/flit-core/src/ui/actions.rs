@@ -982,10 +982,8 @@ impl App {
         let shown = self.current_location().to_windows().filter(|p| p.kind() != PathKind::Computer).map(|p| p.display().into_owned());
         match shown {
             Some(path) => {
-                let refused = path.contains('"');
-                let note = self.hand_to_explorer(&path);
-                if refused {
-                    self.status(note);
+                if let Err(error) = self.hand_to_explorer(&path) {
+                    self.status_error(error);
                 }
             }
             None => self.launch(crate::provider::Launch::Run { program: "explorer.exe".into(), args: String::new(), dir: None }),

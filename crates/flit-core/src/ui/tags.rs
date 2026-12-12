@@ -96,6 +96,7 @@ impl App {
                 self.apply_tag_fixes(now);
             }
             TagEvent::Status(message) => self.status(message),
+            TagEvent::Error(message) => self.status_error(message),
         }
     }
 
@@ -121,7 +122,7 @@ impl App {
             self.status(S::SidebarTagNoneYet.t());
         } else if self.tag_items().is_some() {
             self.quick_tags = true;
-            self.tab_mut().error = None;
+            self.tab_mut().status = None;
             self.focus = super::Focus::List;
         }
         self.dirty = true;
@@ -186,7 +187,7 @@ impl App {
             false => Vec::new(),
         };
         if self.tag_defs().len() >= MAX_TAGS {
-            return self.status(S::ErrorsTagsTooMany.t());
+            return self.status_error(S::ErrorsTagsTooMany.t());
         }
         self.open_tag_pick(TagPick::Name { tag: None, assign }, "");
     }
@@ -234,7 +235,7 @@ impl App {
         let TagPick::Name { tag, assign } = pick else { return };
         match (tags::validate_name(self.tag_defs(), text, tag), tag) {
             (Err(e), _) => {
-                self.status(e);
+                self.status_error(e);
                 self.open_tag_pick(TagPick::Name { tag, assign }, text);
             }
             (Ok(name), Some(k)) => self.effects.push(Effect::Tags(TagRequest::Rename { tag: k, name })),

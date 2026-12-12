@@ -74,7 +74,7 @@ impl App {
                 self.after_tab_change();
             }
         }
-        self.status(message);
+        self.status_error(message);
     }
 }
 

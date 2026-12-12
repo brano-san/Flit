@@ -23,7 +23,7 @@ fn at(id: &str) -> usize {
 }
 
 fn note(a: &App) -> String {
-    a.tab().error.clone().unwrap_or_default()
+    a.tab().status_text().map(str::to_owned).unwrap_or_default()
 }
 
 #[test]

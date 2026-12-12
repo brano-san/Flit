@@ -115,7 +115,7 @@ fn library_dialog_sets_the_save_location_removes_and_adds_folders() {
     assert!(app.run_action("libraries.restore", Instant::now()));
     assert_eq!(library_ops(&mut app), [LibraryOp::RestoreDefaults]);
     app.library_failed("access denied");
-    assert!(app.tab().error.as_deref().unwrap().contains("access denied"));
+    assert!(app.tab().status_text().unwrap().contains("access denied"));
 }
 
 #[test]

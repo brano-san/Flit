@@ -201,7 +201,7 @@ impl App {
             return;
         }
         if image.is_none() {
-            self.status(crate::tr!(S::AppearanceBackdropFailed, path = self.look.backdrop_path));
+            self.status_error(crate::tr!(S::AppearanceBackdropFailed, path = self.look.backdrop_path));
         }
         self.look.backdrop_failed = image.is_none();
         self.look.backdrop = image;

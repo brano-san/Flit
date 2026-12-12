@@ -371,7 +371,7 @@ fn display_switches_hide_dotfiles_extensions_and_the_status_bar_and_split_the_co
     run(&mut app, "view.status_bar");
     frame(&mut app);
     assert_eq!((app.layout.status.h, app.layout.list.bottom()), (0.0, 600.0));
-    app.status("Something went wrong");
+    app.status_error("Something went wrong");
     frame(&mut app);
     assert!(app.layout.status.h > 0.0, "errors still show");
 }
@@ -385,7 +385,7 @@ fn unavailable_folders_explain_themselves_and_auto_sizes_measure_loaded_folders(
     app.navigate(loc(r"C:\gone"), Instant::now());
     let fx = deliver_with(&mut app, &[], Some(FsError { kind: FsErrorKind::NotFound, code: 3 }));
     assert!(!fx.iter().any(|e| matches!(e, Effect::Provider { req: ProviderRequest::DirSizes { .. }, .. })));
-    assert_eq!(app.tab().error.as_deref(), Some(if cfg!(windows) { "Path not found (0x00000003)" } else { "Path not found" }));
+    assert_eq!(app.tab().status_text(), Some(if cfg!(windows) { "Path not found (0x00000003)" } else { "Path not found" }));
 }
 
 #[test]
@@ -536,10 +536,10 @@ fn alternate_data_stream_rows_are_never_handed_to_file_operations() {
     v.set_selected(1, true);
     v.focus = Some(1);
     for id in ["item.trash", "item.delete", "file.copy", "file.cut", "file.rename"] {
-        app.tab_mut().error = None;
+        app.tab_mut().status = None;
         run(&mut app, id);
         assert!(!app.drain_effects().any(|e| matches!(e, Effect::Provider { req: ProviderRequest::Op { .. }, .. } | Effect::SetClipboardFiles { .. })), "{id}");
-        assert_eq!(app.tab().error.as_deref(), Some("Alternate data streams are shown for viewing only"), "{id}");
+        assert_eq!(app.tab().status_text(), Some("Alternate data streams are shown for viewing only"), "{id}");
     }
 }
 

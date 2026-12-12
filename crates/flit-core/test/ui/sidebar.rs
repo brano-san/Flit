@@ -702,7 +702,7 @@ fn dragging_folders_onto_pinned_pins_them_and_collapsed_sections_spring_open() {
     app.pin_locations(vec![loc(r"D:\new"), loc(r"C:\a")]);
     assert_eq!(app.nav_state().pinned, [loc(r"C:\a"), loc(r"C:\b"), loc(r"D:\new")]);
     app.pin_locations(vec![loc(r"C:\a")]);
-    assert!(app.tab().error.is_some(), "nothing new to pin says so");
+    assert!(app.tab().status_text().is_some(), "nothing new to pin says so");
     app.toggle_section(Section::Storage);
     let drives = header(&app, Section::Storage);
     let (x, y) = (drives.x + 10.0, drives.y + drives.h / 2.0);

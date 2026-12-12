@@ -100,7 +100,7 @@ impl App {
 
     pub fn on_update(&mut self, ev: UpdateEvent) {
         match ev {
-            UpdateEvent::Checked { manual, found: Err(error) } if manual => self.status(crate::tr!(S::UpdateStatusCheckFailed, error = error)),
+            UpdateEvent::Checked { manual, found: Err(error) } if manual => self.status_error(crate::tr!(S::UpdateStatusCheckFailed, error = error)),
             UpdateEvent::Checked { manual, found: Ok(None) } if manual => self.status(crate::tr!(S::UpdateStatusUpToDate, version = CURRENT)),
             UpdateEvent::Checked { manual, found: Ok(Some(release)) } => self.offer_update(release, manual, None),
             UpdateEvent::Managed { manual, release, installation } => self.offer_update(release, manual, Some(installation)),
@@ -163,7 +163,7 @@ impl App {
     }
 
     fn update_stopped(&mut self, text: String, stage: Stage) {
-        self.status(text.clone());
+        self.status_error(text.clone());
         if let Some(f) = self.dialogs.form.as_mut() {
             let Kind::Update(u) = &mut f.kind else { return };
             u.stage = stage;

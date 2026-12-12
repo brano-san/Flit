@@ -124,7 +124,7 @@ fn unknown_keys_stay_and_bad_values_fall_back_to_defaults_with_a_note() {
     a.apply_doc(&doc);
     assert!(a.show_hidden && a.style.decimal);
     assert_eq!(get(&a, "layout.default_layout"), defaults()[index("layout.default_layout").unwrap()]);
-    let note = a.tab().error.clone().unwrap();
+    let note = a.tab().status_text().map(str::to_owned).unwrap();
     assert!(note.contains("advanced.thumb_cache_mb") && note.contains("1 more problem"), "{note}");
     let out = render(&a.setting_values(), &doc.unknown, None);
     let again = parse(&out);
@@ -142,7 +142,7 @@ fn a_file_that_is_not_json_changes_nothing_and_says_so() {
         let before = a.setting_values();
         a.apply_doc(&doc);
         assert_eq!(a.setting_values(), before);
-        assert!(a.tab().error.as_deref().is_some_and(|e| e.contains("not valid JSON")));
+        assert!(a.tab().status_text().is_some_and(|e| e.contains("not valid JSON")));
     }
     let doc = parse("\u{FEFF}{\"files.show_hidden\": true}");
     assert!(!doc.broken && doc.value("files.show_hidden") == Some(&Value::Bool(true)), "a byte order mark is fine");
@@ -178,7 +178,7 @@ fn export_carries_tags_and_import_creates_and_recolors_them() {
         .unwrap();
     assert_eq!(created, [Tag { name: "Work".to_owned(), color: COLORS[2].1 }]);
     b.preview_settings_import(parse("not json"));
-    assert!(b.tab().error.as_deref().is_some_and(|e| e.contains("not valid JSON")));
+    assert!(b.tab().status_text().is_some_and(|e| e.contains("not valid JSON")));
 }
 
 #[test]
@@ -192,7 +192,7 @@ fn reset_brings_back_every_default() {
     assert_ne!(a.setting_values(), defaults());
     a.reset_settings();
     assert_eq!(a.setting_values(), defaults());
-    assert_eq!(a.tab().error.as_deref(), Some("All settings are back to their defaults"));
+    assert_eq!(a.tab().status_text(), Some("All settings are back to their defaults"));
 }
 
 #[test]
@@ -246,9 +246,9 @@ fn switching_language_retranslates_the_status_message() {
     set(&mut a, LANGUAGE, Value::Choice(1));
     a.status(S::ArchiveSelectToCompress.t());
     set(&mut a, LANGUAGE, Value::Choice(2));
-    assert_eq!(a.tab().error.as_deref(), Some(S::ArchiveSelectToCompress.in_lang(Lang::Ru)));
+    assert_eq!(a.tab().status_text(), Some(S::ArchiveSelectToCompress.in_lang(Lang::Ru)));
     set(&mut a, LANGUAGE, Value::Choice(1));
-    assert_eq!(a.tab().error.as_deref(), Some(S::ArchiveSelectToCompress.en()));
+    assert_eq!(a.tab().status_text(), Some(S::ArchiveSelectToCompress.en()));
 }
 
 #[test]

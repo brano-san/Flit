@@ -846,7 +846,7 @@ impl<P: Platform> Handler<P> {
                 if let Some(st) = self.windows.get_mut(&id) {
                     match layout {
                         Some(l) => st.app.apply_layout(&l, Instant::now()),
-                        None => st.app.status(flit_core::tr!(S::MenusLayoutMissing, name = name)),
+                        None => st.app.status_error(flit_core::tr!(S::MenusLayoutMissing, name = name)),
                     }
                 }
                 return;
@@ -1105,7 +1105,7 @@ impl<P: Platform> Handler<P> {
                 Effect::Settings(SettingsCmd::Import(path)) => self.settings.send(Job::Import(id, crate::preview::std_path(&path))),
                 Effect::Settings(SettingsCmd::ConfirmImport(plan)) => {
                     if self.settings.read_only {
-                        self.status(id, S::SettingsPageImportNewer.t().to_owned());
+                        self.status_error(id, S::SettingsPageImportNewer.t().to_owned());
                     } else {
                         let text = plan.backup(&self.settings.unknown);
                         self.settings.send(Job::BackupImport(id, plan, text));
@@ -1276,7 +1276,7 @@ impl<P: Platform> Handler<P> {
                     self.about.system_integration_unavailable = true;
                     self.share_about();
                     if notify {
-                        self.status(id, S::SettingsPageSystemUnavailable.t().to_owned());
+                        self.status_error(id, S::SettingsPageSystemUnavailable.t().to_owned());
                     }
                 }
                 settings::Reply::SystemChanges(reply) => {
@@ -1292,7 +1292,7 @@ impl<P: Platform> Handler<P> {
                     self.about.system_changes = Some(reply.changes);
                     self.share_about();
                     if let Err(error) = reply.result {
-                        self.status(id, flit_core::tr!(S::SettingsPageSystemWriteFailed, error = error));
+                        self.status_error(id, flit_core::tr!(S::SettingsPageSystemWriteFailed, error = error));
                     } else if reply.undone {
                         self.status(id, S::SettingsPageSystemUndone.t().to_owned());
                     } else if reply.archive_registered {
@@ -1310,7 +1310,7 @@ impl<P: Platform> Handler<P> {
                     Ok(None) => self.clear_system_settings(&[flit_core::ui::settings::PORTAL_PICKER]),
                     Err(error) => {
                         tracing::warn!("file chooser portal configuration: {error}");
-                        self.status(id, flit_core::tr!(S::PickPortalFailed, error = flit_core::i18n::localize(&error)));
+                        self.status_error(id, flit_core::tr!(S::PickPortalFailed, error = flit_core::i18n::localize(&error)));
                         if let Some(k) = flit_core::ui::settings::index(flit_core::ui::settings::PORTAL_PICKER) {
                             if self.settings.values.get(k) == Some(&Value::Bool(on)) {
                                 let back = [(k, Value::Bool(!on))];
@@ -1325,10 +1325,10 @@ impl<P: Platform> Handler<P> {
                 },
                 settings::Reply::SaveFailed(e) => {
                     tracing::warn!("cannot save the settings: {e}");
-                    self.status(id, flit_core::tr!(S::ErrorsSettingsWriteFailed, error = flit_core::i18n::localize(&e)));
+                    self.status_error(id, flit_core::tr!(S::ErrorsSettingsWriteFailed, error = flit_core::i18n::localize(&e)));
                 }
                 settings::Reply::IntegrationFailed(on, error) => {
-                    self.status(id, flit_core::tr!(S::UiAppIntegrationFailed, error = flit_core::i18n::localize(&error)));
+                    self.status_error(id, flit_core::tr!(S::UiAppIntegrationFailed, error = flit_core::i18n::localize(&error)));
                     let Some(k) = flit_core::ui::settings::index(flit_core::ui::settings::DEFAULT_MANAGER) else { continue };
                     let back = [(k, Value::Bool(!on))];
                     for app in self.windows.values_mut().map(|st| &mut st.app).chain(self.pending.iter_mut()) {
@@ -1346,11 +1346,11 @@ impl<P: Platform> Handler<P> {
                 }
                 settings::Reply::Imported(target, Err(e)) | settings::Reply::ImportBackedUp(target, _, Err(e)) => {
                     tracing::warn!("cannot import settings: {e}");
-                    self.status(target, flit_core::tr!(S::UiAppImportFailed, error = flit_core::i18n::localize(&e)));
+                    self.status_error(target, flit_core::tr!(S::UiAppImportFailed, error = flit_core::i18n::localize(&e)));
                 }
                 settings::Reply::ImportBackedUp(target, plan, Ok(path)) => {
                     if self.settings.read_only {
-                        self.status(target, S::SettingsPageImportNewer.t().to_owned());
+                        self.status_error(target, S::SettingsPageImportNewer.t().to_owned());
                     } else if let Some(st) = self.windows.get_mut(&target) {
                         st.app.apply_confirmed_settings_import(*plan, path.to_string_lossy().into_owned());
                         self.sync_settings(target);
@@ -1379,7 +1379,7 @@ impl<P: Platform> Handler<P> {
                 settings::Reply::Exported(Ok(path)) => self.status(id, flit_core::tr!(S::UiAppExported, path = path.display())),
                 settings::Reply::Exported(Err(e)) => {
                     tracing::warn!("cannot export settings: {e}");
-                    self.status(id, flit_core::tr!(S::UiAppExportFailed, error = flit_core::i18n::localize(&e.to_string())));
+                    self.status_error(id, flit_core::tr!(S::UiAppExportFailed, error = flit_core::i18n::localize(&e.to_string())));
                 }
                 settings::Reply::ExportExists { path, size, modified } => {
                     if let (Some(st), Some(path)) = (self.windows.get_mut(&id), FsPath::parse(&path.to_string_lossy())) {
@@ -1416,6 +1416,12 @@ impl<P: Platform> Handler<P> {
         }
         for app in &mut self.pending {
             app.set_about(self.about.clone());
+        }
+    }
+
+    fn status_error(&mut self, id: WindowId, text: String) {
+        if let Some(st) = self.windows.get_mut(&id) {
+            st.app.status_error(text);
         }
     }
 

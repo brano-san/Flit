@@ -55,7 +55,7 @@ pub fn open_in(app: &mut App, link: Option<Link>) {
             app.dispatch(vec![route], OpenTarget::NewTab, Instant::now());
         }
         Some(Link::SavedSearch(query)) if app.open_saved_search(&query) => {}
-        _ => app.status(S::SettingsPageSystemLinkInvalid.t()),
+        _ => app.status_error(S::SettingsPageSystemLinkInvalid.t()),
     }
 }
 

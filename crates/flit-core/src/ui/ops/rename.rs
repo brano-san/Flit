@@ -37,11 +37,11 @@ impl App {
         let t = &mut self.tabs.items[self.tabs.cur];
         let Some(v) = t.view.as_mut() else { return };
         if v.listing().entries[idx as usize].attrs & attr::STREAM != 0 {
-            t.error = Some(STREAMS_VIEW_ONLY.t().into());
+            t.notice(STREAMS_VIEW_ONLY.t());
             return;
         }
         let Ok(name) = std::str::from_utf8(v.listing().name(idx)) else {
-            t.error = Some(S::UiOpsNameNotEditable.t().into());
+            t.status_error(S::UiOpsNameNotEditable.t());
             return;
         };
         let mut edit = LineEdit::default();
@@ -58,7 +58,7 @@ impl App {
         v.focus = Some(idx);
         v.anchor = Some(idx);
         let gen = v.snap().gen;
-        t.error = None;
+        t.status = None;
         let tab = t.id;
         self.reveal_focus(false);
         self.tab_mut().scroll_x = 0.0;
@@ -221,7 +221,7 @@ impl App {
             self.status(S::UiOpsNameNotShell.t());
             return true;
         };
-        self.tab_mut().error = None;
+        self.tab_mut().status = None;
         let (tab, before) = (self.tab().id, self.ops.next_id);
         self.start_op_on(dir.provider(), tab, FileOp::Rename { item, name: target.file_name().to_vec() }, Origin::Fresh, Then::Select);
         if self.ops.next_id != before {
@@ -271,7 +271,7 @@ impl App {
         match pairs {
             Some(p) if p.is_empty() => {}
             Some(p) => {
-                self.tab_mut().error = None;
+                self.tab_mut().status = None;
                 self.start_op_on(provider, tab, FileOp::MoveTo(p), Origin::Fresh, Then::Select);
             }
             None => self.status(S::UiOpsNamesNotShell.t()),

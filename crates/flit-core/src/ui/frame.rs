@@ -9,7 +9,7 @@ impl App {
         self.poll();
         self.show_pending_archive_offer();
         self.dirty = false;
-        self.expire_error(now);
+        self.expire_status(now);
         self.expire_undo_bar(now);
         self.motion = false;
         self.file_icons.begin();

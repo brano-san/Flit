@@ -160,7 +160,7 @@ impl App {
             }
             Event::CloseRequested => self.close_window(now),
             Event::ShellVerb(verb) => self.shell_verb(verb, now),
-            Event::ShellError(message) => self.status(message.as_str()),
+            Event::ShellError(message) => self.status_error(message.as_str()),
             Event::MenuCommand(k) => self.menu_command(*k, now),
             Event::ShowMenu { .. } | Event::ShellItems { .. } => {}
             Event::PaletteShell { ticket, items, shell } => self.receive_palette_shell(*ticket, items, shell),
@@ -183,7 +183,7 @@ impl App {
                 self.tip_timer(now);
                 self.quick_timer(now);
                 self.expire_previous_preview(now);
-                self.expire_error(now);
+                self.expire_status(now);
                 self.expire_undo_bar(now);
                 self.dirty |= self.shell_props_due(now);
                 self.touch_timer(now);

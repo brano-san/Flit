@@ -89,7 +89,7 @@ impl App {
             return self.report_problems(&doc.problems);
         }
         if doc.newer() {
-            return self.status(S::SettingsPageImportNewer.t());
+            return self.status_error(S::SettingsPageImportNewer.t());
         }
         let plan = ImportPlan { before: self.setting_values(), values: doc.values, tags_before: self.tag_defs().to_vec(), tags_after: merge_tags(self.tag_defs(), &doc.tags), problems: doc.problems };
         if plan.changes().next().is_none() && plan.tags_before == plan.tags_after {
@@ -106,14 +106,14 @@ impl App {
 
     pub(super) fn approve_settings_import(&mut self, plan: ImportPlan) {
         if !plan.current(self) {
-            return self.status(S::SettingsPageImportStale.t());
+            return self.status_error(S::SettingsPageImportStale.t());
         }
         self.effects.push(Effect::Settings(SettingsCmd::ConfirmImport(Box::new(plan))));
     }
 
     pub fn apply_confirmed_settings_import(&mut self, plan: ImportPlan, backup: String) {
         if !plan.current(self) {
-            return self.status(S::SettingsPageImportStale.t());
+            return self.status_error(S::SettingsPageImportStale.t());
         }
         let applied = self.apply_settings(&plan.values);
         let tagged = plan.tags_after.iter().enumerate().filter(|(k, tag)| plan.tags_before.get(*k) != Some(*tag)).count();
@@ -130,7 +130,7 @@ impl App {
         let current_tags = self.tag_defs();
         let assigned = (undo.tags_before.len()..undo.tags_after.len()).any(|k| self.tags().count(k) != 0);
         if self.setting_values() != undo.after || (tags_changed && (assigned || (current_tags != undo.tags_after && current_tags != undo.tags_before))) {
-            return self.status(S::SettingsPageImportStale.t());
+            return self.status_error(S::SettingsPageImportStale.t());
         }
         self.apply_settings(&undo.before.into_iter().enumerate().collect::<Vec<_>>());
         self.import_tag_defs(&undo.tags_after, &undo.tags_before);

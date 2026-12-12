@@ -120,9 +120,9 @@ impl App {
 
     fn disk_status(&mut self, error: Error) {
         match error {
-            Error::Denied => self.status(S::DiskChangesDenied.t()),
+            Error::Denied => self.status_error(S::DiskChangesDenied.t()),
             Error::Cancelled => self.status(S::DiskChangesCancelled.t()),
-            Error::Failed(e) => self.status(crate::tr!(S::DiskChangesFailed, error = i18n::localize(&e))),
+            Error::Failed(e) => self.status_error(crate::tr!(S::DiskChangesFailed, error = i18n::localize(&e))),
         }
     }
 

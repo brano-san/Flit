@@ -242,7 +242,7 @@ fn a_folder_without_live_updates_shows_a_warning_that_raises_the_limit_once_and_
     app.watch_limit_raised(&WatchLimit::Raised(524_288), now);
     assert!(app.tab().gen > gen, "the folder loads again and is watched again");
     assert!(app.drain_effects().any(|e| matches!(e, Effect::Provider { req: crate::provider::ProviderRequest::Watch { path: Some(_), .. }, .. })));
-    assert!(app.tab().error.as_deref().is_some_and(|m| m.contains("524288")), "{:?}", app.tab().error);
+    assert!(app.tab().status_text().is_some_and(|m| m.contains("524288")), "{:?}", app.tab().status_text());
     harness::frame(&mut app);
     assert!(bar(&app, BottomHit::LiveOff).is_none(), "the warning goes with the reload");
 }
@@ -260,6 +260,6 @@ fn other_watch_failures_offer_nothing_to_raise_and_a_cancelled_prompt_leaves_tab
     app.watch_limit_raised(&WatchLimit::Cancelled, now);
     app.watch_limit_raised(&WatchLimit::Raised(524_288), now);
     assert_eq!(app.tab().gen, gen, "a folder that failed for another reason is not reloaded");
-    assert!(app.tab().error.is_none(), "a window that did not ask shows no message");
+    assert!(app.tab().status_text().is_none(), "a window that did not ask shows no message");
     assert!(bar(&app, BottomHit::LiveOff).is_some());
 }

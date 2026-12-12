@@ -244,14 +244,14 @@ impl App {
         self.effects.push(Effect::Provider { provider: ProviderId::Local, req: ProviderRequest::Launch { tab, launch } });
     }
 
-    pub(super) fn hand_to_explorer(&mut self, location: &str) -> String {
+    pub(super) fn hand_to_explorer(&mut self, location: &str) -> Result<String, String> {
         let shown = crate::redact::passwords(location);
         if location.contains('"') {
-            return crate::tr!(S::AddressCannotOpen, location = shown);
+            return Err(crate::tr!(S::AddressCannotOpen, location = shown));
         }
         tracing::info!("handing {shown} to File Explorer");
         self.launch(Launch::Run { program: EXPLORER.into(), args: format!("\"{location}\""), dir: None });
-        crate::tr!(S::AddressHandedToExplorer, location = shown)
+        Ok(crate::tr!(S::AddressHandedToExplorer, location = shown))
     }
 
     fn remember_typed(&mut self, text: &str) {
@@ -339,7 +339,7 @@ impl App {
             (FsErrorKind::NotFound, Some(text)) => {
                 self.step_back(k);
                 match self.caps.unix_paths && open::typed_as_path(&text) {
-                    true => self.status(S::ErrorsFsNotFound.t()),
+                    true => self.status_error(S::ErrorsFsNotFound.t()),
                     false => self.run_typed(&text),
                 }
             }

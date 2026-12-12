@@ -298,7 +298,7 @@ impl App {
             result => {
                 self.load_tab(k, None, now);
                 if let Err(error) = result {
-                    self.tabs.items[k].error = Some(crate::redact::passwords(&crate::i18n::localize(&error)).into_owned());
+                    self.tabs.items[k].status_error(error);
                 }
             }
         }

@@ -29,6 +29,7 @@ pub struct Outcome {
     pub files: Vec<(FsPath, u32)>,
     pub dropped: Option<usize>,
     pub status: Option<String>,
+    tagged: bool,
 }
 
 pub struct Book {
@@ -268,6 +269,7 @@ impl Book {
         let n = items.len();
         self.set(items, k, Some(true), out);
         if out.status.is_none() {
+            out.tagged = true;
             out.status = Some(flit_core::trn!(flit_core::i18n::P::SidebarTagTagged, n, tag = self.store.tags[k].name));
         }
     }
@@ -327,7 +329,7 @@ impl TagWorker {
                             return;
                         }
                         if let Some(s) = o.status {
-                            let _ = out.send((window, TagEvent::Status(s)));
+                            let _ = out.send((window, if o.tagged { TagEvent::Status(s) } else { TagEvent::Error(s) }));
                         }
                     }
                     Err(RecvTimeoutError::Timeout) => {

@@ -75,7 +75,7 @@ fn saved_servers_survive_missing_discovery_and_windows_ignores_the_list() {
     in_network(&mut a);
     publish(&mut a, true, &[], Some(crate::listing::FsError::no_network_browser()));
     assert_eq!(rows(&a), ["Ann@192.168.1.7"]);
-    assert!(a.tab().error.is_some());
+    assert!(a.tab().status_text().is_some());
     let mut win = app();
     win.drain_effects().for_each(drop);
     configure(&mut win, SFTP, None);

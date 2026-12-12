@@ -101,7 +101,7 @@ fn colors_are_picked_from_presets_or_typed_and_checked() {
     assert!(!a.is_dark(), "a light custom color makes the text dark even in the dark theme");
     a.setting_input(SettingPick::Color(i), "#12345");
     assert_eq!(get(&a, "appearance.background"), text("#F5F0E1"));
-    assert!(a.tab().error.as_deref().is_some_and(|e| e.contains("six hexadecimal digits")));
+    assert!(a.tab().status_text().is_some_and(|e| e.contains("six hexadecimal digits")));
     assert!(!set(&mut a, "appearance.color_files", text("teal")));
     assert!(SETTINGS[i].from_json(&serde_json::json!("nonsense")).is_none());
     assert_eq!(SETTINGS[i].from_json(&serde_json::json!("Gold")), Some(text("Gold")));
@@ -234,7 +234,7 @@ fn a_failed_background_image_says_so_in_the_status_bar() {
     set(&mut a, "appearance.background_image", text(r"C:\pics\broken.jpg"));
     let Some(Effect::Backdrop { gen, .. }) = a.drain_effects().find(|e| matches!(e, Effect::Backdrop { .. })) else { panic!() };
     a.on_backdrop(gen, None);
-    assert!(a.tab().error.as_deref().is_some_and(|e| e.contains("broken.jpg")));
+    assert!(a.tab().status_text().is_some_and(|e| e.contains("broken.jpg")));
 }
 
 #[test]

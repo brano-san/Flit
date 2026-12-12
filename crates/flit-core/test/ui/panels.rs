@@ -1005,7 +1005,7 @@ fn a_system_title_on_gnome_wayland_falls_back_to_flit_and_says_why() {
     let mut app = linux_app();
     let before = app.persisted();
     choose_title(&mut app, true);
-    assert!(app.tab().error.is_none(), "settings read at startup, before the compositor answers, stay quiet");
+    assert!(app.tab().status_text().is_none(), "settings read at startup, before the compositor answers, stay quiet");
     ev(&mut app, Event::ServerDecorations(false));
     assert!(decorations_asked(&mut app).is_empty());
     assert!(!app.system_title());
@@ -1018,7 +1018,7 @@ fn a_system_title_on_gnome_wayland_falls_back_to_flit_and_says_why() {
     assert_eq!(app.persisted(), before);
     choose_title(&mut app, false);
     choose_title(&mut app, true);
-    assert_eq!(app.tab().error.as_deref(), Some(S::SettingsStatusNoSystemTitle.t()));
+    assert_eq!(app.tab().status_text(), Some(S::SettingsStatusNoSystemTitle.t()));
     assert!(decorations_asked(&mut app).is_empty());
 }
 
@@ -1054,5 +1054,5 @@ fn windows_never_offers_the_title_setting_and_ignores_it_in_a_shared_settings_fi
     frame(&mut app);
     assert!(decorations_asked(&mut app).is_empty());
     assert_eq!(app.tabs.panels.caption, before);
-    assert!(app.tab().error.is_none());
+    assert!(app.tab().status_text().is_none());
 }

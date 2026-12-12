@@ -984,8 +984,8 @@ impl App {
     pub(super) fn report_problems(&mut self, problems: &[String]) {
         match problems {
             [] => {}
-            [one] => self.status(i18n::localize(one).into_owned()),
-            [first, rest @ ..] => self.status(crate::trn!(P::SettingsStatusMoreProblems, rest.len(), first = i18n::localize(first))),
+            [one] => self.status_error(one),
+            [first, rest @ ..] => self.status_error(crate::trn!(P::SettingsStatusMoreProblems, rest.len(), first = i18n::localize(first))),
         }
     }
 
@@ -1016,8 +1016,8 @@ impl App {
         }
         let old = std::mem::replace(&mut self.settings.shown_lang, l);
         for t in &mut self.tabs.items {
-            if let Some(e) = &mut t.error {
-                *e = i18n::relocalize(e, old).into_owned();
+            if let Some(message) = &mut t.status {
+                message.text = i18n::relocalize(&message.text, old).into_owned();
             }
         }
         self.relabel_form(old);

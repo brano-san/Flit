@@ -44,6 +44,12 @@ pub(super) enum LiveOff {
     Failed,
 }
 
+pub(super) struct Status {
+    pub text: String,
+    pub error: bool,
+    pub issued: Instant,
+}
+
 pub struct Tab {
     pub id: TabId,
     pub(super) history: History,
@@ -68,7 +74,7 @@ pub struct Tab {
     network_listing: bool,
     network_cache: VecDeque<Arc<DirSnapshot>>,
     pub(super) discovered_servers: Option<Arc<DirSnapshot>>,
-    pub(super) error: Option<String>,
+    pub(super) status: Option<Status>,
     pub(super) live_off: Option<LiveOff>,
     pub(super) discovery: super::network::DiscoveryCheck,
     pub(super) undo: Option<UndoBar>,
@@ -100,6 +106,23 @@ pub struct Tab {
 }
 
 impl Tab {
+    pub(super) fn status_text(&self) -> Option<&str> {
+        self.status.as_ref().map(|message| message.text.as_str())
+    }
+
+    pub(super) fn notice(&mut self, text: impl AsRef<str>) {
+        self.set_status(text.as_ref(), false);
+    }
+
+    pub(super) fn status_error(&mut self, text: impl AsRef<str>) {
+        self.set_status(text.as_ref(), true);
+    }
+
+    fn set_status(&mut self, message: &str, error: bool) {
+        let text = crate::redact::passwords(&crate::i18n::localize(message)).into_owned();
+        self.status = Some(Status { text, error, issued: Instant::now() });
+    }
+
     pub(super) fn new(id: TabId, at: Location, view_spec: ViewSpec) -> Self {
         Self {
             id,
@@ -128,7 +151,7 @@ impl Tab {
             network_listing: false,
             network_cache: VecDeque::new(),
             discovered_servers: None,
-            error: None,
+            status: None,
             live_off: None,
             discovery: super::network::DiscoveryCheck::default(),
             undo: None,
@@ -202,7 +225,7 @@ impl Tab {
         self.watching = Some(provider.clone());
         self.loading = Some(Loading { gen, since: now, select, restore, scanned: 0, note: None, properties: false, retries: 0, retry_at: None });
         self.pending_diffs.clear();
-        self.error = None;
+        self.status = None;
         self.live_off = None;
         self.crumbs = loc.crumbs();
         self.follow_trail();
@@ -289,7 +312,7 @@ impl Tab {
         }
         self.stats.entries = snap.listing.len();
         if let Some(e) = &snap.error {
-            self.error = Some(e.to_string());
+            self.status_error(e.to_string());
         }
         let done = snap.done;
         let stale_view = snap.view != self.view_spec || self.view_spec.sort.field == crate::sort::SortField::GitHash;

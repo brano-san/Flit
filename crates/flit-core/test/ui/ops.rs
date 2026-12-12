@@ -307,7 +307,7 @@ fn paste_selects_the_pasted_items_and_can_be_undone() {
     assert_eq!(redo, FileOp::Restore(vec![(p(r"C:\$Recycle.Bin\S\$R1"), p(r"C:\x\b.txt")), (p(r"C:\$Recycle.Bin\S\$R2"), p(r"C:\x\c.txt"))]));
     key(&mut app, Key::Char('Y'), CTRL);
     assert!(ops(&mut app).is_empty());
-    assert_eq!(app.tab().error.as_deref(), Some("Nothing to redo"));
+    assert_eq!(app.tab().status_text(), Some("Nothing to redo"));
 }
 
 #[test]
@@ -322,7 +322,7 @@ fn deleting_permanently_cannot_be_undone() {
     app.drain_effects().for_each(drop);
     key(&mut app, Key::Char('Z'), CTRL);
     assert!(ops(&mut app).is_empty());
-    assert_eq!(app.tab().error.as_deref(), Some(crate::i18n::S::ErrorsOpsNotRecycled.en()));
+    assert_eq!(app.tab().status_text(), Some(crate::i18n::S::ErrorsOpsNotRecycled.en()));
 }
 
 #[test]
@@ -512,7 +512,7 @@ fn joining_without_a_manifest_shows_a_warning_in_the_initiating_tab() {
     let tab = app.tab().id;
     let warning = S::SegmentsNoCrc.en();
     app.on_provider_event(ProviderEvent::OpNotice { tab, text: warning.into() }, t0());
-    assert_eq!(app.tab().error.as_deref(), Some(S::SegmentsNoCrc.t()));
+    assert_eq!(app.tab().status_text(), Some(S::SegmentsNoCrc.t()));
 }
 
 #[test]
@@ -1076,10 +1076,10 @@ fn the_recycle_bin_shows_where_items_came_from_and_refuses_ordinary_file_command
     select(&mut app, &["report.txt"]);
     key(&mut app, Key::Enter, NO);
     assert!(app.drain_effects().all(|e| !matches!(e, Effect::Provider { req: ProviderRequest::Open { .. } | ProviderRequest::List { .. }, .. })));
-    assert_eq!(app.tab().error.as_deref(), Some("\"report.txt\" is in the Recycle Bin. Restore it to open it."));
+    assert_eq!(app.tab().status_text(), Some("\"report.txt\" is in the Recycle Bin. Restore it to open it."));
     key(&mut app, Key::Char('C'), CTRL);
     assert!(app.drain_effects().all(|e| !matches!(e, Effect::SetClipboardFiles { .. })));
-    assert_eq!(app.tab().error.as_deref(), Some(BIN_ONLY.t()));
+    assert_eq!(app.tab().status_text(), Some(BIN_ONLY.t()));
     key(&mut app, Key::Char('X'), CTRL);
     assert!(app.drain_effects().any(|e| matches!(e, Effect::SetClipboardFiles { paths, cut: true } if paths == [p(BIN_REPORT.0)])), "a cut hands the recycled item to the shell");
     key(&mut app, Key::Enter, ALT);
@@ -1089,7 +1089,7 @@ fn the_recycle_bin_shows_where_items_came_from_and_refuses_ordinary_file_command
     for (k, m) in [(Key::Char('V'), CTRL), (Key::Char('N'), CTRL_SHIFT)] {
         key(&mut app, k, m);
         assert!(ops(&mut app).is_empty());
-        assert_eq!(app.tab().error.as_deref(), Some("Files cannot be placed in the Recycle Bin"));
+        assert_eq!(app.tab().status_text(), Some("Files cannot be placed in the Recycle Bin"));
     }
     key(&mut app, Key::F(2), NO);
     assert!(!app.is_renaming());
@@ -1138,7 +1138,7 @@ fn delete_in_the_bin_purges_and_the_bin_commands_restore_or_empty() {
     select(&mut app, &[]);
     app.run_action("bin.restore", t0());
     assert!(ops(&mut app).is_empty());
-    assert_eq!(app.tab().error.as_deref(), Some("Select the items to restore"));
+    assert_eq!(app.tab().status_text(), Some("Select the items to restore"));
 }
 
 fn menu_rows(items: &[MenuItem]) -> Vec<String> {
@@ -1258,10 +1258,10 @@ fn shift_delete_deletes_permanently_without_an_undo_step() {
     done(&mut app, id, op, &[(r"C:\x\a.txt", r"C:\x\a.txt")]);
     key(&mut app, Key::Char('Z'), CTRL);
     assert!(ops(&mut app).is_empty());
-    assert_eq!(app.tab().error.as_deref(), Some("Nothing to undo"));
+    assert_eq!(app.tab().status_text(), Some("Nothing to undo"));
     app.run_action("bin.restore", t0());
     assert!(ops(&mut app).is_empty());
-    assert_eq!(app.tab().error.as_deref(), Some(OPEN_BIN.t()));
+    assert_eq!(app.tab().status_text(), Some(OPEN_BIN.t()));
     app.run_action("bin.empty", t0());
     key(&mut app, Key::Enter, NO);
     assert_eq!(op_list(&mut app), [FileOp::EmptyBin], "the bin can be emptied from anywhere");
@@ -1437,7 +1437,7 @@ fn characters_a_name_cannot_hold_are_refused_while_typing_with_a_note_by_the_edi
     assert_eq!(app.rename_text(), Some("x.txt"), "the colon never reaches the name");
     assert_eq!(app.rename_hint(), Some(S::UiOpsNameBadChars.t()));
     assert!(hint_colors(&mut app), "the note is drawn next to the editor");
-    assert_eq!(app.tab().error, None, "nothing goes to the status bar");
+    assert_eq!(app.tab().status_text(), None, "nothing goes to the status bar");
     typed(&mut app, "y");
     assert_eq!((app.rename_text(), app.rename_hint()), (Some("xy.txt"), None), "the next accepted key clears the note");
     typed(&mut app, "*");
@@ -1529,7 +1529,7 @@ fn a_rename_the_provider_refuses_reopens_the_editor_with_the_typed_name() {
     app.on_provider_event(ProviderEvent::OpDone { tab, id, error: Some("Access is denied.".into()), report: None }, t0());
     assert!(app.is_renaming());
     assert_eq!((app.rename_text(), app.rename_hint()), (Some("draft.txt"), Some("Access is denied.")));
-    assert_eq!(app.tab().error, None, "the message sits next to the editor instead of the status bar");
+    assert_eq!(app.tab().status_text(), None, "the message sits next to the editor instead of the status bar");
     assert_eq!(selected(&app), ["a.txt"]);
     assert!(hint_colors(&mut app));
     typed(&mut app, "final");
@@ -1542,7 +1542,7 @@ fn a_rename_the_provider_refuses_reopens_the_editor_with_the_typed_name() {
     key(&mut app, Key::F(2), NO);
     app.on_provider_event(ProviderEvent::OpDone { tab, id, error: Some("The disk is full.".into()), report: None }, t0());
     assert_eq!((app.rename_text(), app.rename_hint()), (Some("b.txt"), None), "an editor already open is left alone");
-    assert_eq!(app.tab().error.as_deref(), Some("The disk is full."));
+    assert_eq!(app.tab().status_text(), Some("The disk is full."));
 }
 
 #[test]
@@ -1629,7 +1629,7 @@ fn the_new_item_dialog_creates_files_from_templates_folders_and_shortcuts() {
     typed(&mut app, r"relative\path");
     key(&mut app, Key::Enter, NO);
     assert!(ops(&mut app).is_empty());
-    assert!(app.tab().error.as_deref().is_some_and(|e| e.contains("full path")));
+    assert!(app.tab().status_text().is_some_and(|e| e.contains("full path")));
 
     let mut app = app_at("This PC");
     key(&mut app, Key::Char('I'), CTRL_SHIFT);
@@ -1701,7 +1701,7 @@ fn the_folder_icon_command_asks_for_an_icon_location_and_writes_it_for_the_selec
     assert_eq!(op, FileOp::FolderIcon { folder: p(r"C:\x\photos"), icon: Some(p(r"C:\i\cam.ico")), index: 2 });
     let epoch = app.icon_epoch;
     done(&mut app, id, op, &[(r"C:\x\photos", r"C:\i\cam.ico")]);
-    assert_eq!((app.icon_epoch, app.tab().error.as_deref()), (epoch + 1, Some(r"Changed the icon of C:\x\photos")));
+    assert_eq!((app.icon_epoch, app.tab().status_text()), (epoch + 1, Some(r"Changed the icon of C:\x\photos")));
     select(&mut app, &["a.txt"]);
     app.run_action("file.folder_icon", t0());
     assert_eq!(app.nav.palette.as_ref().unwrap().pick, Pick::FolderIcon(p(r"C:\x")), "without a selected folder the current one changes");
@@ -1717,7 +1717,7 @@ fn restoring_the_default_folder_icon_writes_through_the_same_operation_without_a
     assert_eq!(op, FileOp::FolderIcon { folder: p(r"C:\x\photos"), icon: None, index: 0 });
     let epoch = app.icon_epoch;
     done(&mut app, id, op, &[(r"C:\x\photos", r"C:\x\photos")]);
-    assert_eq!((app.icon_epoch, app.tab().error.as_deref()), (epoch + 1, Some(r"Restored the default icon of C:\x\photos")));
+    assert_eq!((app.icon_epoch, app.tab().status_text()), (epoch + 1, Some(r"Restored the default icon of C:\x\photos")));
 }
 
 #[test]
@@ -1726,7 +1726,7 @@ fn a_new_folder_with_the_selection_takes_the_items_and_is_renamed() {
     deliver(&mut app, &[("New folder", true), ("a.txt", false), ("b.txt", false)]);
     assert!(app.run_action("file.new_folder_with_selection", t0()));
     assert!(ops(&mut app).is_empty());
-    assert_eq!(app.tab().error.as_deref(), Some("Select the items to put into a new folder"));
+    assert_eq!(app.tab().status_text(), Some("Select the items to put into a new folder"));
     select(&mut app, &["a.txt", "b.txt"]);
     app.run_action("file.new_folder_with_selection", t0());
     let [(id, op)] = ops(&mut app).try_into().unwrap();
@@ -1751,7 +1751,7 @@ fn a_new_stream_asks_for_its_name_and_reports_the_result() {
     deliver(&mut app, &[("a.txt", false)]);
     app.run_action("file.new_stream", t0());
     assert!(app.nav.palette.is_none());
-    assert_eq!(app.tab().error.as_deref(), Some("Select a file to add a stream to"));
+    assert_eq!(app.tab().status_text(), Some("Select a file to add a stream to"));
     select(&mut app, &["a.txt"]);
     app.run_action("file.new_stream", t0());
     assert_eq!(app.nav.palette.as_ref().unwrap().pick, Pick::Stream(p(r"C:\x\a.txt")));
@@ -1764,7 +1764,7 @@ fn a_new_stream_asks_for_its_name_and_reports_the_result() {
     let [(id, op)] = ops(&mut app).try_into().unwrap();
     assert_eq!(op, FileOp::NewStream { item: p(r"C:\x\a.txt"), name: b"meta".to_vec() });
     done(&mut app, id, op, &[(r"C:\x\a.txt", r"C:\x\a.txt")]);
-    assert_eq!(app.tab().error.as_deref(), Some(r"Created the stream C:\x\a.txt:meta"));
+    assert_eq!(app.tab().status_text(), Some(r"Created the stream C:\x\a.txt:meta"));
     assert_eq!(app.undo_depth(), (0, 0));
 }
 
@@ -1776,7 +1776,7 @@ fn paste_into_the_selected_folder_and_copy_paths_in_quotes() {
         select(&mut app, names);
         key(&mut app, Key::Char('V'), CTRL_SHIFT);
         assert!(ops(&mut app).is_empty());
-        assert_eq!(app.tab().error.as_deref(), Some("Select one folder to paste into"));
+        assert_eq!(app.tab().status_text(), Some("Select one folder to paste into"));
     }
     select(&mut app, &["sub"]);
     key(&mut app, Key::Char('V'), CTRL_SHIFT);
@@ -1842,12 +1842,12 @@ fn the_terminal_opens_the_folder_or_up_to_five_selected_folders() {
     app.run_action("app.terminal", t0());
     let first: Vec<FsPath> = dirs[..5].iter().map(|d| p(&format!(r"C:\x\{d}"))).collect();
     assert_eq!(launches(&mut app), [Launch::Terminal { dirs: first, admin: false }]);
-    assert_eq!(app.tab().error.as_deref(), Some("Opened the first 5 of 7 folders in the terminal"));
+    assert_eq!(app.tab().status_text(), Some("Opened the first 5 of 7 folders in the terminal"));
     let mut app = app_at("This PC");
     deliver(&mut app, &[("C:", true)]);
     app.run_action("app.terminal", t0());
     assert!(launches(&mut app).is_empty());
-    assert_eq!(app.tab().error.as_deref(), Some("This location cannot be opened in a terminal"), "without a known home folder there is nowhere to go");
+    assert_eq!(app.tab().status_text(), Some("This location cannot be opened in a terminal"), "without a known home folder there is nowhere to go");
     std::sync::Arc::make_mut(&mut app.nav.sidebar.places).folders.push((crate::ui::sidebar::KnownFolder::Home, Location::parse(r"C:\Users\u").unwrap()));
     app.run_action("app.terminal", t0());
     assert_eq!(launches(&mut app), [Launch::Terminal { dirs: vec![p(r"C:\Users\u")], admin: false }], "This PC opens the terminal in the home folder as Explorer does");
@@ -1951,7 +1951,7 @@ fn restore_all_from_the_sidebar_lists_the_bin_first_when_it_is_not_open() {
     assert!(app.run_action("bin.restore_all", t0()));
     let (gen, out, path) = app.drain_effects().find_map(|e| if let Effect::Provider { req: ProviderRequest::List { gen, out, path, .. }, .. } = e { Some((gen, out, path)) } else { None }).expect("the bin is listed");
     assert_eq!(path, *Location::recycle_bin().path());
-    assert!(app.tab().error.is_none());
+    assert!(app.tab().status_text().is_none());
     let (listing, keys) = bin_listing(&[BIN_REPORT, BIN_OLD]);
     let snap = |done: bool, listing: Listing, keys: SortKeys| Arc::new(DirSnapshot { gen, path: path.clone(), order: (0..listing.len() as u32).collect(), listing, keys, view: ViewSpec::default(), done, error: None, elapsed: Duration::ZERO });
     out.publish(snap(false, Listing::default(), SortKeys::new(CaseMode::Insensitive)));
@@ -1972,9 +1972,9 @@ fn restore_all_from_the_sidebar_lists_the_bin_first_when_it_is_not_open() {
     let (gen, out) = app.drain_effects().find_map(|e| if let Effect::Provider { req: ProviderRequest::List { gen, out, .. }, .. } = e { Some((gen, out)) } else { None }).unwrap();
     out.publish(Arc::new(DirSnapshot { gen, path: path.clone(), listing: Listing::default(), keys: SortKeys::new(CaseMode::Insensitive), order: Vec::new(), view: ViewSpec::default(), done: true, error: None, elapsed: Duration::ZERO }));
     app.poll();
-    assert_eq!(app.tab().error.as_deref(), Some(S::UiEmptyBin.t()));
+    assert_eq!(app.tab().status_text(), Some(S::UiEmptyBin.t()));
     app.run_action("bin.restore", t0());
-    assert_eq!(app.tab().error.as_deref(), Some("Open the Recycle Bin to restore items"));
+    assert_eq!(app.tab().status_text(), Some("Open the Recycle Bin to restore items"));
 }
 
 #[test]
@@ -2239,16 +2239,16 @@ fn an_error_in_the_status_bar_goes_away_after_five_seconds() {
     let mut a = crate::ui::harness::app(&["a.txt"]);
     let mut g = Gfx::new(crate::text::tests::Mono, 256);
     let t0 = Instant::now();
-    a.status("Something failed");
+    a.status_error("Something failed");
     a.frame(&mut g, t0);
-    a.on_event(&Event::Timer, t0 + ERROR_FOR - Duration::from_millis(1));
-    assert!(a.tab().error.is_some(), "it stays for the full five seconds");
-    a.status("Something else failed");
-    a.frame(&mut g, t0 + ERROR_FOR - Duration::from_millis(1));
-    a.on_event(&Event::Timer, t0 + ERROR_FOR);
-    assert!(a.tab().error.is_some(), "a new error starts its own five seconds");
-    a.on_event(&Event::Timer, t0 + ERROR_FOR * 2);
-    assert!(a.tab().error.is_none());
+    a.on_event(&Event::Timer, t0 + STATUS_FOR - Duration::from_millis(1));
+    assert!(a.tab().status_text().is_some(), "it stays for the full five seconds");
+    a.status_error("Something else failed");
+    a.frame(&mut g, t0 + STATUS_FOR - Duration::from_millis(1));
+    a.on_event(&Event::Timer, t0 + STATUS_FOR);
+    assert!(a.tab().status_text().is_some(), "a new error starts its own five seconds");
+    a.on_event(&Event::Timer, t0 + STATUS_FOR * 2);
+    assert!(a.tab().status_text().is_none());
     assert!(a.dirty);
 }
 
@@ -2426,7 +2426,7 @@ fn renaming_a_drive_is_offered_in_its_menu_and_shell_failures_show_in_the_status
     select(&mut app, &["Z:"]);
     assert!(app.labelled_drive().is_none());
     app.on_event(&Event::ShellError("Cannot open the Share window: Access is denied.".into()), t0());
-    assert_eq!(app.tab().error.as_deref(), Some("Cannot open the Share window: Access is denied."));
+    assert_eq!(app.tab().status_text(), Some("Cannot open the Share window: Access is denied."));
 }
 
 #[test]
@@ -2511,8 +2511,8 @@ fn the_undo_bar_belongs_to_its_tab_and_yields_to_status_errors() {
     let [(id, op)] = ops(&mut app).try_into().unwrap();
     done(&mut app, id, op, &[(r"C:\x\a.txt", r"C:\$Recycle.Bin\S\$R1")]);
     assert_eq!(app.tab().undo.map(|(n, _)| n), Some(1));
-    app.status("the folder went away");
-    assert_eq!(app.tab().error.as_deref(), Some("the folder went away"), "the error stays visible while the bar waits");
+    app.status_error("the folder went away");
+    assert_eq!(app.tab().status_text(), Some("the folder went away"), "the error stays visible while the bar waits");
     key(&mut app, Key::Char('T'), CTRL);
     deliver(&mut app, &[("b.txt", false)]);
     assert_ne!(app.tabs.cur, 0, "the second tab is active now");
@@ -2642,7 +2642,7 @@ fn a_document_or_several_pictures_do_not_change_the_background() {
         select(&mut app, names);
         app.run_action("file.wallpaper", t0());
         assert!(!app.drain_effects().any(|e| matches!(e, Effect::Provider { req: ProviderRequest::Launch { .. }, .. })), "{names:?}");
-        assert_eq!(app.tab().error.as_deref(), Some(S::OpsExtraSelectWallpaper.t()));
+        assert_eq!(app.tab().status_text(), Some(S::OpsExtraSelectWallpaper.t()));
     }
 }
 
@@ -2774,7 +2774,7 @@ fn linux_content_drop_failures_stay_visible_in_the_status_and_operation_panel() 
     let tab = app.tab().id;
     let message = "Permission denied";
     app.on_provider_event(ProviderEvent::OpDone { tab, id, error: Some(message.into()), report: Some(OpReport::new(op, Vec::new())) }, t0());
-    assert_eq!(app.tab().error.as_deref(), Some(message));
+    assert_eq!(app.tab().status_text(), Some(message));
     assert!(matches!(&app.job_states()[0].1, crate::ui::JobState::Failed(error) if error == message));
     assert!(selected(&app).is_empty());
 }

@@ -35,11 +35,13 @@ impl App {
 
     pub fn show_open_errors(&mut self, errors: &[ResolveError]) {
         if let Some(e) = errors.first() {
-            self.tab_mut().error = Some(match e {
-                ResolveError::UnknownShellLocation(s) => self.hand_to_explorer(s),
-                ResolveError::Invalid(s) => crate::tr!(S::UiInvalidPath, path = crate::redact::passwords(s)),
-            });
-            self.dirty = true;
+            match e {
+                ResolveError::UnknownShellLocation(s) => match self.hand_to_explorer(s) {
+                    Ok(note) => self.status(note),
+                    Err(error) => self.status_error(error),
+                },
+                ResolveError::Invalid(s) => self.status_error(crate::tr!(S::UiInvalidPath, path = crate::redact::passwords(s))),
+            }
         }
     }
 
@@ -258,7 +260,7 @@ impl App {
         let Some(&e) = listing.entries.get(i as usize) else { return };
         if t.view_loc.is_recycle_bin() {
             let name = name::display(listing.name(i)).into_owned();
-            self.tab_mut().error = Some(crate::tr!(S::UiInRecycleBin, name = name));
+            self.tab_mut().notice(crate::tr!(S::UiInRecycleBin, name = name));
             return;
         }
         if self.caps.unix_paths && t.view_loc.path().is_network() {

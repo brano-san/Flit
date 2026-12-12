@@ -182,11 +182,11 @@ fn the_run_question_can_run_the_program_in_a_terminal_instead() {
 fn running_as_root_on_linux_warns_about_root_rather_than_windows_drag_and_drop() {
     let mut app = app_with(&["a"]);
     app.warn_elevated();
-    let shown = app.tab().error.clone().unwrap();
+    let shown = app.tab().status_text().map(str::to_owned).unwrap();
     assert!(shown.contains("root") && !shown.contains("Windows"), "{shown}");
     app.caps.unix_paths = false;
     app.warn_elevated();
-    let shown = app.tab().error.clone().unwrap();
+    let shown = app.tab().status_text().map(str::to_owned).unwrap();
     assert!(shown.contains("administrator") && shown.contains("Windows"), "Windows keeps its own notice: {shown}");
 }
 

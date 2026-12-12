@@ -257,7 +257,7 @@ impl App {
                     if self.dialogs.form.is_none() {
                         self.ask_git_switch(tab, dir, from, branch);
                     } else {
-                        self.status(crate::tr!(S::GitBranchSwitchBlocked, branch = branch));
+                        self.status_error(crate::tr!(S::GitBranchSwitchBlocked, branch = branch));
                     }
                 }
             }
@@ -348,7 +348,7 @@ impl App {
         match dir {
             Some(d) if in_repo || !need_repo => Some((id, d)),
             _ => {
-                self.status(S::GitErrorNotRepo.t());
+                self.status_error(S::GitErrorNotRepo.t());
                 None
             }
         }
@@ -356,7 +356,7 @@ impl App {
 
     pub(super) fn git_run(&mut self, op: GitOp) {
         if op == GitOp::Sync && !self.git_can_sync() {
-            return self.status(S::GitErrorNoUpstream.t());
+            return self.status_error(S::GitErrorNoUpstream.t());
         }
         let need_repo = !matches!(op, GitOp::Init | GitOp::Clone { .. });
         if let Some((tab, dir)) = self.git_target(need_repo) {
@@ -611,18 +611,18 @@ fn started_text(op: &GitOp) -> String {
 impl App {
     fn git_failed(&mut self, tab: TabId, op: &GitOp, e: &str) {
         match crate::git::failure(e) {
-            crate::git::Failure::Missing => self.status(if self.caps.unix_paths { S::GitErrorInstallLinux } else { S::GitErrorInstallWindows }.t()),
+            crate::git::Failure::Missing => self.status_error(if self.caps.unix_paths { S::GitErrorInstallLinux } else { S::GitErrorInstallWindows }.t()),
             crate::git::Failure::Auth if self.dialogs.form.is_none() => {
-                let Some(dir) = self.git_dir_of(tab) else { return self.status(crate::tr!(S::GitErrorFailed, error = e)) };
+                let Some(dir) = self.git_dir_of(tab) else { return self.status_error(crate::tr!(S::GitErrorFailed, error = e)) };
                 self.open_git_auth(op, dir, e, None);
             }
-            _ => self.status(crate::tr!(S::GitErrorFailed, error = e)),
+            _ => self.status_error(crate::tr!(S::GitErrorFailed, error = e)),
         }
     }
 
     fn open_git_auth(&mut self, op: &GitOp, dir: FsPath, error: &str, github: Option<crate::git::GithubLogin>) {
         use crate::git::GithubLogin;
-        self.status(crate::tr!(S::GitErrorFailed, error = error));
+        self.status_error(crate::tr!(S::GitErrorFailed, error = error));
         let Some(command) = crate::git::op_command(op).filter(|_| self.dialogs.form.is_none()) else { return };
         let mut controls = vec![Control::paragraph(crate::tr!(S::GitErrorAuthText, command = command)), Control::line(error)];
         let mut buttons = vec![S::GitErrorAuthOpen.t()];

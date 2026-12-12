@@ -194,7 +194,7 @@ impl App {
             }
             ProviderEvent::OpNotice { tab, text } => {
                 if let Some(k) = self.tabs.items.iter().position(|t| t.id == tab) {
-                    self.tabs.items[k].error = Some(crate::i18n::localize(&text).into_owned());
+                    self.tabs.items[k].notice(text);
                     self.dirty |= k == self.tabs.cur;
                 }
             }

@@ -154,7 +154,7 @@ fn edit_tags_menu_checks_shared_tags_and_toggles_them() {
     select(&mut app, &[]);
     app.remove_tags();
     assert!(requests(&mut app).is_empty());
-    assert_eq!(app.tab().error.as_deref(), Some("Select the items to tag"));
+    assert_eq!(app.tab().status_text(), Some("Select the items to tag"));
     assert_eq!(app.selection_tags(), (0, 0));
 }
 
@@ -184,12 +184,12 @@ fn linux_folders_offer_tags_and_other_places_say_where_tags_work() {
     assert_eq!(edit_tags_shown(&mut wsl), None, "WSL folders on Windows stay untaggable");
     wsl.toggle_tag(0);
     assert!(requests(&mut wsl).is_empty());
-    assert_eq!(wsl.tab().error.as_deref(), Some("Tags work only for items on local NTFS drives"));
+    assert_eq!(wsl.tab().status_text(), Some("Tags work only for items on local NTFS drives"));
     let mut trash = app_at(Location::recycle_bin(), linux, &[("old.txt", 0)]);
     select(&mut trash, &["old.txt"]);
     trash.toggle_tag(0);
     assert!(requests(&mut trash).is_empty());
-    assert_eq!(trash.tab().error.as_deref(), Some("Tags work only for items on local disks with ext4, Btrfs, XFS or a similar file system"));
+    assert_eq!(trash.tab().status_text(), Some("Tags work only for items on local disks with ext4, Btrfs, XFS or a similar file system"));
 }
 
 #[test]
@@ -212,8 +212,11 @@ fn changes_from_the_store_retag_open_folders_and_wait_for_new_entries() {
     got.sort();
     assert_eq!(got, [("a.txt".into(), 0b01), ("b.txt".into(), 0b10), ("c.txt".into(), 0)]);
     assert_eq!(app.tag_defs().len(), 2);
-    app.on_tags(TagEvent::Status("Nope".into()), now);
-    assert_eq!(app.tab().error.as_deref(), Some("Nope"));
+    app.on_tags(TagEvent::Status("Tagged".into()), now);
+    assert_eq!(app.accessibility().by_name("Tagged").unwrap().role, crate::a11y::Role::Status);
+    app.on_tags(TagEvent::Error("Nope".into()), now);
+    assert_eq!(app.accessibility().by_name("Nope").unwrap().role, crate::a11y::Role::Alert);
+    assert_eq!(app.tab().status_text(), Some("Nope"));
 }
 
 #[test]
@@ -222,7 +225,7 @@ fn palette_flows_create_rename_recolor_and_delete_tags() {
     select(&mut app, &["a.txt"]);
     app.run_action("tags.new", Instant::now());
     pick(&mut app, Some("work"), 0);
-    assert_eq!(app.tab().error.as_deref(), Some("A tag with this name already exists"));
+    assert_eq!(app.tab().status_text(), Some("A tag with this name already exists"));
     assert!(matches!(&app.nav.palette, Some(p) if matches!(&p.pick, Pick::Tags(TagPick::Name { tag: None, .. }))));
     app.close_palette();
     app.run_action("tags.new", Instant::now());
