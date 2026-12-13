@@ -592,6 +592,7 @@ impl App {
                     self.reload(k, now);
                 }
             }
+            Then::Preview if error.is_none() => self.reload_preview(),
             Then::Clipboard | Then::Drag => {
                 if error.is_none() {
                     self.unpacked(then, report.items.iter().map(|(_, to)| to.clone()).collect());

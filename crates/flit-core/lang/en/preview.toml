@@ -10,6 +10,7 @@ shortcut = "Shortcut to {target}"
 too_large = "The file is too large to preview"
 online_only = "Stored online only.\nPreviewing downloads the file to this device."
 download = "Download to preview"
+from_web = "This file came from the internet, and its preview handler will not show it.\nUnblock the file if you trust it."
 copy_image = "Copy Image"
 truncated = ["Showing the first {n} character", "Showing the first {n} characters"]
 folders = ["{n} Folder", "{n} Folders"]

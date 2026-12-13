@@ -10,6 +10,7 @@ shortcut = "Verknüpfung zu {target}"
 too_large = "Die Datei ist für eine Vorschau zu groß"
 online_only = "Nur online gespeichert.\nFür die Vorschau wird die Datei auf dieses Gerät heruntergeladen."
 download = "Für die Vorschau herunterladen"
+from_web = "Diese Datei stammt aus dem Internet, daher zeigt ihr Vorschauhandler sie nicht an.\nHeben Sie die Blockierung auf, wenn Sie der Datei vertrauen."
 copy_image = "Bild kopieren"
 truncated = ["{n} Zeichen vom Textanfang angezeigt", "{n} Zeichen vom Textanfang angezeigt"]
 folders = ["{n} Ordner", "{n} Ordner"]

@@ -682,6 +682,7 @@ unsafe fn show(parent: isize, host: HWND, gen: u64, what: Hosted, path: &FsPath,
             }
             SESSIONS.with(|s| s.borrow_mut().insert(parent, Session { host, gen, path: path.clone(), handler, media, shown: (-1.0, -1.0, false) }));
         }
+        Err(OpenError::Failed(_)) if matches!(what, Hosted::Handler(_)) && crate::preview::blocked(path) => post(parent, HostEvent::FromWeb { gen }),
         Err(OpenError::Failed(e)) => post(parent, HostEvent::Failed { gen, message: format!("The preview could not be shown: {}", crate::error_reason(&e)) }),
         Err(OpenError::Silent) => {
             let Hosted::Handler(clsid) = &what else { return };

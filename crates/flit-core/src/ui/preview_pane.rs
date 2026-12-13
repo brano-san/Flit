@@ -132,6 +132,7 @@ pub enum PaneHit {
     Tag(usize),
     NewTag,
     Download,
+    Unblock,
     Pretty,
     SvgBackground,
     Body,
@@ -1315,6 +1316,11 @@ impl App {
             PaneHit::Download => {
                 let p = &mut self.preview;
                 p.download = std::mem::take(&mut p.key);
+            }
+            PaneHit::Unblock => {
+                if let Some(path) = self.preview.subject.as_ref().and_then(|s| s.path.clone()) {
+                    self.start_op(crate::provider::FileOp::SetAttributes { items: vec![path], set: 0, clear: 0, unblock: true }, crate::undo::Origin::Fresh, super::ops::Then::Preview);
+                }
             }
             PaneHit::Pretty => self.toggle_pretty(),
             PaneHit::SvgBackground => {

@@ -702,6 +702,7 @@ pub enum Note {
     Shortcut(String),
     TooLarge,
     OnlineOnly,
+    FromWeb,
 }
 
 impl Note {
@@ -714,6 +715,7 @@ impl Note {
             Note::Shortcut(target) => crate::tr!(S::PreviewShortcut, target = target),
             Note::TooLarge => S::PreviewTooLarge.t().to_owned(),
             Note::OnlineOnly => S::PreviewOnlineOnly.t().to_owned(),
+            Note::FromWeb => S::PreviewFromWeb.t().to_owned(),
         }
     }
 }
@@ -784,6 +786,7 @@ impl std::fmt::Debug for Frames {
 pub enum HostEvent {
     Ready { gen: u64, ms: u32 },
     Failed { gen: u64, message: String },
+    FromWeb { gen: u64 },
     Media { gen: u64, position: f64, duration: f64, playing: bool },
     Metadata { gen: u64, rows: Vec<(crate::i18n::S, String)> },
     Frame(Frames),

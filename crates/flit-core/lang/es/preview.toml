@@ -10,6 +10,7 @@ shortcut = "Acceso directo a {target}"
 too_large = "El archivo es demasiado grande para la vista previa"
 online_only = "Solo disponible en línea.\nAl mostrar la vista previa, el archivo se descargará en este dispositivo."
 download = "Descargar para la vista previa"
+from_web = "Este archivo procede de Internet y su controlador de vista previa no lo muestra.\nDesbloquéalo si confías en él."
 copy_image = "Copiar imagen"
 truncated = ["Se muestra el primer carácter ({n})", "Se muestran los primeros {n} caracteres", "Se muestran los primeros {n} caracteres"]
 folders = ["{n} carpeta", "{n} carpetas", "{n} carpetas"]

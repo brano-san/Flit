@@ -300,7 +300,7 @@ impl App {
     fn request_facts(&mut self) {
         let p = &mut self.preview;
         let wanted =
-            matches!(p.content, Content::Basic(None | Some(Note::Message(_) | Note::CannotPlay(_) | Note::TooLarge)) | Content::Handler | Content::Image | Content::Media { .. }) || matches!(&p.content,Content::Pdf(pdf) if pdf.title.is_empty() && pdf.author.is_empty());
+            matches!(p.content, Content::Basic(None | Some(Note::Message(_) | Note::CannotPlay(_) | Note::TooLarge | Note::FromWeb)) | Content::Handler | Content::Image | Content::Media { .. }) || matches!(&p.content,Content::Pdf(pdf) if pdf.title.is_empty() && pdf.author.is_empty());
         if !wanted || p.facts_gen == p.gen || p.gen == 0 {
             return;
         }
@@ -324,6 +324,11 @@ impl App {
                 let media = !p.host.handler;
                 p.host = Host::default();
                 p.content = if media { Content::Basic(Some(Note::CannotPlay(message))) } else { Content::Basic(Some(Note::Message(message))) };
+            }
+            HostEvent::FromWeb { gen } if gen == p.host.gen => {
+                p.restore_cover();
+                p.host = Host::default();
+                p.content = Content::Basic(Some(Note::FromWeb));
             }
             HostEvent::Media { gen, position, duration, playing } if gen == p.host.gen => p.media = Media { position, duration, playing },
             HostEvent::Metadata { gen, rows } if gen == p.host.gen && gen != 0 => {
@@ -358,9 +363,13 @@ impl App {
 
     pub(in crate::ui) fn reload_released_preview(&mut self) {
         if std::mem::take(&mut self.preview.released) {
-            self.preview.key = 0;
-            self.dirty = true;
+            self.reload_preview();
         }
+    }
+
+    pub(in crate::ui) fn reload_preview(&mut self) {
+        self.preview.key = 0;
+        self.dirty = true;
     }
 
     pub(super) fn place_host(&mut self) {

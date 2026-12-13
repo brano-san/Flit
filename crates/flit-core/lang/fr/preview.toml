@@ -10,6 +10,7 @@ shortcut = "Raccourci vers {target}"
 too_large = "Le fichier est trop volumineux pour l’aperçu"
 online_only = "Stocké uniquement en ligne.\nL’affichage de l’aperçu télécharge le fichier sur cet appareil."
 download = "Télécharger pour l’aperçu"
+from_web = "Ce fichier provient d’Internet, et son gestionnaire d’aperçu ne l’affiche pas.\nDébloquez-le si vous lui faites confiance."
 copy_image = "Copier l’image"
 truncated = ["Caractères du début affichés : {n}", "Affichage limité aux {n} premiers caractères", "Affichage limité aux {n} premiers caractères"]
 folders = ["{n} dossier", "{n} dossiers", "{n} dossiers"]

@@ -10,6 +10,7 @@ shortcut = "指向 {target} 的快捷方式"
 too_large = "文件太大，无法预览"
 online_only = "此文件仅联机可用。\n预览时会将文件下载到此设备。"
 download = "下载并预览"
+from_web = "此文件来自 Internet，其预览处理程序不会显示它。\n如果信任此文件，请解除阻止。"
 copy_image = "复制图像"
 truncated = ["显示前 {n} 个字符"]
 folders = ["{n} 个文件夹"]

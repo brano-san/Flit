@@ -135,6 +135,7 @@ pub(super) enum Then {
     Clipboard,
     Drag,
     Reload,
+    Preview,
 }
 
 struct Pending {

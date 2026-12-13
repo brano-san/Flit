@@ -1365,6 +1365,41 @@ fn a_hosted_preview_released_for_an_operation_hides_and_comes_back_when_it_ends(
     assert_eq!(requests(&mut a).len(), 1, "the file is still there, so its preview comes back");
 }
 
+#[test]
+fn a_file_from_the_internet_offers_unblocking_and_previews_again_once_unblocked() {
+    let mut a = app((1200, 700));
+    a.set_pane_state(PaneState { visible: true, ..Default::default() });
+    select(&mut a, "c.docx");
+    frame(&mut a);
+    let r = requests(&mut a).pop().unwrap();
+    a.on_preview(r.gen, PreviewData::Handler("{84F66100-FF7C-4fb4-B0C0-02CD7FB668FE}".into()));
+    frame(&mut a);
+    a.drain_effects().for_each(drop);
+    a.on_event(&Event::Hosted(HostEvent::FromWeb { gen: r.gen + 1 }), Instant::now());
+    assert!(matches!(a.preview.content, Content::Handler), "another preview's refusal changes nothing");
+    a.on_event(&Event::Hosted(HostEvent::FromWeb { gen: r.gen }), Instant::now());
+    assert!(matches!(a.preview.content, Content::Basic(Some(Note::FromWeb))));
+    frame(&mut a);
+    let b = a.preview_rect(PaneHit::Unblock).expect("an unblock button");
+    let (x, y) = (b.x + b.w / 2.0, b.y + b.h / 2.0);
+    a.on_event(&Event::MouseMove { x, y }, Instant::now());
+    a.on_event(&Event::MouseDown { x, y, button: crate::input::MouseButton::Left, clicks: 1 }, Instant::now());
+    a.on_event(&Event::MouseUp { x, y, button: crate::input::MouseButton::Left }, Instant::now());
+    let path = FsPath::parse(r"C:\work\c.docx").unwrap();
+    let (id, op) = a
+        .drain_effects()
+        .find_map(|e| if let Effect::Provider { req: crate::provider::ProviderRequest::Op { id, op, .. }, .. } = e { Some((id, op)) } else { None })
+        .expect("the click starts an operation");
+    assert_eq!(op, crate::provider::FileOp::SetAttributes { items: vec![path.clone()], set: 0, clear: 0, unblock: true });
+    frame(&mut a);
+    assert!(requests(&mut a).is_empty(), "the preview waits for the file to be unblocked");
+    let tab = a.tab().id;
+    a.op_done(tab, id, None, Some(crate::provider::OpReport::new(op, vec![(path.clone(), path.clone())])), Instant::now());
+    frame(&mut a);
+    let again = requests(&mut a).pop().expect("the unblocked file previews again");
+    assert_eq!(again.path, path);
+}
+
 fn nested_icon_app() -> App {
     let mut a = App::new(Persisted { path: Location::parse("/tmp/root").unwrap(), ..Default::default() }, Vec::new(), 0, false, 1.0, (1200, 700), Instant::now());
     let view = crate::sort::ViewSpec { deep: true, ..Default::default() };

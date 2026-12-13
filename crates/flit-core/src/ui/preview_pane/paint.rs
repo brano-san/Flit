@@ -677,14 +677,18 @@ impl App {
                 self.text_line(g, &mut y, l, small, t.text_dim);
             }
         }
-        if matches!(self.preview.content, Content::Basic(Some(Note::OnlineOnly))) {
+        let action = match self.preview.content {
+            Content::Basic(Some(Note::OnlineOnly)) => Some((S::PreviewDownload.t(), PaneHit::Download)),
+            Content::Basic(Some(Note::FromWeb)) => Some((S::PropertiesUnblock.t(), PaneHit::Unblock)),
+            _ => None,
+        };
+        if let Some((label, hit)) = action {
             y += self.s(8.0);
-            let label = S::PreviewDownload.t();
             let w = (g.measure(label, small) + self.s(28.0)).min(b.w).round();
             let r = Rect::new(b.x, (b.y + y - self.preview.scroll).round(), w, self.s(BUTTON_H));
-            let hot = matches!(self.hover, Hit::Preview(PaneHit::Download)).then_some(t.accent);
+            let hot = (self.hover == Hit::Preview(hit)).then_some(t.accent);
             Paint::new(g, t, self.scale).button(r, label, small, hot);
-            self.preview.buttons.push((r, PaneHit::Download));
+            self.preview.buttons.push((r, hit));
             y += r.h;
         }
         y
