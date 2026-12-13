@@ -2,6 +2,11 @@ use super::*;
 
 impl App {
     pub fn on_event(&mut self, ev: &Event, now: Instant) {
+        match *ev {
+            Event::MouseMove { x, y } | Event::MouseDown { x, y, .. } | Event::MouseUp { x, y, .. } => self.pointer_position = Some((x, y)),
+            Event::MouseLeave | Event::Focus(false) => self.pointer_position = None,
+            _ => {}
+        }
         if self.tip_pinned() && matches!(ev, Event::MouseDown { .. } | Event::Key { key: Key::Escape, pressed: true, .. }) {
             self.tip_hide();
             return;
@@ -262,6 +267,7 @@ impl App {
             Hit::QuickField | Hit::FilterField | Hit::PaletteField | Hit::Settings(settings_page::SHit::Search) => CursorIcon::Text,
             Hit::Preview(preview_pane::PaneHit::Split) => self.preview_cursor(),
             Hit::Preview(preview_pane::PaneHit::Body | preview_pane::PaneHit::ArchivePath(_)) if self.preview_text_at(x, y) => CursorIcon::Text,
+            Hit::Preview(preview_pane::PaneHit::Body) if self.can_pan_at(x, y) => CursorIcon::Hand,
             Hit::PanelSep(k) => self.sep_cursor(k),
             _ => CursorIcon::Default,
         };

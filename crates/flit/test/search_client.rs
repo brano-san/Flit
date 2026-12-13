@@ -67,6 +67,20 @@ fn tag_cell(files: &[&str]) -> TagCell {
 }
 
 #[test]
+fn disabled_tags_block_direct_and_portable_queries() {
+    let (me, rx) = unbounded();
+    let (out, events) = unbounded();
+    let mut w = Worker::<crate::P>::new(rx, me, out, Arc::new(|| {}), 0, tag_cell(&[r"C:\a.txt"]));
+    w.tags_enabled = false;
+    for text in ["tag:important", "portable-tag:travel", "ext:txt OR tag:important"] {
+        w.request(7, Arc::new(AtomicU64::new(1)), SearchRequest::Query { gen: 1, text: text.into(), conditions: Vec::new(), sort: SearchSort::default(), scope: SearchScope::All, paths: Default::default() });
+        let result: Vec<_> = events.try_iter().map(|(_, ev)| ev).collect();
+        assert_eq!(result, [SearchEvent::Done { gen: 1, total: 0, version: 0 }, SearchEvent::QueryError { gen: 1, message: S::ErrorsTagsDisabled.t().into() }]);
+        assert!(w.links.is_empty());
+    }
+}
+
+#[test]
 fn tag_queries_are_answered_from_the_tag_store_and_follow_its_changes() {
     let (me, rx) = unbounded();
     let (out, events) = unbounded();

@@ -8,7 +8,7 @@ use std::path::Path;
 use std::time::Duration;
 
 pub(crate) const COMMAND: &str = "--preview-svg-worker";
-const FILE_LIMIT: u64 = 2 << 20;
+pub(super) const FILE_LIMIT: u64 = 2 << 20;
 const EXPANDED_LIMIT: u64 = 16 << 20;
 const MEMORY_LIMIT: usize = 256 << 20;
 

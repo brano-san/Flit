@@ -514,6 +514,7 @@ pub(super) struct Sidebar {
     pub leaving: Vec<Leaving>,
     pub gaps: Vec<(Rect, usize)>,
     pub tags: Arc<Tags>,
+    pub tags_disabled: bool,
     pub bar_w: f32,
 }
 
@@ -724,7 +725,7 @@ impl Sidebar {
     }
 
     pub fn is_hidden(&self, s: Section) -> bool {
-        self.prefs.hidden.iter().any(|c| c == s.id())
+        (self.tags_disabled && s == Section::Tags) || self.prefs.hidden.iter().any(|c| c == s.id())
     }
 
     pub(super) fn available(&self, s: Section) -> bool {
@@ -734,7 +735,7 @@ impl Sidebar {
             Section::Libraries => !p.libraries.is_empty(),
             Section::Storage => !p.drives.is_empty(),
             Section::Wsl => !p.wsl.is_empty(),
-            Section::Tags => true,
+            Section::Tags => !self.tags_disabled,
         }
     }
 

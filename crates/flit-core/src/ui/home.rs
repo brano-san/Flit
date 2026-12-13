@@ -160,7 +160,7 @@ impl App {
         let recent: Vec<usize> = self.recent_items().map(|(i, _)| i).collect();
         let sc = self.scale;
         let s = |v: f32| (v * sc).round();
-        let shown: Vec<Widget> = Widget::ALL.into_iter().filter(|&w| self.widget_shown(w)).collect();
+        let shown: Vec<Widget> = Widget::ALL.into_iter().filter(|&w| (w != Widget::Tags || self.tags_enabled()) && self.widget_shown(w)).collect();
         let (drives, tags, recent_off, on_home) = (self.nav.sidebar.places.drives.len(), self.nav.sidebar.tags.defs.len(), self.nav.sidebar.places.recent_off, self.on_home());
         let h = &mut self.nav.home;
         h.area = area;
@@ -302,7 +302,7 @@ impl App {
     fn home_page_menu(&mut self, x: f32, y: f32) {
         let menu = self.collect(|a, m| {
             a.here_pane_items(m);
-            for w in Widget::ALL {
+            for w in Widget::ALL.into_iter().filter(|&w| w != Widget::Tags || a.tags_enabled()) {
                 m.place(w.title(), PlaceCmd::Widget(w), a.widget_shown(w));
             }
             if a.widget_shown(Widget::Recent) && a.recent_items().next().is_some() {

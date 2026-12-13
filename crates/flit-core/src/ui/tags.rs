@@ -71,14 +71,49 @@ impl App {
         &self.nav.sidebar.tags
     }
 
+    pub fn tags_enabled(&self) -> bool {
+        !self.nav.sidebar.tags_disabled
+    }
+
+    pub(super) fn set_tags_enabled(&mut self, on: bool) {
+        if on == self.tags_enabled() {
+            return;
+        }
+        self.nav.sidebar.tags_disabled = !on;
+        self.nav.sidebar.rebuild();
+        self.quick_tags = false;
+        if self.own_menu_open() {
+            self.close_own_menu();
+        }
+        if self.nav.palette.as_ref().is_some_and(|p| matches!(p.pick, Pick::Tags(_) | Pick::Commands | Pick::SavedFilters)) {
+            self.close_palette();
+        }
+        self.each_pane(|app, k| {
+            let before = app.tabs.items[k].view_spec;
+            app.sync_spec(k);
+            if before != app.tabs.items[k].view_spec {
+                app.resort(k);
+            }
+            if app.tabs.items[k].filter.as_ref().is_some_and(|f| tags::has_tag_term(f.text())) {
+                app.refilter_tab(k);
+            }
+        });
+        self.refresh_tag_search();
+        self.refresh_portable_tags();
+    }
+
     pub fn tag_defs(&self) -> &[Tag] {
-        &self.nav.sidebar.tags.defs
+        if self.tags_enabled() {
+            &self.tags().defs
+        } else {
+            &[]
+        }
     }
 
     pub fn on_tags(&mut self, ev: TagEvent, now: Instant) {
         match ev {
             TagEvent::Changed { tags, files, dropped } => {
-                let defs_changed = self.tag_defs() != tags.defs.as_slice();
+                let defs_changed = self.tags_enabled() && self.tag_defs() != tags.defs.as_slice();
                 if let Some(k) = dropped {
                     self.drop_tag_bit(k);
                 }
@@ -160,6 +195,9 @@ impl App {
     }
 
     pub(super) fn taggable_here(&self) -> bool {
+        if !self.tags_enabled() {
+            return false;
+        }
         let loc = &self.tab().view_loc;
         match loc.path().kind() {
             PathKind::Drive => true,
@@ -169,6 +207,9 @@ impl App {
     }
 
     fn tag_items(&mut self) -> Option<Vec<FsPath>> {
+        if !self.tags_enabled() {
+            return None;
+        }
         let items = self.selected_items();
         let result = match (items.is_empty(), self.taggable_here()) {
             (true, _) => Err(S::SidebarTagSelectItems.t()),
@@ -193,6 +234,9 @@ impl App {
     }
 
     pub(super) fn open_tag_pick(&mut self, pick: TagPick, text: &str) {
+        if !self.tags_enabled() {
+            return;
+        }
         let t = self.tags().clone();
         let name = |k: usize| t.defs.get(k).map_or("", |d| d.name.as_str());
         let rows = || t.defs.iter().enumerate().map(|(k, d)| (d.name.clone(), format!("{} · {}", tags::color_name(d.color), items_text(t.count(k))))).collect::<Vec<_>>();
@@ -251,6 +295,9 @@ impl App {
     }
 
     pub(super) fn open_all_tagged(&mut self, k: usize, now: Instant) {
+        if !self.tags_enabled() {
+            return;
+        }
         let items: Vec<(FsPath, bool)> = self.tags().files.iter().filter(|f| f.present && f.mask & (1 << k) != 0).map(|f| (f.path.clone(), f.meta.attrs & attr::DIR != 0)).collect();
         let total = items.len();
         if total == 0 {
@@ -279,7 +326,7 @@ impl App {
         };
         let windows = |p: &FsPath| Location::on(provider, p.clone()).to_windows();
         let pairs: Vec<(FsPath, FsPath)> = r.items.iter().filter_map(|(a, b)| Some((windows(a)?, windows(b)?))).collect();
-        if self.tags().any() && !pairs.is_empty() {
+        if (!copy || self.tags_enabled()) && self.tags().any() && !pairs.is_empty() {
             self.effects.push(Effect::Tags(TagRequest::Moved { pairs, copy }));
         }
     }

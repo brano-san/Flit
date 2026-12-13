@@ -148,12 +148,17 @@ fn pdf_pages_are_loaded_at_their_own_crop_and_rotation() {
     let pages = shell.pdf_document(&req).unwrap().pages;
     use flit_core::preview::pdf::Size;
     assert_eq!(pages, [Some(Size { width: 160.0, height: 240.0 }), Some(Size { width: 500.0, height: 320.0 })]);
-    let first = shell.pdf_page(&req, 1).unwrap();
-    let second = shell.pdf_page(&req, 2).unwrap();
+    let first = shell.pdf_page(&req, 1, None).unwrap();
+    let second = shell.pdf_page(&req, 2, None).unwrap();
     assert_eq!((first.width, first.height), (171, 256));
     assert_eq!((second.width, second.height), (256, 164));
+    for (page, width, height) in [(1, 960, 1440), (2, 1500, 960)] {
+        let tile = flit_core::preview::pdf::Tile { width, height, x: 512, y: 512 };
+        let b = shell.pdf_page(&req, page, Some(tile)).unwrap();
+        assert_eq!((b.width, b.height), tile.dimensions().unwrap());
+    }
     req.cancel.set(8);
-    assert!(shell.pdf_page(&req, 2).is_none());
+    assert!(shell.pdf_page(&req, 2, None).is_none());
 }
 
 #[test]

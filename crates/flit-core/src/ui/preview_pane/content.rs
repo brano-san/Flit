@@ -74,7 +74,7 @@ impl App {
     }
 
     pub(super) fn pretty_available(&self) -> bool {
-        matches!(self.preview.content, Content::Doc(_)) && self.preview.subject.as_ref().is_some_and(|s| preview::PrettyFormat::for_ext(&s.ext).is_some())
+        !self.preview.source && matches!(self.preview.content, Content::Doc(_)) && self.preview.subject.as_ref().is_some_and(|s| preview::PrettyFormat::for_ext(&s.ext).is_some())
     }
 
     pub(super) fn toggle_pretty(&mut self) {
@@ -119,7 +119,7 @@ impl App {
         }
     }
 
-    pub(in crate::ui) fn sync_preview(&mut self, now: Instant) {
+    pub(in crate::ui) fn sync_preview(&mut self, now: Instant, max_texture_size: u32) {
         let shown = self.preview.state.visible && !self.search.active && !self.on_home();
         let subject = if shown { self.subject() } else { None };
         let key = subject.as_ref().map_or(0, Subject::key);
@@ -141,7 +141,11 @@ impl App {
                 self.effects.push(Effect::Preview(req));
             }
         }
-        if key == self.preview.key {
+        if key != self.preview.key {
+            self.preview.source_override = None;
+        }
+        let source = self.preview.source_override.unwrap_or(self.settings.opts.inspector_source) && subject.as_ref().is_some_and(|s| preview::has_source(s.kind, &s.ext));
+        if key == self.preview.key && source == self.preview.source {
             return;
         }
         let gen = self.gen();
@@ -151,15 +155,28 @@ impl App {
         p.restore_cover();
         p.fields = Default::default();
         let mut previous = p.previous.take().filter(|v| v.until > now);
-        let cached = if previous.as_ref().is_some_and(|v| v.key == key) { previous.take() } else { None };
+        let cached = if previous.as_ref().is_some_and(|v| v.reusable && v.key == key && v.source == source) { previous.take() } else { None };
         let had_image = p.image.is_some();
-        if p.key != 0 && p.previous_size().is_some_and(|n| n <= PREVIOUS_PREVIEW_BYTES) {
+        let reusable = p.previous_size().is_some_and(|n| n <= PREVIOUS_PREVIEW_BYTES);
+        let presented = p.presented && !p.host.handler && !matches!(p.content, Content::Empty | Content::Loading | Content::Handler);
+        if p.key != 0 && (presented || reusable && !p.holding) {
             if let Content::Pdf(pdf) = &mut p.content {
                 pdf.cancel();
             }
             previous = Some(PreviousPreview {
+                reusable,
+                presented,
                 key: p.key,
-                until: now + KEEP_PREVIEW_FOR,
+                subject: p.subject.take(),
+                hscroll: p.hscroll,
+                media: std::mem::take(&mut p.media),
+                media_rows: std::mem::take(&mut p.media_rows),
+                doc: p.doc.take(),
+                facts: std::mem::take(&mut p.facts),
+                image_rev: p.image_rev,
+                scroll: p.scroll,
+                source: p.source,
+                until: now + if reusable { KEEP_PREVIEW_FOR } else { HOLD_PREVIEW_FOR },
                 content: std::mem::take(&mut p.content),
                 image: p.image.take(),
                 px: p.image_px,
@@ -170,7 +187,9 @@ impl App {
             });
         }
         p.previous = previous;
+        p.presented = false;
         p.pretty = Pretty::Off;
+        p.source = source;
         p.key = key;
         p.gen = gen;
         p.cancel.set(gen);
@@ -187,6 +206,8 @@ impl App {
         }
         p.image = None;
         p.facts.clear();
+        p.facts_ready = false;
+        p.holding = false;
         if had_image {
             p.image_rev += 1;
         }
@@ -214,8 +235,13 @@ impl App {
             return;
         }
         let side = p.r.body.w.max(p.r.body.h) * 2.0;
-        let px = (side as u32).clamp(256, IMAGE_PX);
+        let px = if s.kind == Kind::Image && !preview::is_svg(&s.ext) && !preview::is_raw(&s.ext) { preview::RASTER_PX.min(max_texture_size) } else { (side as u32).clamp(256, IMAGE_PX) };
         if let Some(cached) = cached.filter(|cached| cached.px >= px) {
+            if matches!(cached.content, Content::Basic(_)) {
+                p.facts = cached.facts;
+                p.facts_ready = true;
+                p.facts_gen = gen;
+            }
             p.content = cached.content;
             p.image = cached.image;
             p.image_px = cached.px;
@@ -229,7 +255,8 @@ impl App {
         p.image_px = px;
         p.content = Content::Loading;
         p.requested = Some(now);
-        let req = PreviewRequest { gen, cancel: p.cancel.clone(), path, kind: s.kind, size: s.entry.map_or(0, |e| e.size), details: false, px };
+        let kind = if source { Kind::Source } else { s.kind };
+        let req = PreviewRequest { gen, cancel: p.cancel.clone(), path, kind, size: s.entry.map_or(0, |e| e.size), details: false, px };
         self.effects.push(Effect::Preview(req));
     }
 
@@ -262,6 +289,7 @@ impl App {
         p.visual_key = 0;
         if let PreviewData::Facts { poster, groups } = data {
             p.facts = groups;
+            p.facts_ready = true;
             if let (Some(b), None, Content::Basic(_) | Content::Handler) = (poster, &p.image, &p.content) {
                 p.image = Some(b);
                 p.image_rev += 1;
@@ -299,8 +327,8 @@ impl App {
 
     fn request_facts(&mut self) {
         let p = &mut self.preview;
-        let wanted =
-            matches!(p.content, Content::Basic(None | Some(Note::Message(_) | Note::CannotPlay(_) | Note::TooLarge | Note::FromWeb)) | Content::Handler | Content::Image | Content::Media { .. }) || matches!(&p.content,Content::Pdf(pdf) if pdf.title.is_empty() && pdf.author.is_empty());
+        let wanted = matches!(p.content, Content::Basic(None | Some(Note::Message(_) | Note::CannotPlay(_) | Note::TooLarge | Note::FromWeb)) | Content::Handler | Content::Image | Content::Media { .. })
+            || matches!(&p.content,Content::Pdf(pdf) if pdf.title.is_empty() && pdf.author.is_empty());
         if !wanted || p.facts_gen == p.gen || p.gen == 0 {
             return;
         }

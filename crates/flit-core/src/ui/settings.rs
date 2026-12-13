@@ -75,6 +75,7 @@ pub const CONTENT_SCALE: &str = "appearance.content_scale";
 pub const OPACITY: &str = "appearance.inactive_opacity";
 pub const CACHE: &str = "advanced.thumb_cache_mb";
 pub const LONG_PATHS: &str = "files.long_paths";
+pub const TAGS_ENABLED: &str = "general.tags_enabled";
 pub const BUILTIN_ARCHIVES: &str = "files.builtin_archives";
 pub const NEEDS_BUILTIN_ARCHIVES: [&str; 3] = ["general.menu_compress", "files.archives_as_folders", "files.archive_format"];
 pub const PROTOCOL_LINKS: &str = "advanced.protocol_links";
@@ -316,6 +317,7 @@ const CHARS: [CharKey; 2] = [CharKey::Filter, CharKey::Select];
 const CHAR_CHOICES: Choices = &[("filter", S::OptionsChoiceCharFilter), ("select", S::OptionsChoiceCharSelect)];
 const INSPECTORS: [InspectorAt; 3] = [InspectorAt::Auto, InspectorAt::Right, InspectorAt::Below];
 const INSPECTOR_CHOICES: Choices = &[("auto", S::OptionsChoiceInspectorAuto), ("right", S::OptionsChoiceInspectorRight), ("below", S::OptionsChoiceInspectorBelow)];
+const INSPECTOR_VIEWS: Choices = &[("rendered", S::PreviewViewRendered), ("original", S::PreviewViewOriginal)];
 const SVG_BACKGROUNDS: Choices = &[("checker", S::PreviewSvgChecker), ("white", S::PreviewSvgWhite), ("black", S::PreviewSvgBlack)];
 const RULE_LAYOUTS: [Option<LayoutMode>; 5] = [None, Some(LayoutMode::Details), Some(LayoutMode::List), Some(LayoutMode::Cards), Some(LayoutMode::Grid)];
 const RULE_CHOICES: Choices = &[("off", S::SettingsChoiceLogOff), ("details", S::LayoutsDetails), ("list", S::LayoutsList), ("cards", S::LayoutsCards), ("grid", S::LayoutsGrid)];
@@ -412,6 +414,7 @@ pub static SETTINGS: &[Setting] = &[
     toggle("general.menu_panes", Page::Menu, S::SettingsTitleGeneralMenuPanes, S::SettingsHelpGeneralMenuPanes, |a| shown_in_menu(a, "pane.menu"), |a, on| show_in_menu(a, "pane.menu", on)),
     toggle("general.menu_pin", Page::Menu, S::SettingsTitleGeneralMenuPin, S::SettingsHelpGeneralMenuPin, |a| shown_in_menu(a, "item.pin"), |a, on| show_in_menu(a, "item.pin", on)),
     toggle("general.menu_terminal", Page::Menu, S::SettingsTitleGeneralMenuTerminal, S::SettingsHelpGeneralMenuTerminal, |a| shown_in_menu(a, "app.terminal"), |a, on| show_in_menu(a, "app.terminal", on)),
+    toggle(TAGS_ENABLED, Page::Tags, S::SettingsTitleGeneralTagsEnabled, S::SettingsHelpGeneralTagsEnabled, App::tags_enabled, App::set_tags_enabled),
     toggle("general.menu_tags", Page::Menu, S::SettingsTitleGeneralMenuTags, S::SettingsHelpGeneralMenuTags, |a| shown_in_menu(a, "tags.edit"), |a, on| show_in_menu(a, "tags.edit", on)),
     toggle("general.menu_compress", Page::Menu, S::SettingsTitleGeneralMenuCompress, S::SettingsHelpGeneralMenuCompress, |a| shown_in_menu(a, "archive.menu"), |a, on| show_in_menu(a, "archive.menu", on)),
     toggle("advanced.flatten_in_menu", Page::Menu, S::SettingsTitleAdvancedFlattenInMenu, S::SettingsHelpAdvancedFlattenInMenu, |a| a.show_flatten, |a, on| a.show_flatten = on),
@@ -648,6 +651,7 @@ pub static SETTINGS: &[Setting] = &[
     ),
     Setting { id: "files.saved_filters", page: Page::Input, title: S::ActionsFilterSaved, help: S::DescribeFilterSaved, kind: Kind::Strings(|a| a.settings.saved_filters.clone(), |a, v| a.set_saved_filters(v)) },
     choice("windows.inspector_layout", Page::Windows, S::OptionsTitleInspectorLayout, S::OptionsHelpInspectorLayout, INSPECTOR_CHOICES, |a| pos(&INSPECTORS, &a.settings.opts.inspector_at), |a, i| a.settings.opts.inspector_at = INSPECTORS[i]),
+    choice("windows.inspector_view", Page::Windows, S::PreviewViewTitle, S::PreviewViewHelp, INSPECTOR_VIEWS, |a| usize::from(a.settings.opts.inspector_source), |a, i| a.set_inspector_source(i == 1)),
     choice("windows.svg_background", Page::Windows, S::PreviewSvgBackground, S::PreviewSvgBackgroundHelp, SVG_BACKGROUNDS, |a| a.settings.opts.svg_background as usize, |a, i| a.settings.opts.svg_background = crate::preview::SvgBackground::ALL[i]),
     choice(
         "general.startup",
@@ -707,8 +711,21 @@ impl Setting {
         }
     }
 
+    pub(super) fn displayed(&self, a: &App) -> Value {
+        if !a.tags_enabled() {
+            match self.id {
+                "general.menu_tags" => return Value::Bool(false),
+                "layout.default_sort" if a.prefs.defaults.sort.field == SortField::Tag => return Value::Choice(0),
+                "layout.default_group" if a.prefs.defaults.group.field == GroupField::Tag => return Value::Choice(0),
+                _ => {}
+            }
+        }
+        self.get(a)
+    }
+
     pub fn enabled(&self, a: &App) -> bool {
         self.id != LONG_PATHS
+            && (a.tags_enabled() || self.id != "general.menu_tags")
             && (a.builtin_archives || !NEEDS_BUILTIN_ARCHIVES.contains(&self.id))
             && (self.id != WINDOW_TITLE || a.server_frames != Some(false))
             && (!a.about.system_integration_unavailable || !matches!(self.id, AUTOSTART | PROTOCOL_LINKS))
@@ -996,7 +1013,7 @@ impl App {
     }
 
     pub fn export_text(&self) -> String {
-        render(&self.setting_values(), &Map::new(), Some(self.tag_defs()))
+        render(&self.setting_values(), &Map::new(), Some(&self.tags().defs))
     }
 
     pub(super) fn imported(&self, applied: usize, tagged: usize) -> String {

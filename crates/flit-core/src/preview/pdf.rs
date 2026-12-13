@@ -1,6 +1,23 @@
 const MAX_PAGES: usize = 100_000;
 pub const PAGE_PX: u32 = 512;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub struct Tile {
+    pub width: u32,
+    pub height: u32,
+    pub x: u32,
+    pub y: u32,
+}
+
+impl Tile {
+    pub fn dimensions(self) -> Option<(u32, u32)> {
+        if self.width.max(self.height) > 1_000_000 || self.x >= self.width || self.y >= self.height {
+            return None;
+        }
+        Some(((self.width - self.x).min(PAGE_PX), (self.height - self.y).min(PAGE_PX)))
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Size {
     pub width: f32,

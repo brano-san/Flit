@@ -310,12 +310,16 @@ impl Renderer for LinuxRenderer {
         self.gl.upload(slot, rgba);
     }
 
+    fn max_texture_size(&self) -> u32 {
+        self.gl.max_texture_size()
+    }
+
     fn upload_thumb(&mut self, slot: Slot, rgba: &[u8]) {
         self.gl.upload_thumb(slot, rgba);
     }
 
-    fn upload_preview(&mut self, image: Option<&Bitmap>) {
-        self.gl.upload_preview(image);
+    fn upload_preview(&mut self, image: Option<&Bitmap>, mipmaps: bool) {
+        self.gl.upload_preview(image, mipmaps);
     }
 
     fn upload_backdrop(&mut self, image: Option<&Bitmap>) {

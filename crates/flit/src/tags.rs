@@ -284,6 +284,11 @@ pub fn command_items<P: ShellPlatform>(o: &Open) -> Vec<FsPath> {
 }
 
 pub fn run_command<P: FilePlatform + ProfilePlatform + ShellPlatform>(o: &Open) -> Result<String, String> {
+    if let Some(text) = crate::settings::file::<P>().and_then(|path| crate::settings::read(&path)) {
+        if flit_core::ui::settings::parse(&text).value(flit_core::ui::settings::TAGS_ENABLED) == Some(&flit_core::ui::Value::Bool(false)) {
+            return Err(S::ErrorsTagsDisabled.t().to_owned());
+        }
+    }
     let mut book = Book::load(state_file::<P>(), P::file_key, P::resolve_files).on_unix(P::caps().unix_paths).syncing(P::sync_tag_names);
     let items = command_items::<P>(o);
     if items.is_empty() {

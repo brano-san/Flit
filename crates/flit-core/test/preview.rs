@@ -1,5 +1,21 @@
 use super::*;
 
+#[test]
+fn inspector_rasters_preserve_long_screenshots_and_bound_texture_area() {
+    for (width, height) in [(1439, 7435), (1828, 90), (7435, 1439), (2, 1)] {
+        assert_eq!(raster_dimensions(width, height, RASTER_PX), (width, height));
+        assert!(!raster_may_be_reduced(width, height, RASTER_PX));
+    }
+    for (width, height) in [(10000, 1000), (4500, 4400), (7400, 5100), (u32::MAX, 1), (u32::MAX, u32::MAX)] {
+        let (w, h) = raster_dimensions(width, height, RASTER_PX);
+        assert!(w.min(h) >= 1 && w.max(h) <= RASTER_PX && u64::from(w) * u64::from(h) <= RASTER_PIXELS);
+        assert!(raster_may_be_reduced(w, h, RASTER_PX));
+    }
+    assert_eq!(raster_dimensions(8192, 8192, RASTER_PX), (4096, 4096));
+    assert_eq!(raster_dimensions(8192, 8192, COPY_PX), (8192, 8192));
+    assert_eq!(raster_dimensions(802, 601, 100), (100, 75));
+}
+
 fn texts(d: &Doc) -> Vec<String> {
     d.paras.iter().map(|p| d.runs[p.runs.start as usize..p.runs.end as usize].iter().map(|r| d.run_text(r)).collect()).collect()
 }

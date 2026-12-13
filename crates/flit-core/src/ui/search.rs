@@ -361,15 +361,34 @@ impl SearchView {
         active
     }
 
-    fn recent(&self) -> Vec<usize> {
+    fn recent(&self, tags_enabled: bool) -> Vec<usize> {
         if !self.recent_open || !self.edit.text.is_empty() {
             return Vec::new();
         }
-        (0..self.history.len().min(MAX_RECENT)).collect()
+        (0..self.history.len()).filter(|&k| tags_enabled || !crate::tags::has_tag_term(&self.history[k])).take(MAX_RECENT).collect()
     }
 }
 
 impl App {
+    pub(super) fn refresh_tag_search(&mut self) {
+        self.search.recent_sel = None;
+        self.search.facet_tags.clear();
+        self.search.facet_filter[3] = None;
+        if self.search.active {
+            self.search_query(Instant::now());
+        } else {
+            self.search.requery_on_open = true;
+        }
+    }
+
+    fn facet_count(&self) -> usize {
+        if self.tags_enabled() {
+            4
+        } else {
+            3
+        }
+    }
+
     pub fn open_search(&mut self) {
         let lib = self.library_within();
         self.open_scoped(lib);
@@ -685,6 +704,9 @@ impl App {
     }
 
     pub(super) fn choose_search_facet(&mut self, category: usize, expression: Option<String>, now: Instant) {
+        if category >= self.facet_count() {
+            return;
+        }
         let Some(selected) = self.search.facet_filter.get_mut(category) else { return };
         if category == 1 && expression.is_none() {
             self.search.date_filter = None;

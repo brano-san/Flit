@@ -171,6 +171,7 @@ pub struct Gfx<B: TextBackend> {
     scratch: GlyphBitmap,
     pub atlas_reset: bool,
     pub thumbs: ThumbAtlas,
+    pub(crate) max_texture_size: u32,
     ui_family: String,
     ui_found: bool,
     mono_family: String,
@@ -192,6 +193,7 @@ impl<B: TextBackend> Gfx<B> {
             scratch: GlyphBitmap::default(),
             atlas_reset: false,
             thumbs: ThumbAtlas::default(),
+            max_texture_size: u32::MAX,
             ui_family: String::new(),
             ui_found: true,
             mono_family: String::new(),
@@ -232,6 +234,11 @@ impl<B: TextBackend> Gfx<B> {
         }
         self.thumbs.begin_frame();
         self.shapes.age();
+    }
+
+    pub fn set_texture_limit(&mut self, limit: u32) {
+        self.max_texture_size = limit;
+        self.thumbs = ThumbAtlas::with_limit(limit);
     }
 
     pub fn reset_atlas(&mut self) {

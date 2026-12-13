@@ -13,6 +13,7 @@ in = "In {name}"
 all_drives = "All drives"
 recent = "Recent searches · Shift+Del removes one"
 folders = ["{n} folder", "{n} folders"]
+placeholder_without_tags = "Search by name, *.ext, ext:, size:, dm:, path: or regex:"
 
 [error]
 rows_without_folders = "The index sent rows without folders."

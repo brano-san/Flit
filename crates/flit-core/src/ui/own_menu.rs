@@ -382,7 +382,7 @@ impl App {
         self.shapes.next = m.shell.then(|| shape_key(m));
     }
 
-    fn close_own_menu(&mut self) {
+    pub(super) fn close_own_menu(&mut self) {
         self.release_shell_menu();
         self.own_menu = None;
         self.dismiss_confirm();

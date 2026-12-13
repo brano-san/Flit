@@ -15,9 +15,15 @@ pub(super) fn document_command(path: &Path, last: u32) -> Vec<OsString> {
     ["pdfinfo", "-f", "1", "-l", &last.to_string()].into_iter().map(OsString::from).chain([path.as_os_str().to_owned()]).collect()
 }
 
+fn page_args(page: u32) -> Vec<OsString> {
+    let page = page.to_string();
+    ["pdftoppm", "-png", "-f", &page, "-l", &page, "-singlefile", "-cropbox"].into_iter().map(OsString::from).collect()
+}
+
 pub(super) fn page_command(path: &Path, page: u32, size: u32) -> Vec<OsString> {
-    let (page, size) = (page.to_string(), size.to_string());
-    ["pdftoppm", "-png", "-f", &page, "-l", &page, "-singlefile", "-cropbox", "-scale-to", &size].into_iter().map(OsString::from).chain([path.as_os_str().to_owned()]).collect()
+    let mut args = page_args(page);
+    args.extend(["-scale-to".into(), size.to_string().into(), path.as_os_str().to_owned()]);
+    args
 }
 
 fn output(args: &[OsString], max: u64, req: &PreviewRequest) -> Option<Vec<u8>> {
@@ -60,7 +66,15 @@ pub(super) fn document(path: &Path, req: &PreviewRequest) -> Option<pdf::Documen
     sizes(INITIAL_PAGES).or_else(|| sizes(1))
 }
 
-pub(super) fn page(path: &Path, req: &PreviewRequest, page: u32) -> Option<Bitmap> {
+pub(super) fn page(path: &Path, req: &PreviewRequest, page: u32, tile: Option<pdf::Tile>) -> Option<Bitmap> {
+    if let Some(tile) = tile {
+        let (w, h) = tile.dimensions()?;
+        let mut args = page_args(page);
+        args.extend(["-scale-dimension-before-rotation", "-scale-to-x", &tile.width.to_string(), "-scale-to-y", &tile.height.to_string(), "-x", &tile.x.to_string(), "-y", &tile.y.to_string(), "-W", &w.to_string(), "-H", &h.to_string()].map(OsString::from));
+        args.push(path.as_os_str().to_owned());
+        let b = crate::thumb::png_bytes(&output(&args, MAX_PNG, req)?)?;
+        return ((b.width, b.height) == (w, h)).then_some(b);
+    }
     let px = req.px.clamp(1, pdf::PAGE_PX);
     let image = crate::thumb::png_bytes(&output(&page_command(path, page, px), MAX_PNG, req)?)?;
     (image.width.max(image.height) <= px.saturating_add(1)).then(|| crate::thumb::fit(image, px))

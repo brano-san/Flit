@@ -451,7 +451,7 @@ impl App {
         let insert_y = match self.drag {
             Drag::PinMove { to, .. } => Some(row_insert(sb.first_bookmark(), sb.state.pinned.len(), to)),
             Drag::PlaceMove { to, .. } => Some(row_insert(sb.first_place(), sb.items.iter().filter(|it| it.section == Section::Places).count(), to)),
-            Drag::SectionMove { .. } => self.tabs.strip.pointer.and_then(|(x, y)| sb.section_drop_slot(x, y)).map(|to| {
+            Drag::SectionMove { .. } => self.pointer_position.and_then(|(x, y)| sb.section_drop_slot(x, y)).map(|to| {
                 let gap = self.s(if compact { 2.0 } else { SECTION_GAP });
                 sb.headers.get(to).map_or(list.y - sb.scroll.pos.round() + sb.content_h - gap, |(r, _)| r.y)
             }),
@@ -468,7 +468,7 @@ impl App {
             Drag::SectionMove { from } => Some((from.glyph(), from.title())),
             _ => None,
         };
-        if let (Some((glyph, label)), Some((x, y))) = (moving, self.tabs.strip.pointer) {
+        if let (Some((glyph, label)), Some((x, y))) = (moving, self.pointer_position) {
             let r = Rect::new(x + s8, y + s8, area.w.min(self.s(240.0)), self.s(ROW_H));
             g.dl.round_rect(r, t.bg, s4);
             g.dl.outline(r, t.accent, s4, 1.0);

@@ -69,13 +69,13 @@ fn page_renders_fitted_to_the_requested_size() {
     let d = dir("render");
     let file = d.0.join("страницы.pdf");
     std::fs::write(&file, sample()).unwrap();
-    let image = page(&request(&file, 64), 1).unwrap();
+    let image = page(&request(&file, 64), 1, None).unwrap();
     assert_eq!((image.width, image.height), (64, 32));
     assert_eq!(image.rgba.len(), 64 * 32 * 4);
     let pixel = |x: u32, y: u32| &image.rgba[((y * image.width + x) * 4) as usize..][..4];
     assert_eq!(pixel(8, 16), [0, 0, 0, 255]);
     assert_eq!(pixel(56, 16), [255, 255, 255, 255]);
-    let turned = page(&request(&file, 64), 2).unwrap();
+    let turned = page(&request(&file, 64), 2, None).unwrap();
     assert_eq!((turned.width, turned.height), (32, 64));
 }
 
@@ -84,7 +84,7 @@ fn page_size_never_exceeds_the_preview_limit() {
     let d = dir("limit");
     let file = d.0.join("a.pdf");
     std::fs::write(&file, sample()).unwrap();
-    let image = page(&request(&file, 100_000), 1).unwrap();
+    let image = page(&request(&file, 100_000), 1, None).unwrap();
     assert_eq!(image.width, pdf::PAGE_PX);
 }
 
@@ -93,14 +93,31 @@ fn missing_pages_damaged_files_and_cancelled_requests_yield_nothing() {
     let d = dir("bad");
     let file = d.0.join("a.pdf");
     std::fs::write(&file, sample()).unwrap();
-    assert!(page(&request(&file, 64), 0).is_none());
-    assert!(page(&request(&file, 64), 3).is_none());
+    assert!(page(&request(&file, 64), 0, None).is_none());
+    assert!(page(&request(&file, 64), 3, None).is_none());
     let stale = request(&file, 64);
     stale.cancel.set(8);
     assert!(document(&stale).is_none());
-    assert!(page(&stale, 1).is_none());
+    assert!(page(&stale, 1, None).is_none());
     let junk = d.0.join("junk.pdf");
     std::fs::write(&junk, b"not a pdf at all").unwrap();
     assert!(document(&request(&junk, 64)).is_none());
     assert!(document(&request(&d.0.join("missing.pdf"), 64)).is_none());
+}
+
+#[test]
+fn tiles_render_in_page_coordinates_above_the_thumbnail_limit() {
+    let d = dir("tiles");
+    let file = d.0.join("tiles.pdf");
+    std::fs::write(&file, sample()).unwrap();
+    let req = request(&file, 2048);
+    for (x, color) in [(0, 0), (512, 0), (1024, 255), (1536, 255)] {
+        let tile = pdf::Tile { x, y: 512, width: 2048, height: 1024 };
+        let b = page(&req, 1, Some(tile)).unwrap();
+        assert_eq!((b.width, b.height), (512, 512));
+        assert_eq!(b.rgba[4 * (256 * 512 + 256)], color);
+    }
+    let edge = pdf::Tile { x: 512, y: 1024, width: 700, height: 1400 };
+    let b = page(&req, 2, Some(edge)).unwrap();
+    assert_eq!((b.width, b.height), (188, 376));
 }

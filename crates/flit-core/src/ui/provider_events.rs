@@ -65,7 +65,8 @@ impl App {
         }
         let clock = crate::query_attrs::Clock::system(self.utc_offset_min);
         let tags = self.tags().clone();
-        let resort = self.tabs.items[k].on_snapshot(snap, clock, &tags.defs);
+        let defs = if self.tags_enabled() { tags.defs.as_slice() } else { &[] };
+        let resort = self.tabs.items[k].on_snapshot(snap, clock, defs);
         if current {
             self.apply_pick_filter(k);
         }

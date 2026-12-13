@@ -13,12 +13,16 @@ fn app(size: (u32, u32)) -> App {
 }
 
 fn fixture(size: (u32, u32), file: &str, scale: f32) -> App {
+    listing_fixture(size, scale, [("docs", attr::DIR), (file, 0), ("b.png", 0), ("c.docx", 0)])
+}
+
+fn listing_fixture<'a>(size: (u32, u32), scale: f32, entries: impl IntoIterator<Item = (&'a str, u32)>) -> App {
     let state = Persisted { path: Location::parse(r"C:\work").unwrap(), ..Default::default() };
     let mut app = App::new(state, Vec::new(), 0, false, scale, size, Instant::now());
     let t = app.tab();
     let mut listing = Listing::default();
     let mut keys = SortKeys::new(CaseMode::Insensitive);
-    for (n, attrs) in [("docs", attr::DIR), (file, 0), ("b.png", 0), ("c.docx", 0)] {
+    for (n, attrs) in entries {
         let i = listing.push(n.as_bytes(), Meta { attrs, size: 100, modified: 1, ..Default::default() });
         keys.push(listing.name(i));
     }
@@ -119,11 +123,13 @@ fn selection_requests_previews_and_drops_stale_results() {
     select(&mut a, "docs");
     frame(&mut a);
     assert_eq!(requests(&mut a).pop().unwrap().kind, Kind::Folder);
-    assert!(a.preview_image().1.is_none());
+    assert!(a.preview.image.is_none());
+    assert!(a.preview.holding && a.preview_image().1.is_some_and(|b| b.width == 4));
     let mut f = preview::FolderSummary::default();
     f.add(b"x.txt", false, false, 5, 1);
     a.on_preview(a.preview.gen, PreviewData::Folder(f.finish(false)));
     frame(&mut a);
+    assert!(!a.preview.holding && a.preview_image().1.is_none());
 }
 
 #[test]
@@ -153,18 +159,18 @@ fn the_previous_preview_is_reused_when_switching_between_two_loaded_files() {
 
 #[test]
 fn review_inspector_requests_a_larger_raster_after_resizing_and_switching_back() {
-    let mut a = app((850, 580));
+    let mut a = fixture((850, 580), "vector.svg", 1.0);
     a.set_pane_state(PaneState { visible: true, ..Default::default() });
-    select(&mut a, "b.png");
+    select(&mut a, "vector.svg");
     frame(&mut a);
     let original = requests(&mut a).pop().unwrap();
     a.on_preview(original.gen, PreviewData::Image(Bitmap { width: 4, height: 4, rgba: vec![255; 64] }));
-    select(&mut a, "a.rs");
+    select(&mut a, "b.png");
     frame(&mut a);
     assert_eq!(requests(&mut a).len(), 1);
     a.on_event(&Event::Resized { width: 1800, height: 1100 }, Instant::now());
     frame(&mut a);
-    select(&mut a, "b.png");
+    select(&mut a, "vector.svg");
     frame(&mut a);
     let retry = requests(&mut a).pop().expect("the smaller cached preview must be replaced");
     assert_eq!(retry.path, original.path);
@@ -192,6 +198,106 @@ fn an_expired_or_oversized_previous_preview_is_requested_again() {
         let retry = requests(&mut a).pop().unwrap();
         assert_eq!(retry.path, original.path);
         assert_ne!(retry.gen, original.gen);
+    }
+}
+
+#[test]
+fn inspector_source_toggles_the_current_file_and_restores_the_rendered_cache() {
+    let mut a = fixture((1250, 780), "readme.md", 1.0);
+    a.animations = false;
+    a.set_pane_state(PaneState { visible: true, ..Default::default() });
+    select(&mut a, "readme.md");
+    frame(&mut a);
+    let rendered = requests(&mut a).pop().unwrap();
+    assert_eq!(rendered.kind, Kind::Markdown);
+    let input = b"# Title\n\n**bold**";
+    a.on_preview(rendered.gen, PreviewData::Doc(preview::build(rendered.kind, input)));
+    frame(&mut a);
+    let click = |a: &mut App| {
+        let r = a.preview_rect(PaneHit::Source).unwrap();
+        assert!(r.right() <= a.preview.r.title.x);
+        mouse(a, (r.x + r.w / 2.0, r.y + r.h / 2.0), MouseButton::Left, 1);
+        frame(a);
+    };
+    click(&mut a);
+    let source = requests(&mut a).pop().unwrap();
+    assert_eq!(source.kind, Kind::Source);
+    assert!(!rendered.cancel.is_current(rendered.gen));
+    a.on_preview(source.gen, PreviewData::Doc(preview::build(source.kind, input)));
+    a.on_preview(rendered.gen, PreviewData::Doc(preview::text_doc("stale", None)));
+    frame(&mut a);
+    assert!(matches!(&a.preview.content, Content::Doc(d) if d.text.contains("**bold**")));
+    assert_eq!(a.preview.source_label(), S::PreviewViewShowRendered);
+    click(&mut a);
+    assert!(requests(&mut a).is_empty());
+    assert!(matches!(&a.preview.content, Content::Doc(d) if d.paras[0].block == Block::Heading(1)));
+    click(&mut a);
+    select(&mut a, "b.png");
+    frame(&mut a);
+    assert_eq!(requests(&mut a).pop().unwrap().kind, Kind::Image);
+    assert!(a.preview_rect(PaneHit::Source).is_none());
+    select(&mut a, "readme.md");
+    frame(&mut a);
+    assert_eq!(requests(&mut a).pop().unwrap().kind, Kind::Markdown);
+}
+
+#[test]
+fn inspector_source_replaces_svg_or_a_hosted_document_and_stays_inside_the_toolbar() {
+    for (name, scale, size) in [("image.svgz", 1.5, (900, 1100)), ("text.rtf", 1.25, (1100, 475))] {
+        let mut a = fixture(size, name, scale);
+        a.animations = false;
+        a.set_pane_state(PaneState { visible: true, right_w: MIN_RIGHT, ..Default::default() });
+        a.set_inspector_at(InspectorAt::Right);
+        select(&mut a, name);
+        frame(&mut a);
+        let gen = requests(&mut a).pop().unwrap().gen;
+        let hosted = name.ends_with("rtf");
+        if hosted {
+            a.on_preview(gen, PreviewData::Handler("{handler}".into()));
+            a.on_hosted(HostEvent::Ready { gen, ms: 1 });
+        } else {
+            a.on_preview(gen, PreviewData::Image(Bitmap { width: 8, height: 8, rgba: vec![0; 256] }));
+        }
+        frame(&mut a);
+        let hit = PaneHit::Source;
+        let r = a.preview_rect(hit).unwrap();
+        assert!(r.y > a.preview.r.tools.y && r.bottom() < a.preview.r.tools.bottom());
+        assert!(r.right() <= a.preview.r.title.x);
+        mouse(&mut a, (r.x + r.w / 2.0, r.y + r.h / 2.0), MouseButton::Left, 1);
+        frame(&mut a);
+        let effects: Vec<_> = a.drain_effects().collect();
+        assert_eq!(effects.iter().any(|e| matches!(e, Effect::Host(HostCmd::Close))), hosted);
+        assert!(effects.iter().any(|e| matches!(e, Effect::Preview(q) if q.kind == Kind::Source)));
+        assert!(a.preview_image().1.is_none());
+    }
+}
+
+#[test]
+fn inspector_source_default_survives_the_profile_and_skips_binary_files() {
+    use crate::ui::settings::parse;
+    let mut a = app((1200, 700));
+    a.apply_doc(&parse(r#"{"windows.inspector_view":"original"}"#));
+    let doc = parse(&a.export_text());
+    for file in ["a.md", "a.csv", "a.Log", "a.srt", "a.vcf", "a.m3u", "a.rs", "a.json", "a.RTF", "a.svg", "a.svgz", "a.fb2", "a.eml", "a.pdf", "a.png", "a.zip", "a.txt"] {
+        let mut b = fixture((1050, 700), file, 1.25);
+        b.apply_doc(&doc);
+        b.set_pane_state(PaneState { visible: true, ..Default::default() });
+        select(&mut b, file);
+        frame(&mut b);
+        let req = requests(&mut b).pop().unwrap();
+        let kind = preview::kind_of(file.as_bytes());
+        if matches!(file, "a.pdf" | "a.png" | "a.zip" | "a.txt") {
+            assert_eq!(req.kind, kind, "{file}");
+        } else {
+            assert_eq!(req.kind, Kind::Source, "{file}");
+            b.on_preview(req.gen, PreviewData::Doc(preview::text_doc("source", None)));
+            frame(&mut b);
+            assert!(b.preview_rect(PaneHit::Source).is_some());
+            assert!(!b.pretty_available());
+            b.apply_doc(&parse(r#"{"windows.inspector_view":"rendered"}"#));
+            frame(&mut b);
+            assert_eq!(requests(&mut b).pop().unwrap().kind, kind, "{file}");
+        }
     }
 }
 
@@ -352,14 +458,13 @@ fn a_pdf_requests_visible_pages_and_cancels_pages_scrolled_out_of_view() {
     let get_pages = |a: &mut App| {
         a.drain_effects()
             .filter_map(|e| match e {
-                Effect::PreviewPdfPage { req, page } => Some((page, req)),
+                Effect::PreviewPdfPage { req, page, .. } => Some((page, req)),
                 _ => None,
             })
             .collect::<Vec<_>>()
     };
     let first = get_pages(&mut a);
-    assert_eq!(first.len(), 1);
-    assert_eq!(first[0].0, 1);
+    assert!(!first.is_empty() && first.iter().all(|(page, _)| *page == 1));
     a.scroll_preview(-50.0);
     frame(&mut a);
     let visible = get_pages(&mut a);
@@ -793,6 +898,12 @@ fn details_tab_shows_and_edits_the_selection_tags() {
     frame(&mut a);
     let chips: Vec<PaneHit> = a.preview.chips.iter().map(|c| c.1).collect();
     assert_eq!(chips, [PaneHit::Tag(0), PaneHit::Tag(1), PaneHit::NewTag]);
+    a.set_tags_enabled(false);
+    frame(&mut a);
+    assert!(a.preview.chips.is_empty());
+    a.set_tags_enabled(true);
+    frame(&mut a);
+    assert_eq!(a.preview.chips.len(), 3);
     a.drain_effects().for_each(drop);
     let click = |a: &mut App, k: usize| {
         let r = a.preview.chips[k].0;
@@ -1386,10 +1497,7 @@ fn a_file_from_the_internet_offers_unblocking_and_previews_again_once_unblocked(
     a.on_event(&Event::MouseDown { x, y, button: crate::input::MouseButton::Left, clicks: 1 }, Instant::now());
     a.on_event(&Event::MouseUp { x, y, button: crate::input::MouseButton::Left }, Instant::now());
     let path = FsPath::parse(r"C:\work\c.docx").unwrap();
-    let (id, op) = a
-        .drain_effects()
-        .find_map(|e| if let Effect::Provider { req: crate::provider::ProviderRequest::Op { id, op, .. }, .. } = e { Some((id, op)) } else { None })
-        .expect("the click starts an operation");
+    let (id, op) = a.drain_effects().find_map(|e| if let Effect::Provider { req: crate::provider::ProviderRequest::Op { id, op, .. }, .. } = e { Some((id, op)) } else { None }).expect("the click starts an operation");
     assert_eq!(op, crate::provider::FileOp::SetAttributes { items: vec![path.clone()], set: 0, clear: 0, unblock: true });
     frame(&mut a);
     assert!(requests(&mut a).is_empty(), "the preview waits for the file to be unblocked");
@@ -1864,4 +1972,314 @@ fn rich_archive_elides_a_long_path_in_one_row_but_preserves_the_path() {
     a.focus = Focus::Preview;
     press(&mut a, Key::Char('A'), CTRL);
     assert_eq!(copied(&mut a, Key::Char('C'), CTRL).0, [path]);
+}
+
+#[test]
+fn restored_inspector_drags_from_the_visible_edge_at_each_dpi() {
+    for dpi in [1.0, 1.25, 1.5, 2.0] {
+        for (width, height) in [(640, 420), (560, 960), (1240, 360)] {
+            for at in [InspectorAt::Below, InspectorAt::Right] {
+                let mut a = fixture(((width as f32 * dpi) as u32, (height as f32 * dpi) as u32), "a.rs", dpi);
+                a.animations = false;
+                a.preview.look.at = at;
+                a.set_pane_state(PaneState { visible: true, right_w: 2400.0, bottom_h: 2400.0, ..Default::default() });
+                frame(&mut a);
+                let before = a.preview.r.pane;
+                let right = at == InspectorAt::Right;
+                let (x, y) = if right { (before.x, before.y + before.h * 0.5) } else { (before.x + before.w * 0.5, before.y) };
+                assert_eq!(a.hit(x, y), Hit::Preview(PaneHit::Split));
+                let step = a.s(15.0);
+                drag(&mut a, (x, y), if right { (x + step, y) } else { (x, y + step) });
+                let after = a.preview.r.pane;
+                let delta = if right { before.w - after.w } else { before.h - after.h };
+                assert!((delta - step).abs() <= 1.0, "{dpi} {at:?} {before:?} {after:?}");
+            }
+        }
+    }
+}
+
+fn canvas_fixture(pdf: bool, dpi: f32, size: (u32, u32), at: InspectorAt) -> App {
+    let name = if pdf { "document.pdf" } else { "a.jpg" };
+    let mut a = fixture(size, name, dpi);
+    a.animations = false;
+    a.preview.look.at = at;
+    a.set_pane_state(PaneState { visible: true, ..Default::default() });
+    select(&mut a, name);
+    frame(&mut a);
+    let req = requests(&mut a).pop().unwrap();
+    let data = if pdf {
+        PreviewData::Pdf(preview::pdf::Document { pages: vec![Some(preview::pdf::Size { width: 612.0, height: 792.0 }); 4], ..Default::default() })
+    } else {
+        assert_eq!(req.px, preview::RASTER_PX);
+        PreviewData::Image(Bitmap { width: 1439, height: 7435, rgba: vec![] })
+    };
+    a.on_preview(req.gen, data);
+    a.focus = Focus::Preview;
+    frame(&mut a);
+    a
+}
+
+#[test]
+fn the_device_limit_bounds_the_preview_request_and_pdf_atlas() {
+    for limit in [2048, 4096, 8192, 16384] {
+        let mut a = app((1200, 800));
+        let mut g = Gfx::new(Mono, 2048);
+        g.set_texture_limit(limit);
+        a.set_pane_state(PaneState { visible: true, ..Default::default() });
+        select(&mut a, "b.png");
+        a.frame(&mut g, Instant::now());
+        assert_eq!(requests(&mut a).pop().unwrap().px, limit.min(preview::RASTER_PX));
+        let side = limit.min(crate::thumbs::THUMB_ATLAS);
+        let pixels = vec![255; 512 * 512 * 4];
+        for i in 1..=(side / 512).pow(2) {
+            assert!(g.thumbs.insert(i as u64, 512, 512, &pixels));
+            let (slot, _) = g.thumbs.uploads.rects[0];
+            assert!(slot.x + 512 <= side && slot.y + 512 <= side);
+            g.thumbs.uploads.clear();
+        }
+        assert!(!g.thumbs.insert(100, 512, 512, &pixels));
+    }
+}
+
+#[test]
+fn down_in_a_fitted_image_selects_the_next_file() {
+    let mut a = canvas_fixture(false, 1.0, (1200, 800), InspectorAt::Right);
+    let b = a.preview.canvas();
+    mouse(&mut a, (b.x + b.w * 0.5, b.y + b.h * 0.5), MouseButton::Left, 1);
+    assert_eq!(a.focus, Focus::Preview);
+    assert_eq!(a.preview.hmax, 0.0);
+    assert!(a.preview.extent <= a.preview.r.body.h);
+    press(&mut a, Key::Down, NO);
+    let view = a.tab_mut().view.as_mut().unwrap();
+    let next = view.find(b"b.png").unwrap();
+    assert_eq!(view.focus, Some(next));
+}
+
+#[test]
+fn down_in_a_zoomed_image_pans_instead_of_changing_files() {
+    let mut a = canvas_fixture(false, 1.0, (1200, 800), InspectorAt::Right);
+    press(&mut a, Key::Char('1'), CTRL);
+    frame(&mut a);
+    let before = a.tab().view.as_ref().unwrap().focus;
+    let top = a.preview.scroll;
+    press(&mut a, Key::Down, NO);
+    assert!(a.preview.scroll > top);
+    assert_eq!(a.tab().view.as_ref().unwrap().focus, before);
+}
+
+#[test]
+fn inspector_canvas_preserves_pointer_scrolls_and_clamps_both_axes() {
+    for pdf in [false, true] {
+        for (size, dpi, at) in [((1080, 730), 1.0, InspectorAt::Right), ((820, 1240), 1.25, InspectorAt::Below), ((1590, 540), 1.5, InspectorAt::Right), ((1280, 920), 2.0, InspectorAt::Below)] {
+            let mut a = canvas_fixture(pdf, dpi, size, at);
+            let b = a.preview.canvas();
+            let (x, y) = (b.x + b.w * 0.43, b.y + b.h * 0.52);
+            assert!(b.h > 0.0 && b.w > 0.0);
+            let tools = a.preview.r.tools;
+            let mut buttons: Vec<_> = a.preview.buttons.iter().map(|(r, _)| *r).filter(|r| r.y >= tools.y && r.bottom() <= tools.bottom()).collect();
+            buttons.sort_by(|l, r| l.x.total_cmp(&r.x));
+            assert!(buttons.len() >= 8, "{tools:?} {buttons:?}");
+            assert!(buttons.windows(2).all(|pair| pair[0].right() <= pair[1].x));
+            for r in buttons {
+                let gap = r.y - tools.y - a.s(2.0);
+                assert!(gap >= a.s(2.0) && (gap - (tools.bottom() - r.bottom() - a.s(2.0))).abs() <= 1.0);
+                assert!(r.x > tools.x && r.right() < tools.right());
+            }
+            mouse(&mut a, (x, y), MouseButton::Left, 2);
+            assert_eq!(a.preview.look.scale, Scale::Original);
+            press(&mut a, Key::Char('='), CTRL);
+            press(&mut a, Key::Char('='), CTRL);
+            frame(&mut a);
+            let r = a.preview.viewport(dpi);
+            let point = ((x - r.x) / r.w, (y - r.y) / r.h);
+            a.on_event(&Event::MouseMove { x, y }, Instant::now());
+            a.mods = CTRL;
+            a.on_event(&Event::Wheel { dx: 0.0, dy: 1.0 }, Instant::now());
+            let next = a.preview.viewport(dpi);
+            assert!((next.w / r.w - ZOOM_STEP).abs() < 0.002);
+            assert!((next.x + point.0 * next.w - x).abs() < 2.0, "{r:?} {next:?}");
+            assert!((next.y + point.1 * next.h - y).abs() < if pdf { 12.0 } else { 2.0 });
+            a.mods = NO;
+            frame(&mut a);
+            assert_eq!(a.cursor, CursorIcon::Hand);
+            assert_eq!(a.bar_at(b.right() + 2.0, y), Some(false));
+            assert_eq!(a.bar_at(x, b.bottom() + 2.0), Some(true));
+            drag(&mut a, (x, y), (x + 30000.0, y + 30000.0));
+            assert_eq!((a.preview.hscroll, a.preview.scroll), (0.0, 0.0));
+            drag(&mut a, (x, y), (x - 28.0, y - 19.0));
+            assert_eq!((a.preview.hscroll, a.preview.scroll), (28.0, 19.0));
+            press(&mut a, Key::Right, NO);
+            assert!(a.preview.hscroll > 28.0);
+            a.on_event(&Event::Wheel { dx: 0.0, dy: -1.0 }, Instant::now());
+            assert!(a.preview.scroll > 19.0);
+            let (left, top) = (a.preview.hscroll, a.preview.scroll);
+            a.mods.shift = true;
+            a.on_event(&Event::Wheel { dx: 0.0, dy: -0.25 }, Instant::now());
+            assert!(a.preview.hscroll > left);
+            assert_eq!(a.preview.scroll, top);
+            let shifted = a.preview.hscroll;
+            a.mods.shift = false;
+            a.on_event(&Event::Wheel { dx: -0.25, dy: 0.25 }, Instant::now());
+            assert!(a.preview.hscroll < shifted && a.preview.scroll < top);
+            drag(&mut a, (x, b.bottom() + 2.0), (b.right() + 30.0, b.bottom() + 2.0));
+            assert_eq!(a.preview.hscroll, a.preview.hmax);
+            drag(&mut a, (b.right() + 2.0, y), (b.right() + 2.0, b.bottom() + 30.0));
+            assert_eq!(a.preview.scroll, a.preview.extent - a.preview.r.body.h);
+            press(&mut a, Key::Char('0'), CTRL);
+            assert_eq!(a.preview.look.scale, Scale::Fit);
+            assert_eq!(a.preview.hmax, 0.0);
+            press(&mut a, Key::Char('1'), CTRL);
+            assert_eq!(a.preview.factor(dpi), 1.0);
+        }
+    }
+}
+
+#[test]
+fn changing_pdf_scale_replaces_visible_tiles_and_rejects_old_responses() {
+    let mut a = canvas_fixture(true, 1.5, (1800, 1200), InspectorAt::Right);
+    let tiles = |a: &mut App| a.drain_effects().filter_map(|e| if let Effect::PreviewPdfPage { req, tile: Some(tile), .. } = e { Some((req, tile)) } else { None }).collect::<Vec<_>>();
+    let old = tiles(&mut a);
+    assert!(!old.is_empty() && old[0].0.px > 512);
+    press(&mut a, Key::Char('='), CTRL);
+    frame(&mut a);
+    let new = tiles(&mut a);
+    assert!(!new.is_empty() && new[0].1.width > old[0].1.width);
+    assert!(old.iter().all(|(r, _)| !r.cancel.is_current(r.gen)));
+    let mut g = Gfx::new(Mono, 2048);
+    let result = || Some(Bitmap { width: 512, height: 512, rgba: vec![255; 512 * 512 * 4] });
+    a.on_pdf_page(&mut g, old[0].0.gen, 1, result());
+    assert!(g.thumbs.is_empty());
+    a.on_pdf_page(&mut g, new[0].0.gen, 1, result());
+    assert_eq!(g.thumbs.len(), 1);
+}
+
+#[test]
+fn fallback_keeps_the_last_cover_until_the_new_facts_arrive_or_time_out() {
+    for handler in [false, true] {
+        let mut a = facts_preview(true);
+        let rev = a.preview_image().0;
+        add_file(&mut a, "next.fb2");
+        select(&mut a, "next.fb2");
+        let mut g = Gfx::new(Mono, 2048);
+        let now = Instant::now();
+        a.frame(&mut g, now);
+        let req = requests(&mut a).pop().unwrap();
+        assert!(a.preview.holding && a.preview_image().0 == rev);
+        a.on_preview(req.gen, if handler { PreviewData::Handler("unavailable".into()) } else { PreviewData::Basic { poster: None, note: None } });
+        a.frame(&mut g, now + Duration::from_millis(10));
+        assert!(a.preview.holding && a.preview_rect(PaneHit::Cover).is_none());
+        if handler {
+            a.on_hosted(HostEvent::Failed { gen: req.gen, message: "failure".into() });
+            a.frame(&mut g, now + Duration::from_millis(20));
+            assert!(a.preview.holding);
+            a.frame(&mut g, now + Duration::from_millis(500));
+        } else {
+            a.on_preview(req.gen, PreviewData::Facts { poster: None, groups: vec![] });
+            a.frame(&mut g, now + Duration::from_millis(20));
+        }
+        assert!(!a.preview.holding && a.preview_image().1.is_none());
+        assert_eq!(a.preview.subject.as_ref().unwrap().title, "next.fb2");
+    }
+}
+
+#[test]
+fn pdf_zoom_keeps_a_page_under_the_new_tiles_without_loading_text() {
+    for measured in [true, false] {
+        let mut a = fixture((1300, 750), "paper.pdf", 1.0);
+        let mut g = Gfx::new(Mono, 2048);
+        a.set_pane_state(PaneState { visible: true, ..Default::default() });
+        select(&mut a, "paper.pdf");
+        a.frame(&mut g, Instant::now());
+        let req = requests(&mut a).pop().unwrap();
+        let size = measured.then_some(preview::pdf::Size { width: 600.0, height: 900.0 });
+        a.on_preview(req.gen, PreviewData::Pdf(preview::pdf::Document { pages: vec![size], ..Default::default() }));
+        a.frame(&mut g, Instant::now());
+        let base = a
+            .drain_effects()
+            .find_map(|e| match e {
+                Effect::PreviewPdfPage { req, tile: None, .. } => Some(req),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(base.px, preview::pdf::PAGE_PX);
+        a.on_pdf_page(&mut g, base.gen, 1, Some(Bitmap { width: 340, height: 512, rgba: vec![255; 340 * 512 * 4] }));
+        let theme = *a.theme();
+        a.focus = Focus::Preview;
+        let mut previous_tile = false;
+        for _ in 0..3 {
+            press(&mut a, Key::Char('='), CTRL);
+            g.dl.instances.clear();
+            a.draw_pdf(&mut g, &theme);
+            let area = a.preview.viewport(a.scale);
+            assert!(g.dl.instances.iter().all(|i| i.kind == crate::render::kind::THUMB));
+            assert_eq!(g.dl.instances[0].rect[2], area.w);
+            if previous_tile {
+                assert!(g.dl.instances.len() > 1);
+            }
+            let (gen, tile) = a
+                .drain_effects()
+                .find_map(|e| match e {
+                    Effect::PreviewPdfPage { req, tile: Some(tile), .. } => Some((req.gen, tile)),
+                    _ => None,
+                })
+                .unwrap();
+            let (width, height) = tile.dimensions().unwrap();
+            a.on_pdf_page(&mut g, gen, 1, Some(Bitmap { width, height, rgba: vec![255; (width * height * 4) as usize] }));
+            previous_tile = true;
+        }
+    }
+}
+
+#[test]
+fn rapid_arrow_navigation_keeps_the_last_rendered_mixed_preview() {
+    let entries = [("docs", attr::DIR), ("a.png", 0), ("b.pdf", 0), ("c.fb2", 0), ("d.epub", 0), ("e.md", 0), ("f.png", 0), ("g.fb2", 0)];
+    let mut a = listing_fixture((1280, 800), 1.0, entries);
+    let mut g = Gfx::new(Mono, 2048);
+    a.animations = false;
+    a.set_pane_state(PaneState { visible: true, ..Default::default() });
+    select(&mut a, "docs");
+    let start = Instant::now();
+    for (index, (name, _)) in entries.into_iter().enumerate() {
+        let now = start + Duration::from_millis(index as u64 * 24);
+        if index != 0 {
+            press(&mut a, Key::Down, NO);
+        }
+        a.frame(&mut g, now);
+        assert_eq!(a.preview.subject.as_ref().unwrap().title, name);
+        if index > 0 {
+            assert!(a.preview.holding, "{name}");
+            let previous = a.preview.previous.as_ref().unwrap();
+            assert_eq!(previous.subject.as_ref().unwrap().title, entries[if index == 7 { 5 } else { index - 1 }].0);
+            assert_eq!(a.preview.extent, 0.0);
+            assert!(!a.drain_effects().any(|e| matches!(e, Effect::PreviewPdfPage { .. })));
+        }
+        let gen = a.preview.gen;
+        let data = match name {
+            "docs" => PreviewData::Folder(preview::FolderSummary::default().finish(false)),
+            "a.png" => PreviewData::Image(Bitmap { width: 40, height: 80, rgba: vec![255; 40 * 80 * 4] }),
+            "b.pdf" => PreviewData::Pdf(preview::pdf::Document { pages: vec![None], ..Default::default() }),
+            "e.md" => PreviewData::Doc(preview::build(Kind::Markdown, b"# Title")),
+            "f.png" => continue,
+            _ => PreviewData::Basic { poster: None, note: None },
+        };
+        a.on_preview(gen, data);
+        a.frame(&mut g, now + Duration::from_millis(6));
+        if name == "b.pdf" {
+            assert!(a.preview.holding && a.preview_image().1.is_some());
+            let ask = a
+                .drain_effects()
+                .find_map(|e| match e {
+                    Effect::PreviewPdfPage { req, tile: None, .. } => Some(req),
+                    _ => None,
+                })
+                .unwrap();
+            a.on_pdf_page(&mut g, ask.gen, 1, Some(Bitmap { width: 32, height: 48, rgba: vec![255; 32 * 48 * 4] }));
+        } else if matches!(name, "c.fb2" | "d.epub" | "g.fb2") {
+            assert!(a.preview.holding);
+            a.on_preview(gen, PreviewData::Facts { poster: None, groups: vec![] });
+        }
+        a.frame(&mut g, now + Duration::from_millis(12));
+        assert!(!a.preview.holding, "{name}");
+        a.drain_effects().for_each(drop);
+    }
 }

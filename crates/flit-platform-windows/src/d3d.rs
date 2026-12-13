@@ -30,6 +30,7 @@ struct Globals {
 
 #[derive(Clone)]
 struct Gpu {
+    max_texture_size: u32,
     device: ID3D11Device,
     ctx: ID3D11DeviceContext,
     vs: ID3D11VertexShader,
@@ -210,6 +211,7 @@ impl D3dDevice {
             let mut raster = None;
             device.CreateRasterizerState(&rd, Some(&mut raster)).map_err(err)?;
             let gpu = Gpu {
+                max_texture_size: if device.GetFeatureLevel().0 >= D3D_FEATURE_LEVEL_11_0.0 { 16384 } else { 8192 },
                 device,
                 ctx,
                 vs: com_output(vs).map_err(err)?,
@@ -519,6 +521,10 @@ impl Renderer for D3dRenderer {
         update(&self.dev.ctx, &self.atlas, slot, rgba);
     }
 
+    fn max_texture_size(&self) -> u32 {
+        self.dev.max_texture_size
+    }
+
     fn upload_thumb(&mut self, slot: Slot, rgba: &[u8]) {
         if self.thumbs.is_none() {
             match texture(&self.dev.device, THUMB_ATLAS) {
@@ -532,11 +538,13 @@ impl Renderer for D3dRenderer {
     }
 
     fn upload_backdrop(&mut self, image: Option<&Bitmap>) {
-        self.backdrop = image.and_then(|b| self.image_view(b));
+        self.backdrop = image.and_then(|b| self.image_view(b, false));
     }
 
-    fn upload_preview(&mut self, image: Option<&Bitmap>) {
-        self.preview = image.and_then(|b| self.image_view(b));
+    fn upload_preview(&mut self, image: Option<&Bitmap>, mipmaps: bool) {
+        let limit = self.dev.max_texture_size;
+        let reduced = image.filter(|b| b.width.max(b.height) > limit).and_then(|b| flit_core::preview::reduced_raster(b, limit));
+        self.preview = reduced.as_ref().or(image).and_then(|b| self.image_view(b, mipmaps));
     }
 
     fn render(&mut self, list: &DrawList) -> Result<(), RenderError> {
@@ -550,23 +558,32 @@ impl Renderer for D3dRenderer {
 }
 
 impl D3dRenderer {
-    fn image_view(&self, b: &Bitmap) -> Option<ID3D11ShaderResourceView> {
+    fn image_view(&self, b: &Bitmap, mipmaps: bool) -> Option<ID3D11ShaderResourceView> {
+        if b.width == 0 || b.height == 0 || b.width.checked_mul(b.height)?.checked_mul(4)? as usize > b.rgba.len() {
+            return None;
+        }
         let desc = D3D11_TEXTURE2D_DESC {
             Width: b.width,
             Height: b.height,
-            MipLevels: 1,
+            MipLevels: if mipmaps { 0 } else { 1 },
             ArraySize: 1,
             Format: DXGI_FORMAT_R8G8B8A8_UNORM,
             SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-            Usage: D3D11_USAGE_IMMUTABLE,
-            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            Usage: if mipmaps { D3D11_USAGE_DEFAULT } else { D3D11_USAGE_IMMUTABLE },
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32 | if mipmaps { D3D11_BIND_RENDER_TARGET.0 as u32 } else { 0 },
+            MiscFlags: if mipmaps { D3D11_RESOURCE_MISC_GENERATE_MIPS.0 as u32 } else { 0 },
             ..Default::default()
         };
         let data = D3D11_SUBRESOURCE_DATA { pSysMem: b.rgba.as_ptr().cast(), SysMemPitch: b.width * 4, SysMemSlicePitch: 0 };
         let (mut tex, mut srv) = (None, None);
         unsafe {
-            self.dev.device.CreateTexture2D(&desc, Some(&data), Some(&mut tex)).map_err(|e| tracing::warn!("image texture: {e}")).ok()?;
-            self.dev.device.CreateShaderResourceView(tex.as_ref()?, None, Some(&mut srv)).ok()?;
+            self.dev.device.CreateTexture2D(&desc, if mipmaps { None } else { Some(&data) }, Some(&mut tex)).map_err(|e| tracing::warn!("image texture: {e}")).ok()?;
+            let tex = tex?;
+            self.dev.device.CreateShaderResourceView(&tex, None, Some(&mut srv)).ok()?;
+            if mipmaps {
+                update(&self.dev.ctx, &tex, Slot { x: 0, y: 0, w: b.width, h: b.height }, &b.rgba);
+                self.dev.ctx.GenerateMips(srv.as_ref()?);
+            }
         }
         srv
     }

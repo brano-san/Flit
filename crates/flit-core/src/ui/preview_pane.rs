@@ -5,6 +5,7 @@ mod summary;
 
 mod document_layout;
 mod pdf_view;
+mod viewport;
 
 use document_layout::{Grid, TextFlow};
 use super::field::{Field, TextCmd};
@@ -36,7 +37,7 @@ pub const HALF: f32 = 0.0;
 const OLD_RIGHT_W: f32 = 340.0;
 const OLD_BOTTOM_H: f32 = 260.0;
 const MAX_SIDE: f32 = 4000.0;
-const TOOLS_H: f32 = 30.0;
+const TOOLS_H: f32 = 38.0;
 const FOOT_H: f32 = 24.0;
 const TOOL_W: f32 = 26.0;
 const PAD: f32 = 12.0;
@@ -48,8 +49,9 @@ const BUTTON_H: f32 = 28.0;
 const CONTROLS_H: f32 = 34.0;
 const CARD_W: f32 = 320.0;
 const CHECKER: f32 = 10.0;
-const ZOOM_STEP: f32 = 1.25;
-const ZOOM_RANGE: (f32, f32) = (0.05, 16.0);
+const ZOOM_STEP: f32 = 1.15;
+const ZOOM_RANGE: (f32, f32) = (0.001, 16.0);
+const HOLD_PREVIEW_FOR: Duration = Duration::from_millis(300);
 const KEEP_PREVIEW_FOR: Duration = Duration::from_secs(60);
 const PREVIOUS_PREVIEW_BYTES: usize = 12 << 20;
 const G_PLAY: &str = "\u{E768}";
@@ -113,6 +115,8 @@ pub enum PaneTool {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PaneHit {
     Split,
+    Pan,
+    Scroll(bool),
     Close,
     At(InspectorAt),
     Tool(PaneTool),
@@ -133,6 +137,7 @@ pub enum PaneHit {
     NewTag,
     Download,
     Unblock,
+    Source,
     Pretty,
     SvgBackground,
     Body,
@@ -193,7 +198,18 @@ enum Content {
 }
 
 struct PreviousPreview {
+    reusable: bool,
+    presented: bool,
+    hscroll: f32,
+    media: Media,
+    media_rows: Vec<(S, String)>,
+    doc: Option<DocLayout>,
     key: u64,
+    subject: Option<Subject>,
+    facts: Vec<PropGroup>,
+    image_rev: u64,
+    scroll: f32,
+    source: bool,
     until: Instant,
     content: Content,
     image: Option<Bitmap>,
@@ -344,6 +360,9 @@ pub(super) struct PreviewPane {
     cover_origin: Option<(Box<Content>, Scale, f32, f32)>,
     fields: facts::Fields,
     facts_gen: u64,
+    facts_ready: bool,
+    holding: bool,
+    presented: bool,
     types: Vec<(String, usize)>,
     filter: Option<Field>,
     filtering: bool,
@@ -353,10 +372,24 @@ pub(super) struct PreviewPane {
     buttons: Vec<(Rect, PaneHit)>,
     download: u64,
     previous: Option<PreviousPreview>,
+    source: bool,
+    source_override: Option<bool>,
     pretty: Pretty,
 }
 
 impl PreviewPane {
+    fn source_available(&self) -> bool {
+        self.cover_origin.is_none() && !matches!(self.content, Content::Empty | Content::Loading | Content::Basic(Some(Note::Archived | Note::OnlineOnly))) && self.subject.as_ref().is_some_and(|s| s.path.is_some() && preview::has_source(s.kind, &s.ext))
+    }
+
+    pub(super) fn source_label(&self) -> S {
+        if self.source {
+            S::PreviewViewShowRendered
+        } else {
+            S::PreviewViewShowOriginal
+        }
+    }
+
     fn replace_text(&mut self, doc: Doc) {
         self.content = Content::Doc(doc);
         self.doc = None;
@@ -370,7 +403,7 @@ impl PreviewPane {
             Content::Doc(d) => doc_capacity(d),
             Content::Image => 0,
             Content::Folder(f) => f.entries.capacity() * size_of::<preview::FolderItem>() + f.entries.iter().map(|e| e.name.capacity()).sum::<usize>() + f.types.capacity() * size_of::<(String, u64)>() + f.types.iter().map(|(t, _)| t.capacity()).sum::<usize>(),
-            Content::Basic(None) if self.image.is_some() => 0,
+            Content::Basic(None | Some(Note::Message(_))) if self.facts_ready => self.facts.iter().map(|g| g.title.capacity() + g.rows.iter().map(|(k, v)| k.capacity() + v.capacity()).sum::<usize>()).sum(),
             Content::Basic(Some(Note::Shortcut(target))) => target.capacity(),
             Content::Pdf(pdf) => pdf.retained_bytes(),
             _ => return None,
@@ -677,6 +710,9 @@ impl App {
     }
 
     pub fn preview_image(&self) -> (u64, Option<&Bitmap>) {
+        if let Some(old) = self.preview.previous.as_ref().filter(|_| self.preview.holding) {
+            return (old.image_rev, old.image.as_ref());
+        }
         (self.preview.image_rev, self.preview.image.as_ref())
     }
 
@@ -744,7 +780,15 @@ impl App {
         self.dirty = true;
     }
 
-    pub(super) fn shows_image(&self) -> bool {
+    pub(super) fn set_inspector_source(&mut self, source: bool) {
+        if self.settings.opts.inspector_source != source {
+            self.settings.opts.inspector_source = source;
+            self.preview.source_override = None;
+            self.dirty = true;
+        }
+    }
+
+    pub fn shows_image(&self) -> bool {
         matches!(self.preview.content, Content::Image) && self.preview.image.is_some()
     }
 
@@ -761,23 +805,17 @@ impl App {
         match id {
             "inspector.wrap" | "inspector.line_numbers" | "inspector.whitespace" => shown && matches!(&self.preview.content, Content::Doc(d) if d.archive.is_none()),
             "inspector.grid" => shown && self.shows_image() && !self.preview_is_svg(),
-            "inspector.scale" => shown && self.shows_image(),
+            "inspector.scale" => shown && self.zoomable_canvas(),
             "inspector.filter" => shown && (self.shows_doc() || self.shows_folder()),
-            "inspector.zoom_in" | "inspector.zoom_out" => shown && (self.shows_doc() || self.shows_image()),
+            "inspector.zoom_in" | "inspector.zoom_out" => shown && (self.shows_doc() || self.zoomable_canvas()),
             _ => true,
         }
     }
 
     pub(super) fn inspector_zoom(&mut self, up: bool) {
-        if self.shows_image() {
-            let (w, h) = self.preview.image.as_ref().map_or((1.0, 1.0), |i| (i.width as f32, i.height as f32));
-            let b = self.preview.canvas();
-            let now = image_factor(self.preview.look.scale, self.preview.look.zoom, (w, h), (b.w, b.h));
-            let next = if up { now * ZOOM_STEP } else { now / ZOOM_STEP };
-            let look = &mut self.preview.look;
-            look.zoom = next.clamp(ZOOM_RANGE.0, ZOOM_RANGE.1);
-            look.scale = Scale::Custom;
-        } else {
+        if self.zoomable_canvas() {
+            self.zoom_canvas(if up { 1.0 } else { -1.0 }, None);
+        } else if self.shows_doc() {
             let size = i64::from(self.settings.opts.inspector_size) + if up { 1 } else { -1 };
             self.set_inspector_size(size.clamp(INSPECTOR_SIZE.0, INSPECTOR_SIZE.2) as u8);
             self.preview.doc = None;
@@ -796,7 +834,7 @@ impl App {
             PaneTool::Lines => look.lines = !look.lines,
             PaneTool::Spaces => look.spaces = !look.spaces,
             PaneTool::Grid => look.grid = !look.grid,
-            PaneTool::Scale(s) => look.scale = s,
+            PaneTool::Scale(s) => self.scale_canvas(s, None, None),
         }
         self.preview.doc = None;
         self.dirty = true;
@@ -898,10 +936,32 @@ impl App {
         if self.focus != Focus::Preview || self.preview.r.pane.w <= 0.0 {
             return false;
         }
+        if self.preview.holding {
+            return m.ctrl && !m.alt && matches!(key, Key::Char('A' | 'C') | Key::Insert);
+        }
         if self.facts_key(key, m) {
             self.dirty = true;
             return true;
         }
+        if self.shows_doc() && m.ctrl && !m.alt && !self.preview.look.card {
+            match key {
+                Key::Char('=' | '+') | Key::NumPlus => self.inspector_zoom(true),
+                Key::Char('-') | Key::NumMinus => self.inspector_zoom(false),
+                Key::Char('0') => {
+                    self.set_inspector_size(INSPECTOR_SIZE.1 as u8);
+                    self.preview.doc = None;
+                }
+                _ => return self.preview_selection_key(key, m),
+            }
+            return true;
+        }
+        if self.canvas_key(key, m) {
+            return true;
+        }
+        self.preview_selection_key(key, m)
+    }
+
+    fn preview_selection_key(&mut self, key: Key, m: Mods) -> bool {
         let only_ctrl = m.ctrl && !m.shift && !m.alt;
         match key {
             Key::Char('C') | Key::Insert if only_ctrl => self.copy_from_preview(),
@@ -939,7 +999,7 @@ impl App {
     fn copy_full_image(&mut self) -> bool {
         let p = &self.preview;
         let Some(b) = &p.image else { return false };
-        let Some(s) = p.subject.as_ref().filter(|s| s.kind == Kind::Image && b.width.max(b.height) >= p.image_px) else { return false };
+        let Some(s) = p.subject.as_ref().filter(|s| s.kind == Kind::Image && preview::raster_may_be_reduced(b.width, b.height, p.image_px)) else { return false };
         let (path, size) = (s.path.clone(), s.entry.map_or(0, |e| e.size));
         let Some(path) = path else { return false };
         let gen = self.gen();
@@ -1209,6 +1269,11 @@ impl App {
         if let Some(&(_, h)) = self.preview.buttons.iter().find(|b| b.0.contains(x, y)) {
             return Some(Hit::Preview(h));
         }
+        if !r.card.contains(x, y) {
+            if let Some(horizontal) = self.bar_at(x, y) {
+                return Some(Hit::Preview(PaneHit::Scroll(horizontal)));
+            }
+        }
         let h = match () {
             _ if r.card.contains(x, y) && r.button.contains(x, y) => PaneHit::Properties,
             _ if r.card.contains(x, y) => self.preview.chips.iter().find(|c| c.0.contains(x, y)).map_or(PaneHit::Card, |c| c.1),
@@ -1233,15 +1298,17 @@ impl App {
     }
 
     pub(super) fn preview_mouse_down(&mut self, h: PaneHit, (x, y): (f32, f32), button: MouseButton, clicks: u8, now: Instant) {
-        let st = self.preview.state;
         let pane = self.preview.r.pane;
-        let shown = |v: f32, px: f32| if v == HALF { px / self.scale } else { v };
-        let (at, size) = if self.right_side() { (x, shown(st.right_w, pane.w)) } else { (y, shown(st.bottom_h, pane.h)) };
+        let (at, size) = if self.right_side() { (x, pane.w / self.scale) } else { (y, pane.h / self.scale) };
+        if self.preview.holding && !matches!(h, PaneHit::Split | PaneHit::At(_) | PaneHit::Close | PaneHit::Title) {
+            return;
+        }
         if !matches!(h, PaneHit::Split | PaneHit::Close) {
             self.focus = Focus::Preview;
         }
         match h {
-            PaneHit::Split => self.drag = Drag::Preview { hit: h, start: at, size },
+            PaneHit::Scroll(horizontal) if button == MouseButton::Left => self.press_bar(horizontal, x, y),
+            PaneHit::Split if button == MouseButton::Left => self.drag = Drag::Preview { hit: h, start: at, size },
             PaneHit::Seek | PaneHit::Volume => {
                 self.drag = Drag::Preview { hit: h, start: 0.0, size: 0.0 };
                 self.preview_slide(h, x);
@@ -1253,12 +1320,19 @@ impl App {
                 }
             }
             PaneHit::Body | PaneHit::Card if self.press_fact(x, y, button) => {}
+            PaneHit::Body if button == MouseButton::Left && self.zoomable_canvas() && self.preview.canvas().contains(x, y) => self.press_canvas(x, y, clicks),
             PaneHit::Body | PaneHit::ArchivePath(_) => self.press_preview_body((x, y), button, clicks, now),
             _ => {}
         }
     }
 
     pub(super) fn preview_drag(&mut self, hit: PaneHit, x: f32, y: f32, start: f32, size: f32) {
+        if hit == PaneHit::Pan {
+            return self.pan_canvas(start - x, size - y);
+        }
+        if let PaneHit::Scroll(horizontal) = hit {
+            return self.drag_bar(horizontal, x, y, start);
+        }
         if hit == PaneHit::Body {
             return self.drag_preview_pick(x, y);
         }
@@ -1322,6 +1396,11 @@ impl App {
                     self.start_op(crate::provider::FileOp::SetAttributes { items: vec![path], set: 0, clear: 0, unblock: true }, crate::undo::Origin::Fresh, super::ops::Then::Preview);
                 }
             }
+            PaneHit::Source if self.preview.source_available() => {
+                self.preview.source_override = Some(!self.preview.source);
+                self.preview.filtering = false;
+                self.preview.filter = None;
+            }
             PaneHit::Pretty => self.toggle_pretty(),
             PaneHit::SvgBackground => {
                 if let (Some(i), Some(anchor)) = (super::settings::index("windows.svg_background"), self.preview_rect(h)) {
@@ -1342,7 +1421,14 @@ impl App {
 
     pub(super) fn preview_wheel(&mut self, dx: f32, dy: f32, zoom: bool, now: Instant) -> bool {
         let Hit::Preview(h) = self.hover else { return false };
+        if self.preview.holding {
+            return true;
+        }
         if (zoom && !self.mods.alt) || h == PaneHit::Size {
+            if self.zoomable_canvas() && super::pointer::upright(dx, dy) {
+                self.zoom_canvas(dy, self.pointer_position);
+                return true;
+            }
             let n = if super::pointer::upright(dx, dy) { self.wheel_steps.add(super::pointer::Steps::Inspector, dy, now) } else { 0 };
             for _ in 0..n.unsigned_abs() {
                 self.inspector_zoom(n > 0);
@@ -1361,7 +1447,8 @@ impl App {
         let (step, p) = (self.wheel_px(line, if across != 0.0 { self.preview.r.body.w } else { self.preview.r.body.h }), &mut self.preview);
         if across != 0.0 {
             p.hscroll = (p.hscroll + across * step).clamp(0.0, p.hmax);
-        } else {
+        }
+        if across == 0.0 || !self.mods.shift && dx != 0.0 && matches!(p.content, Content::Image | Content::Pdf(_)) {
             p.scroll = (p.scroll - dy * step).clamp(0.0, (p.extent - p.r.body.h).max(0.0));
         }
         self.dirty = true;
@@ -1386,6 +1473,9 @@ impl App {
 
     pub(super) fn scroll_preview(&mut self, dy: f32) -> bool {
         let p = &mut self.preview;
+        if p.holding || p.extent <= p.r.body.h {
+            return false;
+        }
         p.scroll = (p.scroll - dy * 3.0 * ROW * self.scale).clamp(0.0, (p.extent - p.r.body.h).max(0.0));
         self.dirty = true;
         true

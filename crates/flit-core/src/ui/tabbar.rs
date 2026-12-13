@@ -87,7 +87,6 @@ impl fmt::Debug for MovedTab {
 #[derive(Default)]
 pub(super) struct Strip {
     pub rev: u64,
-    pub pointer: Option<(f32, f32)>,
     wheel: f32,
     newest: Option<crate::provider::TabId>,
     born: Vec<(crate::provider::TabId, Instant)>,
@@ -747,7 +746,7 @@ impl App {
     }
 
     pub(super) fn strip_wheel(&mut self, dy: f32) -> bool {
-        let Some((x, y)) = self.tabs.strip.pointer else { return false };
+        let Some((x, y)) = self.pointer_position else { return false };
         if matches!(self.drag, Drag::Tab { .. }) || !self.layout.title.contains(x, y) || self.caption_hit(x, y) != Hit::None {
             return false;
         }
@@ -760,7 +759,6 @@ impl App {
     }
 
     pub(super) fn strip_pointer(&mut self, x: f32, y: f32) {
-        self.tabs.strip.pointer = Some((x, y));
         if let Some(h) = self.tabs.strip.hold.as_mut().filter(|h| h.held == Held::Press) {
             h.at = (x, y);
         }

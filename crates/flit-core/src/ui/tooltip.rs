@@ -267,6 +267,7 @@ impl App {
             Hit::PaletteScroll(down) => text(if down { S::TooltipScrollDown } else { S::TooltipScrollUp }, ""),
             Hit::Preview(ph) => match ph {
                 PaneHit::Cover => text(S::PreviewOpenCover, ""),
+                PaneHit::Source => text(self.preview.source_label(), ""),
                 PaneHit::Close if self.shows_cover() => text(S::ActionsNavBack, ""),
                 PaneHit::Close => text(S::TooltipInspectorClose, "inspector.toggle"),
                 PaneHit::At(InspectorAt::Auto) => text(S::TooltipInspectorAuto, "inspector.layout"),
@@ -283,7 +284,7 @@ impl App {
                 PaneHit::Title => text(S::TooltipInspectorTitle, ""),
                 PaneHit::CardDetails => text(S::TooltipInspectorDetails, "inspector.details"),
                 PaneHit::CardClose => text(S::TooltipInspectorCardClose, ""),
-                PaneHit::Size if self.shows_image() => text(S::TooltipInspectorZoom, "inspector.zoom_in"),
+                PaneHit::Size if self.zoomable_canvas() => text(S::TooltipInspectorZoom, "inspector.zoom_in"),
                 PaneHit::Size => text(S::TooltipInspectorSize, "inspector.zoom_in"),
                 PaneHit::Filter => text(S::TooltipFilterBox, "inspector.filter"),
                 _ => return None,

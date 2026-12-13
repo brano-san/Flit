@@ -78,6 +78,7 @@ about = "关于"
 "general.mru_tabs" = "Ctrl+Tab 按最近使用顺序切换"
 "advanced.search_exclusions" = "从搜索中排除的路径"
 "files.copy_path_quotes" = "复制路径时的引号"
+"general.tags_enabled" = "启用标记"
 
 [help]
 "general.language" = "菜单、对话框、消息和日期使用的语言。日志仍使用英文。"
@@ -156,6 +157,7 @@ about = "关于"
 "general.mru_tabs" = "按 Ctrl+Tab 可按最近使用的顺序切换标签页。关闭此选项后按标签栏顺序切换。"
 "advanced.search_exclusions" = "在搜索结果中隐藏这些路径及其内容。"
 "files.copy_path_quotes" = "控制是否为复制的路径添加双引号。默认情况下，Flit 在 Windows 上添加引号，在 Linux 上省略引号。"
+"general.tags_enabled" = "关闭后会隐藏所有标记，现有标记及其文件关联将保留。"
 
 [choice]
 "language.system" = "与系统相同"

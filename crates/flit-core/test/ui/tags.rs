@@ -102,6 +102,67 @@ fn path(s: &str) -> FsPath {
 }
 
 #[test]
+fn disabled_tags_hide_actions_marks_and_columns_and_restore_the_view() {
+    use crate::sort::SortField;
+    use crate::ui::settings;
+    let mut app = app_with(&[("a.txt", 1), ("b.txt", 0)]);
+    app.animations = false;
+    select(&mut app, &["a.txt"]);
+    let now = Instant::now();
+    for id in ["view.column.tag", "view.group.tag", "view.sort.tag", "tags.quick"] {
+        assert!(app.run_action(id, now));
+    }
+    assert!(app.quick_tags);
+    let original = app.tab().folder_view();
+    let data = app.tags().clone();
+    app.drain_effects().for_each(drop);
+    app.apply_doc(&settings::parse(r#"{"general.tags_enabled":false}"#));
+    assert!(!app.quick_tags && !app.taggable_here());
+    assert!(app.nav.sidebar.items.iter().all(|i| i.section != crate::ui::sidebar::Section::Tags));
+    assert_eq!(app.mark_reserve(1), 0.0);
+    assert!(!app.columns().contains(&Column::Tag));
+    assert_eq!(app.tab().view_spec.sort.field, SortField::Name);
+    assert_eq!(app.tab().view_spec.group.field, GroupField::None);
+    assert_eq!(app.tab().folder_view(), original);
+    assert_eq!(edit_tags_shown(&mut app), None);
+    for id in ["view.column.tag", "view.group.tag", "view.sort.tag", "tags.quick", "tags.new", "tags.manage", "home.tags"] {
+        assert!(!app.run_action(id, now));
+    }
+    app.toggle_tag(0);
+    app.remove_tags();
+    assert!(requests(&mut app).is_empty());
+    app.apply_doc(&settings::parse(r#"{"general.tags_enabled":true}"#));
+    assert!(Arc::ptr_eq(app.tags(), &data));
+    assert!(app.mark_reserve(1) > 0.0);
+    assert!(app.columns().contains(&Column::Tag));
+    assert_eq!(app.tab().view_spec.sort.field, SortField::Tag);
+    assert_eq!(app.tab().view_spec.group.field, GroupField::Tag);
+    assert_eq!(edit_tags_shown(&mut app).unwrap()[0], "Important *");
+}
+
+#[test]
+fn disabling_tags_keeps_portable_metadata_when_the_comment_changes() {
+    use crate::portable_meta::{Metadata, Request};
+    let mut app = app_with(&[("a.txt", 1)]);
+    app.set_metadata_ads(true);
+    select(&mut app, &["a.txt"]);
+    app.file_metadata();
+    let id = app.drain_effects().find_map(|e| if let Effect::PortableMetadata { id, .. } = e { Some(id) } else { None }).unwrap();
+    let original = Metadata { tags: vec!["Keep".to_owned()], ..Default::default() };
+    app.on_portable_metadata(id, Ok(original.clone()));
+    assert_eq!(app.dialogs.form.as_ref().unwrap().text(3), "Keep");
+    app.set_tags_enabled(false);
+    assert!(!app.column_kinds().contains(&Column::PortableTags));
+    assert!(app.column_kinds().contains(&Column::Comment));
+    let mut form = app.dialogs.form.take().unwrap();
+    assert!(form.text(3).ends_with(".xmp"));
+    form.set_text(2, "New comment");
+    assert!(app.submit_portable_metadata(form, 0).is_none());
+    let saved = app.drain_effects().find_map(|e| if let Effect::PortableMetadata { req: Request::Store { after, .. }, .. } = e { Some(after) } else { None });
+    assert_eq!(saved, Some(Metadata { comment: "New comment".to_owned(), ..original }));
+}
+
+#[test]
 fn w3_quick_tags_uses_the_number_keys_only_while_enabled() {
     let mut app = app_with(&[("a.txt", 0), ("b.txt", 0)]);
     select(&mut app, &["b.txt"]);

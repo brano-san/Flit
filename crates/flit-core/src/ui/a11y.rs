@@ -205,6 +205,10 @@ impl App {
         if pane.w > 0.0 {
             let k = t.add(0, PREVIEW, Role::Pane, S::A11yRegionPreview.t(), pane);
             self.summary_accessibility(&mut t, k);
+            let source = super::preview_pane::PaneHit::Source;
+            if let Some(r) = self.preview_rect(source) {
+                put(&mut t, &mut targets, k, Hit::Preview(source), Role::Button, self.preview.source_label().t(), r);
+            }
             let details = super::preview_pane::PaneHit::Title;
             if let Some(r) = self.preview_rect(details) {
                 put(&mut t, &mut targets, k, Hit::Preview(details), Role::Button, S::TooltipInspectorTitle.t(), r);

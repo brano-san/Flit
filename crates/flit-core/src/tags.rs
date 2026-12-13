@@ -112,7 +112,7 @@ pub fn has_tag_term(text: &str) -> bool {
         }
     }
     words.extend(start.map(|s| &text[s..]));
-    words.iter().any(|w| w.trim_start_matches('!').get(..4).is_some_and(|p| p.eq_ignore_ascii_case("tag:")))
+    words.iter().any(|w| w.trim_start_matches('!').split_once(':').is_some_and(|(key, _)| key.eq_ignore_ascii_case("tag") || key.eq_ignore_ascii_case("portable-tag")))
 }
 
 impl TagStore {

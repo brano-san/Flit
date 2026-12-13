@@ -1,5 +1,24 @@
 use super::*;
 
+impl PreviewPane {
+    fn swap_fallback(&mut self) {
+        let Some(old) = &mut self.previous else { return };
+        std::mem::swap(&mut self.key, &mut old.key);
+        std::mem::swap(&mut self.source, &mut old.source);
+        std::mem::swap(&mut self.hscroll, &mut old.hscroll);
+        std::mem::swap(&mut self.doc, &mut old.doc);
+        std::mem::swap(&mut self.media, &mut old.media);
+        std::mem::swap(&mut self.media_rows, &mut old.media_rows);
+        std::mem::swap(&mut self.subject, &mut old.subject);
+        std::mem::swap(&mut self.content, &mut old.content);
+        std::mem::swap(&mut self.image, &mut old.image);
+        std::mem::swap(&mut self.facts, &mut old.facts);
+        std::mem::swap(&mut self.scroll, &mut old.scroll);
+        self.visual = None;
+        self.visual_key = 0;
+    }
+}
+
 impl App {
     pub(in crate::ui) fn draw_preview<B: TextBackend>(&mut self, g: &mut Gfx<B>, t: &Theme) {
         let r = self.preview.r;
@@ -11,7 +30,61 @@ impl App {
         g.dl.rect(r.pane, t.bg);
         let hot = matches!(self.hover, Hit::Preview(PaneHit::Split)) || matches!(self.drag, Drag::Preview { hit: PaneHit::Split, .. });
         let line = if self.right_side() { Rect::new(r.pane.x, r.pane.y, 1.0, r.pane.h) } else { Rect::new(r.pane.x, r.pane.y, r.pane.w, 1.0) };
+        let now = self.clock();
+        let p = &mut self.preview;
+        let waiting =
+            matches!(p.content, Content::Loading) || !p.facts_ready && p.facts_gen == p.gen && matches!(p.content, Content::Basic(None | Some(Note::Message(_))) | Content::Handler) || matches!(p.content, Content::Media { .. }) && p.image.is_none() && !p.host.ready;
+        let deadline = p.requested.map(|at| at + HOLD_PREVIEW_FOR).filter(|&end| now < end && !p.host.ready && !p.look.card && p.previous.as_ref().is_some_and(|old| old.presented && old.key != p.key));
+        p.holding = false;
+        let start = g.dl.instances.len();
+        if !waiting || deadline.is_none() {
+            self.draw_preview_surface(g, t);
+        }
+        let empty_pdf = matches!(&self.preview.content, Content::Pdf(pdf) if !pdf.painted);
+        if let Some(end) = deadline.filter(|_| waiting || empty_pdf) {
+            self.arm_timer(now, end);
+            g.dl.instances.truncate(start);
+            let p = &mut self.preview;
+            p.holding = true;
+            p.fields = Default::default();
+            p.buttons.clear();
+            p.swap_fallback();
+            self.draw_preview_surface(g, t);
+        } else {
+            let p = &mut self.preview;
+            p.presented = !waiting && !empty_pdf && !matches!(p.content, Content::Empty | Content::Handler);
+            if p.presented {
+                if let Some(at) = p.requested.take() {
+                    tracing::debug!("preview drawn {:.1} ms after selection, {} KB held", at.elapsed().as_secs_f64() * 1e3, p.held() / 1024);
+                }
+                if let Some(old) = &mut p.previous {
+                    old.doc = None;
+                    if !old.reusable {
+                        p.previous = None;
+                    }
+                }
+            }
+        }
+        self.draw_preview_bars(g, t);
+        self.draw_inspector_tools(g, t);
         g.dl.rect(line, if hot { t.accent } else { t.separator });
+        self.draw_inspector_foot(g, t);
+        if self.preview.holding {
+            let p = &mut self.preview;
+            p.swap_fallback();
+            p.r = r;
+            p.fields = Default::default();
+            p.buttons.retain(|(_, hit)| matches!(hit, PaneHit::At(_) | PaneHit::Close | PaneHit::Title));
+            p.extent = 0.0;
+            p.hmax = 0.0;
+        }
+        self.draw_card(g, t);
+        self.preview.fields.finish();
+        self.place_host();
+    }
+
+    fn draw_preview_surface<B: TextBackend>(&mut self, g: &mut Gfx<B>, t: &Theme) {
+        let r = self.preview.r;
         g.dl.set_clip(Some(r.body));
         self.preview.hmax = 0.0;
         let icon = self.icon_font(23.0);
@@ -26,16 +99,6 @@ impl App {
         p.extent = extent;
         p.scroll = p.scroll.clamp(0.0, (extent - r.body.h).max(0.0));
         p.hscroll = p.hscroll.clamp(0.0, p.hmax);
-        if !matches!(p.content, Content::Loading | Content::Empty | Content::Handler) {
-            if let Some(t) = p.requested.take() {
-                tracing::debug!("preview drawn {:.1} ms after selection, {} KB held", t.elapsed().as_secs_f64() * 1e3, p.held() / 1024);
-            }
-        }
-        self.draw_inspector_tools(g, t);
-        self.draw_inspector_foot(g, t);
-        self.draw_card(g, t);
-        self.preview.fields.finish();
-        self.place_host();
     }
 
     fn tool_button<B: TextBackend>(&mut self, g: &mut Gfx<B>, t: &Theme, r: Rect, glyph: &str, hit: PaneHit, on: bool) {
@@ -54,12 +117,42 @@ impl App {
     fn draw_inspector_tools<B: TextBackend>(&mut self, g: &mut Gfx<B>, t: &Theme) {
         let r = self.preview.r.tools;
         g.dl.rect(r, t.chrome);
+        g.dl.rect(Rect::new(r.x, r.y, r.w, 1.0), t.separator);
         g.dl.rect(Rect::new(r.x, r.bottom() - 1.0, r.w, 1.0), t.separator);
         let summary = self.preview.visual.as_ref().or_else(|| self.preview.doc.as_ref()?.summary.as_ref());
         let rich = summary.is_some_and(|s| !s.short);
-        let bw = if summary.is_some() { self.s(TOOL_W).min(((r.w - self.s(if self.shows_image() { 80.0 } else { 71.0 })) / if self.shows_image() { 8.0 } else { 7.0 }).floor().max(self.s(14.0))) } else { self.s(TOOL_W) };
+        let look = self.preview.look;
+        let mut tools: Vec<(&str, PaneHit, bool)> = match &self.preview.content {
+            Content::Doc(d) if d.archive.is_some() => Vec::new(),
+            Content::Doc(d) => {
+                let wrap = self.preview.effective_wrap(d);
+                let mut v = vec![(G_WRAP, PaneHit::Tool(PaneTool::Wrap), wrap)];
+                if d.mono {
+                    v.push((G_LINES, PaneHit::Tool(PaneTool::Lines), look.lines));
+                    v.push((G_SPACES, PaneHit::Tool(PaneTool::Spaces), look.spaces));
+                }
+                v
+            }
+            Content::Image | Content::Pdf(_) => vec![
+                (G_FIT, PaneHit::Tool(PaneTool::Scale(Scale::Fit)), look.scale == Scale::Fit),
+                ("1:1", PaneHit::Tool(PaneTool::Scale(Scale::Original)), look.scale == Scale::Original),
+                (G_CUSTOM, PaneHit::Tool(PaneTool::Scale(Scale::Custom)), look.scale == Scale::Custom),
+                (G_GRID, PaneHit::Tool(PaneTool::Grid), look.grid),
+            ],
+            _ => Vec::new(),
+        };
+        if self.preview_is_svg() || matches!(self.preview.content, Content::Pdf(_)) {
+            tools.retain(|(_, hit, _)| *hit != PaneHit::Tool(PaneTool::Grid));
+        }
+        let source = self.preview.source_available();
+        let count = 4 + tools.len() + usize::from(source);
+        let source_gap = if source && !tools.is_empty() { self.s(4.0) } else { 0.0 };
+        let spacing = self.s(if tools.len() == 4 { 36.0 } else { 28.0 }) + source_gap;
+        let rich = rich && r.w >= spacing + self.s(50.0) + count as f32 * self.s(15.0);
+        let reserve = spacing + self.s(if rich { 50.0 } else { 30.0 });
+        let bw = self.s(TOOL_W).min(((r.w - reserve) / count as f32).floor().max(self.s(12.0)));
         let y = r.y + ((r.h - bw) / 2.0).round();
-        let mut x = r.x + self.s(4.0);
+        let mut x = r.x + self.s(6.0);
         self.tool_button(g, t, Rect::new(x, y, bw, bw), if self.shows_cover() { super::super::G_BACK } else { G_CLOSE }, PaneHit::Close, false);
         x += bw + self.s(8.0);
         let group = Rect::new(x - self.s(2.0), y - self.s(2.0), 3.0 * bw + self.s(4.0), bw + self.s(4.0));
@@ -78,33 +171,10 @@ impl App {
             x += bw;
         }
         x += self.s(8.0);
-        let look = self.preview.look;
-        let mut tools: Vec<(&str, PaneHit, bool)> = match &self.preview.content {
-            Content::Doc(d) if d.archive.is_some() => Vec::new(),
-            Content::Doc(d) => {
-                let wrap = self.preview.effective_wrap(d);
-                let mut v = vec![(G_WRAP, PaneHit::Tool(PaneTool::Wrap), wrap)];
-                if d.mono {
-                    v.push((G_LINES, PaneHit::Tool(PaneTool::Lines), look.lines));
-                    v.push((G_SPACES, PaneHit::Tool(PaneTool::Spaces), look.spaces));
-                }
-                v
-            }
-            Content::Image => vec![
-                (G_FIT, PaneHit::Tool(PaneTool::Scale(Scale::Fit)), look.scale == Scale::Fit),
-                ("1:1", PaneHit::Tool(PaneTool::Scale(Scale::Original)), look.scale == Scale::Original),
-                (G_CUSTOM, PaneHit::Tool(PaneTool::Scale(Scale::Custom)), look.scale == Scale::Custom),
-                (G_GRID, PaneHit::Tool(PaneTool::Grid), look.grid),
-            ],
-            _ => Vec::new(),
-        };
-        if self.preview_is_svg() {
-            tools.retain(|(_, hit, _)| *hit != PaneHit::Tool(PaneTool::Grid));
-        }
         if !tools.is_empty() {
             g.dl.rect(Rect::new(x - self.s(4.0), y + self.s(5.0), 1.0, bw - self.s(10.0)), t.separator);
         }
-        let image = matches!(self.preview.content, Content::Image);
+        let image = self.zoomable_canvas();
         for (k, (glyph, hit, on)) in tools.into_iter().enumerate() {
             if image && k == 0 {
                 let grp = Rect::new(x - self.s(2.0), y - self.s(2.0), 3.0 * bw + self.s(4.0), bw + self.s(4.0));
@@ -119,12 +189,29 @@ impl App {
             }
             x += bw;
         }
+        if source {
+            x += source_gap;
+            let font = self.ui_font(11.5);
+            let label = self.preview.source_label().t();
+            let width = g.measure(label, font).ceil() + self.s(14.0);
+            let room = r.right() - x - self.s(if rich { 50.0 } else { 110.0 });
+            let (glyph, w, font) = if width <= room { (label, width, font) } else { ("<>", bw, FontStyle::new(FontFamily::Ui, font.px().min(bw * 0.52), false)) };
+            let button = Rect::new(x, y, w, bw);
+            let hit = PaneHit::Source;
+            let state = self.button(Hit::Preview(hit), self.preview.source, true);
+            Paint::new(g, t, self.scale).icon_button(button, glyph, font, state, t.text_dim);
+            self.preview.buttons.push((button, hit));
+            x += w;
+        }
         let title = self.preview.subject.as_ref().filter(|_| !rich).map(|s| s.title.clone()).unwrap_or_default();
         let font = self.ui_font(12.5);
         let room = (r.right() - x - self.s(16.0)).max(0.0);
         let tw = g.measure(&title, font).min((room - self.s(20.0)).max(0.0));
         let w = tw + self.s(if rich { 42.0 } else { 22.0 });
-        let tr = Rect::new(r.right() - self.s(4.0) - w, y, w, bw);
+        if x + w + self.s(6.0) > r.right() {
+            return;
+        }
+        let tr = Rect::new(r.right() - self.s(6.0) - w, y, w, bw);
         let open = self.preview.look.card;
         let state = self.button(Hit::Preview(PaneHit::Title), open, true);
         let p = Paint::new(g, t, self.scale);
@@ -166,6 +253,7 @@ impl App {
                 }
                 (v, Some((P::PreviewFilterLines, self.preview.doc.as_ref().map_or(d.paras.len(), |l| l.shown))))
             }
+            Content::Pdf(_) => (vec![("", format!("{}%", (self.preview.factor(self.scale) * 100.0).round()), Some(PaneHit::Size))], None),
             Content::Image => {
                 let Some((w, h)) = self.preview.image.as_ref().map(|i| (i.width as f32, i.height as f32)) else { return (Vec::new(), None) };
                 let b = self.preview.canvas();
@@ -596,17 +684,13 @@ impl App {
         match &self.preview.content {
             Content::Doc(_) => return self.draw_doc(g, t),
             Content::Pdf(_) => return self.draw_pdf(g, t),
-            Content::Image => {
-                if let Some((w, h)) = dims {
-                    return self.draw_image(g, t, w, h);
-                }
-            }
+            Content::Image => return self.draw_image(g),
             &Content::Media { video } => return self.draw_media(g, t, &s, video),
             Content::Folder(f) => {
                 let f = f.clone();
                 return self.draw_folder(g, t, &f);
             }
-            Content::Loading if s.kind != Kind::Folder && s.entry.is_some() => {
+            Content::Loading if s.kind != Kind::Folder && (s.ext.is_empty() || !matches!(s.kind, Kind::Other | Kind::Rtf)) && s.entry.is_some() => {
                 self.text_line(g, &mut y, S::UiStatusLoading.t(), small, t.text_dim);
                 return y;
             }
@@ -617,7 +701,6 @@ impl App {
         }
         let note = match &self.preview.content {
             Content::Basic(n) => n.as_ref().map(Note::text),
-            Content::Handler if !self.preview.host.ready => Some(S::PreviewLoading.t().to_owned()),
             _ => None,
         };
         if let Some((w, h)) = dims {
@@ -721,16 +804,11 @@ impl App {
         self.preview.subject.as_ref().is_some_and(|s| preview::is_svg(&s.ext))
     }
 
-    pub(super) fn draw_image<B: TextBackend>(&mut self, g: &mut Gfx<B>, t: &Theme, w: f32, h: f32) -> f32 {
+    fn draw_image<B: TextBackend>(&mut self, g: &mut Gfx<B>) -> f32 {
         use preview::SvgBackground as Bg;
         let b = self.preview.canvas();
         let look = self.preview.look;
-        let k = image_factor(look.scale, look.zoom, (w, h), (b.w, b.h));
-        let (dw, dh) = ((w * k).round(), (h * k).round());
-        let y0 = if dh <= b.h { (b.y + (b.h - dh) / 2.0).round() } else { b.y - self.preview.scroll };
-        self.preview.hmax = (dw - b.w).max(0.0);
-        let x0 = if dw <= b.w { (b.x + (b.w - dw) / 2.0).round() } else { (b.x - self.preview.hscroll.min(self.preview.hmax)).round() };
-        let r = Rect::new(x0, y0, dw, dh);
+        let r = self.preview.viewport(self.scale);
         let background = if self.preview_is_svg() { Some(self.settings.opts.svg_background) } else { look.grid.then_some(Bg::Checker) };
         if let Some(Bg::Black | Bg::White) = background {
             g.dl.rect(r, if background == Some(Bg::Black) { theme::BLACK } else { theme::WHITE });
@@ -750,8 +828,7 @@ impl App {
             }
         }
         g.dl.preview(r);
-        let _ = t;
-        dh
+        r.h
     }
 
     fn folder_rows<'a>(&self, f: &'a FolderSummary) -> Vec<&'a preview::FolderItem> {

@@ -206,7 +206,10 @@ fn decode_jpeg_bytes(data: &[u8], size: u32) -> Option<Bitmap> {
         return Some(b);
     }
     let mut decoder = jpeg_decoder::Decoder::new(data);
-    let target = size.clamp(1, u16::MAX as u32) as u16;
+    decoder.read_info().ok()?;
+    let info = decoder.info()?;
+    let (tw, th) = flit_core::preview::raster_dimensions(u32::from(info.width), u32::from(info.height), size);
+    let target = tw.max(th) as u16;
     let (w, h) = decoder.scale(target, target).ok()?;
     let pixels = decoder.decode().ok()?;
     let rgba = match decoder.info()?.pixel_format {
@@ -276,30 +279,7 @@ fn decode_jpeg(data: &[u8], size: u32) -> Option<Bitmap> {
 }
 
 pub fn fit(b: Bitmap, size: u32) -> Bitmap {
-    let scale = size as f64 / b.width.max(b.height).max(1) as f64;
-    if scale >= 1.0 {
-        return b;
-    }
-    let (w, h) = (((b.width as f64 * scale).round() as u32).max(1), ((b.height as f64 * scale).round() as u32).max(1));
-    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
-    for y in 0..h {
-        let (y0, y1) = (y * b.height / h, ((y + 1) * b.height / h).max(y * b.height / h + 1));
-        for x in 0..w {
-            let (x0, x1) = (x * b.width / w, ((x + 1) * b.width / w).max(x * b.width / w + 1));
-            let mut sum = [0u32; 4];
-            for sy in y0..y1 {
-                let row = &b.rgba[(sy * b.width * 4) as usize..][..(b.width * 4) as usize];
-                for px in row[(x0 * 4) as usize..(x1 * 4) as usize].chunks_exact(4) {
-                    for c in 0..4 {
-                        sum[c] += px[c] as u32;
-                    }
-                }
-            }
-            let n = (y1 - y0) * (x1 - x0);
-            rgba.extend(sum.map(|s| (s / n) as u8));
-        }
-    }
-    Bitmap { width: w, height: h, rgba }
+    flit_core::preview::reduced_raster(&b, size).unwrap_or(b)
 }
 
 pub fn thumbnail(path: &Path, size: u32, cache: Option<PathBuf>, current: &dyn Fn() -> bool) -> PreviewPicture {

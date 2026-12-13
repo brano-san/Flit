@@ -242,6 +242,10 @@ fn tag_cards_show_their_items_and_offer_the_tag_menu() {
     store.add("Long name", crate::tags::COLORS[2].1).unwrap();
     app.set_tags(Arc::new(crate::tags::Tags::new(1, &store, &crate::hash::FxHashMap::default())));
     assert_eq!(cards(&app).iter().filter(|c| c.starts_with("tag")).collect::<Vec<_>>(), ["tag Work", "tag Long name"]);
+    app.apply_doc(&crate::ui::settings::parse(r#"{"general.tags_enabled":false}"#));
+    assert!(!cards(&app).iter().any(|c| c.starts_with("tag")));
+    assert!(!app.nav.home.titles.iter().any(|(_, w)| *w == Widget::Tags));
+    app.apply_doc(&crate::ui::settings::parse(r#"{"general.tags_enabled":true}"#));
     click(card_rect(&app, "Long name"), &mut app, MouseButton::Right);
     let menu = menu_of(&mut app);
     assert!(!menu.shell);

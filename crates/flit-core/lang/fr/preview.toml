@@ -102,3 +102,11 @@ preview_size = "Taille de l’aperçu"
 hertz = "{value} Hz"
 kbps = "{value} kbit/s"
 document = "Document"
+
+[view]
+title = "Vue par défaut"
+help = "Ouvrir les fichiers avec mise en forme ou coloration syntaxique en mode aperçu ou en texte brut. Le bouton de l’inspecteur ne change la vue que pour le fichier actuel."
+rendered = "Avec mise en forme"
+original = "Original"
+show_original = "Afficher l’original"
+show_rendered = "Afficher la mise en forme"

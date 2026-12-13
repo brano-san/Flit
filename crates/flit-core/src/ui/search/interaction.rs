@@ -49,7 +49,9 @@ impl App {
     }
 
     fn recent_key(&mut self, key: Key, m: Mods, now: Instant) -> bool {
-        let n = self.search.recent().len();
+        let tags_enabled = self.tags_enabled();
+        let recent = self.search.recent(tags_enabled);
+        let n = recent.len();
         if n == 0 {
             return false;
         }
@@ -67,8 +69,8 @@ impl App {
             }
             Key::Delete if m.shift && s.recent_sel.is_some() => {
                 let k = s.recent_sel.unwrap_or(0);
-                s.history.remove(k);
-                let left = s.recent().len();
+                s.history.remove(recent[k]);
+                let left = s.recent(tags_enabled).len();
                 s.recent_sel = (left > 0).then(|| k.min(left - 1));
             }
             _ => return false,
@@ -77,7 +79,8 @@ impl App {
     }
 
     fn apply_recent(&mut self, k: usize, now: Instant) {
-        let Some(q) = self.search.history.get(k).cloned() else { return };
+        let Some(&index) = self.search.recent(self.tags_enabled()).get(k) else { return };
+        let q = self.search.history[index].clone();
         let s = &mut self.search;
         s.edit.set(&q);
         s.edit.select_all();

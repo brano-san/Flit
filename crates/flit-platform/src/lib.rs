@@ -233,8 +233,11 @@ pub trait Renderer: Sized {
     fn new(device: &Self::Device, window: &Self::Window, atlas_size: u32) -> Result<Self, PlatformError>;
     fn resize(&mut self, width: u32, height: u32);
     fn upload(&mut self, slot: Slot, rgba: &[u8]);
+    fn max_texture_size(&self) -> u32 {
+        u32::MAX
+    }
     fn upload_thumb(&mut self, _slot: Slot, _rgba: &[u8]) {}
-    fn upload_preview(&mut self, _image: Option<&Bitmap>) {}
+    fn upload_preview(&mut self, _image: Option<&Bitmap>, _mipmaps: bool) {}
     fn upload_backdrop(&mut self, _image: Option<&Bitmap>) {}
     fn render(&mut self, list: &DrawList) -> Result<(), RenderError>;
 }
@@ -384,7 +387,7 @@ pub trait Shell: Sized {
     fn pdf_document(&mut self, _req: &flit_core::preview::PreviewRequest) -> Option<flit_core::preview::pdf::Document> {
         None
     }
-    fn pdf_page(&mut self, _req: &flit_core::preview::PreviewRequest, _page: u32) -> Option<Bitmap> {
+    fn pdf_page(&mut self, _req: &flit_core::preview::PreviewRequest, _page: u32, _tile: Option<flit_core::preview::pdf::Tile>) -> Option<Bitmap> {
         None
     }
     fn column_props(&mut self, _path: &FsPath) -> flit_core::listing::ColumnValues {

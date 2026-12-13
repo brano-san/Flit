@@ -1,5 +1,6 @@
 use super::*;
 use flit_core::render::{Color, Rect};
+use flit_core::thumbs::THUMB_ATLAS;
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -124,8 +125,43 @@ fn renderer(dev: &GlDevice, side: (u32, u32)) -> GlRenderer {
     r.upload(GLYPH, &disk(16));
     r.upload(IMAGE, &gradient(8, 255));
     r.upload_thumb(THUMB, &checker(16));
-    r.upload_preview(Some(&Bitmap { width: 4, height: 2, rgba: gradient(4, 200)[..32].to_vec() }));
+    r.upload_preview(Some(&Bitmap { width: 4, height: 2, rgba: gradient(4, 200)[..32].to_vec() }), true);
     r
+}
+
+#[test]
+fn inspector_respects_the_device_texture_limit() {
+    let mut dev = GlDevice::headless().unwrap();
+    assert!(dev.shared.max_texture_size >= 2048);
+    Rc::get_mut(&mut dev.shared).unwrap().max_texture_size = 2048;
+    let mut r = renderer(&dev, (SIDE, SIDE));
+    let image = Bitmap { width: 16, height: 8192, rgba: [40, 90, 200, 255].repeat(16 * 8192) };
+    r.upload_preview(Some(&image), true);
+    assert_eq!(r.preview_size, (4, 2048, true));
+    let mut dl = DrawList::default();
+    dl.preview(Rect::new(0.0, 0.0, SIDE as f32, SIDE as f32));
+    r.render(&dl).unwrap();
+    assert_eq!(pixel(&read(&r), 12, 12), [40, 90, 200, 255]);
+}
+
+#[test]
+fn inspector_raster_minification_averages_fine_lines_and_preserves_native_pixels() {
+    let dev = GlDevice::headless().unwrap();
+    let mut r = renderer(&dev, (SIDE, SIDE));
+    let rgba = (0..128 * 128).flat_map(|i| if i % 8 == 0 { [255, 255, 255, 255] } else { [0, 0, 0, 255] }).collect();
+    let image = Bitmap { width: 128, height: 128, rgba };
+    let mut sample = |size, mipmaps| {
+        r.upload_preview(Some(&image), mipmaps);
+        let mut dl = DrawList::default();
+        dl.reset(Color::rgb(0xFFFFFF));
+        dl.preview(Rect::new(0.0, 0.0, size, size));
+        r.render(&dl).unwrap();
+        read(&r)
+    };
+    assert!(pixel(&sample(16.0, true), 8, 8)[0].abs_diff(32) <= 1);
+    assert_eq!(&sample(128.0, true)[..8], &[255, 255, 255, 255, 0, 0, 0, 255]);
+    assert_eq!(pixel(&sample(16.0, false), 8, 8), [0, 0, 0, 255]);
+    assert!(pixel(&sample(16.0, true), 8, 8)[0].abs_diff(32) <= 1);
 }
 
 #[test]

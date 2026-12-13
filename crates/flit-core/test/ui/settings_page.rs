@@ -415,11 +415,46 @@ fn exporting_over_an_existing_file_asks_first_and_cancel_writes_nothing() {
 }
 
 #[test]
+fn disabling_tags_unchecks_the_menu_preferences_without_erasing_them() {
+    let mut a = app();
+    a.animations = false;
+    a.set_tags(tags_of(&["Work", "Home"]));
+    a.open_settings(Some(Page::Tags));
+    let k = line(&mut a, settings::TAGS_ENABLED);
+    let at = center(switch_rect(rect(&a, k), s));
+    click_at(&mut a, at);
+    assert!(!a.tags_enabled());
+    assert_eq!(page(&a, Page::Tags), [settings::TAGS_ENABLED]);
+    let menu = &SETTINGS[index("general.menu_tags").unwrap()];
+    assert_eq!(menu.get(&a), Value::Bool(true));
+    assert_eq!(menu.displayed(&a), Value::Bool(false));
+    assert!(!menu.enabled(&a));
+    assert!(a.settings_lines().iter().any(|s| s == "off general.menu_tags"));
+    for kind in 0..=1 {
+        a.settings.opts.menu.kind = kind;
+        let row = a.menu_rows().into_iter().find(|r| r.path == S::MenuEditTags.t()).unwrap();
+        assert!(row.disabled && row.hidden);
+        a.toggle_menu_item(&row.path);
+        assert!(a.settings.opts.menu.hidden[kind].is_empty());
+    }
+    let doc = settings::parse(&a.export_text());
+    assert_eq!(doc.value(settings::TAGS_ENABLED), Some(&Value::Bool(false)));
+    assert_eq!(doc.tags, a.tags().defs);
+    let mut restored = app();
+    restored.apply_doc(&doc);
+    assert!(!restored.tags_enabled());
+    click_at(&mut a, at);
+    assert!(a.tags_enabled());
+    assert_eq!(menu.displayed(&a), Value::Bool(true));
+    assert_eq!(page(&a, Page::Tags), [settings::TAGS_ENABLED, "tag Work", "tag Home", "New tag"]);
+}
+
+#[test]
 fn tags_page_lists_tags_and_runs_their_commands() {
     let mut a = app();
     a.set_tags(tags_of(&["Work", "Home"]));
     a.open_settings(Some(Page::Tags));
-    assert_eq!(page(&a, Page::Tags), ["tag Work", "tag Home", "New tag"]);
+    assert_eq!(page(&a, Page::Tags), [settings::TAGS_ENABLED, "tag Work", "tag Home", "New tag"]);
     let k = ui(&a).lines.iter().position(|l| *l == Line::Tag(1)).unwrap();
     reveal(&mut a, k);
     let r = button_rects(&Line::Tag(1), rect(&a, k), &ui(&a).fit, s);

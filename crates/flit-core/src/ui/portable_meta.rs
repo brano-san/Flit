@@ -69,14 +69,25 @@ impl App {
             }
         }
         let rating = (0..=10).map(|r| if r == 0 { S::PortableMetaUnrated.t().to_owned() } else { Metadata { rating: r, ..Metadata::default() }.display_rating() }).collect();
-        let controls = vec![
-            Control::line(&path.display()),
-            Control::choice(S::PortableMetaRating.t(), rating, usize::from(value.rating)),
-            Control::text(S::PortableMetaComment.t(), &value.comment, ""),
-            Control::text(S::PortableMetaTags.t(), &value.tags.join(", "), S::PortableMetaTagHint.t()),
-            Control::text(S::PortableMetaXmpPath.t(), &sidecar.display(), S::ArchiveExtractToHint.t()),
-        ];
+        let mut controls = vec![Control::line(&path.display()), Control::choice(S::PortableMetaRating.t(), rating, usize::from(value.rating)), Control::text(S::PortableMetaComment.t(), &value.comment, "")];
+        if self.tags_enabled() {
+            controls.push(Control::text(S::PortableMetaTags.t(), &value.tags.join(", "), S::PortableMetaTagHint.t()));
+        }
+        controls.push(Control::text(S::PortableMetaXmpPath.t(), &sidecar.display(), S::ArchiveExtractToHint.t()));
         self.open_form(Form::new(Kind::PortableMeta { path, sidecar, value }, S::PortableMetaTitle.t(), controls, vec![S::PortableMetaSave.t(), S::PortableMetaImport.t(), S::PortableMetaExport.t(), S::ArchiveClose.t()]));
+    }
+
+    pub(super) fn refresh_portable_tags(&mut self) {
+        let on = self.tags_enabled();
+        let Some(form) = self.dialogs.form.as_mut() else { return };
+        let Kind::PortableMeta { value, .. } = &form.kind else { return };
+        if on && form.controls.len() == 4 {
+            form.controls.insert(3, Control::text(S::PortableMetaTags.t(), &value.tags.join(", "), S::PortableMetaTagHint.t()));
+            form.focus += usize::from(form.focus >= 3);
+        } else if !on && form.controls.len() == 5 {
+            form.controls.remove(3);
+            form.focus -= usize::from(form.focus > 3);
+        }
     }
 
     pub(super) fn submit_portable_metadata(&mut self, mut form: Form, button: usize) -> Option<Form> {
@@ -87,20 +98,32 @@ impl App {
             self.status(S::PortableMetaDisabled.t());
             return None;
         }
-        let after = Metadata { rating: form.choice(1) as u8, comment: form.text(2).to_owned(), tags: Metadata::tags_from_text(form.text(3)) };
+        let include_tags = self.tags_enabled();
+        let sidecar_field = 3 + usize::from(include_tags);
+        let tags = if include_tags {
+            Metadata::tags_from_text(form.text(3))
+        } else if button == 0 {
+            value.tags.clone()
+        } else {
+            Vec::new()
+        };
+        let after = Metadata { rating: form.choice(1) as u8, comment: form.text(2).to_owned(), tags };
         if button != 1 && !after.valid() {
             form.say(S::PortableMetaInvalid.t(), true);
             return Some(form);
         }
-        let sidecar =
-            if button == 0 || form.text(4) == original_sidecar.display().as_ref() { Some(original_sidecar.clone()) } else { self.caps.native_path(form.text(4).trim()).filter(|side| side.file_name().to_ascii_lowercase().ends_with(b".xmp") && !side.same(path)) };
+        let sidecar = if button == 0 || form.text(sidecar_field) == original_sidecar.display().as_ref() {
+            Some(original_sidecar.clone())
+        } else {
+            self.caps.native_path(form.text(sidecar_field).trim()).filter(|side| side.file_name().to_ascii_lowercase().ends_with(b".xmp") && !side.same(path))
+        };
         let Some(sidecar) = sidecar else {
             form.say(S::PortableMetaInvalidXmp.t(), true);
             return Some(form);
         };
         let req = match button {
             0 => Request::Store { path: path.clone(), before: value.clone(), after },
-            1 => Request::Import { path: path.clone(), sidecar: sidecar.clone(), before: value.clone() },
+            1 => Request::Import { path: path.clone(), sidecar: sidecar.clone(), before: value.clone(), include_tags },
             _ => Request::Export { path: path.clone(), sidecar: sidecar.clone(), value: after },
         };
         self.queue_metadata(req, sidecar);

@@ -679,7 +679,7 @@ impl App {
     }
 
     pub(super) fn panel_wheel(&mut self, ev: &Event, dy: f32, now: Instant) -> bool {
-        let Some((x, y)) = self.tabs.strip.pointer else { return false };
+        let Some((x, y)) = self.pointer_position else { return false };
         if self.nav.palette.is_some() || self.dialogs.modal() || self.tabs.panels.here != self.tabs.panels.active {
             return false;
         }
@@ -989,7 +989,6 @@ impl App {
         }
     }
 
-    /// Focus an already open directory, including tabs in inactive panes.
     pub fn focus_folder(&mut self, folder: &Location) -> bool {
         if self.current_location() == folder {
             return true;

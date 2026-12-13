@@ -102,3 +102,11 @@ preview_size = "预览尺寸"
 hertz = "{value} Hz"
 kbps = "{value} kbps"
 document = "文档"
+
+[view]
+title = "默认视图"
+help = "对于支持格式化或语法高亮的文件，可选择显示渲染效果或原始文本。检查器中的按钮仅切换当前文件的视图。"
+rendered = "渲染效果"
+original = "原文"
+show_original = "显示原文"
+show_rendered = "显示渲染效果"

@@ -13,6 +13,7 @@ in = "In {name}"
 all_drives = "Alle Laufwerke"
 recent = "Letzte Suchen · Umschalt+Entf entfernt den markierten Eintrag"
 folders = ["{n} Ordner", "{n} Ordner"]
+placeholder_without_tags = "Suche nach Name, *.ext, ext:, size:, dm:, path: oder regex:"
 
 [error]
 rows_without_folders = "Der Index hat Einträge ohne Ordner geliefert."

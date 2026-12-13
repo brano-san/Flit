@@ -27,7 +27,7 @@ impl App {
         animating |= self.step_sidebar(now);
         animating |= self.step_split(now);
         self.layout();
-        self.sync_preview(now);
+        self.sync_preview(now, g.max_texture_size);
 
         let mut arena = std::mem::take(&mut self.arena);
         arena.reset();

@@ -35,7 +35,7 @@ fn filter_completions(text: &str, caret: usize, tags: &[crate::tags::Tag]) -> (R
         }
     } else {
         let key = key.to_ascii_lowercase();
-        let mut matches = ATTRIBUTE_KEYS.iter().filter(|k| key.len() >= 2 && k.starts_with(&key));
+        let mut matches = ATTRIBUTE_KEYS.iter().filter(|k| key.len() >= 2 && k.starts_with(&key) && (**k != "tag" || !tags.is_empty()));
         match (matches.next(), matches.next()) {
             (Some(k), None) => vec![format!("{sign}{k}:")],
             _ => Vec::new(),
@@ -76,7 +76,8 @@ impl App {
     pub(super) fn refilter_tab(&mut self, k: usize) {
         let clock = Clock::system(self.utc_offset_min);
         let tags = self.tags().clone();
-        self.tabs.items[k].refilter_view(clock, &tags.defs);
+        let defs = if self.tags_enabled() { tags.defs.as_slice() } else { &[] };
+        self.tabs.items[k].refilter_view(clock, defs);
     }
 
     pub(super) fn save_current_filter(&mut self) {
@@ -97,7 +98,7 @@ impl App {
     }
 
     pub(super) fn open_saved_filters(&mut self) {
-        let items = self.settings.saved_filters.iter().map(|s| (s.clone(), String::new())).collect();
+        let items = self.settings.saved_filters.iter().filter(|text| self.tags_enabled() || !crate::tags::has_tag_term(text)).map(|s| (s.clone(), String::new())).collect();
         self.open_pick(super::palette::Palette::new(super::palette::Pick::SavedFilters, items, ""));
     }
 

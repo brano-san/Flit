@@ -78,6 +78,7 @@ about = "About"
 "general.mru_tabs" = "Ctrl+Tab in most recently used order"
 "advanced.search_exclusions" = "Paths excluded from search"
 "files.copy_path_quotes" = "Quotes when copying paths"
+"general.tags_enabled" = "Enable tags"
 
 [help]
 "general.language" = "The language of menus, dialogs, messages and dates; logs stay in English"
@@ -156,6 +157,7 @@ about = "About"
 "general.mru_tabs" = "Cycle through tabs by last use with Ctrl+Tab. Turn this off to cycle in tab strip order."
 "advanced.search_exclusions" = "Hide these paths and their contents from search results."
 "files.copy_path_quotes" = "Controls double quotes around copied paths. By default Flit adds quotes on Windows and leaves them out on Linux."
+"general.tags_enabled" = "Turn off tagging and hide tags throughout Flit. Existing tags and assignments are kept."
 
 [choice]
 "language.system" = "As in system"

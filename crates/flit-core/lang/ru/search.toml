@@ -13,6 +13,7 @@ in = "В «{name}»"
 all_drives = "Все диски"
 recent = "Недавние запросы · Shift+Del удаляет запрос"
 folders = ["{n} папка", "{n} папки", "{n} папок"]
+placeholder_without_tags = "Поиск по имени, *.ext, ext:, size:, dm:, path: или regex:"
 
 [error]
 rows_without_folders = "Индекс передал строки без папок."

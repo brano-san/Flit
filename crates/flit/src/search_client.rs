@@ -42,7 +42,7 @@ enum Cmd {
     Lost(WindowId, String),
     Forget(WindowId),
     Finished(WindowId, u64),
-    Portable(bool),
+    Metadata { portable: bool, tags: bool },
 }
 
 pub struct SearchClient {
@@ -51,6 +51,7 @@ pub struct SearchClient {
     facets: FacetTokens,
     pub events: Receiver<(WindowId, SearchEvent)>,
     portable: bool,
+    tags_enabled: bool,
 }
 
 impl SearchClient {
@@ -60,13 +61,14 @@ impl SearchClient {
         let worker = Worker::<P>::new(rx, tx.clone(), out, wake, utc_offset_min, tags);
         let facets = worker.facets.clone();
         std::thread::Builder::new().name("flit-search".into()).spawn(move || worker.run()).map_err(|e| PlatformError::new(-1, format!("cannot start flit-search: {e}")))?;
-        Ok(Self { tx, latest: HashMap::new(), facets, events, portable: false })
+        Ok(Self { tx, latest: HashMap::new(), facets, events, portable: false, tags_enabled: true })
     }
 
-    pub fn enable_metadata(&mut self, on: bool) {
-        if self.portable != on {
-            self.portable = on;
-            let _ = self.tx.send(Cmd::Portable(on));
+    pub fn enable_metadata(&mut self, portable: bool, tags: bool) {
+        if (self.portable, self.tags_enabled) != (portable, tags) {
+            self.portable = portable;
+            self.tags_enabled = tags;
+            let _ = self.tx.send(Cmd::Metadata { portable, tags });
         }
     }
 
@@ -223,6 +225,7 @@ struct Worker<P: SearchPlatform> {
     retry: Duration,
     indexing: bool,
     portable: bool,
+    tags_enabled: bool,
     local: Option<Arc<SharedIndex>>,
     links: HashMap<WindowId, Link<Conn<P>>>,
     last_query: HashMap<WindowId, SearchRequest>,
@@ -291,6 +294,7 @@ impl<P: SearchPlatform + FilePlatform + ProfilePlatform + 'static> Worker<P> {
             retry: SERVICE_RETRY,
             indexing: true,
             portable: false,
+            tags_enabled: true,
             local: None,
             links: HashMap::new(),
             last_query: HashMap::new(),
@@ -310,7 +314,10 @@ impl<P: SearchPlatform + FilePlatform + ProfilePlatform + 'static> Worker<P> {
                 Ok(Cmd::Req(window, latest, req)) => self.request(window, latest, req),
                 Ok(Cmd::Lost(window, why)) => self.lost(window, why),
                 Ok(Cmd::Finished(window, gen)) => self.publish(window, gen),
-                Ok(Cmd::Portable(on)) => self.portable = on,
+                Ok(Cmd::Metadata { portable, tags }) => {
+                    self.portable = portable;
+                    self.tags_enabled = tags;
+                }
                 Ok(Cmd::Forget(window)) => {
                     self.drop_link(window);
                     self.hits.remove(&window);
@@ -491,6 +498,11 @@ impl<P: SearchPlatform + FilePlatform + ProfilePlatform + 'static> Worker<P> {
                     q.paths = paths.clone();
                     q
                 }) {
+                    Ok(q) if !self.tags_enabled && q.uses(&|f| matches!(f, query::Filter::Tag(_) | query::Filter::PortableTag(_))) => {
+                        self.send(window, SearchEvent::Done { gen: *gen, total: 0, version: 0 });
+                        self.send(window, SearchEvent::QueryError { gen: *gen, message: S::ErrorsTagsDisabled.t().into() });
+                        true
+                    }
                     Ok(q) if q.has_metadata() => {
                         if !self.portable {
                             self.send(window, SearchEvent::Error { message: S::PortableMetaDisabled.t().to_owned() });
@@ -539,7 +551,9 @@ impl<P: SearchPlatform + FilePlatform + ProfilePlatform + 'static> Worker<P> {
                 if !current() {
                     return true;
                 }
-                self.send_tag_facets(window, *gen, &current);
+                if self.tags_enabled {
+                    self.send_tag_facets(window, *gen, &current);
+                }
                 let Some(h) = self.hits.get(&window).filter(|h| h.gen == *gen) else { return false };
                 let f = h.found.lock().unwrap_or_else(|e| e.into_inner());
                 let mut facets = flit_core::query_attrs::FacetCounts::default();
@@ -686,7 +700,7 @@ impl<P: SearchPlatform + FilePlatform + ProfilePlatform + 'static> Worker<P> {
         let mut live = Vec::new();
         for (w, h) in &self.hits {
             match &h.kind {
-                Kind::Tags { query, folder, version: v } if *v != version && current(w, h.gen) => stale.push((*w, h.gen, query.clone(), h.sort, folder.clone())),
+                Kind::Tags { query, folder, version: v } if self.tags_enabled && *v != version && current(w, h.gen) => stale.push((*w, h.gen, query.clone(), h.sort, folder.clone())),
                 Kind::Live(_) if h.running() => live.push((*w, h.gen)),
                 _ => {}
             }

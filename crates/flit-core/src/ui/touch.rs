@@ -163,6 +163,7 @@ impl App {
             self.touch.press = None;
             return false;
         }
+        self.pointer_position = Some((x, y));
         self.strip_pointer(x, y);
         let (ax, ay) = self.touch_axes(target);
         let along = |dx: f32, dy: f32| (if ax { dx } else { 0.0 }, if ay { dy } else { 0.0 });

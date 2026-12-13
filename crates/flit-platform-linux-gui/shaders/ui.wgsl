@@ -107,7 +107,7 @@ fn paint(i: PsIn) -> vec4<f32> {
         return textureSampleLevel(thumbs, samp, i.uv, 0.0) * i.color.a;
     }
     if (i.kind == 4u) {
-        return textureSampleLevel(preview, samp, i.uv, 0.0) * i.color.a;
+        return textureSampleGrad(preview, samp, i.uv, vec2<f32>(1.0 / i.size.x, 0.0), vec2<f32>(0.0, 1.0 / i.size.y)) * i.color.a;
     }
     if (i.kind == 6u) {
         return textureSampleLevel(backdrop, samp, i.uv, 0.0) * i.color.a;

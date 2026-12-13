@@ -596,6 +596,24 @@ fn grouped_results_get_a_header_line_per_folder() {
 }
 
 #[test]
+fn hidden_tag_queries_stay_in_history_without_breaking_recent_selection() {
+    let mut app = app();
+    let history = vec!["tag:Work".into(), "portable-tag:Holiday".into(), "report".into()];
+    app.set_search_history(history.clone());
+    app.set_tags_enabled(false);
+    app.open_search();
+    frame(&mut app);
+    assert_eq!(app.facet_count(), 3);
+    assert_eq!(app.search.recent_rects.len(), 1);
+    key(&mut app, Key::Down, NO);
+    key(&mut app, Key::Enter, NO);
+    assert_eq!(app.search_text(), "report");
+    app.set_tags_enabled(true);
+    assert_eq!(app.facet_count(), 4);
+    assert_eq!(app.search_history(), history);
+}
+
+#[test]
 fn past_queries_are_offered_while_the_field_is_empty() {
     let mut app = app();
     app.set_search_history(vec!["old".into(), String::new(), "  ".into()]);
@@ -610,7 +628,7 @@ fn past_queries_are_offered_while_the_field_is_empty() {
     for _ in 0..5 {
         key(&mut app, Key::Backspace, NO);
     }
-    assert_eq!(app.search.recent(), [0, 1]);
+    assert_eq!(app.search.recent(app.tags_enabled()), [0, 1]);
     frame(&mut app);
     assert_eq!(app.search.recent_rects.len(), 2);
     requests(&mut app);
@@ -619,7 +637,7 @@ fn past_queries_are_offered_while_the_field_is_empty() {
     key(&mut app, Key::Enter, NO);
     assert_eq!(app.search_text(), "old");
     assert!(matches!(&requests(&mut app)[..], [SearchRequest::Query { text, .. }] if text == "old"));
-    assert!(app.search.recent().is_empty());
+    assert!(app.search.recent(app.tags_enabled()).is_empty());
     app.run_action("search.clear_history", t0());
     assert!(app.search_history().is_empty());
 }

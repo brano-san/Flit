@@ -39,7 +39,7 @@ impl ImportPlan {
     }
 
     pub fn current(&self, app: &App) -> bool {
-        self.before == app.setting_values() && self.tags_before == app.tag_defs()
+        self.before == app.setting_values() && self.tags_before == app.tags().defs.as_slice()
     }
 
     fn changes(&self) -> impl Iterator<Item = (usize, &Value)> {
@@ -91,7 +91,7 @@ impl App {
         if doc.newer() {
             return self.status_error(S::SettingsPageImportNewer.t());
         }
-        let plan = ImportPlan { before: self.setting_values(), values: doc.values, tags_before: self.tag_defs().to_vec(), tags_after: merge_tags(self.tag_defs(), &doc.tags), problems: doc.problems };
+        let plan = ImportPlan { before: self.setting_values(), values: doc.values, tags_before: self.tags().defs.clone(), tags_after: merge_tags(&self.tags().defs, &doc.tags), problems: doc.problems };
         if plan.changes().next().is_none() && plan.tags_before == plan.tags_after {
             if plan.problems.is_empty() {
                 return self.status(S::SettingsPageImportNoChanges.t());
@@ -127,7 +127,7 @@ impl App {
 
     pub(super) fn undo_settings_import(&mut self, undo: AppliedImport) {
         let tags_changed = undo.tags_before != undo.tags_after;
-        let current_tags = self.tag_defs();
+        let current_tags = self.tags().defs.as_slice();
         let assigned = (undo.tags_before.len()..undo.tags_after.len()).any(|k| self.tags().count(k) != 0);
         if self.setting_values() != undo.after || (tags_changed && (assigned || (current_tags != undo.tags_after && current_tags != undo.tags_before))) {
             return self.status_error(S::SettingsPageImportStale.t());

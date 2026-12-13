@@ -281,7 +281,7 @@ impl App {
                     let n = put(t, targets, section, at(hit), role, set.title.t(), bounds);
                     t.nodes[n].help = if RESTART.contains(&set.id) { format!("{} {}", set.help.t(), S::OptionsRestart.t()) } else { set.help.t().to_owned() };
                     t.nodes[n].value = self.setting_value_text(*i);
-                    t.nodes[n].selected = set.get(self) == Value::Bool(true);
+                    t.nodes[n].selected = set.displayed(self) == Value::Bool(true);
                     if let (Kind::Number { .. }, false) = (set.kind, number_dropdown(*i)) {
                         let (minus, plus) = step_rects(r, s);
                         put(t, targets, n, at(SHit::Step(k, false)), Role::Button, S::A11yButtonDecrease.t(), minus);
@@ -299,7 +299,7 @@ impl App {
                     let n = t.add(section, id, role, set.title.t(), r);
                     t.nodes[n].help = self.setting_help(line).into_owned();
                     t.nodes[n].value = self.setting_value_text(*i);
-                    t.nodes[n].selected = set.get(self) == Value::Bool(true);
+                    t.nodes[n].selected = set.displayed(self) == Value::Bool(true);
                     t.nodes[n].enabled = false;
                     Some(n)
                 }
@@ -310,6 +310,11 @@ impl App {
                 }
                 Line::Tag(n) => Some(t.add(section, id, Role::Group, self.tag_defs().get(*n).map_or("", |tag| tag.name.as_str()), r)),
                 Line::Entry(e) => Some(t.add(section, id, Role::Group, self.user_entry_name(*e), r)),
+                Line::MenuItem(row) if row.disabled => {
+                    let n = t.add(section, id, Role::CheckBox, row.label(), r);
+                    t.nodes[n].enabled = false;
+                    Some(n)
+                }
                 Line::MenuItem(row) => {
                     let n = put(t, targets, section, at(SHit::Check(k)), Role::CheckBox, row.label(), r);
                     t.nodes[n].selected = !row.hidden;

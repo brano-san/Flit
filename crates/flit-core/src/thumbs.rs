@@ -5,7 +5,9 @@ use crate::text::Uploads;
 
 pub const THUMB_ATLAS: u32 = 4096;
 const PAGE: u32 = 512;
-const PAGES_PER_ROW: u32 = THUMB_ATLAS / PAGE;
+pub fn atlas_size(limit: u32) -> u32 {
+    limit.clamp(PAGE, THUMB_ATLAS) / PAGE * PAGE
+}
 const CLASSES: [u32; 4] = [64, 128, 256, 512];
 
 pub fn class_px(px: u32) -> u32 {
@@ -27,6 +29,7 @@ struct Page {
 }
 
 pub struct ThumbAtlas {
+    per_row: u32,
     pages: Vec<Page>,
     map: FxHashMap<u64, (usize, usize)>,
     frame: u64,
@@ -35,7 +38,7 @@ pub struct ThumbAtlas {
 
 impl Default for ThumbAtlas {
     fn default() -> Self {
-        Self { pages: (0..PAGES_PER_ROW * PAGES_PER_ROW).map(|_| Page::default()).collect(), map: FxHashMap::default(), frame: 1, uploads: Uploads::default() }
+        Self::with_limit(THUMB_ATLAS)
     }
 }
 
@@ -44,6 +47,11 @@ fn cells(class: usize) -> usize {
 }
 
 impl ThumbAtlas {
+    pub fn with_limit(limit: u32) -> Self {
+        let per_row = atlas_size(limit) / PAGE;
+        Self { per_row, pages: (0..per_row * per_row).map(|_| Page::default()).collect(), map: FxHashMap::default(), frame: 1, uploads: Uploads::default() }
+    }
+
     pub fn begin_frame(&mut self) {
         self.frame += 1;
     }
@@ -66,16 +74,10 @@ impl ThumbAtlas {
         self.map.contains_key(&key)
     }
 
-    pub(crate) fn dimensions(&self, key: u64) -> Option<(u32, u32)> {
-        let &(p, c) = self.map.get(&key)?;
-        let cell = self.pages[p].cells[c];
-        Some((cell.w, cell.h))
-    }
-
     fn slot(&self, p: usize, c: usize) -> Slot {
         let side = CLASSES[self.pages[p].class.unwrap_or(0)];
         let per_row = PAGE / side;
-        let (px, py) = (p as u32 % PAGES_PER_ROW * PAGE, p as u32 / PAGES_PER_ROW * PAGE);
+        let (px, py) = (p as u32 % self.per_row * PAGE, p as u32 / self.per_row * PAGE);
         let cell = self.pages[p].cells[c];
         Slot { x: px + c as u32 % per_row * side, y: py + c as u32 / per_row * side, w: cell.w, h: cell.h }
     }
@@ -124,18 +126,25 @@ impl ThumbAtlas {
     }
 
     pub fn draw(&mut self, dl: &mut DrawList, key: u64, r: Rect, alpha: u8) -> bool {
-        self.draw_fit(dl, key, r, alpha, 1.0)
+        self.draw_at(dl, key, r, alpha, false)
     }
 
-    pub(crate) fn draw_fit(&mut self, dl: &mut DrawList, key: u64, r: Rect, alpha: u8, max_scale: f32) -> bool {
+    pub fn draw_stretched(&mut self, dl: &mut DrawList, key: u64, r: Rect, alpha: u8) -> bool {
+        self.draw_at(dl, key, r, alpha, true)
+    }
+
+    fn draw_at(&mut self, dl: &mut DrawList, key: u64, mut r: Rect, alpha: u8, stretch: bool) -> bool {
         let Some(&(p, c)) = self.map.get(&key) else { return false };
         self.pages[p].cells[c].used = self.frame;
         let s = self.slot(p, c);
-        let k = (r.w / s.w as f32).min(r.h / s.h as f32).min(max_scale);
-        let (w, h) = ((s.w as f32 * k).round(), (s.h as f32 * k).round());
-        let n = THUMB_ATLAS as f32;
+        if !stretch {
+            let k = (r.w / s.w as f32).min(r.h / s.h as f32).min(1.0);
+            let (w, h) = ((s.w as f32 * k).round(), (s.h as f32 * k).round());
+            r = Rect::new((r.x + (r.w - w) / 2.0).round(), (r.y + (r.h - h) / 2.0).round(), w, h);
+        }
+        let n = (self.per_row * PAGE) as f32;
         let uv = [s.x as f32 / n, s.y as f32 / n, (s.x + s.w) as f32 / n, (s.y + s.h) as f32 / n];
-        dl.thumb(Rect::new((r.x + (r.w - w) / 2.0).round(), (r.y + (r.h - h) / 2.0).round(), w, h), uv, alpha);
+        dl.thumb(r, uv, alpha);
         true
     }
 }

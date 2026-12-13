@@ -200,7 +200,7 @@ enum PreviewJob {
     Load { window: WindowId, req: PreviewRequest },
     Pretty { window: WindowId, req: PreviewRequest },
     Facts { window: WindowId, req: PreviewRequest },
-    PdfPage { window: WindowId, req: PreviewRequest, page: u32 },
+    PdfPage { window: WindowId, req: PreviewRequest, page: u32, tile: Option<flit_core::preview::pdf::Tile> },
     QuickView { window: WindowId, path: FsPath },
     Backdrop { window: WindowId, gen: u64, path: FsPath },
     Browse { window: WindowId, exts: &'static [&'static str], folder: bool, start: Option<FsPath> },
@@ -272,8 +272,8 @@ fn start_workers<P: ShellPlatform + FilePlatform + 'static>(wake: Wake, cache: C
                         Some(result) => Done::Pretty { window, gen: req.gen, result },
                         None => continue,
                     },
-                    PreviewJob::PdfPage { window, req, page } => {
-                        let image = shell.pdf_page(&req, page);
+                    PreviewJob::PdfPage { window, req, page, tile } => {
+                        let image = shell.pdf_page(&req, page, tile);
                         if !req.cancel.is_current(req.gen) {
                             continue;
                         }
@@ -994,7 +994,9 @@ impl<P: Platform> Handler<P> {
                     }
                 }
                 Effect::Search(req) => {
-                    self.search.enable_metadata(self.windows.get(&id).is_some_and(|st| st.app.metadata_enabled()));
+                    if let Some(st) = self.windows.get(&id) {
+                        self.search.enable_metadata(st.app.metadata_enabled(), st.app.tags_enabled());
+                    }
                     self.search.submit(id, req);
                 }
                 Effect::Preview(req) => {
@@ -1006,8 +1008,8 @@ impl<P: Platform> Handler<P> {
                 Effect::PrettyPreview(req) => {
                     let _ = self.previews.send(PreviewJob::Pretty { window: id, req });
                 }
-                Effect::PreviewPdfPage { req, page } => {
-                    let _ = self.previews.send(PreviewJob::PdfPage { window: id, req, page });
+                Effect::PreviewPdfPage { req, page, tile } => {
+                    let _ = self.previews.send(PreviewJob::PdfPage { window: id, req, page, tile });
                 }
                 Effect::QuickView(path) => {
                     let _ = self.previews.send(PreviewJob::QuickView { window: id, path });
@@ -1682,6 +1684,13 @@ impl<P: Platform> Handler<P> {
                 continue;
             }
             match &o.tag {
+                Some(_) if settings::flag(&self.settings.values, flit_core::ui::settings::TAGS_ENABLED) == Some(false) => {
+                    if let Some(st) = self.active.and_then(|id| self.windows.get_mut(&id)) {
+                        st.app.status_error(S::ErrorsTagsDisabled.t());
+                    } else {
+                        tracing::warn!("tag command ignored because tags are disabled");
+                    }
+                }
                 Some(name) => self.tags.submit(self.active, TagRequest::Command { name: name.clone(), items: tags::command_items::<P>(&o) }),
                 None => self.queued_opens.push(o),
             }
@@ -1718,7 +1727,6 @@ impl<P: Platform> Handler<P> {
                 continue;
             }
             if o.is_empty() {
-                // A bare Linux launcher activation raises the existing session.
                 if P::caps().unix_paths && o.target == OpenTarget::Default {
                     continue;
                 }
@@ -1782,7 +1790,7 @@ impl<P: Platform> Handler<P> {
             match P::Renderer::new(dev, window, ATLAS) {
                 Ok(r) => {
                     st.gfx.reset_atlas();
-                    st.gfx.thumbs.clear();
+                    st.gfx.set_texture_limit(r.max_texture_size());
                     st.preview_rev = u64::MAX;
                     st.backdrop_rev = u64::MAX;
                     st.renderer = Some(r);
@@ -1821,7 +1829,7 @@ impl<P: Platform> Handler<P> {
         thumbs.clear();
         let (rev, image) = st.app.preview_image();
         if rev != st.preview_rev {
-            renderer.upload_preview(image);
+            renderer.upload_preview(image, st.app.shows_image());
             st.preview_rev = rev;
         }
         let (rev, image) = st.app.backdrop_image();

@@ -35,6 +35,7 @@ pub(super) struct MenuRow {
     pub open: bool,
     pub hidden: bool,
     pub pinned: bool,
+    pub disabled: bool,
 }
 
 impl MenuRow {
@@ -110,7 +111,9 @@ pub(super) fn star_rect(r: Rect, s: impl Fn(f32) -> f32) -> Rect {
 }
 
 pub(super) fn row_hit(row: &MenuRow, r: Rect, k: usize, (x, y): (f32, f32), s: impl Fn(f32) -> f32) -> SHit {
-    if check_rect(r, row.depth, &s).contains(x, y) {
+    if row.disabled {
+        SHit::Panel
+    } else if check_rect(r, row.depth, &s).contains(x, y) {
         SHit::Check(k)
     } else if row.submenu && fold_rect(r, row.depth, &s).contains(x, y) {
         SHit::Fold(k)
@@ -125,7 +128,7 @@ impl App {
     fn builtin_menu_paths(&self, kind: usize) -> Vec<String> {
         let mut paths = Vec::new();
         let mut add = |id: &str, label: S, parent: Option<S>| {
-            if self.supports(id) {
+            if self.supports(id) || id.starts_with("tags.") {
                 if let Some(parent) = parent {
                     let parent = parent.t().to_owned();
                     if !paths.contains(&parent) {
@@ -221,10 +224,11 @@ impl App {
         let k = self.menu_index();
         let m = &self.settings.opts.menu;
         let children: Vec<&str> = all.iter().copied().filter(|c| parent(c) == Some(path)).collect();
-        let open = !children.is_empty() && m.unfolded.iter().any(|u| u == path);
-        let hidden = m.hidden[k].iter().any(|h| h == path);
-        let pinned = self.settings.opts.pins[k].iter().any(|p| p == path);
-        out.push(MenuRow { path: path.to_owned(), depth, submenu: !children.is_empty(), open, hidden, pinned });
+        let disabled = self.tag_menu_disabled(path);
+        let open = !disabled && !children.is_empty() && m.unfolded.iter().any(|u| u == path);
+        let hidden = disabled || m.hidden[k].iter().any(|h| h == path);
+        let pinned = !disabled && self.settings.opts.pins[k].iter().any(|p| p == path);
+        out.push(MenuRow { path: path.to_owned(), depth, submenu: !children.is_empty(), open, hidden, pinned, disabled });
         if open {
             for c in children {
                 self.menu_row(c, depth + 1, all, out);
@@ -241,7 +245,15 @@ impl App {
         format!("menu {}[{}] {}{fold}{}", "  ".repeat(row.depth), if row.hidden { ' ' } else { 'x' }, row.label(), if row.pinned { " *" } else { "" })
     }
 
+    fn tag_menu_disabled(&self, path: &str) -> bool {
+        let root = path.split(PATH_SEP).next().unwrap_or(path);
+        !self.tags_enabled() && (root == S::MenuEditTags.t() || crate::i18n::Lang::ALL.into_iter().any(|lang| root == S::MenuEditTags.in_lang(lang)))
+    }
+
     pub(super) fn toggle_menu_item(&mut self, path: &str) {
+        if self.tag_menu_disabled(path) {
+            return;
+        }
         let k = self.menu_index();
         let hidden = &mut self.settings.opts.menu.hidden[k];
         match hidden.iter().position(|h| h == path) {
@@ -255,6 +267,9 @@ impl App {
     }
 
     pub(super) fn pin_menu_item(&mut self, path: &str) {
+        if self.tag_menu_disabled(path) {
+            return;
+        }
         let k = self.menu_index();
         let pinned = self.settings.opts.pins[k].iter().any(|p| p == path);
         self.set_pin(KINDS[k], path.to_owned(), !pinned);
@@ -262,6 +277,9 @@ impl App {
     }
 
     pub(super) fn fold_menu_item(&mut self, path: &str, open: Option<bool>) {
+        if self.tag_menu_disabled(path) {
+            return;
+        }
         let unfolded = &mut self.settings.opts.menu.unfolded;
         let was = unfolded.iter().any(|u| u == path);
         let now = open.unwrap_or(!was);
@@ -278,6 +296,9 @@ impl App {
     }
 
     pub(super) fn move_menu_item(&mut self, path: &str, to: usize) {
+        if self.tag_menu_disabled(path) {
+            return;
+        }
         let mut tops = self.menu_tops();
         let Some(from) = tops.iter().position(|p| p == path) else { return };
         let to = to.min(tops.len() - 1);
@@ -318,7 +339,7 @@ impl App {
     pub(super) fn draw_menu_row<B: TextBackend>(&self, g: &mut Gfx<B>, t: &Theme, r: Rect, k: usize, row: &MenuRow, (font, icons): (FontStyle, FontStyle)) {
         let sc = self.scale;
         let s = |v: f32| (v * sc).round();
-        if row.depth == 0 {
+        if !row.disabled && row.depth == 0 {
             centered(g, Rect::new(r.x + s(PAD) - s(4.0), r.y, s(GRIP_W), r.h), G_GRIP, icons, t.text_dim.alpha(0x90));
         }
         let c = check_rect(r, row.depth, s);
@@ -341,7 +362,9 @@ impl App {
         let ink = if row.hidden { t.text_dim.alpha(0xA0) } else { t.text };
         let y = super::widgets::baseline(g, r, font);
         g.text(tx, y, row.label(), font, ink, (star.x - s(8.0) - tx).max(0.0));
-        if !row.submenu {
+        if row.disabled {
+            g.dl.rect(r, t.bg.alpha(0xA0));
+        } else if !row.submenu {
             let lit = self.lit(Hit::Settings(SHit::Star(k)));
             if lit > 0.0 {
                 g.dl.round_rect(star, faded(t.button_hover, lit), s(4.0));

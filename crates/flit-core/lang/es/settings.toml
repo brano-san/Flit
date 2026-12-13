@@ -78,6 +78,7 @@ about = "Acerca de"
 "general.mru_tabs" = "Ctrl+Tab por orden de uso reciente"
 "advanced.search_exclusions" = "Rutas excluidas de la búsqueda"
 "files.copy_path_quotes" = "Comillas al copiar rutas"
+"general.tags_enabled" = "Activar etiquetas"
 
 [help]
 "general.language" = "Idioma de los menús, cuadros de diálogo, mensajes y fechas. Los registros se mantienen en inglés."
@@ -156,6 +157,7 @@ about = "Acerca de"
 "general.mru_tabs" = "Ctrl+Tab recorre las pestañas por orden de uso reciente. Desactive esta opción para seguir el orden de la barra de pestañas."
 "advanced.search_exclusions" = "Oculta estas rutas y su contenido de los resultados."
 "files.copy_path_quotes" = "Controla si las rutas copiadas se encierran entre comillas dobles. Por defecto, Flit añade comillas en Windows y las omite en Linux."
+"general.tags_enabled" = "Al desactivarlas, se ocultan las etiquetas y se conservan todas las asignaciones."
 
 [choice]
 "language.system" = "Como en el sistema"

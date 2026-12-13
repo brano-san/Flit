@@ -102,3 +102,11 @@ preview_size = "Preview size"
 hertz = "{value} Hz"
 kbps = "{value} kbps"
 document = "Document"
+
+[view]
+title = "Default preview"
+help = "Open files that support formatting or highlighting as rendered content or plain source text. The Inspector button switches views for the current file only."
+rendered = "Rendered"
+original = "Original"
+show_original = "Show original"
+show_rendered = "Show rendered view"

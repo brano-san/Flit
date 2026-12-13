@@ -14,7 +14,7 @@ impl App {
     }
 
     pub(super) fn setting_value_text(&self, i: usize) -> String {
-        match (SETTINGS[i].kind, SETTINGS[i].get(self)) {
+        match (SETTINGS[i].kind, SETTINGS[i].displayed(self)) {
             (Kind::Choice(c, ..), Value::Choice(k)) => c.get(k).map_or("", |c| c.1.t()).to_owned(),
             (Kind::Number { unit, zero, .. }, Value::Number(n)) => number_text(n, unit, zero),
             (Kind::Text(..), _) => self.text_value(i),
@@ -202,7 +202,7 @@ impl App {
                         centered(g, Rect::new(c.x - s(24.0), r.y, s(20.0), r.h), G_RESTART, icons, t.text_dim);
                     }
                     let value = self.setting_value_text(*i);
-                    match (set.kind, set.get(self)) {
+                    match (set.kind, set.displayed(self)) {
                         (Kind::Toggle(..), Value::Bool(on)) => {
                             let hot = self.lit(Hit::Settings(SHit::Control(k)));
                             let to = if on { 1.0 } else { 0.0 };

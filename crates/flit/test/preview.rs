@@ -53,6 +53,32 @@ fn req(dir: &Dir, name: &str, details: bool) -> PreviewRequest {
 }
 
 #[test]
+fn inspector_source_bypasses_renderers_and_bounds_compressed_svg() {
+    use std::io::Write;
+    let d = temp();
+    for (name, input) in [("a.md", "## **bold**"), ("a.csv", "name,\"quoted\""), ("a.rtf", r"{\rtf1\ansi Hello}"), ("a.fb2", "<FictionBook/>"), ("a.svg", "<svg/>"), ("a.rs", "fn main() {}")] {
+        std::fs::write(d.0.join(name), input).unwrap();
+        let mut q = req(&d, name, false);
+        q.kind = Kind::Source;
+        let Some(PreviewData::Doc(doc)) = load(&mut Fake, &q) else { panic!("{name}") };
+        assert_eq!(doc.text, input);
+        assert!(doc.tables.is_empty() && doc.runs.iter().all(|r| r.tone == preview::Tone::Plain && !r.bold));
+        q.cancel.set(q.gen + 1);
+        assert!(load(&mut Fake, &q).is_none());
+    }
+    let mut zipped = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    zipped.write_all(b"<svg>").unwrap();
+    zipped.write_all(&vec![b'a'; TEXT_BYTES * 3]).unwrap();
+    let path = d.0.join("a.svgz");
+    std::fs::write(&path, zipped.finish().unwrap()).unwrap();
+    let mut q = req(&d, "a.svgz", false);
+    q.kind = Kind::Source;
+    assert!(matches!(load(&mut Fake, &q), Some(PreviewData::Doc(d)) if d.truncated && d.text.starts_with("<svg>") && d.text.len() == preview::TEXT_CHARS));
+    std::fs::write(path, b"\x1f\x8bgarbage").unwrap();
+    assert!(matches!(load(&mut Fake, &q), Some(PreviewData::Basic { note: Some(Note::Message(_)), .. })));
+}
+
+#[test]
 fn pretty_formats_structured_files_and_preserves_mixed_xml_content() {
     let d = temp();
     for (name, input, part) in [

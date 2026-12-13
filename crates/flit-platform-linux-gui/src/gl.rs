@@ -1,6 +1,6 @@
 use flit_core::atlas::Slot;
 use flit_core::render::{DrawList, Instance};
-use flit_core::thumbs::THUMB_ATLAS;
+use flit_core::thumbs::atlas_size;
 use flit_core::ui::Bitmap;
 use flit_platform::{PlatformError, RenderError};
 use glow::HasContext;
@@ -52,6 +52,7 @@ impl ResetStatus {
 
 struct Shared {
     gl: glow::Context,
+    max_texture_size: u32,
     context: PossiblyCurrentContext,
     display: Display,
     config: Config,
@@ -119,26 +120,34 @@ unsafe fn program(gl: &glow::Context, fragment: &str) -> Result<glow::Program, S
     Ok(program)
 }
 
-unsafe fn replace_image(gl: &glow::Context, slot: &mut Option<glow::Texture>, image: Option<&Bitmap>) {
+unsafe fn replace_image(gl: &glow::Context, slot: &mut Option<glow::Texture>, image: Option<&Bitmap>, mipmaps: bool) {
     if let Some(old) = slot.take() {
         gl.delete_texture(old);
     }
     *slot = image.filter(|b| b.width > 0 && b.height > 0).and_then(|b| {
-        let tex = texture(gl, b.width, b.height).map_err(|e| tracing::warn!("image texture: {e}")).ok()?;
-        update(gl, tex, Slot { x: 0, y: 0, w: b.width, h: b.height }, &b.rgba);
+        let levels = if mipmaps { b.width.max(b.height).ilog2() + 1 } else { 1 };
+        let tex = texture(gl, b.width, b.height, levels).map_err(|e| tracing::warn!("image texture: {e}")).ok()?;
+        update_image(gl, tex, b, mipmaps);
         Some(tex)
     });
 }
 
-unsafe fn texture(gl: &glow::Context, w: u32, h: u32) -> Result<glow::Texture, PlatformError> {
+unsafe fn update_image(gl: &glow::Context, tex: glow::Texture, b: &Bitmap, mipmaps: bool) {
+    update(gl, tex, Slot { x: 0, y: 0, w: b.width, h: b.height }, &b.rgba);
+    if mipmaps {
+        gl.generate_mipmap(glow::TEXTURE_2D);
+    }
+}
+
+unsafe fn texture(gl: &glow::Context, w: u32, h: u32, levels: u32) -> Result<glow::Texture, PlatformError> {
     let t = gl.create_texture().map_err(err)?;
     gl.bind_texture(glow::TEXTURE_2D, Some(t));
-    gl.tex_storage_2d(glow::TEXTURE_2D, 1, glow::RGBA8, w as i32, h as i32);
+    gl.tex_storage_2d(glow::TEXTURE_2D, levels as i32, glow::RGBA8, w as i32, h as i32);
     Ok(t)
 }
 
 unsafe fn cleared_texture(gl: &glow::Context, side: u32) -> Result<glow::Texture, PlatformError> {
-    let t = texture(gl, side, side)?;
+    let t = texture(gl, side, side, 1)?;
     let fbo = gl.create_framebuffer().map_err(err)?;
     gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
     gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(t), 0);
@@ -189,18 +198,21 @@ impl GlDevice {
         let context = context.make_current_surfaceless().map_err(err)?;
         unsafe {
             let gl = glow::Context::from_loader_function_cstr(|s| display.get_proc_address(s));
+            let max_texture_size = gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE).max(1) as u32;
             let renderer = gl.get_parameter_string(glow::RENDERER);
             let software = ["llvmpipe", "softpipe", "SwiftShader"].iter().any(|s| renderer.contains(s));
             let reset_status = (robust && ["GL_KHR_robustness", "GL_EXT_robustness"].iter().any(|e| gl.supported_extensions().contains(*e))).then(|| ResetStatus::load(&display)).flatten();
             let program = program(&gl, shader::FRAGMENT).map_err(|e| PlatformError::new(-1, format!("ui shader: {e}")))?;
             let lcd_program = if gl.supported_extensions().contains(LCD_EXTENSION) { self::program(&gl, shader::FRAGMENT_LCD).map_err(|e| tracing::warn!("subpixel text shader: {e}")).ok() } else { None };
             crate::fonts::set_lcd_blend(lcd_program.is_some());
-            let sampler = gl.create_sampler().map_err(err)?;
-            for (name, value) in [(glow::TEXTURE_MIN_FILTER, glow::LINEAR), (glow::TEXTURE_MAG_FILTER, glow::LINEAR), (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE), (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE)] {
-                gl.sampler_parameter_i32(sampler, name, value as i32);
-            }
-            for unit in 0..3 {
-                gl.bind_sampler(unit, Some(sampler));
+            for (units, min_filter) in [(0..2, glow::LINEAR), (2..3, glow::LINEAR_MIPMAP_LINEAR)] {
+                let sampler = gl.create_sampler().map_err(err)?;
+                for (name, value) in [(glow::TEXTURE_MIN_FILTER, min_filter), (glow::TEXTURE_MAG_FILTER, glow::LINEAR), (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE), (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE)] {
+                    gl.sampler_parameter_i32(sampler, name, value as i32);
+                }
+                for unit in units {
+                    gl.bind_sampler(unit, Some(sampler));
+                }
             }
             let empty = cleared_texture(&gl, 1)?;
             gl.disable(glow::DITHER);
@@ -208,7 +220,7 @@ impl GlDevice {
             gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
             context.make_not_current_in_place().map_err(err)?;
             tracing::info!(renderer, robust, lcd = lcd_program.is_some(), "gl device ready");
-            let shared = Shared { gl, context, display, config, program, lcd_program, empty, reset_status, render_thread: Cell::new(None) };
+            let shared = Shared { gl, max_texture_size, context, display, config, program, lcd_program, empty, reset_status, render_thread: Cell::new(None) };
             Ok(Self { shared: Rc::new(shared), software })
         }
     }
@@ -252,7 +264,7 @@ pub struct GlRenderer {
     atlas: glow::Texture,
     thumbs: Option<glow::Texture>,
     preview: Option<glow::Texture>,
-    preview_size: (u32, u32),
+    preview_size: (u32, u32, bool),
     backdrop: Option<glow::Texture>,
     size: (u32, u32),
 }
@@ -274,7 +286,7 @@ impl GlRenderer {
         s.context.make_current_surfaceless().map_err(err)?;
         unsafe {
             let fbo = s.gl.create_framebuffer().map_err(err)?;
-            let tex = texture(&s.gl, w.max(1), h.max(1))?;
+            let tex = texture(&s.gl, w.max(1), h.max(1), 1)?;
             s.gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
             s.gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(tex), 0);
             Self::with_target(dev, Target::Offscreen(fbo, tex), (w, h), atlas_size)
@@ -301,7 +313,7 @@ impl GlRenderer {
             gl.bind_vertex_array(None);
             let atlas = cleared_texture(gl, atlas_size)?;
             tracing::info!(software = dev.software, "renderer ready");
-            Ok(Self { shared: dev.shared.clone(), target, vao, instances, globals, atlas, thumbs: None, preview: None, preview_size: (0, 0), backdrop: None, size: (w.max(1), h.max(1)) })
+            Ok(Self { shared: dev.shared.clone(), target, vao, instances, globals, atlas, thumbs: None, preview: None, preview_size: (0, 0, false), backdrop: None, size: (w.max(1), h.max(1)) })
         }
     }
 
@@ -328,7 +340,7 @@ impl GlRenderer {
                     return;
                 }
                 s.gl.delete_texture(*tex);
-                match texture(&s.gl, width, height) {
+                match texture(&s.gl, width, height, 1) {
                     Ok(t) => *tex = t,
                     Err(e) => return tracing::warn!("offscreen texture: {e}"),
                 }
@@ -351,13 +363,17 @@ impl GlRenderer {
         }
     }
 
+    pub fn max_texture_size(&self) -> u32 {
+        self.shared.max_texture_size
+    }
+
     pub fn upload_thumb(&mut self, slot: Slot, rgba: &[u8]) {
         if !self.shared.has_context() {
             return;
         }
         let gl = &self.shared.gl;
         if self.thumbs.is_none() {
-            match unsafe { cleared_texture(gl, THUMB_ATLAS) } {
+            match unsafe { cleared_texture(gl, atlas_size(self.max_texture_size())) } {
                 Ok(t) => self.thumbs = Some(t),
                 Err(e) => return tracing::warn!("thumbnail texture: {e}"),
             }
@@ -367,15 +383,18 @@ impl GlRenderer {
         }
     }
 
-    pub fn upload_preview(&mut self, image: Option<&Bitmap>) {
+    pub fn upload_preview(&mut self, image: Option<&Bitmap>, mipmaps: bool) {
         if !self.shared.has_context() {
             return;
         }
-        let size = image.map_or((0, 0), |b| (b.width, b.height));
+        let limit = self.shared.max_texture_size;
+        let reduced = image.filter(|b| b.width.max(b.height) > limit).and_then(|b| flit_core::preview::reduced_raster(b, limit));
+        let image = reduced.as_ref().or(image).filter(|b| b.width.max(b.height) <= limit);
+        let size = image.map_or((0, 0, false), |b| (b.width, b.height, mipmaps));
         match (self.preview, image) {
-            (Some(tex), Some(b)) if size == self.preview_size => unsafe { update(&self.shared.gl, tex, Slot { x: 0, y: 0, w: b.width, h: b.height }, &b.rgba) },
+            (Some(tex), Some(b)) if size == self.preview_size => unsafe { update_image(&self.shared.gl, tex, b, mipmaps) },
             _ => {
-                unsafe { replace_image(&self.shared.gl, &mut self.preview, image) };
+                unsafe { replace_image(&self.shared.gl, &mut self.preview, image, mipmaps) };
                 self.preview_size = size;
             }
         }
@@ -383,7 +402,7 @@ impl GlRenderer {
 
     pub fn upload_backdrop(&mut self, image: Option<&Bitmap>) {
         if self.shared.has_context() {
-            unsafe { replace_image(&self.shared.gl, &mut self.backdrop, image) };
+            unsafe { replace_image(&self.shared.gl, &mut self.backdrop, image, false) };
         }
     }
 

@@ -1,14 +1,25 @@
 use super::{build, decode, encoding_of, limit_chars, Alignment, Block, Doc, Kind, Run, Table, Tone, TEXT_CHARS};
 
+fn styled_text(ext: &[u8]) -> bool {
+    const TYPES: &[&[u8]] = &[b"csv", b"tsv", b"log", b"err", b"trace", b"m3u", b"m3u8", b"srt", b"vtt", b"lrc", b"ics", b"vcf", b"vcard", b"vcs"];
+    TYPES.iter().any(|e| ext.eq_ignore_ascii_case(e))
+}
+
+pub fn has_source(kind: Kind, ext: &[u8]) -> bool {
+    match kind {
+        Kind::Markdown | Kind::Rtf | Kind::Code(_) => true,
+        Kind::Text => styled_text(ext),
+        Kind::Other => super::is_svg(ext) || ext.eq_ignore_ascii_case(b"fb2") || ext.eq_ignore_ascii_case(b"eml"),
+        _ => false,
+    }
+}
+
 pub fn build_file(kind: Kind, ext: &[u8], bytes: &[u8]) -> Doc {
-    if kind != Kind::Text {
+    if kind != Kind::Text || !styled_text(ext) {
         return build(kind, bytes);
     }
     let lower = ext.to_ascii_lowercase();
     let ext = lower.as_slice();
-    if !matches!(ext, b"csv" | b"tsv" | b"log" | b"err" | b"trace" | b"m3u" | b"m3u8" | b"srt" | b"vtt" | b"lrc" | b"ics" | b"vcf" | b"vcard" | b"vcs") {
-        return build(kind, bytes);
-    }
     let mut text = decode(bytes);
     let truncated = limit_chars(&mut text, TEXT_CHARS);
     let mut doc = Doc { encoding: encoding_of(bytes), truncated, wrap: true, ..Default::default() };

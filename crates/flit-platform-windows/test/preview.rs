@@ -60,6 +60,16 @@ fn decodes_and_scales_images_into_premultiplied_rgba() {
 }
 
 #[test]
+fn tall_inspector_rasters_decode_without_losing_source_pixels() {
+    com_sta();
+    let d = temp("wic-tall");
+    let p = d.0.join("phone.jpg");
+    crate::shell::tests::write_jpeg(&p, 143, 7435, 0);
+    let image = decode_image(&fs(&p), flit_core::preview::RASTER_PX).unwrap();
+    assert_eq!((image.width, image.height), (143, 7435));
+}
+
+#[test]
 fn large_jpegs_shrink_in_the_decoder_and_keep_their_layout() {
     let d = temp("wic-jpeg");
     let p = d.0.join("gradient.jpg");

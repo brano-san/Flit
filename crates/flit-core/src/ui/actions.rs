@@ -719,6 +719,9 @@ impl App {
     }
 
     pub fn supports(&self, id: &str) -> bool {
+        if !self.tags_enabled() && (id.starts_with("tags.") || matches!(id, "home.tags" | "view.column.tag" | "view.sort.tag" | "view.group.tag")) {
+            return false;
+        }
         if self.tabs.items.is_empty() || !self.picker_allows(id) {
             return false;
         }

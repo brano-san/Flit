@@ -13,6 +13,7 @@ in = "位于 {name}"
 all_drives = "所有驱动器"
 recent = "最近搜索 · 按 Shift+Del 删除所选记录"
 folders = ["{n} 个文件夹"]
+placeholder_without_tags = "按名称、*.ext、ext:、size:、dm:、path: 或 regex: 搜索"
 
 [error]
 rows_without_folders = "索引返回了缺少文件夹信息的记录。"

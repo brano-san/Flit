@@ -596,7 +596,7 @@ impl App {
         };
         if matches!(self.drag, Drag::SectionMove { .. }) {
             let sb = &mut self.nav.sidebar;
-            let Some((_, y)) = self.tabs.strip.pointer.filter(|&(x, y)| sb.list.contains(x, y)) else { return false };
+            let Some((_, y)) = self.pointer_position.filter(|&(x, y)| sb.list.contains(x, y)) else { return false };
             let before = sb.scroll.target;
             sb.scroll.by(over(y, sb.list.y, sb.list.bottom()) * DRAG_SCROLL_RATE * dt, sb.content_h - sb.list.h);
             return sb.scroll.target != before;

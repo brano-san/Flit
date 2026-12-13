@@ -373,8 +373,6 @@ fn empty_file(path: &Path) -> bool {
 
 fn file_handler<'a>(mime: &str, entries: &'a [crate::apps::Entry], assoc: &crate::apps::Assoc, empty: bool) -> Option<&'a crate::apps::Entry> {
     if empty {
-        // A zero-byte file has no content signature. Prefer the default for its
-        // name, then inherited defaults, then the user's plain-text editor.
         let mut types = crate::mime::lineage(mime, crate::mime::parents);
         if !types.iter().any(|ty| ty == "text/plain") {
             types.push("text/plain".into());
@@ -772,8 +770,8 @@ impl Shell for LinuxShell {
         pdf::document(host(&req.path)?, req)
     }
 
-    fn pdf_page(&mut self, req: &flit_core::preview::PreviewRequest, page: u32) -> Option<Bitmap> {
-        pdf::page(host(&req.path)?, req, page)
+    fn pdf_page(&mut self, req: &flit_core::preview::PreviewRequest, page: u32, tile: Option<flit_core::preview::pdf::Tile>) -> Option<Bitmap> {
+        pdf::page(host(&req.path)?, req, page, tile)
     }
 
     fn type_name(&mut self, ext: &[u8]) -> Option<String> {
@@ -789,7 +787,6 @@ impl Shell for LinuxShell {
             return done;
         }
         let missing = on_path(OsStr::new("xdg-open")).is_none();
-        // Some xdg-open backends dispatch empty documents as inode/x-empty.
         let empty = empty_file(p);
         let done = (missing || empty).then(|| open_with_mime_handler(p, empty)).flatten().unwrap_or_else(|| xdg_open(os(path)));
         if done.is_ok() {

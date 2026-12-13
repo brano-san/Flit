@@ -34,8 +34,7 @@ pub(crate) fn decode_image(path: &FsPath, max: u32) -> Option<Bitmap> {
         if w == 0 || h == 0 {
             return None;
         }
-        let k = (max.max(1) as f64 / w.max(h) as f64).min(1.0);
-        let (sw, sh) = (((w as f64 * k).round() as u32).max(1), ((h as f64 * k).round() as u32).max(1));
+        let (sw, sh) = flit_core::preview::raster_dimensions(w, h, max);
         let reduced = reduce(&factory, &frame, (w, h), (sw, sh));
         let scaler = factory.CreateBitmapScaler().ok()?;
         match &reduced {

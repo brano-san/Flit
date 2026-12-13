@@ -9,6 +9,8 @@ fn the_smallest_scale_that_still_covers_the_thumbnail_is_chosen() {
     assert_eq!(scale_for(3000, 4000, 1024, &EIGHTHS), (1125, 1500));
     assert_eq!(scale_for(200, 100, 256, &EIGHTHS), (200, 100));
     assert_eq!(scale_for(1001, 7, 96, &EIGHTHS), (126, 1));
+    assert_eq!(scale_for(1439, 7435, flit_core::preview::RASTER_PX, &EIGHTHS), (1439, 7435));
+    assert_eq!(scale_for(8192, 8192, flit_core::preview::RASTER_PX, &EIGHTHS), (4096, 4096));
 }
 
 #[test]

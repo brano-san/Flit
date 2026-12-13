@@ -102,3 +102,11 @@ preview_size = "Tamaño de vista previa"
 hertz = "{value} Hz"
 kbps = "{value} kbps"
 document = "Documento"
+
+[view]
+title = "Vista predeterminada"
+help = "Abre los archivos con formato o resaltado como vista previa o como texto original. El botón del inspector solo cambia la vista del archivo actual."
+rendered = "Con formato"
+original = "Original"
+show_original = "Mostrar original"
+show_rendered = "Mostrar con formato"

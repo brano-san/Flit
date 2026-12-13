@@ -102,3 +102,11 @@ preview_size = "Vorschaugröße"
 hertz = "{value} Hz"
 kbps = "{value} kbps"
 document = "Dokument"
+
+[view]
+title = "Standardansicht"
+help = "Dateien mit Formatierung oder Hervorhebung formatiert oder als Quelltext öffnen. Die Schaltfläche im Inspektor ändert die Ansicht nur für die aktuelle Datei."
+rendered = "Formatiert"
+original = "Original"
+show_original = "Original anzeigen"
+show_rendered = "Formatiert anzeigen"

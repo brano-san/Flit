@@ -38,7 +38,7 @@ fn thumbnails_fit_their_box_and_never_share_texture_space() {
 #[test]
 fn the_least_recently_drawn_thumbnails_make_room_but_this_frames_never_do() {
     let mut a = ThumbAtlas::default();
-    let pages = (PAGES_PER_ROW * PAGES_PER_ROW) as u64;
+    let pages = (THUMB_ATLAS / PAGE).pow(2) as u64;
     for k in 1..=pages {
         assert!(a.insert(k, 512, 512, &px(512, 512)));
     }

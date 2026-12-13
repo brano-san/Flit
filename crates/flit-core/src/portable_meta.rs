@@ -54,7 +54,7 @@ pub fn xmp_path(path: &FsPath) -> Option<FsPath> {
 pub enum Request {
     Read(FsPath),
     Store { path: FsPath, before: Metadata, after: Metadata },
-    Import { path: FsPath, sidecar: FsPath, before: Metadata },
+    Import { path: FsPath, sidecar: FsPath, before: Metadata, include_tags: bool },
     Export { path: FsPath, sidecar: FsPath, value: Metadata },
 }
 

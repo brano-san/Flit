@@ -645,6 +645,8 @@ impl App {
                 &BIN_GROUPS[..]
             } else if computer {
                 &COMPUTER_GROUPS[..]
+            } else if !self.tags_enabled() {
+                &GROUPS[..GROUPS.len() - 1]
             } else {
                 &GROUPS[..]
             },

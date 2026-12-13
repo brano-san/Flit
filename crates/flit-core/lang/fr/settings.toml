@@ -78,6 +78,7 @@ about = "À propos"
 "general.mru_tabs" = "Ctrl+Tab par ordre de dernière utilisation"
 "advanced.search_exclusions" = "Chemins exclus de la recherche"
 "files.copy_path_quotes" = "Guillemets lors de la copie de chemins"
+"general.tags_enabled" = "Activer les balises"
 
 [help]
 "general.language" = "Langue des menus, des boîtes de dialogue, des messages et des dates. Les journaux restent en anglais."
@@ -156,6 +157,7 @@ about = "À propos"
 "general.mru_tabs" = "Ctrl+Tab parcourt les onglets du plus récent au plus ancien selon leur utilisation. Désactivez cette option pour suivre l’ordre de la barre d’onglets."
 "advanced.search_exclusions" = "Masque ces chemins et leur contenu dans les résultats."
 "files.copy_path_quotes" = "Détermine si Flit entoure les chemins copiés de guillemets doubles. Par défaut, Flit ajoute les guillemets sous Windows et les omet sous Linux."
+"general.tags_enabled" = "Si vous désactivez les balises, elles seront masquées mais resteront associées aux fichiers."
 
 [choice]
 "language.system" = "Comme dans le système"

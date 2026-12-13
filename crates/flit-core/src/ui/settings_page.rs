@@ -278,7 +278,7 @@ impl Line {
     }
 
     fn focusable(&self) -> bool {
-        !matches!(self, Line::Group(_) | Line::Note(_) | Line::Info(..) | Line::Off(_))
+        !matches!(self, Line::Group(_) | Line::Note(_) | Line::Info(..) | Line::Off(_) | Line::MenuItem(MenuRow { disabled: true, .. }))
     }
 
     fn buttons(&self) -> &'static [Btn] {
@@ -907,6 +907,9 @@ impl App {
         self.section_rows(page, out);
         match page {
             Page::Tags => {
+                if !self.tags_enabled() {
+                    return;
+                }
                 if self.tag_defs().is_empty() {
                     out.push(Line::Note(S::SettingsPageLineNoTags.t()));
                 }
@@ -996,6 +999,9 @@ impl App {
     }
 
     fn setting_lines(&self, i: usize, out: &mut Vec<Line>) {
+        if !self.tags_enabled() && matches!(SETTINGS[i].id, "general.home_tags" | "layout.column_tags") {
+            return;
+        }
         if self.about.store_managed && matches!(SETTINGS[i].id, settings::AUTOSTART | settings::CHECK_UPDATES) {
             return;
         }
@@ -1022,7 +1028,7 @@ impl App {
                 self.setting_lines(i, out);
             }
             let extra: &[&'static [Btn]] = match page {
-                Page::Tags => &[&[Btn::NewTag]],
+                Page::Tags if self.tags_enabled() => &[&[Btn::NewTag]],
                 Page::Advanced => &[&[Btn::ClearCache], FILE_BUTTONS, &[Btn::Reset], LOG_BUTTONS],
                 Page::About if self.about.store_managed => &[&[Btn::CopyAbout], HELP_BUTTONS, LINK_BUTTONS],
                 Page::About if self.can_register_archives() => &[&[Btn::CopyAbout], &[Btn::CheckUpdates], HELP_BUTTONS, LINK_BUTTONS, &[Btn::RegisterArchive]],
@@ -1215,8 +1221,8 @@ impl App {
     }
 
     fn setting_dropdown_entries(&self, i: usize) -> Vec<(String, Cmd, bool)> {
-        match (SETTINGS[i].kind, SETTINGS[i].get(self)) {
-            (Kind::Choice(choices, ..), Value::Choice(cur)) => choices.iter().enumerate().map(|(k, (_, label))| (label.t().to_owned(), Cmd::Setting(i, k), k == cur)).collect(),
+        match (SETTINGS[i].kind, SETTINGS[i].displayed(self)) {
+            (Kind::Choice(choices, ..), Value::Choice(cur)) => choices.iter().enumerate().filter(|(_, (key, _))| *key != "tags" || self.tags_enabled()).map(|(k, (_, label))| (label.t().to_owned(), Cmd::Setting(i, k), k == cur)).collect(),
             (Kind::Number { min, max, step, unit, zero, .. }, Value::Number(cur)) if number_dropdown(i) => {
                 let mut values: Vec<_> = (min..=max).step_by(step as usize).chain([max, cur]).collect();
                 values.sort_unstable();

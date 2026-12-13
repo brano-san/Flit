@@ -43,9 +43,23 @@ fn users_can_save_metadata_export_it_as_xmp_and_import_it_to_another_file() {
     let metadata = Metadata { rating: 9, comment: "Blue & green <water> '☀'".into(), tags: vec!["Travel".into(), "Лето".into()] };
     assert_eq!(request(Request::Store { path: path.clone(), before: empty.clone(), after: metadata.clone() }).unwrap(), metadata);
     request(Request::Export { path, sidecar: sidecar.clone(), value: metadata.clone() }).unwrap();
-    assert_eq!(request(Request::Import { path: other.clone(), sidecar, before: empty }).unwrap(), metadata);
+    assert_eq!(request(Request::Import { include_tags: true, path: other.clone(), sidecar, before: empty }).unwrap(), metadata);
     assert_eq!(read(&other).unwrap(), metadata);
     assert_eq!(fs::read(std_path(&other)).unwrap(), b"the same file contents");
+}
+
+#[test]
+fn importing_without_tags_keeps_existing_assignments() {
+    let temp = Temp::new();
+    let path = temp.item("image.jpg");
+    let sidecar = temp.item("image.xmp");
+    fs::write(std_path(&path), b"data").unwrap();
+    let before = Metadata { tags: vec!["Keep".into()], ..Default::default() };
+    request(Request::Store { path: path.clone(), before: Metadata::default(), after: before.clone() }).unwrap();
+    let other = Metadata { rating: 8, comment: "Note".into(), tags: vec!["Other".into()] };
+    request(Request::Export { path: path.clone(), sidecar: sidecar.clone(), value: other.clone() }).unwrap();
+    request(Request::Import { path: path.clone(), sidecar, before: before.clone(), include_tags: false }).unwrap();
+    assert_eq!(read(&path).unwrap(), Metadata { tags: before.tags, ..other });
 }
 
 #[test]
@@ -57,7 +71,7 @@ fn an_invalid_or_existing_sidecar_leaves_user_data_in_place() {
     let malformed = "<!DOCTYPE x [<!ENTITY e SYSTEM \"urn:flit:test\">]><x>&e;</x>";
     fs::write(std_path(&sidecar), malformed).unwrap();
     let empty = Metadata::default();
-    assert!(request(Request::Import { path: path.clone(), sidecar: sidecar.clone(), before: empty.clone() }).is_err());
+    assert!(request(Request::Import { include_tags: true, path: path.clone(), sidecar: sidecar.clone(), before: empty.clone() }).is_err());
     assert!(request(Request::Export { path: path.clone(), sidecar: sidecar.clone(), value: empty.clone() }).is_err());
     assert_eq!(read(&path).unwrap(), empty);
     assert_eq!(fs::read_to_string(std_path(&sidecar)).unwrap(), malformed);

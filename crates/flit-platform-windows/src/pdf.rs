@@ -43,14 +43,20 @@ pub(crate) fn document(req: &PreviewRequest) -> Option<Vec<Option<pdf::Size>>> {
     Some(sizes)
 }
 
-pub(crate) fn page(req: &PreviewRequest, page: u32) -> Option<Bitmap> {
+pub(crate) fn page(req: &PreviewRequest, page: u32, tile: Option<pdf::Tile>) -> Option<Bitmap> {
     let doc = open(req)?;
     let page = doc.GetPage(page.checked_sub(1)?).ok()?;
     let s = size(&page)?;
-    let px = req.px.clamp(1, pdf::PAGE_PX) as f32;
-    let k = px / s.width.max(s.height);
-    let (w, h) = (((s.width * k).round() as u32).max(1), ((s.height * k).round() as u32).max(1));
     let options = PdfPageRenderOptions::new().ok()?;
+    let (w, h) = if let Some(tile) = tile {
+        let (w, h) = tile.dimensions()?;
+        let (dx, dy) = (s.width / POINTS_PER_DIP / tile.width as f32, s.height / POINTS_PER_DIP / tile.height as f32);
+        options.SetSourceRect(windows::Foundation::Rect { X: tile.x as f32 * dx, Y: tile.y as f32 * dy, Width: w as f32 * dx, Height: h as f32 * dy }).ok()?;
+        (w, h)
+    } else {
+        let k = req.px.clamp(1, pdf::PAGE_PX) as f32 / s.width.max(s.height);
+        (((s.width * k).round() as u32).max(1), ((s.height * k).round() as u32).max(1))
+    };
     options.SetDestinationWidth(w).ok()?;
     options.SetDestinationHeight(h).ok()?;
     let stream = InMemoryRandomAccessStream::new().ok()?;
@@ -65,7 +71,7 @@ pub(crate) fn page(req: &PreviewRequest, page: u32) -> Option<Bitmap> {
     }
     let mut bytes = vec![0u8; n as usize];
     reader.ReadBytes(&mut bytes).ok()?;
-    decode(&bytes).filter(|b| b.width.max(b.height) <= px as u32 + 1)
+    decode(&bytes).filter(|b| (b.width, b.height) == (w, h))
 }
 
 fn decode(bytes: &[u8]) -> Option<Bitmap> {

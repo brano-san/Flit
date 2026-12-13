@@ -58,7 +58,8 @@ fn scaled(dim: c_int, f: Factor) -> c_int {
 }
 
 pub fn scale_for(width: c_int, height: c_int, size: u32, factors: &[(c_int, c_int)]) -> (c_int, c_int) {
-    let target = size.max(1) as c_int;
+    let (tw, th) = flit_core::preview::raster_dimensions(width as u32, height as u32, size);
+    let target = tw.max(th) as c_int;
     factors
         .iter()
         .map(|&(num, denom)| Factor { num, denom })
@@ -80,7 +81,8 @@ pub fn decode(data: &[u8], size: u32) -> Option<Bitmap> {
             let factors: Vec<(c_int, c_int)> = api.factors.iter().map(|f| (f.num, f.denom)).collect();
             let (sw, sh) = scale_for(w, h, size, &factors);
             let mut rgba = vec![0u8; sw as usize * sh as usize * 4];
-            if (api.decompress)(handle, data.as_ptr(), data.len() as c_ulong, rgba.as_mut_ptr(), sw, sw * 4, sh, PIXEL_RGBA, FAST_UPSAMPLE | FAST_DCT) == 0 {
+            let flags = if size >= flit_core::preview::RASTER_PX { 0 } else { FAST_UPSAMPLE | FAST_DCT };
+            if (api.decompress)(handle, data.as_ptr(), data.len() as c_ulong, rgba.as_mut_ptr(), sw, sw * 4, sh, PIXEL_RGBA, flags) == 0 {
                 out = Some(Bitmap { width: sw as u32, height: sh as u32, rgba });
             }
         }

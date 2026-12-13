@@ -1,5 +1,26 @@
 use super::*;
 
+#[test]
+fn inspector_raster_minification_averages_fine_lines_and_preserves_native_pixels() {
+    let dev = D3dDevice::new(true).unwrap();
+    assert!(dev.gpu.max_texture_size >= flit_core::preview::RASTER_PX);
+    let mut r = D3dRenderer::offscreen(&dev, (16, 16), 32).unwrap();
+    let rgba = (0..128 * 128).flat_map(|i| if i % 8 == 0 { [255, 255, 255, 255] } else { [0, 0, 0, 255] }).collect();
+    r.upload_preview(Some(&Bitmap { width: 128, height: 128, rgba }), true);
+    let path = crate::test_temp().join(format!("flit-d3d-preview-{}.png", std::process::id()));
+    let mut sample = |size| {
+        let mut dl = DrawList::default();
+        dl.reset(flit_core::render::Color::rgb(0xFFFFFF));
+        dl.preview(flit_core::render::Rect::new(0.0, 0.0, size, size));
+        r.render_capture(&dl, &path).unwrap();
+        let data = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        stored(&chunks(&data)[1].1)
+    };
+    assert!(sample(16.0).chunks_exact(49).all(|row| row[1..].iter().all(|v| v.abs_diff(32) <= 1)));
+    assert_eq!(&sample(128.0)[1..7], &[255, 255, 255, 0, 0, 0]);
+}
+
 fn chunks(png: &[u8]) -> Vec<(String, Vec<u8>)> {
     assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
     let mut out = Vec::new();

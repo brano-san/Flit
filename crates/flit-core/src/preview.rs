@@ -1,5 +1,5 @@
 mod formats;
-pub use formats::build_file;
+pub use formats::{build_file, has_source};
 pub mod markdown;
 pub mod pdf;
 pub mod syntax;
@@ -20,6 +20,8 @@ pub const TEXT_BYTES: usize = 64 * 1024;
 pub const RTF_BYTES: usize = 1 << 20;
 pub const SNIFF_LIMIT: u64 = 500 * 1024;
 pub const IMAGE_PX: u32 = 1600;
+pub const RASTER_PX: u32 = 8192;
+const RASTER_PIXELS: u64 = 16 << 20;
 pub const COPY_PX: u32 = 16384;
 pub const IMAGE_FILE_LIMIT: u64 = 256 << 20;
 pub const POSTER_PX: u32 = 256;
@@ -27,6 +29,50 @@ pub const FOLDER_SCAN: usize = 20_000;
 pub const MAX_PROPS: usize = 120;
 pub const FOLDER_ROWS: usize = 2_000;
 pub const PRETTY_FILE_LIMIT: u64 = 8 << 20;
+
+pub fn raster_dimensions(width: u32, height: u32, limit: u32) -> (u32, u32) {
+    let side = width.max(height).max(1);
+    let scale = (limit.clamp(1, COPY_PX) as f64 / side as f64).min(1.0);
+    let (w, h) = (((width as f64 * scale).round() as u32).max(1), ((height as f64 * scale).round() as u32).max(1));
+    if limit > RASTER_PX || u64::from(w) * u64::from(h) <= RASTER_PIXELS {
+        return (w, h);
+    }
+    let shrink = (RASTER_PIXELS as f64 / (width as f64 * height as f64)).sqrt().min(scale);
+    (((width as f64 * shrink) as u32).max(1), ((height as f64 * shrink) as u32).max(1))
+}
+
+pub fn reduced_raster(b: &Bitmap, size: u32) -> Option<Bitmap> {
+    if b.width == 0 || b.height == 0 || b.width.checked_mul(b.height)?.checked_mul(4)? as usize > b.rgba.len() {
+        return None;
+    }
+    let (w, h) = raster_dimensions(b.width, b.height, size);
+    if (w, h) == (b.width, b.height) {
+        return None;
+    }
+    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        let (y0, y1) = (y * b.height / h, ((y + 1) * b.height / h).max(y * b.height / h + 1));
+        for x in 0..w {
+            let (x0, x1) = (x * b.width / w, ((x + 1) * b.width / w).max(x * b.width / w + 1));
+            let mut sum = [0u32; 4];
+            for sy in y0..y1 {
+                let row = &b.rgba[(sy * b.width * 4) as usize..][..(b.width * 4) as usize];
+                for px in row[(x0 * 4) as usize..(x1 * 4) as usize].chunks_exact(4) {
+                    for c in 0..4 {
+                        sum[c] += px[c] as u32;
+                    }
+                }
+            }
+            let n = (y1 - y0) * (x1 - x0);
+            rgba.extend(sum.map(|s| (s / n) as u8));
+        }
+    }
+    Some(Bitmap { width: w, height: h, rgba })
+}
+
+pub fn raster_may_be_reduced(width: u32, height: u32, limit: u32) -> bool {
+    width.max(height) >= limit || (u64::from(width) + 1).saturating_mul(u64::from(height) + 1) >= RASTER_PIXELS
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PrettyFormat {
@@ -175,6 +221,7 @@ pub enum Kind {
     Code(u8),
     Markdown,
     Rtf,
+    Source,
     Audio,
     Video,
     Other,

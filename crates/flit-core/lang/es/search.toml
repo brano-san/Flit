@@ -13,6 +13,7 @@ in = "En {name}"
 all_drives = "Todas las unidades"
 recent = "Búsquedas recientes · Shift+Supr quita la búsqueda seleccionada"
 folders = ["{n} carpeta", "{n} carpetas", "{n} carpetas"]
+placeholder_without_tags = "Buscar por nombre, *.ext, ext:, size:, dm:, path: o regex:"
 
 [error]
 rows_without_folders = "El índice devolvió entradas sin carpeta."

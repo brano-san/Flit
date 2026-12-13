@@ -122,7 +122,7 @@ impl App {
         }
         if self.search.facets_open {
             if sl.facets.contains(x, y) {
-                return SHit::Facet((((x - sl.facets.x) / sl.facets.w.max(1.0)) * 4.0) as usize);
+                return SHit::Facet((((x - sl.facets.x) / sl.facets.w.max(1.0)) * self.facet_count() as f32) as usize);
             }
             let n = self.search.facets.dates.len();
             if n > 0 && sl.timeline.contains(x, y) {
@@ -313,8 +313,9 @@ impl App {
         let captions = [S::DetailsColumnType, S::SearchExploreYear, S::DetailsColumnSize, S::DetailsColumnTag];
         g.dl.rect(row, t.chrome);
         g.dl.rect(timeline, t.chrome);
-        for (i, label) in captions.into_iter().enumerate() {
-            let r = Rect::new(row.x + i as f32 * row.w / 4.0, row.y, row.w / 4.0, row.h);
+        let count = self.facet_count();
+        for (i, label) in captions.into_iter().take(count).enumerate() {
+            let r = Rect::new(row.x + i as f32 * row.w / count as f32, row.y, row.w / count as f32, row.h);
             let active = self.search.facet_filter[i].as_deref();
             if active.is_some() || self.search.hover == SHit::Facet(i) {
                 g.dl.round_rect(r.inset(self.s(1.0), self.s(2.0)), if active.is_some() { t.selection_inactive } else { t.button_hover }, self.s(4.0));
@@ -622,7 +623,7 @@ impl App {
         }
         g.text(status.x + pad, baseline, &left, font, color, status.w / 2.0 - pad);
         let mut right = bumpalo::collections::String::new_in(arena);
-        let tagged = crate::tags::has_tag_term(&s.edit.text);
+        let tagged = self.tags_enabled() && crate::tags::has_tag_term(&s.edit.text);
         right.push_str(
             match (s.source, s.backend) {
                 (Some(SearchSource::Walk), _) => S::SearchSourceWalk,
@@ -682,6 +683,7 @@ impl App {
         }
         let inner = Rect::new(x, r.y, r.right() - x - self.s(12.0), r.h);
         g.dl.set_clip(Some(inner));
+        let tags_enabled = self.tags_enabled();
         let s = &mut self.search;
         if let Some((x, how)) = s.pending_click.take() {
             let pos = g.hit(&s.edit.text, font, x - inner.x + s.edit_scroll);
@@ -697,6 +699,8 @@ impl App {
                 baseline,
                 if s.within_results.is_some() {
                     S::SearchExploreWithin
+                } else if !tags_enabled {
+                    S::SearchPlaceholderWithoutTags
                 } else if self.caps.unix_paths {
                     S::SearchPlaceholderUnix
                 } else {
@@ -716,7 +720,7 @@ impl App {
     }
 
     fn draw_recent<B: TextBackend>(&mut self, g: &mut Gfx<B>, t: &Theme) {
-        let recent = self.search.recent();
+        let recent = self.search.recent(self.tags_enabled());
         self.search.recent_rects.clear();
         if recent.is_empty() {
             return;

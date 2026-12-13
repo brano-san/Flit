@@ -78,6 +78,7 @@ about = "Info"
 "general.mru_tabs" = "Strg+Tab nach letzter Verwendung"
 "advanced.search_exclusions" = "Von der Suche ausgeschlossene Pfade"
 "files.copy_path_quotes" = "Anführungszeichen beim Kopieren von Pfaden"
+"general.tags_enabled" = "Tags aktivieren"
 
 [help]
 "general.language" = "Sprache für Menüs, Dialoge, Meldungen und Datumsangaben. Protokolle bleiben auf Englisch."
@@ -156,6 +157,7 @@ about = "Info"
 "general.mru_tabs" = "Mit Strg+Tab durch zuletzt verwendete Tabs wechseln. Ohne diese Option gilt die Reihenfolge der Tableiste."
 "advanced.search_exclusions" = "Blendet diese Pfade und ihre Inhalte in Suchergebnissen aus."
 "files.copy_path_quotes" = "Legt fest, ob Flit kopierte Dateipfade in doppelte Anführungszeichen setzt. Standardmäßig fügt Flit sie unter Windows hinzu und lässt sie unter Linux weg."
+"general.tags_enabled" = "Beim Deaktivieren werden Tags ausgeblendet. Tags und ihre Zuordnungen bleiben erhalten."
 
 [choice]
 "language.system" = "Wie im System"

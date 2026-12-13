@@ -13,6 +13,7 @@ in = "Dans {name}"
 all_drives = "Tous les lecteurs"
 recent = "Recherches récentes · Maj+Suppr retire la recherche sélectionnée"
 folders = ["{n} dossier", "{n} dossiers", "{n} dossiers"]
+placeholder_without_tags = "Recherche par nom, *.ext, ext:, size:, dm:, path: ou regex:"
 
 [error]
 rows_without_folders = "L’index a renvoyé des lignes sans dossier."

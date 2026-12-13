@@ -67,8 +67,11 @@ pub fn request(req: Request) -> io::Result<Metadata> {
             write(&path, &before, &after)?;
             Ok(after)
         }
-        Request::Import { path, sidecar, before } => {
-            let value = imported(&sidecar, &before)?;
+        Request::Import { path, sidecar, before, include_tags } => {
+            let mut value = imported(&sidecar, &before)?;
+            if !include_tags {
+                value.tags.clone_from(&before.tags);
+            }
             write(&path, &before, &value)?;
             Ok(value)
         }

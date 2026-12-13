@@ -527,8 +527,8 @@ impl Shell for ShellCom {
         crate::pdf::document(req).map(|pages| flit_core::preview::pdf::Document { pages, ..Default::default() })
     }
 
-    fn pdf_page(&mut self, req: &flit_core::preview::PreviewRequest, page: u32) -> Option<Bitmap> {
-        crate::pdf::page(req, page)
+    fn pdf_page(&mut self, req: &flit_core::preview::PreviewRequest, page: u32, tile: Option<flit_core::preview::pdf::Tile>) -> Option<Bitmap> {
+        crate::pdf::page(req, page, tile)
     }
 
     fn quick_view(&mut self, path: &FsPath) -> bool {

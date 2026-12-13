@@ -8,7 +8,7 @@ use flit_core::preview::{self, FolderSummary, Kind, Note, PreviewData, PreviewRe
 use flit_core::FsPath;
 use flit_platform::{parse_process, PreviewPicture, Shell};
 use std::fs::File;
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
@@ -240,6 +240,18 @@ pub fn facts<S: Shell>(shell: &mut S, req: &PreviewRequest) -> Option<PreviewDat
     current().then(|| PreviewData::Facts { poster: info.and_then(|i| i.cover), groups })
 }
 
+fn source(path: &FsPath, ext: &[u8]) -> Option<PreviewData> {
+    let (file, _) = regular_file(&std_path(path))?;
+    let mut reader = BufReader::new(file);
+    let mut bytes = Vec::new();
+    if preview::is_svg(ext) && reader.fill_buf().ok()?.starts_with(&[0x1f, 0x8b]) {
+        flate2::read::MultiGzDecoder::new(reader.take(svg::FILE_LIMIT)).take(TEXT_BYTES as u64).read_to_end(&mut bytes).ok()?;
+    } else {
+        reader.take(TEXT_BYTES as u64).read_to_end(&mut bytes).ok()?;
+    }
+    (!preview::looks_binary(&bytes)).then(|| PreviewData::Doc(preview::build(Kind::Source, &bytes)))
+}
+
 pub fn load<S: Shell>(shell: &mut S, req: &PreviewRequest) -> Option<PreviewData> {
     if !req.cancel.is_current(req.gen) {
         return None;
@@ -248,10 +260,11 @@ pub fn load<S: Shell>(shell: &mut S, req: &PreviewRequest) -> Option<PreviewData
         return Some(PreviewData::Props(shell.properties(&req.path)));
     }
     let ext = extension(&req.path);
-    if is_ours(ext) && req.kind != Kind::Folder {
+    let render_file = !matches!(req.kind, Kind::Folder | Kind::Source);
+    if render_file && is_ours(ext) {
         return Some(PreviewData::Basic { poster: None, note: None });
     }
-    if ext.eq_ignore_ascii_case(b"pdf") && req.kind != Kind::Folder {
+    if render_file && ext.eq_ignore_ascii_case(b"pdf") {
         if let Some(pages) = shell.pdf_document(req) {
             return Some(PreviewData::Pdf(pages));
         }
@@ -259,7 +272,7 @@ pub fn load<S: Shell>(shell: &mut S, req: &PreviewRequest) -> Option<PreviewData
             return None;
         }
     }
-    if preview::is_svg(ext) && req.kind != Kind::Folder {
+    if render_file && preview::is_svg(ext) {
         let result = svg::load(&req.path, req.px, || req.cancel.is_current(req.gen));
         if !req.cancel.is_current(req.gen) {
             return None;
@@ -273,7 +286,7 @@ pub fn load<S: Shell>(shell: &mut S, req: &PreviewRequest) -> Option<PreviewData
         };
         return Some(result.map_or_else(fallback, PreviewData::Image));
     }
-    if preview::is_raw(ext) && req.kind != Kind::Folder {
+    if render_file && preview::is_raw(ext) {
         let path = std_path(&req.path);
         let result = raw::load(&path, req.px, raw::Source::Inspector, || req.cancel.is_current(req.gen));
         return req.cancel.is_current(req.gen).then(|| {
@@ -290,6 +303,10 @@ pub fn load<S: Shell>(shell: &mut S, req: &PreviewRequest) -> Option<PreviewData
         });
     }
     match req.kind {
+        Kind::Source => {
+            let data = source(&req.path, ext).unwrap_or_else(cannot_open);
+            req.cancel.is_current(req.gen).then_some(data)
+        }
         Kind::Folder => folder(req).map(PreviewData::Folder),
         Kind::Image if req.size > IMAGE_FILE_LIMIT => Some(basic(shell, req, Some(Note::TooLarge))),
         Kind::Image => {

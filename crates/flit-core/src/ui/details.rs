@@ -614,7 +614,14 @@ impl Column {
 
 impl Tab {
     pub(super) fn folder_view(&self) -> FolderView {
-        FolderView { layout: self.mode, sort: self.view_spec.sort, group: self.view_spec.group, columns: self.columns, sizes: self.sizes, zoom: self.zoom, subfolders: self.subfolders }
+        let (mut sort, mut group) = (self.view_spec.sort, self.view_spec.group);
+        if self.suspended_tag_sort {
+            sort.field = SortField::Tag;
+        }
+        if self.suspended_tag_group {
+            group.field = GroupField::Tag;
+        }
+        FolderView { layout: self.mode, sort, group, columns: self.columns, sizes: self.sizes, zoom: self.zoom, subfolders: self.subfolders }
     }
 
     pub(super) fn set_folder_view(&mut self, f: FolderView) {
@@ -622,6 +629,8 @@ impl Tab {
         self.sizes = f.sizes;
         self.zoom = super::layouts::zoom_of(f.layout, f.zoom);
         self.subfolders = f.subfolders;
+        self.suspended_tag_sort = false;
+        self.suspended_tag_group = false;
         self.view_spec.sort = f.sort;
         self.view_spec.group = f.group;
         self.columns = f.columns;
@@ -700,6 +709,19 @@ const WINDOWS_REPO_COLUMNS: [Column; 30] = [
     Column::PortableTags,
 ];
 
+const fn without_tags<const N: usize>(all: &[Column]) -> [Column; N] {
+    let mut columns = [Column::Name; N];
+    let (mut i, mut k) = (0, 0);
+    while i < all.len() {
+        if !matches!(all[i], Column::Tag | Column::PortableTags) {
+            columns[k] = all[i];
+            k += 1;
+        }
+        i += 1;
+    }
+    columns
+}
+
 pub(super) fn attribute_letters(s: &mut impl std::fmt::Write, attrs: u32) {
     for (bit, letter) in sort::ATTRIBUTE_LETTERS {
         if attrs & bit != 0 {
@@ -737,16 +759,21 @@ impl App {
             return &COMPUTER_COLUMNS;
         }
         let repo = t.git.as_ref().is_some_and(|g| g.root.is_some());
-        let columns: &[Column] = match (self.caps.unix_paths, repo) {
-            (true, true) => &REPO_COLUMNS,
-            (true, false) => &COLUMNS,
-            (false, true) => &WINDOWS_REPO_COLUMNS,
-            (false, false) => &WINDOWS_COLUMNS,
+        let tags = self.tags_enabled();
+        let columns: &[Column] = match (self.caps.unix_paths, repo, tags) {
+            (true, true, true) => &REPO_COLUMNS,
+            (true, false, true) => &COLUMNS,
+            (false, true, true) => &WINDOWS_REPO_COLUMNS,
+            (false, false, true) => &WINDOWS_COLUMNS,
+            (true, true, false) => &const { without_tags::<{ REPO_COLUMNS.len() - 2 }>(&REPO_COLUMNS) },
+            (true, false, false) => &const { without_tags::<{ COLUMNS.len() - 2 }>(&COLUMNS) },
+            (false, true, false) => &const { without_tags::<{ WINDOWS_REPO_COLUMNS.len() - 2 }>(&WINDOWS_REPO_COLUMNS) },
+            (false, false, false) => &const { without_tags::<{ WINDOWS_COLUMNS.len() - 2 }>(&WINDOWS_COLUMNS) },
         };
         if self.metadata_enabled() {
             columns
         } else {
-            &columns[..columns.len() - super::PORTABLE_COLUMNS.len()]
+            &columns[..columns.len() - super::PORTABLE_COLUMNS.len() + usize::from(!tags)]
         }
     }
 
@@ -837,10 +864,19 @@ impl App {
 
     pub(super) fn sync_spec(&mut self, k: usize) {
         let (p, tz) = (&self.prefs, self.utc_offset_min);
+        let tags_enabled = self.tags_enabled();
         let t = &mut self.tabs.items[k];
         let (deep, tree) = (t.subfolders, t.mode == LayoutMode::Tree);
         let hide_companions = self.settings.hide_companions && t.location().provider() == crate::location::ProviderId::Local;
         let v = &mut t.view_spec;
+        if t.suspended_tag_sort || v.sort.field == SortField::Tag {
+            t.suspended_tag_sort = !tags_enabled;
+            v.sort.field = if tags_enabled { SortField::Tag } else { SortField::Name };
+        }
+        if t.suspended_tag_group || v.group.field == GroupField::Tag {
+            t.suspended_tag_group = !tags_enabled;
+            v.group.field = if tags_enabled { GroupField::Tag } else { GroupField::None };
+        }
         v.hide_dotfiles = !p.show_dotfiles;
         v.hide_companions = hide_companions;
         v.show_system = p.show_system;
@@ -883,12 +919,14 @@ impl App {
     }
 
     pub(super) fn sort_by(&mut self, field: SortField) {
-        if self.tab().view_spec.sort.field != field {
+        if self.tab().view_spec.sort.field != field || self.tab().suspended_tag_sort {
+            self.tab_mut().suspended_tag_sort = false;
             self.change_view(|t| t.view_spec.sort = SortSpec { field, descending: false, ..t.view_spec.sort });
         }
     }
 
     pub(super) fn sort_column(&mut self, field: SortField) {
+        self.tab_mut().suspended_tag_sort = false;
         self.change_view(|t| {
             let s = &mut t.view_spec.sort;
             s.descending = s.field == field && !s.descending;
@@ -908,6 +946,7 @@ impl App {
     }
 
     pub(super) fn group_by(&mut self, field: GroupField) {
+        self.tab_mut().suspended_tag_group = false;
         self.change_view(|t| t.view_spec.group.field = field);
     }
 
