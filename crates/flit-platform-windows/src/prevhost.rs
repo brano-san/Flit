@@ -481,7 +481,10 @@ unsafe fn open_handler(clsid: &str, path: &FsPath, host: HWND, bg: u32) -> Resul
     }
     let staged = children(stage);
     if let Err(e) = calling(|| preview.SetWindow(host, &rc)) {
-        return Err(give_up(clsid, stage, Some(preview), Some(e)));
+        if staged.is_empty() || e.code() == RPC_E_CALL_CANCELED {
+            return Err(give_up(clsid, stage, Some(preview), Some(e)));
+        }
+        tracing::info!("preview handler {} ({clsid}) refused to move to the Inspector ({}), moving its window directly", crate::prevguard::name(clsid), crate::error_reason(&e));
     }
     for child in staged {
         if IsChild(stage, child).as_bool() {
