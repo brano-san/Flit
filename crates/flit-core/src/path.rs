@@ -179,6 +179,9 @@ impl FsPath {
         if input.contains(&0) {
             return None;
         }
+        if matches!(input, [b'/' | b'\\', ..]) || matches!(input, [drive, b':', ..] if drive.is_ascii_alphabetic()) {
+            return Self::parse_filesystem(input, unix_host);
+        }
         if input.is_empty() || is_label(input, S::PathComputer) {
             return Some(Self::computer());
         }
@@ -215,6 +218,10 @@ impl FsPath {
                 return Self::shell(SHELL_COMPUTER.as_bytes(), rest);
             }
         }
+        None
+    }
+
+    fn parse_filesystem(input: &[u8], unix_host: bool) -> Option<Self> {
         if input[0] == b'/' && (unix_host || input.get(1) != Some(&b'/')) {
             return Self::with_segments(b"/".to_vec(), PathKind::Unix, b'/', &input[1..]);
         }
