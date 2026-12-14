@@ -178,6 +178,22 @@ fn batched_diffs_match_a_full_sort() {
 }
 
 #[test]
+fn metadata_batches_refresh_totals_and_filter_membership_before_the_next_rename() {
+    let mut v = DirView::new(snap(&["a", "b", "c"]));
+    v.set_filter("size:>5");
+    assert!(v.rows().is_empty());
+    v.apply_all([change(ChangeKind::Modified, "a", 9), change(ChangeKind::Modified, "b", 7)]);
+    assert_eq!(rows(&v), ["a", "b"]);
+    v.select_all();
+    assert_eq!(v.selected_size(), 16);
+    v.apply_all([change(ChangeKind::Modified, "a", 1), change(ChangeKind::Modified, "b", 10)]);
+    assert_eq!(v.selected_size(), 10);
+    assert_eq!(v.live_size(), 12);
+    v.apply_all([change(ChangeKind::Removed, "b", 0), change(ChangeKind::Added, "d", 12)]);
+    assert_eq!(rows(&v), ["d"]);
+}
+
+#[test]
 fn single_changes_match_a_full_sort_with_groups_hidden_entries_and_shared_snapshots() {
     let original = snap(&["файл 2", "файл 11", "beta", "alpha", "gamma", "delta"]);
     for field in [SortField::Name, SortField::Size, SortField::Modified, SortField::Type] {

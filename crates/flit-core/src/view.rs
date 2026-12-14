@@ -556,7 +556,8 @@ impl DirView {
     pub(crate) fn apply_all<C: Borrow<DirChange>>(&mut self, changes: impl IntoIterator<Item = C>) -> bool {
         let mut touched = Vec::new();
         let mut old_row = None;
-        let mut single = sort::incremental(&self.snap.view);
+        let mut incremental = sort::incremental(&self.snap.view);
+        let mut stable = self.snap.view.sort.field == sort::SortField::Name && self.snap.view.group.field == GroupField::None;
         let mut relabeled = false;
         let mut companions_changed = false;
         let (mut lost_sel, mut lost_focus) = (false, false);
@@ -571,10 +572,10 @@ impl DirView {
                 lost_focus |= self.focus == Some(i);
             }
             let snap = Arc::make_mut(&mut self.snap);
-            if single && touched.is_empty() {
+            if incremental && touched.is_empty() {
                 if let Some(i) = existing.filter(|&i| sort::visible(&snap.listing, i, &snap.view)) {
                     old_row = sort::find_row(&snap.listing, &snap.keys, &snap.view, &snap.order, i);
-                    single = old_row.is_some();
+                    incremental = old_row.is_some();
                 }
             }
             let i = match existing {
@@ -589,7 +590,9 @@ impl DirView {
                 Some(i) => {
                     let meta = c.meta.unwrap_or_default();
                     let relevant = attr::DIR | attr::DELETED | attr::STREAM;
-                    companions_changed |= (snap.listing.entries[i as usize].attrs ^ meta.attrs) & relevant != 0;
+                    let changed_attrs = snap.listing.entries[i as usize].attrs ^ meta.attrs;
+                    stable &= changed_attrs == 0;
+                    companions_changed |= changed_attrs & relevant != 0;
                     snap.listing.set_meta(i, meta);
                     relabeled |= match &c.label {
                         Label::Keep => false,
@@ -630,9 +633,9 @@ impl DirView {
             if let Some(f) = &mut self.filter {
                 f.refresh_entries(&self.snap.listing, &touched, relabeled);
             }
-            if single && touched.len() == 1 {
+            if incremental && touched.len() == 1 {
                 self.reposition(touched[0], old_row);
-            } else {
+            } else if !incremental || !stable || relabeled || companions_changed {
                 self.reorder(touched);
             }
             self.rows_changed();
