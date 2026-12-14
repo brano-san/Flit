@@ -505,7 +505,16 @@ impl DirView {
     }
 
     fn marked(&self) -> impl Iterator<Item = u32> + '_ {
-        self.sel.iter().enumerate().flat_map(|(w, &bits)| (0..64).filter(move |b| bits >> b & 1 != 0).map(move |b| (w * 64 + b) as u32))
+        self.sel.iter().copied().enumerate().flat_map(|(w, mut bits)| {
+            std::iter::from_fn(move || {
+                if bits == 0 {
+                    return None;
+                }
+                let i = (w * 64) as u32 + bits.trailing_zeros();
+                bits &= bits - 1;
+                Some(i)
+            })
+        })
     }
 
     pub fn selected(&self) -> impl Iterator<Item = u32> + '_ {
@@ -546,6 +555,8 @@ impl DirView {
 
     pub(crate) fn apply_all<C: Borrow<DirChange>>(&mut self, changes: impl IntoIterator<Item = C>) -> bool {
         let mut touched = Vec::new();
+        let mut old_row = None;
+        let mut single = sort::incremental(&self.snap.view);
         let mut relabeled = false;
         let mut companions_changed = false;
         let (mut lost_sel, mut lost_focus) = (false, false);
@@ -560,6 +571,12 @@ impl DirView {
                 lost_focus |= self.focus == Some(i);
             }
             let snap = Arc::make_mut(&mut self.snap);
+            if single && touched.is_empty() {
+                if let Some(i) = existing.filter(|&i| sort::visible(&snap.listing, i, &snap.view)) {
+                    old_row = sort::find_row(&snap.listing, &snap.keys, &snap.view, &snap.order, i);
+                    single = old_row.is_some();
+                }
+            }
             let i = match existing {
                 Some(i) if c.kind == ChangeKind::Removed => {
                     snap.listing.mark_deleted(i);
@@ -613,7 +630,11 @@ impl DirView {
             if let Some(f) = &mut self.filter {
                 f.refresh_entries(&self.snap.listing, &touched, relabeled);
             }
-            self.reorder(touched);
+            if single && touched.len() == 1 {
+                self.reposition(touched[0], old_row);
+            } else {
+                self.reorder(touched);
+            }
             self.rows_changed();
             self.prune();
         }
@@ -636,6 +657,28 @@ impl DirView {
         let mut o = std::mem::take(&mut snap.order);
         sort::sort_apart(&snap.listing, &snap.keys, snap.view, &mut o);
         snap.order = o;
+    }
+
+    fn reposition(&mut self, i: u32, old: Option<usize>) {
+        let snap = Arc::make_mut(&mut self.snap);
+        let (l, k, view, order) = (&snap.listing, &snap.keys, &snap.view, &mut snap.order);
+        let before = |&j: &u32| sort::cmp(l, k, view, j, i).is_lt();
+        match (old, sort::visible(l, i, view)) {
+            (None, false) => {}
+            (None, true) => order.insert(order.partition_point(before), i),
+            (Some(p), false) => {
+                order.remove(p);
+            }
+            (Some(p), true) => {
+                if p > 0 && !before(&order[p - 1]) {
+                    let start = order[..p].partition_point(before);
+                    order[start..=p].rotate_right(1);
+                } else if order.get(p + 1).is_some_and(before) {
+                    let end = p + 1 + order[p + 1..].partition_point(before);
+                    order[p..end].rotate_left(1);
+                }
+            }
+        }
     }
 
     fn reorder(&mut self, mut touched: Vec<u32>) {
