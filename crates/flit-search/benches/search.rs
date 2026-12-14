@@ -120,6 +120,10 @@ fn bench_maintenance(c: &mut Criterion) {
                 black_box(working.commit())
             });
         });
+        if std::env::var_os("FLIT_BENCH_ALLOC").is_some() {
+            let ranks = |volume: &VolumeIndex| [Order::Name, Order::Size, Order::Modified].map(|order| volume.ranks[order as usize][k]);
+            eprintln!("ranks {name} {:?} -> {:?}", ranks(&v), ranks(&working));
+        }
     }
     g.bench_function("commit_hundred_updates", |b| {
         let mut tick = 0;
