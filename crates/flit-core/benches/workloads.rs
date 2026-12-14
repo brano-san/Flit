@@ -144,6 +144,8 @@ fn inspector(c: &mut Criterion) {
     let render = || html::build(black_box(page.as_bytes()), false, || true).ok_or("html").unwrap_or_else(measure::fail);
     assert!(render().text.contains("читать"));
     bench(c, "html_reading", render);
+    let deep = format!("{}text{}", "<i>".repeat(6000), "</b>".repeat(6000));
+    bench(c, "html_unmatched_6k", || html::build(black_box(deep.as_bytes()), false, || true).ok_or("html").unwrap_or_else(measure::fail));
     let markdown = "## Section\n\n- **Title** and [link](page.md)\n- Example with ~text~\n\n".repeat(140);
     bench(c, "markdown_doc", || preview::markdown_doc(black_box(&markdown)));
     let rust = "pub fn sum(xs: &[u32]) -> u32 {\n    xs.iter().fold(0, |acc, x| acc + x)\n}\n".repeat(128);
@@ -168,5 +170,5 @@ fn tags(c: &mut Criterion) {
     bench(c, "tag_store_encode_10k", || postcard::to_stdvec(black_box(&store)).unwrap_or_else(measure::fail));
 }
 
-criterion_group!(workloads, inspector, frame::list, tags, directories, typing);
+criterion_group!(workloads, inspector, frame::list, tags, directories, typing, frame::tree);
 criterion_main!(workloads);

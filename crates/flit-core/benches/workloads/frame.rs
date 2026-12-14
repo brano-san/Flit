@@ -2,7 +2,8 @@ use super::{bench, entries, measure, snapshot};
 use criterion::Criterion;
 use flit_core::text::{FontMetrics, FontStyle, Gfx, GlyphBitmap, GlyphKey, ShapedGlyph, ShapedText, TextBackend};
 use flit_core::ui::{App, Effect, Persisted};
-use flit_core::{Location, ProviderRequest};
+use flit_core::{attr, sort, DirSnapshot, ListingBuilder, Location, Meta, ProviderRequest};
+use std::sync::Arc;
 use std::hint::black_box;
 use std::time::Instant;
 
@@ -49,6 +50,43 @@ pub fn list(c: &mut Criterion) {
     bench(c, "frame_list_50k", || {
         app.frame(&mut gfx, now);
         black_box(&gfx.dl);
+        app.drain_effects().for_each(drop);
+    });
+}
+
+pub fn tree(c: &mut Criterion) {
+    let path = Location::parse(r"C:\bench").ok_or("location").unwrap_or_else(measure::fail);
+    let now = Instant::now();
+    let mut app = App::new(Persisted { path, ..Default::default() }, Vec::new(), 0, false, 1.0, (1400, 900), now);
+    app.animations = false;
+    assert!(app.run_action("view.layout.tree", now));
+    for effect in app.drain_effects() {
+        if let Effect::Provider { req: ProviderRequest::List { gen, path, mut view, out, .. }, .. } = effect {
+            view.tree = true;
+            view.deep = true;
+            let mut accept = |_: &ListingBuilder<'_>| true;
+            let mut builder = ListingBuilder::new(sort::CaseMode::Insensitive, &mut accept);
+            for i in 0..9900 {
+                builder.push_nested(format!("file{i}").as_bytes(), Meta::default(), 0, format!("dir{}", i % 100).as_bytes());
+            }
+            for i in 0..100 {
+                builder.push(format!("dir{i}").as_bytes(), Meta { attrs: attr::DIR, ..Default::default() });
+            }
+            let mut order = Vec::new();
+            sort::sort(&builder.listing, &builder.keys, view, &mut order);
+            out.publish(Arc::new(DirSnapshot { gen, path, listing: builder.listing, keys: builder.keys, order, view, done: true, error: None, elapsed: Default::default() }));
+        }
+    }
+    app.frame(&mut Gfx::new(Mono, 1024), now);
+    app.drain_effects().for_each(drop);
+    assert_eq!(app.tab().rows(), 100);
+    bench(c, "tree_open_close_10k", || {
+        assert!(app.run_action("select.all", now));
+        assert!(app.run_action("tree.open", now));
+        assert_eq!(app.tab().rows(), 10_000);
+        assert!(app.run_action("select.all", now));
+        assert!(app.run_action("tree.close", now));
+        assert_eq!(app.tab().rows(), 100);
         app.drain_effects().for_each(drop);
     });
 }
