@@ -27,5 +27,9 @@ postcard.workspace = true
 name = "core"
 harness = false
 
+[[bench]]
+name = "workloads"
+harness = false
+
 [lints]
 workspace = true

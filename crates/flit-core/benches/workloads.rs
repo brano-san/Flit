@@ -1,0 +1,127 @@
+#[path = "../../../tools/measure/bench.rs"]
+mod measure;
+#[path = "workloads/frame.rs"]
+mod frame;
+
+use criterion::{criterion_group, criterion_main, Criterion};
+use flit_core::listing::{ChangeKind, Label};
+use flit_core::preview::{self, html, json, pdf, syntax};
+use flit_core::sort::{self, CaseMode, ViewSpec};
+use flit_core::tags::{FileKey, TagStore, Tagged};
+use flit_core::ui::Bitmap;
+use flit_core::view::DirView;
+use flit_core::{attr, DirChange, DirSnapshot, FsPath, ListingBuilder, Meta};
+use measure::bench;
+use std::hint::black_box;
+use std::sync::Arc;
+use std::time::Duration;
+
+fn entries(n: usize) -> Vec<(Vec<u16>, Meta)> {
+    (0..n)
+        .map(|i| {
+            let id = (i as u64 * 7919) % n as u64;
+            let (stem, ext) = match id % 4 {
+                0 => ("Report", "txt"),
+                1 => ("IMG", "jpg"),
+                2 => ("Документ", "pdf"),
+                _ => ("main", "rs"),
+            };
+            let dir = id.is_multiple_of(10);
+            let name = if dir { format!("folder {id}") } else { format!("{stem} {id}.{ext}") };
+            let meta = Meta { size: if dir { 0 } else { id * 7919 }, modified: 133_700_000_000_000_000 + id as i64 * 10_000_000, attrs: if dir { attr::DIR } else { 0 }, ..Default::default() };
+            (name.encode_utf16().collect(), meta)
+        })
+        .collect()
+}
+
+fn snapshot(path: FsPath, input: &[(Vec<u16>, Meta)], view: ViewSpec, gen: u64) -> Arc<DirSnapshot> {
+    let mut on_batch = |_: &ListingBuilder<'_>| true;
+    let mut builder = ListingBuilder::new(CaseMode::Insensitive, &mut on_batch);
+    for (name, meta) in input {
+        builder.push_utf16(name, *meta);
+    }
+    builder.listing.shrink();
+    builder.keys.shrink();
+    let mut order = Vec::new();
+    sort::sort(&builder.listing, &builder.keys, view, &mut order);
+    Arc::new(DirSnapshot { gen, path, listing: builder.listing, keys: builder.keys, order, view, done: true, error: None, elapsed: Duration::ZERO })
+}
+
+fn directories(c: &mut Criterion) {
+    let path = FsPath::parse(r"C:\bench").ok_or("directory path").unwrap_or_else(measure::fail);
+    for (label, n) in [("10k", 10_000), ("100k", 100_000), ("1m", 1_000_000)] {
+        let input = entries(n);
+        let build = || snapshot(path.clone(), black_box(&input), ViewSpec::default(), 1);
+        bench(c, &format!("snapshot_utf16_{label}"), build);
+        let snap = build();
+        assert_eq!(snap.order.len(), n);
+        bench(c, &format!("snapshot_sort_{label}"), || {
+            let mut order = Vec::new();
+            sort::sort(black_box(&snap.listing), &snap.keys, snap.view, &mut order);
+            order
+        });
+        let mut view = DirView::new(snap);
+        view.set_filter("report");
+        assert_eq!(view.rows().len(), n / 5);
+        view.set_filter("");
+        bench(c, &format!("snapshot_filter_{label}"), || {
+            view.set_filter(black_box("report"));
+            let count = view.rows().len();
+            view.set_filter("");
+            count
+        });
+        if n == 100_000 {
+            let mut change = DirChange { kind: ChangeKind::Modified, name: b"Report 4.txt".to_vec(), meta: Some(Meta::default()), label: Label::Keep };
+            assert!(view.find(&change.name).is_some());
+            bench(c, "watch_modify_100k", || {
+                if let Some(meta) = &mut change.meta {
+                    meta.modified += 1;
+                }
+                view.apply(black_box(&change));
+            });
+        }
+    }
+}
+
+fn inspector(c: &mut Criterion) {
+    let record = r#"{"name":"Документ","id":123,"tags":["photo","work"],"meta":{"pending":false,"size":128}}"#;
+    let data = format!("[{}]", vec![record; 10_000].join(","));
+    let parse = || json::parse(black_box(data.as_bytes()), b"json", || true).unwrap_or_else(measure::fail);
+    let tree = parse();
+    assert_eq!(tree.data.nodes.len(), 90_001);
+    bench(c, "json_tree_10k", parse);
+    let filter = json::Filter { gen: 0, cancel: Default::default(), data: tree.data, query: "документ".into() };
+    let search = || black_box(&filter).run().ok_or("cancelled JSON filter").unwrap_or_else(measure::fail);
+    assert_eq!(search().len(), 20_001);
+    bench(c, "json_filter_10k", search);
+
+    let page = r#"<article><h2>News</h2><p>Text &amp; <strong>more</strong> <a href="/news">читать</a></p></article>"#.repeat(300);
+    let render = || html::build(black_box(page.as_bytes()), false, || true).ok_or("html").unwrap_or_else(measure::fail);
+    assert!(render().text.contains("читать"));
+    bench(c, "html_reading", render);
+    let markdown = "## Section\n\n- **Title** and [link](page.md)\n- Example with ~text~\n\n".repeat(140);
+    bench(c, "markdown_doc", || preview::markdown_doc(black_box(&markdown)));
+    let rust = "pub fn sum(xs: &[u32]) -> u32 {\n    xs.iter().fold(0, |acc, x| acc + x)\n}\n".repeat(128);
+    let code = syntax::by_ext("rs").ok_or("Rust syntax").unwrap_or_else(measure::fail);
+    bench(c, "syntax_rust_doc", || preview::text_doc(black_box(&rust), Some(code)));
+    let mut output = String::from("Title: Example\nAuthor: Author\nPages: 512\n");
+    for i in 1..=512 {
+        output.push_str(&format!("Page {i} size: 595 x 842 pts (A4)\nPage {i} rot: 0\n"));
+    }
+    bench(c, "pdfinfo_512", || pdf::document(black_box(output.as_bytes())).ok_or("pdfinfo").unwrap_or_else(measure::fail));
+    let image = Bitmap { width: 1920, height: 1080, rgba: vec![128; 1920 * 1080 * 4] };
+    bench(c, "raster_1080p_to_256", || preview::reduced_raster(black_box(&image), 256).ok_or("raster").unwrap_or_else(measure::fail));
+}
+
+fn tags(c: &mut Criterion) {
+    let folder = FsPath::parse(r"C:\photos").ok_or("tags path").unwrap_or_else(measure::fail);
+    let mut store = TagStore::default();
+    for id in 0..10_000 {
+        let path = folder.join(format!("photo-{id}.jpg").as_bytes());
+        store.files.insert(FileKey { volume: 1, id }, Tagged { mask: 1, path });
+    }
+    bench(c, "tag_store_encode_10k", || postcard::to_stdvec(black_box(&store)).unwrap_or_else(measure::fail));
+}
+
+criterion_group!(workloads, inspector, frame::list, tags, directories);
+criterion_main!(workloads);
