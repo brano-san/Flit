@@ -51,11 +51,12 @@ const KNOWN: u8 = 1;
 const HIT: u8 = 2;
 const ENDS: u8 = 4;
 
-fn has_ext(name: &[u8], list: &[Vec<u8>]) -> bool {
-    list.iter().any(|e| match e.as_slice() {
-        [] => memchr::memrchr(b'.', name).is_none_or(|p| p + 1 == name.len()),
-        e => !e.contains(&b'.') && name.len() > e.len() && name.ends_with(e) && name[name.len() - e.len() - 1] == b'.',
-    })
+fn has_ext(v: &VolumeIndex, i: u32, list: &[Vec<u8>]) -> bool {
+    if v.is_dir(i) {
+        return false;
+    }
+    let ext = v.ext(i);
+    list.iter().any(|e| e == ext)
 }
 
 fn columnar(f: &Filter) -> bool {
@@ -314,13 +315,16 @@ impl<'q> Prepared<'q> {
         KNOWN | if hit { HIT } else { 0 } | if ends { ENDS } else { 0 }
     }
 
-    fn dir_states(&self, k: usize, v: &VolumeIndex) -> Vec<AtomicU8> {
+    fn dir_states(&self, k: usize, v: &VolumeIndex, cancel: Cancel<'_>) -> Option<Vec<AtomicU8>> {
         let state: Vec<AtomicU8> = (0..v.len()).map(|_| AtomicU8::new(UNKNOWN)).collect();
         let known = |i: u32| state[i as usize].load(Relaxed) & KNOWN != 0;
-        chunks(v.len(), self.tasks).into_par_iter().for_each_init(
+        chunks(v.len(), self.tasks).into_par_iter().try_for_each_init(
             || (Vec::new(), Scratch::default()),
             |(stack, sc), (a, b)| {
                 for d in a as u32..b as u32 {
+                    if (d as usize).is_multiple_of(MIN_CHUNK) && cancel() {
+                        return None;
+                    }
                     if !v.is_dir(d) || known(d) {
                         continue;
                     }
@@ -338,24 +342,54 @@ impl<'q> Prepared<'q> {
                         state[c as usize].store(self.path_state(k, v, c, &state, true, sc), Relaxed);
                     }
                 }
+                Some(())
             },
-        );
-        state
+        )?;
+        Some(state)
     }
 
-    fn path_memo(&self, v: &VolumeIndex) -> Vec<Vec<AtomicU8>> {
+    fn path_memo(&self, v: &VolumeIndex, cancel: Cancel<'_>) -> Option<Vec<Vec<AtomicU8>>> {
         self.query
             .terms
             .iter()
             .enumerate()
             .map(|(k, t)| match &t.filter {
-                Filter::Match(Scope::Path, Pattern::Text(_)) if self.driver.is_none() => self.dir_states(k, v),
-                _ => Vec::new(),
+                Filter::Match(Scope::Path, Pattern::Text(_)) if self.driver.is_none() => self.dir_states(k, v, cancel),
+                _ => Some(Vec::new()),
             })
             .collect()
     }
 
     fn filter_range(&self, v: &VolumeIndex, a: usize, b: usize, memo: &FilterMemo<'_>, sc: &mut Scratch) -> Vec<u32> {
+        if let [term] = self.query.terms.as_slice() {
+            if memo.scope.is_empty() {
+                let listed = (a as u32..b as u32).filter(|&i| v.listed(i));
+                match &term.filter {
+                    Filter::Ext(list) => return listed.filter(|&i| has_ext(v, i, list) != term.negate).collect(),
+                    Filter::Match(Scope::Name, Pattern::Regex(re)) => {
+                        let re = re.clone();
+                        return listed.filter(|&i| re.is_match(v.name(i)) != term.negate).collect();
+                    }
+                    Filter::Match(Scope::Path, Pattern::Text(needle)) if !needle.contains(&v.sep) => {
+                        let dirs = &memo.paths[0];
+                        let finder = Finder::new(needle);
+                        let mut matches = |i: u32| {
+                            if v.is_dir(i) {
+                                return dirs[i as usize].load(Relaxed) & HIT != 0;
+                            }
+                            let parent = v.parents[i as usize];
+                            match dirs.get(parent as usize).map(|s| s.load(Relaxed)) {
+                                Some(KNOWN) => finder.find(v.lower_name(i)).is_some(),
+                                Some(s) if s & HIT != 0 => true,
+                                _ => self.path_state(0, v, i, dirs, false, sc) & HIT != 0,
+                            }
+                        };
+                        return listed.filter(|&i| matches(i) != term.negate).collect();
+                    }
+                    _ => {}
+                }
+            }
+        }
         let attrs = &v.attrs[a..b];
         sc.keep.clear();
         sc.keep.extend(attrs.iter().map(|&x| x & (attr::DELETED | ROOT) == 0));
@@ -426,7 +460,7 @@ impl<'q> Prepared<'q> {
                     }
                     self.pattern(k, p, &sc.lower_path, &sc.path)
                 }
-                Filter::Ext(list) => !v.is_dir(i) && has_ext(v.lower_name(i), list),
+                Filter::Ext(list) => has_ext(v, i, list),
                 Filter::Size(lo, hi) => !v.is_dir(i) && (*lo..*hi).contains(&v.sizes[k_]),
                 Filter::Modified(lo, hi) => (*lo..*hi).contains(&v.modified[k_]),
                 Filter::Tag(_) | Filter::Rating(..) | Filter::Comment(_) | Filter::PortableTag(_) => false,
@@ -488,7 +522,7 @@ fn depth(v: &VolumeIndex, mut i: u32) -> u32 {
 
 fn scan(v: &VolumeIndex, p: &Prepared<'_>, scope: &PathScope, access: Option<&dyn Visibility>, cancel: Cancel<'_>) -> Option<Vec<Vec<u32>>> {
     let visible = |i: u32| access.is_none_or(|a| a.can_list(v, v.parents[i as usize]));
-    let paths = p.path_memo(v);
+    let paths = p.path_memo(v, cancel)?;
     let children = if p.query.uses(&|f| matches!(f, Filter::Children(..))) { Some(v.child_counts(cancel)?) } else { None };
     let children = children.as_deref().map_or(&[][..], Vec::as_slice);
     let memo = &FilterMemo { paths: &paths, scope, children, depth: p.query.uses(&|f| matches!(f, Filter::Depth(..))) };

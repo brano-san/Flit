@@ -185,8 +185,10 @@ fn rows_carry_metadata_and_respect_the_window() {
 #[test]
 fn cancelled_search_returns_nothing() {
     let e = sample();
-    let q = parse("report", clock()).unwrap();
-    assert!(e.search(&q, Sort { key: SortKey::Name, descending: false }, &|| true).is_none());
+    for text in ["report", "rep*", "path:src", "ext:rs;h", "regex:^rep"] {
+        let q = parse(text, clock()).unwrap();
+        assert!(e.search(&q, Sort { key: SortKey::Name, descending: false }, &|| true).is_none());
+    }
 }
 
 #[test]
@@ -412,8 +414,27 @@ fn path_text_terms_agree_with_matching_the_whole_path() {
     v.commit();
     let e = ready(Engine { volumes: vec![v], version: 1 });
     let v = &e.volumes[0];
-    for text in ["path:src", "path:c:\\src", "path:\\ab\\", "path:b\\s", "path:rcab\\x", "!path:src", "path:документ\\a", "path:a b\\b", "path:\\", "path:c:\\", "path:src path:\\x", "path:zzz", "path:ab\\b\\src", "path:\\b", "path:c:\\ab\\", "!path:b\\", "path:src\\"]
-    {
+    for text in [
+        "path:src",
+        "path:c:",
+        "path:документ",
+        "path:c:\\src",
+        "path:\\ab\\",
+        "path:b\\s",
+        "path:rcab\\x",
+        "!path:src",
+        "path:документ\\a",
+        "path:a b\\b",
+        "path:\\",
+        "path:c:\\",
+        "path:src path:\\x",
+        "path:zzz",
+        "path:ab\\b\\src",
+        "path:\\b",
+        "path:c:\\ab\\",
+        "!path:b\\",
+        "path:src\\",
+    ] {
         let q = parse(text, clock()).unwrap();
         let expected: Vec<u32> = (0..v.len() as u32)
             .filter(|&i| v.listed(i))
