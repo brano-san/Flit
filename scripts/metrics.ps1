@@ -9,10 +9,12 @@ $timeoutMs = 1200000
 $folders = @('flat_10k', 'flat_100k')
 if ($Big) { $folders += @('mixed_1m', 'mixed_5m') }
 $keys = @('entries', 'start_to_first_frame_ms', 'first_rows_ms', 'full_listing_ms', 'first_rows_worker_ms', 'full_listing_worker_ms', 'scroll_rows', 'scroll_frames', 'scroll_ms', 'software_frames', 'frame_period_ms', 'frame_interval_p50_ms', 'dropped_frames', 'frame_cpu_p50_ms', 'frame_cpu_p99_ms', 'input_to_frame_p50_ms', 'input_to_frame_max_ms', 'sort_ms', 'cold_first_rows_ms', 'cold_full_listing_ms', 'filter_key_p50_ms', 'filter_key_max_ms', 'index_ready_ms', 'index_wait_ms', 'index_files', 'search_key_p50_ms', 'search_key_max_ms', 'folder_search_key_p50_ms', 'folder_search_key_max_ms', 'private_listing_mb', 'private_indexed_mb')
-$flit = Join-Path $root "target\$Profile\flit.exe"
-$gen = Join-Path $root "target\$Profile\flit-gen.exe"
-$testdata = Join-Path $root 'target\testdata'
-$outDir = Join-Path $root 'target\metrics'
+$targetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { 'target' }
+if (-not [IO.Path]::IsPathRooted($targetDir)) { $targetDir = Join-Path $root $targetDir }
+$flit = Join-Path $targetDir "$Profile\flit.exe"
+$gen = Join-Path $targetDir "$Profile\flit-gen.exe"
+$testdata = Join-Path $targetDir 'testdata'
+$outDir = Join-Path $targetDir 'metrics'
 $report = Join-Path $outDir 'windows.md'
 
 Push-Location $root
@@ -46,7 +48,7 @@ finally {
     Pop-Location
 }
 
-New-Item -ItemType Directory -Force $outDir | Out-Null
+$outDir = (New-Item -ItemType Directory -Force $outDir).FullName
 
 function Get-Median($values) {
     $nums = @($values | Where-Object { $null -ne $_ } | ForEach-Object { [double]$_ } | Sort-Object)
@@ -62,12 +64,10 @@ foreach ($folder in $folders) {
         $json = Join-Path $outDir "$folder-$i.json"
         Remove-Item -LiteralPath $json -ErrorAction SilentlyContinue
         $dir = Join-Path $testdata $folder
-        $profileDir = Join-Path $outDir 'profile'
-        Remove-Item -LiteralPath $profileDir -Recurse -Force -ErrorAction SilentlyContinue
-        New-Item -ItemType Directory -Force $profileDir | Out-Null
+        $profileDir = (New-Item -ItemType Directory -Path (Join-Path $outDir ([IO.Path]::GetRandomFileName()))).FullName
         $env:LOCALAPPDATA = $profileDir
         Write-Host "flit --metrics $folder (run $i/$runs)"
-        $p = Start-Process -FilePath $flit -ArgumentList '--metrics', "`"$json`"", "`"$dir`"" -PassThru
+        $p = Start-Process -FilePath $flit -ArgumentList '--metrics', "`"$json`"", "`"$dir`"" -WindowStyle Hidden -PassThru
         if (-not $p.WaitForExit($timeoutMs)) {
             $p.Kill()
             Write-Warning "$folder run $i timed out after $($timeoutMs / 1000) s, killed"
@@ -75,6 +75,9 @@ foreach ($folder in $folders) {
         }
         if (Test-Path -LiteralPath $json) {
             $samples += Get-Content -LiteralPath $json -Raw | ConvertFrom-Json
+            if ((Split-Path -Parent (Resolve-Path -LiteralPath $profileDir).Path) -eq $outDir) {
+                Remove-Item -LiteralPath $profileDir -Recurse -Force
+            }
         }
         else {
             Write-Warning "$folder run $i exited ($($p.ExitCode)) without writing $json"
