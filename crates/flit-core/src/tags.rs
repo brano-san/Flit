@@ -177,7 +177,6 @@ pub struct Tags {
     pub version: u64,
     pub defs: Vec<Tag>,
     masks: FxHashMap<FileKey, u32>,
-    volumes: Vec<u32>,
     low_ids: Vec<u64>,
     pub files: Vec<TaggedFile>,
 }
@@ -189,9 +188,6 @@ fn low_id(volume: u32, low: u32) -> u64 {
 impl Tags {
     pub fn new(version: u64, store: &TagStore, seen: &FxHashMap<FileKey, (Meta, bool)>) -> Self {
         let masks: FxHashMap<FileKey, u32> = store.files.iter().map(|(k, f)| (*k, f.mask)).collect();
-        let mut volumes: Vec<u32> = masks.keys().map(|k| k.volume).collect();
-        volumes.sort_unstable();
-        volumes.dedup();
         let mut low_ids: Vec<u64> = masks.keys().map(|k| low_id(k.volume, k.id as u32)).collect();
         low_ids.sort_unstable();
         let files = store
@@ -202,7 +198,7 @@ impl Tags {
                 TaggedFile { path: f.path.clone(), mask: f.mask, meta, present: present && !crate::recycle::in_bin(&f.path) }
             })
             .collect();
-        Self { version, defs: store.tags.clone(), masks, volumes, low_ids, files }
+        Self { version, defs: store.tags.clone(), masks, low_ids, files }
     }
 
     #[inline]
@@ -215,7 +211,7 @@ impl Tags {
     }
 
     pub fn has_volume(&self, volume: u32) -> bool {
-        self.volumes.binary_search(&volume).is_ok()
+        self.low_ids.binary_search_by_key(&volume, |&key| (key >> 32) as u32).is_ok()
     }
 
     pub fn may_tag(&self, volume: u32, low: u32) -> bool {
