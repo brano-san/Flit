@@ -824,6 +824,29 @@ fn archives_are_folders_for_listing_and_operations() {
 }
 
 #[test]
+fn archive_extraction_preserves_existing_directory_junctions() {
+    use flit_core::archive::{ArchiveOp, Compression, Format, Place};
+    let t = TempDir::new("archive-junction");
+    for dir in ["docs", "out", "existing"] {
+        std::fs::create_dir(t.0.join(dir)).unwrap();
+    }
+    t.file(r"docs\note.txt", "note");
+    let mut sh = ShellCom::new().unwrap();
+    let zip = t.path("docs.zip");
+    let options = Compression { format: Format::Zip, ..Compression::default() };
+    let made = run(&mut sh, &FileOp::Archive(ArchiveOp::Compress { items: vec![t.path("docs")], archive: zip.clone(), options }));
+    assert!(made.error.is_none(), "{:?}", made.error);
+    let link = t.path(r"out\docs");
+    crate::links::create(flit_core::provider::LinkKind::Junction, &t.path("existing"), &link).unwrap();
+    for place in [Place::Here, Place::OwnFolder] {
+        let out = run(&mut sh, &FileOp::Archive(ArchiveOp::Extract { archives: vec![zip.clone()], dest: Some(t.path("out")), place }));
+        assert!(out.error.is_some() && out.items.is_empty());
+        assert!(matches!(crate::fs::link_info(&link), Some(crate::fs::LinkInfo::Junction(_))));
+        assert_eq!(std::fs::read_dir(t.0.join("existing")).unwrap().count(), 0);
+    }
+}
+
+#[test]
 fn renames_refuse_taken_names_but_change_case() {
     let t = TempDir::new("rename");
     let a = t.file("a.txt", "a");
