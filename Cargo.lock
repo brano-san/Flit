@@ -824,6 +824,7 @@ dependencies = [
  "bumpalo",
  "criterion",
  "encoding_rs",
+ "hashbrown 0.17.1",
  "postcard",
  "pulldown-cmark",
  "quick-xml",

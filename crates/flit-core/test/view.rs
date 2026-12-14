@@ -26,6 +26,45 @@ fn change(kind: ChangeKind, name: &str, size: u64) -> DirChange {
 }
 
 #[test]
+fn name_lookup_keeps_the_first_live_top_level_duplicate_across_removals() {
+    let mut s = snap(&["same", "x", "same"]);
+    let snapshot = Arc::make_mut(&mut s);
+    snapshot.listing.push_nested(b"same", Meta::default(), 0, b"folder");
+    snapshot.keys.push(b"same");
+    let mut view = DirView::new(s);
+    for i in [0, 2] {
+        assert_eq!(view.find(b"same"), Some(i));
+        view.apply(&change(ChangeKind::Removed, "same", 0));
+    }
+    assert_eq!(view.find(b"same"), None);
+    view.apply(&change(ChangeKind::Added, "same", 12));
+    assert_eq!(view.find(b"same"), Some(4));
+    assert_eq!(view.find(b"x"), Some(1));
+    view.replace(snap(&["x"]));
+    assert_eq!(view.find(b"same"), None);
+    assert_eq!(view.find(b"x"), Some(0));
+}
+
+#[test]
+fn first_addition_to_a_packed_snapshot_keeps_capacity_bounded() {
+    let names: Vec<_> = (0..10_000).map(|i| format!("file-{i}")).collect();
+    let mut s = snap(&names.iter().map(String::as_str).collect::<Vec<_>>());
+    let packed = Arc::make_mut(&mut s);
+    packed.listing.shrink();
+    packed.keys.shrink();
+    packed.order.shrink_to_fit();
+    let mut view = DirView::new(s);
+    view.apply(&change(ChangeKind::Added, "next", 2));
+    let listing = view.listing();
+    assert!(listing.entries.capacity() < 12_000);
+    assert!(listing.names.capacity() < listing.names.len() * 12 / 10);
+    assert!(view.snap().order.capacity() < 12_000);
+    assert_eq!(view.find(b"next"), Some(10_000));
+    assert_eq!(view.snap().keys.len(), listing.len());
+    assert_eq!(listing.name(*view.rows().last().unwrap()), b"next");
+}
+
+#[test]
 fn diffs_keep_order_and_indices() {
     let mut v = DirView::new(snap(&["b", "d", "f"]));
     v.set_selected(1, true);

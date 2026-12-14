@@ -118,6 +118,12 @@ pub struct Listing {
     pub archived: bool,
 }
 
+pub(crate) fn reserve_change<T>(values: &mut Vec<T>, extra: usize) {
+    if values.len() >= 1024 && values.capacity() - values.len() < extra {
+        values.reserve_exact(extra.max(values.len() / 16));
+    }
+}
+
 pub const SHELL_PROPS: [&str; 10] = ["System.Image.Dimensions", "System.Media.Duration", "System.Music.Artist", "System.FileVersion", "System.Photo.DateTaken", "System.Photo.CameraModel", "System.Music.AlbumTitle", "System.Title", "System.Author", "System.Company"];
 const ARTIST_AT: usize = 2;
 const VERSION_AT: usize = 3;

@@ -1,10 +1,10 @@
 use crate::filter::NameFilter;
 use crate::hash::{self, FxHashMap, FxHashSet, FxHasher};
-use crate::listing::{attr, ChangeKind, DirChange, DirSnapshot, DirStats, Label, Listing, PropKey};
+use crate::listing::{attr, reserve_change, ChangeKind, DirChange, DirSnapshot, DirStats, Label, Listing, PropKey};
 use crate::path::PathKind;
 use crate::sort::{self, GroupField, ViewSpec};
 use std::hash::Hasher;
-use smallvec::SmallVec;
+use hashbrown::HashTable;
 use std::borrow::Borrow;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -94,7 +94,7 @@ pub struct DirView {
     sel_rev: u64,
     pub focus: Option<u32>,
     pub anchor: Option<u32>,
-    names: Option<FxHashMap<u64, SmallVec<[u32; 1]>>>,
+    names: Option<HashTable<u32>>,
     filter: Option<NameFilter>,
     pick: Option<(bool, Option<Arc<crate::pick::Filter>>)>,
     groups: Vec<Group>,
@@ -417,16 +417,15 @@ impl DirView {
     pub fn find(&mut self, name: &[u8]) -> Option<u32> {
         let l = &self.snap.listing;
         let names = self.names.get_or_insert_with(|| {
-            let mut m = FxHashMap::default();
-            m.reserve(l.len());
+            let mut m = HashTable::with_capacity(l.len().saturating_sub(l.nested as usize));
             for i in 0..l.len() as u32 {
                 if l.entries[i as usize].attrs & (attr::DELETED | attr::NESTED) == 0 {
-                    m.entry(hash::hash(l.name(i))).or_insert_with(SmallVec::new).push(i);
+                    m.insert_unique(hash::hash(l.name(i)), i, |&j| hash::hash(l.name(j)));
                 }
             }
             m
         });
-        names.get(&hash::hash(name))?.iter().copied().find(|&i| l.name(i) == name)
+        names.iter_hash(hash::hash(name)).copied().filter(|&i| l.name(i) == name).min()
     }
 
     pub(crate) fn is_visible(&self, i: u32) -> bool {
@@ -564,8 +563,8 @@ impl DirView {
                 Some(i) if c.kind == ChangeKind::Removed => {
                     snap.listing.mark_deleted(i);
                     companions_changed = true;
-                    if let Some(v) = self.names.as_mut().and_then(|m| m.get_mut(&hash::hash(c.name.as_slice()))) {
-                        v.retain(|&mut x| x != i);
+                    if let Some(entry) = self.names.as_mut().and_then(|m| m.find_entry(hash::hash(c.name.as_slice()), |&j| j == i).ok()) {
+                        entry.remove();
                     }
                     i
                 }
@@ -587,13 +586,15 @@ impl DirView {
                 }
                 None => {
                     companions_changed = true;
+                    reserve_change(&mut snap.listing.names, c.name.len());
+                    reserve_change(&mut snap.listing.entries, 1);
                     let i = snap.listing.push(&c.name, c.meta.unwrap_or_default());
                     if let Label::Set(label) = &c.label {
                         snap.listing.set_label(i, label);
                     }
-                    snap.keys.push(snap.listing.label(i));
+                    snap.keys.push_change(snap.listing.label(i));
                     if let Some(m) = &mut self.names {
-                        m.entry(hash::hash(c.name.as_slice())).or_default().push(i);
+                        m.insert_unique(hash::hash(c.name.as_slice()), i, |&j| hash::hash(snap.listing.name(j)));
                     }
                     i
                 }
@@ -659,6 +660,7 @@ impl DirView {
         touched.retain(|&i| sort::visible(l, i, &view));
         touched.sort_unstable_by(|&a, &b| sort::cmp(l, k, &view, a, b));
         let kept = snap.order.len();
+        reserve_change(&mut snap.order, touched.len());
         snap.order.resize(kept + touched.len(), 0);
         let mut end = kept;
         for (j, &i) in touched.iter().enumerate().rev() {

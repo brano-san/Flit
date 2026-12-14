@@ -228,6 +228,14 @@ impl SortKeys {
         self.prefix.push(u64::from_be_bytes(p));
     }
 
+    pub(crate) fn push_change(&mut self, name: &[u8]) {
+        use crate::listing::reserve_change;
+        reserve_change(&mut self.blob, name.len().saturating_mul(3));
+        reserve_change(&mut self.offs, 1);
+        reserve_change(&mut self.prefix, 1);
+        self.push(name);
+    }
+
     pub fn relabel_last(&mut self, name: &[u8]) {
         if self.prefix.pop().is_some() {
             self.offs.pop();
