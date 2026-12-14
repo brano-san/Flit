@@ -362,7 +362,19 @@ fn latin_base(c: char) -> Option<&'static [u8]> {
     }
 }
 
+const fn ranks<const N: usize>(alphabet: &[char], first: char) -> [u8; N] {
+    let mut table = [u8::MAX; N];
+    let mut i = 0;
+    while i < alphabet.len() {
+        table[alphabet[i] as usize - first as usize] = i as u8;
+        i += 1;
+    }
+    table
+}
+
 fn script_rank(c: char) -> Option<(u8, u8)> {
+    const CYRILLIC_RANKS: [u8; 'ґ' as usize - 'а' as usize + 1] = ranks(&CYRILLIC, 'а');
+    const GREEK_RANKS: [u8; 'ω' as usize - 'α' as usize + 1] = ranks(&GREEK, 'α');
     let base = match c {
         'ё' | 'ѐ' => 'е',
         'ѝ' => 'и',
@@ -376,12 +388,12 @@ fn script_rank(c: char) -> Option<(u8, u8)> {
         'ς' => 'σ',
         c => c,
     };
-    let at = |set: &[char]| set.iter().position(|&x| x == base).map(|k| k as u8);
-    match base {
-        'а'..='я' | 'ѐ'..='џ' | 'ґ' => at(&CYRILLIC).map(|k| (CYRILLIC_LEAD, k)),
-        'α'..='ω' => at(&GREEK).map(|k| (GREEK_LEAD, k)),
-        _ => None,
-    }
+    let (lead, rank) = match base {
+        'а'..='ґ' => (CYRILLIC_LEAD, CYRILLIC_RANKS[base as usize - 'а' as usize]),
+        'α'..='ω' => (GREEK_LEAD, GREEK_RANKS[base as usize - 'α' as usize]),
+        _ => return None,
+    };
+    (rank != u8::MAX).then_some((lead, rank))
 }
 
 fn letter(c: char) -> Letter {
