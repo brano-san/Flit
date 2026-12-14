@@ -185,6 +185,32 @@ pub fn raw_zip(entries: &[(&[u8], &[u8], u16)]) -> Vec<u8> {
 }
 
 #[test]
+fn incomplete_zip_directory_fields_are_not_accepted_as_valid_entries() {
+    let t = Temp::new("short-fields");
+    for (name, field) in [("extra.zip", 30), ("comment.zip", 32)] {
+        let mut zip = raw_zip(&[(b"note", b"one", 0)]);
+        let cd = zip.windows(4).position(|w| w == 0x0201_4b50u32.to_le_bytes()).unwrap();
+        zip[cd + field..cd + field + 2].copy_from_slice(&1u16.to_le_bytes());
+        t.write(name, &zip);
+        assert!(names(&t.fs(name)).is_err(), "{name}");
+    }
+}
+
+#[test]
+fn short_archive_content_never_replaces_an_existing_file() {
+    let t = Temp::new("short-data");
+    let mut zip = raw_zip(&[(b"note", b"new", 0)]);
+    let cd = zip.windows(4).position(|w| w == 0x0201_4b50u32.to_le_bytes()).unwrap();
+    zip[cd + 24..cd + 28].copy_from_slice(&4u32.to_le_bytes());
+    t.write("short.zip", &zip);
+    t.write("out/note", b"old");
+    let result = extract(&t.fs("short.zip"), &t.fs("out"), Place::Here);
+    assert_eq!(t.read("out/note"), b"old");
+    assert!(result.error.is_some());
+    assert_eq!(fs::read_dir(t.path("out")).unwrap().count(), 1);
+}
+
+#[test]
 fn zip_listing_handles_entries_separated_by_a_full_zip_comment() {
     let t = Temp::new("large-zip-comment");
     let mut zip = raw_zip(&[(b"Photos/one", b"xy", 0), (b"photos/two", b"z", 0)]);

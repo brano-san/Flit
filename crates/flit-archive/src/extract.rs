@@ -234,6 +234,9 @@ impl Out<'_> {
             f.write_all(&buf[..n]).map_err(io_error)?;
             self.job.update(|p| p.bytes = p.bytes.saturating_add(n as u64));
         }
+        if declared && total != item.size {
+            return Err(read_failure(io::ErrorKind::UnexpectedEof.into()));
+        }
         stamp(&f, item.modified);
         Ok(())
     }
