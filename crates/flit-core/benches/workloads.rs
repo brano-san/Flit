@@ -3,7 +3,7 @@ mod measure;
 #[path = "workloads/frame.rs"]
 mod frame;
 
-use criterion::{criterion_group, criterion_main, Criterion};
+use criterion::{criterion_group, criterion_main, BatchSize, Criterion};
 use flit_core::listing::{ChangeKind, Label};
 use flit_core::preview::{self, html, json, pdf, syntax};
 use flit_core::sort::{self, CaseMode, ViewSpec};
@@ -55,6 +55,26 @@ fn directories(c: &mut Criterion) {
         bench(c, &format!("snapshot_utf16_{label}"), build);
         let snap = build();
         assert_eq!(snap.order.len(), n);
+        if n == 100_000 {
+            c.bench_function("watch_first_lookup_100k", |b| {
+                b.iter(|| {
+                    let mut view = DirView::new(snap.clone());
+                    black_box(view.find(b"Report 4.txt"))
+                });
+            });
+            let added = DirChange { kind: ChangeKind::Added, name: b"new file 123.txt".to_vec(), meta: Some(Meta::default()), label: Label::Keep };
+            c.bench_function("watch_add_100k", |b| {
+                b.iter_batched_ref(
+                    || {
+                        let mut view = DirView::new(Arc::new((*snap).clone()));
+                        assert!(view.find(b"Report 4.txt").is_some());
+                        view
+                    },
+                    |view| view.apply(black_box(&added)),
+                    BatchSize::PerIteration,
+                );
+            });
+        }
         bench(c, &format!("snapshot_sort_{label}"), || {
             let mut order = Vec::new();
             sort::sort(black_box(&snap.listing), &snap.keys, snap.view, &mut order);

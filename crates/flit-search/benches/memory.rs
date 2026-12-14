@@ -1,0 +1,115 @@
+#[path = "../../../tools/measure/allocations.rs"]
+pub mod allocations;
+#[path = "search/synthetic.rs"]
+mod synthetic;
+
+use flit_core::listing::{ChangeKind, Label};
+use flit_core::sort::{self, CaseMode, ViewSpec};
+use flit_core::thumbs::ThumbAtlas;
+use flit_core::ui::{App, Effect, Persisted};
+use flit_core::view::DirView;
+use flit_core::{DirChange, DirSnapshot, Entry, FsPath, ListingBuilder, Location, Meta, ProviderRequest};
+use flit_search::index::IndexSink;
+use flit_search::snapshot;
+use std::fmt::Write;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+fn stage<T>(name: &str, run: impl FnOnce() -> T) -> T {
+    let (result, calls, bytes, live, peak) = allocations::sample(run);
+    println!("{name} calls={calls} bytes={bytes} live={live} peak={peak}");
+    if std::env::var_os("FLIT_MEMORY_WAIT").is_some() {
+        let _ = std::io::stdin().read_line(&mut String::new());
+    }
+    result
+}
+
+fn directory(n: usize) {
+    let Some(path) = FsPath::parse(r"C:\bench") else { return };
+    let mut view = stage("listing", || {
+        let mut batch = |_: &ListingBuilder<'_>| true;
+        let mut b = ListingBuilder::new(CaseMode::Insensitive, &mut batch);
+        let mut name = String::new();
+        for i in 0..n {
+            name.clear();
+            let id = (i * 7919) % n;
+            let stem = ["Report", "IMG", "Документ", "main"][id % 4];
+            let _ = write!(name, "{stem} {id}.txt");
+            b.push(name.as_bytes(), Meta::default());
+        }
+        b.listing.shrink();
+        b.keys.shrink();
+        let view = ViewSpec::default();
+        let mut order = Vec::new();
+        sort::sort(&b.listing, &b.keys, view, &mut order);
+        DirView::new(Arc::new(DirSnapshot { gen: 1, path: path.clone(), listing: b.listing, keys: b.keys, order, view, done: true, error: None, elapsed: Duration::ZERO }))
+    });
+    assert_eq!(view.rows().len(), n);
+    assert!(stage("find", || view.find(b"Report 4.txt")).is_some());
+    let added = DirChange { kind: ChangeKind::Added, name: b"new file 123.txt".to_vec(), meta: Some(Meta::default()), label: Label::Keep };
+    stage("add", || view.apply(&added));
+    assert_eq!(view.rows().len(), n + 1);
+    let mut snap = view.snap().clone();
+    stage("drop_view", || drop(view));
+    let now = Instant::now();
+    let mut app = App::new(Persisted { path: Location::Local(path), ..Default::default() }, Vec::new(), 0, false, 1.0, (1400, 900), now);
+    for effect in app.drain_effects() {
+        if let Effect::Provider { req: ProviderRequest::List { gen, out, .. }, .. } = effect {
+            Arc::make_mut(&mut snap).gen = gen;
+            out.publish(snap.clone());
+        }
+    }
+    let weak = Arc::downgrade(&snap);
+    drop(snap);
+    app.poll();
+    assert_eq!(app.tab().rows(), n + 1);
+    assert!(app.run_action("select.all", now));
+    assert!(stage("history", || app.run_action("nav.up", now)));
+    stage("close", || drop(app));
+    assert!(weak.upgrade().is_none());
+}
+
+fn index(n: usize) {
+    let mut volume = synthetic::synthetic(n);
+    volume.shrink();
+    let mut bytes = Vec::new();
+    snapshot::save(&volume, Default::default(), &mut bytes);
+    stage("save", || snapshot::save(&volume, Default::default(), &mut bytes));
+    drop(volume);
+    let Ok((mut loaded, _)) = stage("load", || snapshot::load(&bytes)) else { std::process::exit(1) };
+    assert_eq!(loaded.live(), n);
+    for id in n / 2..n {
+        loaded.remove(100 + id as u64);
+    }
+    stage("compact", || loaded.commit());
+    assert_eq!(loaded.live(), n / 2);
+    stage("unload", || drop(loaded));
+}
+
+fn thumbnails() {
+    let mut atlas = ThumbAtlas::default();
+    let pixels = vec![255; 64 * 64 * 4];
+    for pass in 0..2 {
+        stage(if pass == 0 { "fill" } else { "evict" }, || {
+            for key in 1..=4096 {
+                if key % 32 == 1 {
+                    atlas.begin_frame();
+                    atlas.uploads.clear();
+                }
+                assert!(atlas.insert(pass * 4096 + key, 64, 64, &pixels));
+            }
+        });
+        assert_eq!(atlas.len(), 4096);
+    }
+}
+
+fn main() {
+    println!("Entry={} FsPath={} Location={} DirSnapshot={} DirView={}", size_of::<Entry>(), size_of::<FsPath>(), size_of::<Location>(), size_of::<DirSnapshot>(), size_of::<DirView>());
+    rayon::broadcast(|_| ());
+    for n in [100_000, 1_000_000] {
+        println!("entries={n}");
+        directory(n);
+        index(n);
+    }
+    thumbnails();
+}

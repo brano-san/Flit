@@ -24,5 +24,9 @@ proptest.workspace = true
 name = "search"
 harness = false
 
+[[bench]]
+name = "memory"
+harness = false
+
 [lints]
 workspace = true
