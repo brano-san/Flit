@@ -559,6 +559,7 @@ struct Autoscroll {
 #[derive(Default)]
 pub(super) struct Checks {
     pub hover: Option<usize>,
+    pub spare: Vec<(u32, bool)>,
     seen: Vec<(u32, bool)>,
     fresh: Vec<(u32, Instant)>,
 }
@@ -580,7 +581,8 @@ impl Checks {
             }
         }
         self.fresh.retain(|f| animate && now.saturating_duration_since(f.1) < CHECK_IN && drawn.binary_search(&(f.0, true)).is_ok());
-        self.seen = drawn;
+        self.spare = std::mem::replace(&mut self.seen, drawn);
+        self.spare.clear();
         !self.fresh.is_empty()
     }
 }

@@ -301,7 +301,9 @@ fn min_len(n: &Node, down: bool, m: f32, gap: f32) -> f32 {
     }
 }
 
-fn place(n: &Node, r: Rect, gap: f32, path: &mut Vec<usize>, rects: &mut Vec<(u32, Rect)>, seps: &mut Vec<Sep>) {
+type PanelRects = smallvec::SmallVec<[(u32, Rect); 4]>;
+
+fn place(n: &Node, r: Rect, gap: f32, path: &mut Vec<usize>, rects: &mut PanelRects, seps: &mut Vec<Sep>) {
     let Node::Group { down, kids } = n else {
         if let Node::Leaf(id) = n {
             rects.push((*id, r));
@@ -551,7 +553,7 @@ impl App {
         let mut seen = [system_title; 3];
         let (mut left, mut right) = (0.0, 0.0);
         for (side, buttons) in [(false, &p.buttons.left), (true, &p.buttons.right)] {
-            let buttons: Vec<_> = buttons.iter().copied().filter(|b| !std::mem::replace(&mut seen[b.index()], true)).collect();
+            let buttons: smallvec::SmallVec<[_; 3]> = buttons.iter().copied().filter(|b| !std::mem::replace(&mut seen[b.index()], true)).collect();
             let count = buttons.len();
             let mut x = if side { w - count as f32 * cw } else { 0.0 };
             for button in buttons {
@@ -573,17 +575,20 @@ impl App {
         p.right = w - right;
         self.layout_nav(top, h);
         let area = Rect::new(side, 0.0, (w - side).max(0.0), h);
-        let (mut rects, mut seps) = (Vec::new(), Vec::new());
+        let mut rects = PanelRects::new();
+        let mut seps = std::mem::take(&mut self.tabs.panels.seps);
+        seps.clear();
         if self.search.active {
             rects.push((self.tabs.panels.active, area));
         } else {
             let now = self.last_frame.unwrap_or_else(Instant::now);
-            let root = match (&self.tabs.panels.closing, self.tabs.panels.growing) {
-                (Some((before, id, since)), _) => grown(before, *id, 1.0 - super::widgets::eased(*since, now, SPLIT)),
-                (None, Some((id, since))) => grown(&self.tabs.panels.root, id, super::widgets::eased(since, now, SPLIT).max(0.02)),
-                (None, None) => self.tabs.panels.root.clone(),
+            let panels = &self.tabs.panels;
+            let animated = match (&panels.closing, panels.growing) {
+                (Some((before, id, since)), _) => Some(grown(before, *id, 1.0 - super::widgets::eased(*since, now, SPLIT))),
+                (None, Some((id, since))) => Some(grown(&panels.root, id, super::widgets::eased(since, now, SPLIT).max(0.02))),
+                (None, None) => None,
             };
-            place(&root, area, self.s(1.0).max(1.0), &mut Vec::new(), &mut rects, &mut seps);
+            place(animated.as_ref().unwrap_or(&panels.root), area, self.s(1.0).max(1.0), &mut Vec::new(), &mut rects, &mut seps);
         }
         self.tabs.panels.seps = seps;
         for p in &mut self.tabs.panels.list {

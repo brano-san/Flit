@@ -41,7 +41,7 @@ impl App {
         self.motion |= self.hover_glow.aim(hot, self.animations, now);
         let palette = self.look.palette;
         let (th, files) = (&palette.base, palette.area(Area::Files));
-        let ids: Vec<TabId> = self.tabs.items.iter().chain(self.tabs.panels.list.iter().filter(|p| p.id != self.tabs.panels.here).flat_map(|p| &p.tabs)).map(|t| t.id).collect();
+        let ids: smallvec::SmallVec<[TabId; 8]> = self.tabs.items.iter().chain(self.tabs.panels.list.iter().filter(|p| p.id != self.tabs.panels.here).flat_map(|p| &p.tabs)).map(|t| t.id).collect();
         if self.tabs.strip.arrivals(&ids, self.animations, now) {
             self.motion = true;
         }
@@ -579,8 +579,9 @@ impl App {
         let mut requests: Vec<IconRequest> = Vec::new();
         let mut thumb_requests: Vec<IconRequest> = Vec::new();
         let mut type_requests: Vec<Vec<u8>> = Vec::new();
-        let mut checks: Vec<(u32, bool)> = Vec::new();
-        let mut elided: Vec<usize> = Vec::new();
+        let mut checks = std::mem::take(&mut self.details.checks.spare);
+        let mut elided = std::mem::take(&mut self.details.elided);
+        elided.clear();
         let want_thumbs = self.prefs.thumbnails && icon_px >= self.cs(THUMB_MIN_ICON) && !in_bin && (self.settings.opts.thumbs != options::Thumbs::Local || !self.network_place(&tab.view_loc));
         let thumb_px = thumbs::class_px(icon_px as u32);
         if let Some(v) = &tab.view {
