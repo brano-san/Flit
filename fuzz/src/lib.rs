@@ -14,6 +14,7 @@ mod segments;
 mod xbel_parser;
 
 use flit_core::git;
+use flit_core::preview::{self, Block, Doc, Kind};
 use flit_proto::{instance, listing::EntryBatch, provider, transport};
 use flit_search::proto::{Message, VERSION as INDEX_VERSION};
 use std::hint::black_box;
@@ -119,6 +120,61 @@ pub fn flit_link(bytes: &[u8]) {
         black_box(link::parse(uri, true, &|_| true));
         black_box(link::parse(uri, false, &|_| true));
     }
+}
+
+pub fn preview_json(bytes: &[u8]) {
+    for ext in [b"json".as_slice(), b"jsonc", b"jsonl"] {
+        let Ok(tree) = preview::json::parse(bytes, ext, || true) else { continue };
+        let data = tree.data;
+        assert_eq!(tree.visible.first(), Some(&0));
+        let mut visible = tree.visible.into_iter();
+        for (i, node) in data.nodes.iter().enumerate() {
+            let id = i as u32;
+            if node.depth <= 2 {
+                assert_eq!(visible.next(), Some(id));
+            }
+            if id != 0 {
+                assert!(node.parent < id && data.contains_descendant(node.parent, id));
+                assert_eq!(node.depth, data.nodes[node.parent as usize].depth + 1);
+            }
+            black_box((data.label(id), data.value(id), data.display(id)));
+        }
+        assert!(visible.next().is_none());
+    }
+}
+
+fn check_doc(doc: Doc) {
+    for run in &doc.runs {
+        black_box(doc.run_text(run));
+    }
+    for para in &doc.paras {
+        assert!(para.runs.start <= para.runs.end && para.runs.end as usize <= doc.runs.len());
+        if let Block::Table(index) = para.block {
+            assert!(index < doc.tables.len());
+        }
+    }
+    for cell in doc.tables.iter().flat_map(|table| &table.rows).flatten() {
+        assert!(cell.start <= cell.end && cell.end as usize <= doc.runs.len());
+    }
+    for (range, _) in doc.links {
+        assert!(doc.text.get(range.start as usize..range.end as usize).is_some());
+    }
+}
+
+pub fn preview_html(bytes: &[u8]) {
+    for source in [false, true] {
+        if let Some(doc) = preview::html::build(bytes, source, || true) {
+            assert!(doc.html.is_some());
+            check_doc(doc);
+        }
+    }
+}
+
+pub fn preview_text(bytes: &[u8]) {
+    check_doc(preview::build(Kind::Markdown, bytes));
+    check_doc(preview::build(Kind::Rtf, bytes));
+    check_doc(preview::build_file(Kind::Text, b"csv", bytes));
+    check_doc(preview::build_file(Kind::Text, b"tsv", bytes));
 }
 
 #[cfg(test)]
