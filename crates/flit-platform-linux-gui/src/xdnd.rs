@@ -171,8 +171,11 @@ pub fn pointer_mods() -> Option<Mods> {
 pub fn release_pointer_of(display: *mut c_void) {
     type Ungrab = unsafe extern "C" fn(*mut c_void, u64) -> i32;
     type Flush = unsafe extern "C" fn(*mut c_void) -> i32;
+    if display.is_null() {
+        return;
+    }
     let lib = unsafe { libc::dlopen(c"libX11.so.6".as_ptr(), libc::RTLD_LAZY | libc::RTLD_NOLOAD) };
-    if lib.is_null() || display.is_null() {
+    if lib.is_null() {
         return;
     }
     let (ungrab, flush) = unsafe { (libc::dlsym(lib, c"XUngrabPointer".as_ptr()), libc::dlsym(lib, c"XFlush".as_ptr())) };
