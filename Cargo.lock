@@ -801,6 +801,7 @@ name = "flit-archive"
 version = "0.14.1"
 dependencies = [
  "crc32fast",
+ "criterion",
  "delharc",
  "encoding_rs",
  "flate2",
@@ -838,6 +839,7 @@ dependencies = [
 name = "flit-fileinfo"
 version = "0.14.1"
 dependencies = [
+ "criterion",
  "encoding_rs",
  "flate2",
  "flit-archive",
@@ -877,6 +879,7 @@ name = "flit-platform"
 version = "0.14.1"
 dependencies = [
  "crc32fast",
+ "criterion",
  "crossbeam-channel",
  "flit-core",
  "flit-proto",
@@ -956,6 +959,7 @@ dependencies = [
 name = "flit-proto"
 version = "0.14.1"
 dependencies = [
+ "criterion",
  "flit-core",
  "postcard",
  "proptest",

@@ -1,0 +1,37 @@
+#[path = "../../../tools/measure/bench.rs"]
+mod measure;
+#[path = "../../../tools/measure/fixture.rs"]
+mod fixture;
+
+use criterion::{criterion_group, criterion_main, Criterion};
+use fixture::Fixture;
+use std::hint::black_box;
+use std::io::{Cursor, Write};
+
+fn epub() -> Vec<u8> {
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default();
+    let container = r#"<container><rootfiles><rootfile full-path="book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#;
+    let metadata = r#"<package version="3.0"><metadata><dc:title>Example</dc:title><dc:creator>Author</dc:creator><dc:language>en</dc:language></metadata><manifest><item id="page" href="page.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="page"/></spine></package>"#;
+    for (name, data) in [("mimetype", "application/epub+zip"), ("META-INF/container.xml", container), ("book.opf", metadata), ("page.xhtml", "<html><body>Example</body></html>")] {
+        zip.start_file(name, options).unwrap_or_else(measure::fail);
+        zip.write_all(data.as_bytes()).unwrap_or_else(measure::fail);
+    }
+    zip.finish().unwrap_or_else(measure::fail).into_inner()
+}
+
+fn metadata(c: &mut Criterion) {
+    let body = "<p>Example paragraph of text.</p>".repeat(4096);
+    let fb2 = format!("<FictionBook><description><title-info><book-title>Example</book-title><lang>en</lang></title-info></description><body><section>{body}</section></body></FictionBook>");
+    let fb2 = Fixture::new("book.fb2", fb2.as_bytes()).unwrap_or_else(measure::fail);
+    let epub = Fixture::new("book.epub", &epub()).unwrap_or_else(measure::fail);
+    let exe = std::env::current_exe().unwrap_or_else(measure::fail);
+    for (name, path) in [("fb2", &fb2.0), ("epub", &epub.0), ("executable", &exe)] {
+        let read = || flit_fileinfo::read(black_box(path), 256).ok_or(name).unwrap_or_else(measure::fail);
+        assert!(!read().groups.is_empty());
+        measure::bench(c, &format!("fileinfo_{name}"), read);
+    }
+}
+
+criterion_group!(fileinfo, metadata);
+criterion_main!(fileinfo);

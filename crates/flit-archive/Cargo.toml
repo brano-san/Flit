@@ -32,4 +32,9 @@ windows = { workspace = true, features = ["Win32_Foundation", "Win32_Security", 
 workspace = true
 
 [dev-dependencies]
+criterion.workspace = true
 ruzstd = { version = "0.9", default-features = false, features = ["std"] }
+
+[[bench]]
+name = "headers"
+harness = false
