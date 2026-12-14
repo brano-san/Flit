@@ -73,7 +73,6 @@ fn bench_size(c: &mut Criterion, n: usize, label: &str) {
     let clock = Clock { now: NOW, utc_offset_min: 0 };
     let never = || false;
     let mut g = c.benchmark_group(label);
-    g.sample_size(20).measurement_time(Duration::from_secs(4));
     let queries = ["r", "re", "rep", "repo", "repor", "report", "report-12", "докум", "img_00", "*.jpg", "file1*.txt", "ext:rs;h;cpp", "size:>32mb", "dm:2023", "report ext:pdf size:<1mb", "path:src", "regex:^img_\\d{3}5", ""];
     for key in [SortKey::Name, SortKey::Size] {
         for q in queries {
@@ -96,26 +95,29 @@ fn bench_maintenance(c: &mut Criterion) {
         v.build_order(order);
     }
     let mut g = c.benchmark_group("index_1m");
-    g.sample_size(20).measurement_time(Duration::from_secs(4));
+    let mut working = v.clone();
     let mut next = 50_000_000u64;
     g.bench_function("commit_one_new_file", |b| {
         b.iter(|| {
             next += 1;
-            v.upsert(&IndexRecord { id: next, parent: 100 + next % 1000, name: b"Fresh.txt", size: next, modified: NOW, attrs: 0 });
-            black_box(v.commit());
+            working.upsert(&IndexRecord { id: next, parent: 100 + next % 1000, name: b"Fresh.txt", size: next, modified: NOW, attrs: 0 });
+            black_box(working.commit());
         })
     });
+    working.clone_from(&v);
+    next = 50_000_000;
     g.bench_function("commit_hundred_renames", |b| {
         b.iter(|| {
             next += 1;
             for k in 0..100u64 {
                 let id = 200_000 + (next * 7919 + k * 104_729) % 700_000;
                 let name = format!("renamed {next} {k}.txt");
-                v.upsert(&IndexRecord { id, parent: 100 + id % 1000, name: name.as_bytes(), size: k, modified: NOW, attrs: 0 });
+                working.upsert(&IndexRecord { id, parent: 100 + id % 1000, name: name.as_bytes(), size: k, modified: NOW, attrs: 0 });
             }
-            black_box(v.commit());
+            black_box(working.commit());
         })
     });
+    drop(working);
     let mut bytes = Vec::new();
     flit_search::snapshot::save(&v, Default::default(), &mut bytes);
     g.bench_function("snapshot_save", |b| b.iter(|| flit_search::snapshot::save(black_box(&v), Default::default(), &mut bytes)));
@@ -132,5 +134,9 @@ fn benches(c: &mut Criterion) {
     }
 }
 
-criterion_group!(search, benches);
+criterion_group! {
+    name = search;
+    config = Criterion::default().sample_size(20).measurement_time(Duration::from_secs(4));
+    targets = benches
+}
 criterion_main!(search);
