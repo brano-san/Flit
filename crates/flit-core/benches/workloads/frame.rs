@@ -2,7 +2,8 @@ use super::{bench, entries, measure, snapshot};
 use criterion::Criterion;
 use flit_core::text::{FontMetrics, FontStyle, Gfx, GlyphBitmap, GlyphKey, ShapedGlyph, ShapedText, TextBackend};
 use flit_core::ui::{App, Effect, Persisted};
-use flit_core::{attr, sort, DirSnapshot, ListingBuilder, Location, Meta, ProviderRequest};
+use flit_core::{attr, sort, DirChange, DirSnapshot, ListingBuilder, Location, Meta, ProviderEvent, ProviderRequest};
+use flit_core::listing::{ChangeKind, Label};
 use std::sync::Arc;
 use std::hint::black_box;
 use std::time::Instant;
@@ -88,5 +89,34 @@ pub fn tree(c: &mut Criterion) {
         assert!(app.run_action("tree.close", now));
         assert_eq!(app.tab().rows(), 100);
         app.drain_effects().for_each(drop);
+    });
+}
+
+pub fn changes(c: &mut Criterion) {
+    let path = Location::parse(r"C:\bench").ok_or("location").unwrap_or_else(measure::fail);
+    let now = Instant::now();
+    let mut app = App::new(Persisted { path, ..Default::default() }, Vec::new(), 0, false, 1.0, (1400, 900), now);
+    let (tab, gen) = app
+        .drain_effects()
+        .find_map(|effect| {
+            let Effect::Provider { req: ProviderRequest::List { tab, gen, path, view, out, .. }, .. } = effect else { return None };
+            out.publish(snapshot(path, &entries(100_000), view, gen));
+            Some((tab, gen))
+        })
+        .ok_or("list request")
+        .unwrap_or_else(measure::fail);
+    app.poll();
+    assert_eq!(app.tab().rows(), 100_000);
+    let mut changes: Vec<_> = (0..100).map(|k| DirChange { kind: ChangeKind::Modified, name: format!("Report {}.txt", k * 1000 + 4).into_bytes(), label: Label::Keep, meta: Some(Meta::default()) }).collect();
+    bench(c, "watch_batch_100x100k", || {
+        for event in &mut changes {
+            if let Some(meta) = &mut event.meta {
+                meta.modified += 1;
+            }
+        }
+        app.on_provider_event(ProviderEvent::Changes { tab, gen, changes: changes.clone() }, now);
+        assert!(app.poll());
+        app.drain_effects().for_each(drop);
+        assert_eq!(app.tab().rows(), 100_000);
     });
 }
