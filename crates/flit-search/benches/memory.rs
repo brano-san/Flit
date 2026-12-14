@@ -4,6 +4,7 @@ pub mod allocations;
 mod synthetic;
 
 use flit_core::listing::{ChangeKind, Label};
+use flit_core::preview::json;
 use flit_core::sort::{self, CaseMode, ViewSpec};
 use flit_core::thumbs::ThumbAtlas;
 use flit_core::ui::{App, Effect, Persisted};
@@ -112,4 +113,8 @@ fn main() {
         index(n);
     }
     thumbnails();
+    let record = r#"{"name":"Документ","id":123,"tags":["photo","work"],"meta":{"pending":false,"size":128}}"#;
+    let data = format!("[{}]", vec![record; 10_000].join(","));
+    let tree = stage("json", || json::parse(data.as_bytes(), b"json", || true));
+    assert_eq!(tree.as_ref().map(|t| t.data.nodes.len()), Ok(90_001));
 }
