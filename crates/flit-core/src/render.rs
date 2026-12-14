@@ -235,10 +235,12 @@ impl DrawList {
         self.instances[at.min(before)..].rotate_right(added);
     }
 
+    #[inline]
     pub fn glyph(&mut self, r: Rect, uv: [f32; 4], color: Color) {
         self.push(r, uv, color, 0.0, 0.0, kind::GLYPH);
     }
 
+    #[inline]
     pub fn lcd_glyph(&mut self, r: Rect, uv: [f32; 4], color: Color) {
         self.push(r, uv, color, 0.0, 0.0, kind::LCD_GLYPH);
     }

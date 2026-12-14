@@ -116,9 +116,8 @@ impl Uploads {
 
 #[derive(Clone, Copy)]
 struct GlyphSlot {
-    slot: Slot,
-    left: i32,
-    top: i32,
+    uv: [f32; 4],
+    bounds: Rect,
     color: bool,
     lcd: bool,
 }
@@ -256,8 +255,7 @@ impl<B: TextBackend> Gfx<B> {
     }
 
     pub fn shape(&mut self, s: &str, style: FontStyle) -> &ShapedText {
-        let k = shape(&mut self.shapes, &mut self.text, s, style);
-        self.shapes.get(k)
+        shape(&mut self.shapes, &mut self.text, s, style).1
     }
 
     pub fn measure(&mut self, s: &str, style: FontStyle) -> f32 {
@@ -283,17 +281,15 @@ impl<B: TextBackend> Gfx<B> {
 
     pub fn text(&mut self, x: f32, y: f32, s: &str, style: FontStyle, color: Color, max_w: f32) -> f32 {
         let (shapes, mut ctx) = self.split();
-        let k = shape(shapes, ctx.text, s, style);
-        let width = shapes.get(k).width;
-        if width <= max_w {
-            let t = shapes.get(k);
+        let (k, t) = shape(shapes, ctx.text, s, style);
+        if t.width <= max_w {
             for g in &t.glyphs {
                 ctx.draw(x + g.x, y + g.y, g, style, color);
             }
-            return width;
+            return t.width;
         }
-        let ell = shape(shapes, ctx.text, ELLIPSIS, style);
-        let ell_w = shapes.get(ell).width;
+        let (ell, ellipsis) = shape(shapes, ctx.text, ELLIPSIS, style);
+        let ell_w = ellipsis.width;
         let avail = max_w - ell_w;
         let t = shapes.get(k);
         let mut end = 0.0;
@@ -369,11 +365,12 @@ impl<B: TextBackend> Gfx<B> {
     }
 }
 
+#[inline]
 fn key(s: &str, style: FontStyle) -> u64 {
     hash::hash(&(s, style))
 }
 
-fn shape<B: TextBackend>(shapes: &mut Shapes, text: &mut B, s: &str, style: FontStyle) -> u64 {
+fn shape<'a, B: TextBackend>(shapes: &'a mut Shapes, text: &mut B, s: &str, style: FontStyle) -> (u64, &'a ShapedText) {
     let k = key(s, style);
     let Shapes { now, old } = shapes;
     let e = now.entry(k).or_insert_with(|| old.remove(&k).unwrap_or_else(|| (Box::from(""), ShapedText { glyphs: Vec::new(), width: -1.0 })));
@@ -382,7 +379,7 @@ fn shape<B: TextBackend>(shapes: &mut Shapes, text: &mut B, s: &str, style: Font
         e.1.glyphs.clear();
         text.shape(s, style, &mut e.1);
     }
-    k
+    (k, &e.1)
 }
 
 pub fn lcd_allowed(color: Color) -> bool {
@@ -421,13 +418,13 @@ impl<B: TextBackend> GlyphCtx<'_, B> {
             }
         };
         if let Some(gs) = gs {
-            let r = Rect::new(ix + gs.left as f32, py.round() - gs.top as f32, gs.slot.w as f32, gs.slot.h as f32);
+            let r = Rect { x: ix + gs.bounds.x, y: py.round() + gs.bounds.y, ..gs.bounds };
             if gs.color {
-                self.dl.image(r, uv(gs.slot, self.atlas.size()), (color.0 >> 24) as u8);
+                self.dl.image(r, gs.uv, (color.0 >> 24) as u8);
             } else if gs.lcd && lcd_allowed(color) {
-                self.dl.lcd_glyph(r, uv(gs.slot, self.atlas.size()), color);
+                self.dl.lcd_glyph(r, gs.uv, color);
             } else {
-                self.dl.glyph(r, uv(gs.slot, self.atlas.size()), color);
+                self.dl.glyph(r, gs.uv, color);
             }
         }
     }
@@ -468,7 +465,8 @@ impl<B: TextBackend> GlyphCtx<'_, B> {
         } else {
             self.uploads.data.extend(bm.data.iter().flat_map(|&a| [a, a, a, a]));
         }
-        Some(GlyphSlot { slot, left: bm.left, top: bm.top, color: bm.color, lcd: bm.lcd && !bm.color })
+        let bounds = Rect::new(bm.left as f32, -(bm.top as f32), w as f32, h as f32);
+        Some(GlyphSlot { uv: uv(slot, self.atlas.size()), bounds, color: bm.color, lcd: bm.lcd && !bm.color })
     }
 }
 
