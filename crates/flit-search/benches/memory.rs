@@ -3,6 +3,8 @@ pub mod allocations;
 #[path = "search/synthetic.rs"]
 mod synthetic;
 
+use flit_core::git::{self, LogParser};
+use flit_core::hash::FxHashMap;
 use flit_core::listing::{ChangeKind, Label};
 use flit_core::preview::json;
 use flit_core::provider::OpCtl;
@@ -107,6 +109,25 @@ fn thumbnails() {
     }
 }
 
+fn git_folders() {
+    let mut porcelain = String::new();
+    for i in 0..100_000 {
+        let _ = write!(porcelain, " M crate-{:03}/src/f{i}.rs\0", i / 1000);
+    }
+    let status = stage("git_status", || git::parse_status(porcelain.as_bytes(), b""));
+    assert_eq!(status.len(), 100);
+    let commits = stage("git_log", || {
+        let mut parser = LogParser::new();
+        let mut commits = FxHashMap::default();
+        parser.feed(b"\x1e0123456789abcdef\x1f0123456\x1fA\x1f1700000000\x1fMove modules", &mut commits);
+        for (_, _, name) in git::status_entries(porcelain.as_bytes()) {
+            parser.feed(name, &mut commits);
+        }
+        commits
+    });
+    assert_eq!(commits.len(), 100);
+}
+
 fn metadata() {
     let Some(path) = FsPath::parse(r"C:\work\projects\flit\images") else { std::process::exit(1) };
     let names: Vec<_> = (0..100_000).map(|id| format!("photo-{id}.jpg")).collect();
@@ -161,4 +182,5 @@ fn main() {
     let tree = stage("json", || json::parse(data.as_bytes(), b"json", || true));
     assert_eq!(tree.as_ref().map(|t| t.data.nodes.len()), Ok(90_001));
     metadata();
+    git_folders();
 }
