@@ -70,14 +70,59 @@ fn directories(c: &mut Criterion) {
             view.set_filter("");
             count
         });
-        if n == 100_000 {
-            let mut change = DirChange { kind: ChangeKind::Modified, name: b"Report 4.txt".to_vec(), meta: Some(Meta::default()), label: Label::Keep };
-            assert!(view.find(&change.name).is_some());
-            bench(c, "watch_modify_100k", || {
-                if let Some(meta) = &mut change.meta {
-                    meta.modified += 1;
-                }
+        let mut change = DirChange { kind: ChangeKind::Modified, name: b"Report 4.txt".to_vec(), meta: Some(Meta::default()), label: Label::Keep };
+        assert!(view.find(&change.name).is_some());
+        bench(c, &format!("watch_modify_{label}"), || {
+            if let Some(meta) = &mut change.meta {
+                meta.modified += 1;
+            }
+            view.apply(black_box(&change));
+        });
+        bench(c, &format!("watch_visibility_{label}"), || {
+            for attrs in [attr::HIDDEN, 0] {
+                change.meta = Some(Meta { attrs, ..Default::default() });
                 view.apply(black_box(&change));
+            }
+        });
+        assert_eq!(view.rows().len(), n);
+        for i in [3, n / 2, n - 1] {
+            view.set_selected(i as u32, true);
+        }
+        bench(c, &format!("selection_sparse_{label}"), || black_box(&view).selected().count());
+        view.select_all();
+        bench(c, &format!("selection_dense_{label}"), || black_box(&view).selected().count());
+    }
+}
+
+fn typing(c: &mut Criterion) {
+    let path = FsPath::parse(r"C:\bench").ok_or("directory path").unwrap_or_else(measure::fail);
+    let prefix = "Отчёт за декабрь — ".repeat(6);
+    let input: Vec<_> = (0..100_000).map(|i| (format!("{prefix}{:06}.txt", (i * 7919) % 100_000).encode_utf16().collect(), Meta::default())).collect();
+    let build = || snapshot(path.clone(), &input, ViewSpec::default(), 1);
+    bench(c, "long_prefix_snapshot_100k", build);
+    let mut view = DirView::new(build());
+    bench(c, "long_prefix_typing_100k", || {
+        for needle in ["99", "999", "9999", "99999"] {
+            view.set_filter(black_box(needle));
+        }
+        let count = view.rows().len();
+        view.set_filter("");
+        count
+    });
+    if let Some(root) = std::env::var_os("FLIT_BENCH_DATA") {
+        for label in ["10k", "100k"] {
+            let dir = std::path::Path::new(&root).join(format!("flat_{label}"));
+            let mut files: Vec<_> = std::fs::read_dir(dir).unwrap_or_else(measure::fail).map(|entry| entry.unwrap_or_else(measure::fail).file_name()).collect();
+            files.sort_unstable();
+            let input: Vec<_> = files.iter().map(|name| (name.to_string_lossy().encode_utf16().collect(), Meta::default())).collect();
+            let mut view = DirView::new(snapshot(path.clone(), &input, ViewSpec::default(), 1));
+            bench(c, &format!("flat_typing_{label}"), || {
+                for needle in ["r", "re", "rep", "repo", "repor", "report"] {
+                    view.set_filter(black_box(needle));
+                }
+                let count = view.rows().len();
+                view.set_filter("");
+                count
             });
         }
     }
@@ -123,5 +168,5 @@ fn tags(c: &mut Criterion) {
     bench(c, "tag_store_encode_10k", || postcard::to_stdvec(black_box(&store)).unwrap_or_else(measure::fail));
 }
 
-criterion_group!(workloads, inspector, frame::list, tags, directories);
+criterion_group!(workloads, inspector, frame::list, tags, directories, typing);
 criterion_main!(workloads);
