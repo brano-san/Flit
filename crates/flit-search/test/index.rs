@@ -171,6 +171,43 @@ fn incremental_permutations_match_a_full_sort() {
 }
 
 #[test]
+fn local_reorders_keep_every_inverse_rank_across_ties_moves_and_replacements() {
+    let mut v = volume();
+    for i in 0..250 {
+        v.upsert(&IndexRecord { size: i % 4, modified: (i % 7) as i64, ..rec(100 + i, 5, &format!("Документ {i:03}"), false) });
+    }
+    v.commit();
+    for round in 0..50 {
+        for order in [Order::Name, Order::Size, Order::Modified, Order::Path] {
+            v.build_order(order);
+            let expected = brute(&v, order);
+            let mut ranks = vec![NONE; v.len()];
+            for (p, &i) in expected.iter().enumerate() {
+                ranks[i as usize] = p as u32;
+            }
+            assert_eq!(v.perms[order as usize], expected, "{order:?} {round}");
+            assert_eq!(v.ranks[order as usize], ranks, "{order:?} {round}");
+        }
+        let id = 100 + (round * 67) % 250;
+        match round % 5 {
+            0 => v.upsert(&IndexRecord { size: (id - 100) % 4, modified: ((id - 100) % 7) as i64, attrs: attr::HIDDEN, ..rec(id, 5, &format!("Документ {:03}", id - 100), false) }),
+            1 => v.upsert(&rec(id, 5, "a", false)),
+            2 => v.upsert(&rec(id, 5, "я", false)),
+            3 => {
+                v.remove(id);
+                v.upsert(&rec(1000 + round, 5, "middle", false));
+            }
+            _ => {
+                for j in 0..8 {
+                    v.upsert(&IndexRecord { size: 0, modified: -1, ..rec(220 + j, 5, &format!("Документ {}", 500 - j - round), false) });
+                }
+            }
+        }
+        assert!(v.commit());
+    }
+}
+
+#[test]
 fn compaction_drops_dead_names_and_bumps_the_epoch() {
     let mut v = volume();
     let long = "x".repeat(200);
