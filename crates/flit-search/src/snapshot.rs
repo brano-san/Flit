@@ -120,7 +120,7 @@ pub fn save(v: &VolumeIndex, cp: Checkpoint, out: &mut Vec<u8>) {
 }
 
 pub fn save_to<W: Write>(v: &VolumeIndex, cp: Checkpoint, w: W) -> io::Result<W> {
-    let mut out = Summed { w, buf: Vec::with_capacity(CHUNK + RECORD_FIXED + 2 + u16::MAX as usize), lanes: LANES, len: 0 };
+    let mut out = Summed { w, buf: Vec::with_capacity(128), lanes: LANES, len: 0 };
     out.put(MAGIC)?;
     out.put(&VERSION.to_le_bytes())?;
     out.put(&cp.journal.to_le_bytes())?;
@@ -199,7 +199,10 @@ fn load_with(bytes: &[u8], bulk: bool) -> Result<(VolumeIndex, Checkpoint), Stri
     load_from(io::Cursor::new(bytes), bulk)
 }
 
-const BLOCK: usize = if cfg!(test) { 2 * FRESH_CHUNK } else { 32 * FRESH_CHUNK };
+fn block_size() -> usize {
+    let chunks = if cfg!(test) { 2 } else { (rayon::current_num_threads() * 2).clamp(8, 32) };
+    chunks * FRESH_CHUNK
+}
 const READ: usize = if cfg!(test) { 1 << 12 } else { 1 << 22 };
 
 enum Sum {
@@ -412,10 +415,11 @@ fn load_from<R: Read + Seek>(mut r: R, bulk: bool) -> Result<(VolumeIndex, Check
         return Err("the snapshot checksum does not match".into());
     }
     let h = scanned?;
-    drop(s.buf);
     let mut v = VolumeIndex::new(&h.id, &h.root, h.sep);
     s.r.seek(SeekFrom::Start(h.table)).map_err(seek)?;
-    fill_names(Stream::new(s.r, body - h.table), h.count, &totals, &mut v)?;
+    s.buf.clear();
+    let names = Stream { buf: s.buf, ..Stream::new(s.r, body - h.table) };
+    fill_names(names, h.count, &totals, &mut v)?;
     let rejected = if bulk { v.adopt_fresh(cols).err() } else { Some(cols) };
     if let Some(cols) = rejected {
         let named = v;
@@ -443,8 +447,9 @@ fn scan_table<R: Read>(s: &mut Stream<R>, body: u64, cols: &mut FreshColumns, to
     let table = body - s.left - (s.buf.len() - s.pos) as u64;
     *cols = FreshColumns { ids: Vec::with_capacity(count), parents: Vec::with_capacity(count), sizes: Vec::with_capacity(count), modified: Vec::with_capacity(count), attrs: Vec::with_capacity(count) };
     totals.reserve_exact(count.div_ceil(FRESH_CHUNK));
-    for from in (0..count).step_by(BLOCK) {
-        let to = (from + BLOCK).min(count);
+    let block_size = block_size();
+    for from in (0..count).step_by(block_size) {
+        let to = (from + block_size).min(count);
         let starts = s.block(from, to, |f| {
             let word = |k: usize| u64::from_le_bytes(f[k * 8..k * 8 + 8].try_into().unwrap_or_default());
             cols.ids.push(word(0));
@@ -488,8 +493,9 @@ fn fill_names<R: Read>(mut s: Stream<R>, count: usize, totals: &[(usize, usize)]
         }
         let changed = std::sync::atomic::AtomicBool::new(false);
         let mut parts = parts.into_iter();
-        for from in (0..count).step_by(BLOCK) {
-            let to = (from + BLOCK).min(count);
+        let block_size = block_size();
+        for from in (0..count).step_by(block_size) {
+            let to = (from + block_size).min(count);
             let starts = s.block(from, to, |_| Ok(()))?;
             let block = s.marked();
             let first = from / FRESH_CHUNK;
