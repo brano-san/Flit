@@ -269,11 +269,18 @@ fn names_label(archive: &FsPath) -> String {
     }
 }
 
+pub(super) fn archive_in_path(path: &FsPath) -> bool {
+    matches!(path.kind(), PathKind::Drive | PathKind::Unc | PathKind::Verbatim | PathKind::Unix) && path.components().any(|name| name.contains(&b'.') && archive::format_of(name).is_some())
+}
+
 impl App {
     pub(super) fn archive_view(&self) -> Option<(FsPath, Vec<u8>)> {
         let t = self.tab();
-        let path = t.view_loc.to_windows()?;
-        let found = archive::split(&path)?;
+        let found = match &t.view_loc {
+            Location::Wsl { .. } => archive::split(&t.view_loc.to_windows()?),
+            Location::Local(path) | Location::Admin(path) if archive_in_path(path) => archive::split(path),
+            _ => None,
+        }?;
         let listed = t.view.as_ref().is_none_or(|v| {
             let l = v.listing();
             l.is_empty() || l.entries.iter().any(|e| e.attrs & attr::ARCHIVED != 0)

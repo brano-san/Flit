@@ -68,7 +68,7 @@ impl App {
         let Location::Local(dir) = &t.view_loc else { return None };
         let local = matches!(dir.kind(), PathKind::Drive | PathKind::Unc);
         let local = (self.caps.unix_paths && dir.kind() == PathKind::Unix) || (!self.caps.unix_paths && local);
-        (local && crate::archive::split(dir).is_none() && !t.view_loc.is_recycle_bin()).then(|| dir.clone())
+        (local && !super::archive::archive_in_path(dir) && !t.view_loc.is_recycle_bin()).then(|| dir.clone())
     }
 
     pub(super) fn pump_shell_props(&mut self, now: Instant) {
