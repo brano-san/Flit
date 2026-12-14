@@ -209,6 +209,9 @@ pub fn parse(bytes: &[u8], ext: &[u8], current: impl Fn() -> bool) -> Result<Tre
             depth += 1;
         }
     }
+    if nodes.capacity() - nodes.len() >= 4096 {
+        nodes.shrink_to_fit();
+    }
     let data = Arc::new(Data { text, nodes, depth: max_depth, encoding: encoding_of(bytes) });
     Ok(Tree { data, visible })
 }
