@@ -10,21 +10,18 @@ use windows::core::{w, Interface, PCWSTR};
 use windows::Win32::Graphics::DirectWrite::*;
 use windows_core::{implement, ComObject, IUnknown, Ref, BOOL};
 
-struct Run {
-    face: IDWriteFontFace,
-    x: f32,
-    y: f32,
-    rtl: bool,
-    ids: Vec<u16>,
-    advances: Vec<f32>,
-    offsets: Vec<(f32, f32)>,
-    text_pos: u32,
-    cluster_map: Vec<u16>,
+#[derive(Default)]
+struct Shaping {
+    faces: Vec<IDWriteFontFace>,
+    byte_of: Vec<u32>,
+    first_char: Vec<u32>,
+    glyphs: Vec<ShapedGlyph>,
+    base_y: Option<f32>,
 }
 
 #[implement(IDWriteTextRenderer)]
 struct Collector {
-    runs: RefCell<Vec<Run>>,
+    shaping: RefCell<Shaping>,
 }
 
 impl IDWritePixelSnapping_Impl for Collector_Impl {
@@ -42,16 +39,49 @@ impl IDWritePixelSnapping_Impl for Collector_Impl {
 
 impl IDWriteTextRenderer_Impl for Collector_Impl {
     fn DrawGlyphRun(&self, _: *const c_void, x: f32, y: f32, _: DWRITE_MEASURING_MODE, run: *const DWRITE_GLYPH_RUN, desc: *const DWRITE_GLYPH_RUN_DESCRIPTION, _: Ref<IUnknown>) -> windows_core::Result<()> {
-        unsafe {
+        let (run, desc, face, ids, advances, offsets, cluster_map) = unsafe {
             let run = &*run;
             let desc = &*desc;
-            let Some(face) = (*run.fontFace).clone() else { return Ok(()) };
+            let Some(face) = run.fontFace.as_ref() else { return Ok(()) };
             let n = run.glyphCount as usize;
-            let ids = if n == 0 || run.glyphIndices.is_null() { vec![0; n] } else { from_raw_parts(run.glyphIndices, n).to_vec() };
-            let advances = if run.glyphAdvances.is_null() { vec![0.0; n] } else { from_raw_parts(run.glyphAdvances, n).to_vec() };
-            let offsets = if run.glyphOffsets.is_null() { vec![(0.0, 0.0); n] } else { from_raw_parts(run.glyphOffsets, n).iter().map(|o| (o.advanceOffset, o.ascenderOffset)).collect() };
-            let cluster_map = if desc.clusterMap.is_null() { Vec::new() } else { from_raw_parts(desc.clusterMap, desc.stringLength as usize).to_vec() };
-            self.runs.borrow_mut().push(Run { face, x, y, rtl: run.bidiLevel & 1 == 1, ids, advances, offsets, text_pos: desc.textPosition, cluster_map });
+            let ids = if n == 0 || run.glyphIndices.is_null() { &[][..] } else { from_raw_parts(run.glyphIndices, n) };
+            let advances = if run.glyphAdvances.is_null() { &[][..] } else { from_raw_parts(run.glyphAdvances, n) };
+            let offsets = if run.glyphOffsets.is_null() { &[][..] } else { from_raw_parts(run.glyphOffsets, n) };
+            let cluster_map = if desc.clusterMap.is_null() { &[][..] } else { from_raw_parts(desc.clusterMap, desc.stringLength as usize) };
+            (run, desc, face, ids, advances, offsets, cluster_map)
+        };
+        let n = run.glyphCount as usize;
+        let mut shaping = self.shaping.borrow_mut();
+        let Shaping { faces, byte_of, first_char, glyphs, base_y } = &mut *shaping;
+        let font = match faces.iter().position(|f| f.as_raw() == face.as_raw()) {
+            Some(i) => i as u16,
+            None => {
+                faces.push(face.clone());
+                (faces.len() - 1) as u16
+            }
+        };
+        let base = *base_y.get_or_insert(y);
+        first_char.clear();
+        first_char.resize(n, u32::MAX);
+        for (j, &g) in cluster_map.iter().enumerate().rev() {
+            if let Some(slot) = first_char.get_mut(g as usize) {
+                *slot = j as u32;
+            }
+        }
+        glyphs.reserve(n);
+        let mut cluster = 0u32;
+        let mut pen = 0.0;
+        for (i, &first) in first_char.iter().enumerate() {
+            if first != u32::MAX {
+                cluster = first;
+            }
+            let adv = advances.get(i).copied().unwrap_or_default();
+            let (ox, oy) = offsets.get(i).map_or((0.0, 0.0), |o| (o.advanceOffset, o.ascenderOffset));
+            let px = if run.bidiLevel & 1 == 1 { x - pen - adv - ox } else { x + pen + ox };
+            let utf16 = (desc.textPosition + cluster) as usize;
+            let byte = byte_of.get(utf16).or_else(|| byte_of.last()).copied().unwrap_or_default();
+            glyphs.push(ShapedGlyph { font, id: ids.get(i).copied().unwrap_or_default(), x: px, y: y - base - oy, cluster: byte });
+            pen += adv;
         }
         Ok(())
     }
@@ -76,11 +106,9 @@ pub struct DWriteText {
     mono_family: Vec<u16>,
     formats: FxHashMap<FontStyle, IDWriteTextFormat>,
     primary: FxHashMap<(FontFamily, bool), Option<DWRITE_FONT_METRICS>>,
-    faces: Vec<IDWriteFontFace>,
     collector: ComObject<Collector>,
     renderer: IDWriteTextRenderer,
     wide: Vec<u16>,
-    byte_of: Vec<u32>,
 }
 
 impl DWriteText {
@@ -108,7 +136,7 @@ impl DWriteText {
             if fixed && ![default_ui, icon_family, mono_family].into_iter().all(has) {
                 return Err(PlatformError::new(-1, "capture requires Segoe UI, Segoe MDL2 Assets and Consolas"));
             }
-            let collector = ComObject::new(Collector { runs: RefCell::default() });
+            let collector = ComObject::new(Collector { shaping: RefCell::default() });
             let renderer: IDWriteTextRenderer = collector.to_interface();
             Ok(Self {
                 factory,
@@ -120,11 +148,9 @@ impl DWriteText {
                 mono_family: mono_family.as_wide().iter().copied().chain([0]).collect(),
                 formats: FxHashMap::default(),
                 primary: FxHashMap::default(),
-                faces: Vec::new(),
                 collector,
                 renderer,
                 wide: Vec::new(),
-                byte_of: Vec::new(),
             })
         }
     }
@@ -174,16 +200,6 @@ impl DWriteText {
         };
         self.formats.insert(style, f.clone());
         Some(f)
-    }
-
-    fn face_index(&mut self, face: &IDWriteFontFace) -> u16 {
-        match self.faces.iter().position(|f| f.as_raw() == face.as_raw()) {
-            Some(i) => i as u16,
-            None => {
-                self.faces.push(face.clone());
-                (self.faces.len() - 1) as u16
-            }
-        }
     }
 
     fn design_metrics(&mut self, family: FontFamily, bold: bool) -> Option<DWRITE_FONT_METRICS> {
@@ -240,55 +256,37 @@ impl TextBackend for DWriteText {
         }
         let Some(format) = self.format(style) else { return };
         self.wide.clear();
-        self.byte_of.clear();
+        let mut shaping = self.collector.shaping.borrow_mut();
+        shaping.byte_of.clear();
         for (b, c) in text.char_indices() {
             let mut buf = [0u16; 2];
             for &u in c.encode_utf16(&mut buf).iter() {
                 self.wide.push(u);
-                self.byte_of.push(b as u32);
+                shaping.byte_of.push(b as u32);
             }
         }
-        self.byte_of.push(text.len() as u32);
-        let runs = unsafe {
+        shaping.byte_of.push(text.len() as u32);
+        unsafe {
             let Ok(layout) = self.factory.CreateTextLayout(&self.wide, &format, 1.0e6, 1.0e6) else { return };
-            self.collector.runs.borrow_mut().clear();
-            if layout.Draw(None, &self.renderer, 0.0, 0.0).is_err() {
+            shaping.base_y = None;
+            shaping.glyphs = std::mem::take(&mut out.glyphs);
+            drop(shaping);
+            let drawn = layout.Draw(None, &self.renderer, 0.0, 0.0);
+            out.glyphs = std::mem::take(&mut self.collector.shaping.borrow_mut().glyphs);
+            if drawn.is_err() {
+                out.glyphs.clear();
                 return;
             }
             let mut m = DWRITE_TEXT_METRICS::default();
             if layout.GetMetrics(&mut m).is_ok() {
                 out.width = m.widthIncludingTrailingWhitespace;
             }
-            std::mem::take(&mut *self.collector.runs.borrow_mut())
-        };
-        let base_y = runs.first().map_or(0.0, |r| r.y);
-        for r in runs {
-            let font = self.face_index(&r.face);
-            let mut first_char = vec![u32::MAX; r.ids.len()];
-            for (j, &g) in r.cluster_map.iter().enumerate().rev() {
-                if let Some(slot) = first_char.get_mut(g as usize) {
-                    *slot = j as u32;
-                }
-            }
-            let mut cluster = 0u32;
-            let mut pen = 0.0;
-            for (i, &first) in first_char.iter().enumerate() {
-                if first != u32::MAX {
-                    cluster = first;
-                }
-                let adv = r.advances[i];
-                let (ox, oy) = r.offsets[i];
-                let x = if r.rtl { r.x - pen - adv - ox } else { r.x + pen + ox };
-                let utf16 = (r.text_pos + cluster) as usize;
-                let byte = self.byte_of.get(utf16).copied().unwrap_or(text.len() as u32);
-                out.glyphs.push(ShapedGlyph { font, id: r.ids[i], x, y: r.y - base_y - oy, cluster: byte });
-                pen += adv;
-            }
         }
     }
 
     fn rasterize(&mut self, key: GlyphKey, out: &mut GlyphBitmap) -> bool {
-        let Some(face) = self.faces.get(key.font as usize) else { return false };
+        let shaping = self.collector.shaping.borrow();
+        let Some(face) = shaping.faces.get(key.font as usize) else { return false };
         let id = key.id;
         let advance = 0.0f32;
         let offset = DWRITE_GLYPH_OFFSET::default();
