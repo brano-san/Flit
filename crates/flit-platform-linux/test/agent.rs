@@ -65,6 +65,35 @@ fn fs_path(p: &Path) -> FsPath {
 }
 
 #[test]
+fn read_cancellation_only_removes_the_matching_worker() {
+    let (events, _rx) = unbounded();
+    let ctx = Ctx { events, reads: Arc::default(), ops: Arc::default(), trash: Arc::new(None), lang: Arc::default() };
+    let first = ctx.start_read(1);
+    ctx.cancel(1);
+    assert!(first.load(Ordering::Relaxed));
+    let second = ctx.start_read(1);
+    assert!(!ctx.finish(1, &first));
+    assert!(ctx.finish(1, &second));
+    for id in 1..=1024 {
+        ctx.cancel(id);
+    }
+    assert!(ctx.reads.lock().unwrap().is_empty());
+}
+
+#[test]
+fn late_cancellations_do_not_accumulate_or_cancel_new_requests() {
+    let t = Temp::new("agent-late-cancel");
+    t.file("first", 1);
+    let mut client = Client::start(None);
+    assert_eq!(client.list(1, t.path()).0.len(), 1);
+    for id in 1..=1024 {
+        client.send(Request::Cancel { id });
+    }
+    t.file("second", 2);
+    assert_eq!(client.list(1, t.path()).0[b"second".as_slice()].size, 2);
+}
+
+#[test]
 fn lists_exact_linux_names_with_metadata() {
     let t = Temp::new("agent-list");
     t.file("a:b", 4);
@@ -257,6 +286,7 @@ fn shutdown_eof_and_garbage_end_the_session() {
     let mut c = Client::start(None);
     c.send(Request::Shutdown);
     assert!(c.done.recv_timeout(Duration::from_secs(5)).unwrap().is_ok());
+    assert!(matches!(c.from.recv_timeout(Duration::from_secs(5)), Err(crossbeam_channel::RecvTimeoutError::Disconnected)));
     let c = Client::start(None);
     drop(c.to);
     assert!(c.done.recv_timeout(Duration::from_secs(5)).unwrap().is_ok());

@@ -12,11 +12,12 @@ use flit_platform::{replay, FileOps, Job, OpOutcome, PlatformError};
 use flit_proto::listing::{check_name, EntryBatch};
 use flit_proto::provider::{check_replay, Event, ReqId, Request, Undo, VERSION};
 use flit_proto::transport::{encode, read_frame, read_hello, Hello, ProtoError, Protocol};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::io::{self, BufWriter, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -31,7 +32,7 @@ pub fn hello(build: String) -> Hello {
 #[derive(Clone)]
 struct Ctx {
     events: Sender<Event>,
-    cancelled: Arc<Mutex<HashSet<ReqId>>>,
+    reads: Arc<Mutex<HashMap<ReqId, Arc<AtomicBool>>>>,
     ops: Arc<Mutex<HashMap<ReqId, OpCtl>>>,
     trash: Arc<Option<Trash>>,
     lang: Arc<Mutex<Lang>>,
@@ -46,12 +47,20 @@ impl Ctx {
         self.ops.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn is_cancelled(&self, id: ReqId) -> bool {
-        self.cancelled.lock().unwrap_or_else(|e| e.into_inner()).contains(&id)
+    fn start_read(&self, id: ReqId) -> Arc<AtomicBool> {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        if let Some(previous) = self.reads.lock().unwrap_or_else(|e| e.into_inner()).insert(id, cancelled.clone()) {
+            previous.store(true, Ordering::Relaxed);
+        }
+        cancelled
     }
 
-    fn finish(&self, id: ReqId) -> bool {
-        !self.cancelled.lock().unwrap_or_else(|e| e.into_inner()).remove(&id)
+    fn finish(&self, id: ReqId, cancelled: &AtomicBool) -> bool {
+        let mut reads = self.reads.lock().unwrap_or_else(|e| e.into_inner());
+        if cancelled.load(Ordering::Relaxed) {
+            return false;
+        }
+        reads.remove(&id).is_some()
     }
 
     fn lang(&self) -> Lang {
@@ -59,7 +68,9 @@ impl Ctx {
     }
 
     fn cancel(&self, id: ReqId) {
-        self.cancelled.lock().unwrap_or_else(|e| e.into_inner()).insert(id);
+        if let Some(cancelled) = self.reads.lock().unwrap_or_else(|e| e.into_inner()).remove(&id) {
+            cancelled.store(true, Ordering::Relaxed);
+        }
     }
 }
 
@@ -83,16 +94,19 @@ fn write_loop(output: impl Write, ours: Hello, events: crossbeam_channel::Receiv
     }
 }
 
-fn list(ctx: &Ctx, id: ReqId, path: &FsPath) {
-    let Some(dir) = host(path) else { return ctx.send(Event::ListDone { id, error: Some(UNAVAILABLE) }) };
+fn list(ctx: &Ctx, id: ReqId, path: &FsPath, cancelled: &AtomicBool) {
+    let Some(dir) = host(path) else {
+        if ctx.finish(id, cancelled) {
+            ctx.send(Event::ListDone { id, error: Some(UNAVAILABLE) });
+        }
+        return;
+    };
     let mut batch = EntryBatch::default();
     let mut last = Instant::now();
-    let mut stopped = false;
     let result = scan(dir, |name, meta| {
         batch.push(name, meta);
         if batch.len() >= BATCH_MAX || (batch.len() % 64 == 0 && last.elapsed() >= BATCH_EVERY) {
-            if ctx.is_cancelled(id) {
-                stopped = true;
+            if cancelled.load(Ordering::Relaxed) {
                 return false;
             }
             ctx.send(Event::Entries { id, batch: std::mem::take(&mut batch) });
@@ -100,7 +114,7 @@ fn list(ctx: &Ctx, id: ReqId, path: &FsPath) {
         }
         true
     });
-    if ctx.finish(id) && !stopped {
+    if ctx.finish(id, cancelled) {
         if !batch.is_empty() {
             ctx.send(Event::Entries { id, batch });
         }
@@ -108,7 +122,7 @@ fn list(ctx: &Ctx, id: ReqId, path: &FsPath) {
     }
 }
 
-fn sizes(ctx: &Ctx, id: ReqId, dir: &FsPath, items: Vec<(u32, Vec<u8>)>) {
+fn sizes(ctx: &Ctx, id: ReqId, dir: &FsPath, items: Vec<(u32, Vec<u8>)>, cancelled: &AtomicBool) {
     let Some(root) = host(dir) else { return items.iter().for_each(|(idx, _)| ctx.send(Event::DirSize { id, idx: *idx, stats: DirStats::default() })) };
     let (valid, invalid): (Vec<_>, Vec<_>) = items.into_iter().partition(|(_, name)| check_name(name, false).is_ok());
     for (idx, name) in invalid {
@@ -116,9 +130,8 @@ fn sizes(ctx: &Ctx, id: ReqId, dir: &FsPath, items: Vec<(u32, Vec<u8>)>) {
         ctx.send(Event::DirSize { id, idx, stats: DirStats::default() });
     }
     let valid: Vec<(u32, PathBuf)> = valid.into_iter().map(|(i, n)| (i, PathBuf::from(OsStr::from_bytes(&n)))).collect();
-    let keep_going = || !ctx.is_cancelled(id);
+    let keep_going = || !cancelled.load(Ordering::Relaxed);
     dir_sizes(root, &valid, &keep_going, &|idx, stats| ctx.send(Event::DirSize { id, idx, stats }));
-    ctx.finish(id);
 }
 
 struct AgentOps<'a> {
@@ -247,7 +260,7 @@ pub fn serve_with_companions(mut input: impl Read, output: impl Write + Send + '
     let theirs = ours.clone();
     spawn("flit-agent-out", move || write_loop(output, theirs, rx));
     read_hello(&mut input, &ours)?;
-    let ctx = Ctx { events, cancelled: Arc::default(), ops: Arc::default(), trash: Arc::new(trash), lang: Arc::new(Mutex::new(flit_core::i18n::lang())) };
+    let ctx = Ctx { events, reads: Arc::default(), ops: Arc::default(), trash: Arc::new(trash), lang: Arc::new(Mutex::new(flit_core::i18n::lang())) };
     let sink = ctx.events.clone();
     let notify = Notify::new(move |id, notice| {
         let _ = sink.send(match notice {
@@ -308,10 +321,20 @@ pub fn serve_with_companions(mut input: impl Read, output: impl Write + Send + '
                 ctx.send(Event::Stat { id, result });
             }
             Request::List { id, path } => {
-                spawn("flit-agent-list", move || list(&c, id, &path));
+                let cancelled = ctx.start_read(id);
+                if !spawn("flit-agent-list", move || list(&c, id, &path, &cancelled)) {
+                    ctx.cancel(id);
+                    ctx.send(Event::ListDone { id, error: Some(UNAVAILABLE) });
+                }
             }
             Request::DirSizes { id, dir, items } => {
-                spawn("flit-agent-sizes", move || sizes(&c, id, &dir, items));
+                let cancelled = ctx.start_read(id);
+                if !spawn("flit-agent-sizes", move || {
+                    sizes(&c, id, &dir, items, &cancelled);
+                    c.finish(id, &cancelled);
+                }) {
+                    ctx.cancel(id);
+                }
             }
             Request::Op { id, op: o, policy } => {
                 let ctl = OpCtl::new(policy);
