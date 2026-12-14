@@ -10,6 +10,17 @@ fn paragraphs(doc: &Doc) -> Vec<(Block, String)> {
 }
 
 #[test]
+fn borrowed_tags_and_owned_case_folding_share_the_same_stack() {
+    let markup = "<article><P>one <Strong data-a=1 data-b=2>two</strong> three</p><p><a id=x HREF='page'>next</A></P></ARTICLE>";
+    let doc = read(markup);
+    assert_eq!(paragraphs(&doc), [(Block::Body, "one two three".into()), (Block::Body, "next".into())]);
+    assert!(doc.runs.iter().any(|r| r.bold && doc.run_text(r) == "two"));
+    assert_eq!(doc.links[0].1, "page");
+    assert!(matches!(decoded(markup.as_bytes()).0, Cow::Borrowed(_)));
+    assert_eq!(decoded(b"\xef\xbb\xbfhello").0, "hello");
+}
+
+#[test]
 fn malformed_markup_entities_and_cdata() {
     let doc = read("<!DOCTYPE html><!-- ignore --><H1>First<P>Second <b>bold<p>3 < 4 &amp; 5 &#x1F680;&#169;<br>more<hr><![CDATA[<literal>&copy;]]>");
     assert_eq!(paragraphs(&doc), [(Block::Heading(1), "First".into()), (Block::Body, "Second bold".into()), (Block::Body, "3 < 4 & 5 🚀©\nmore".into()), (Block::Rule, String::new()), (Block::Body, "<literal>&copy;".into()),]);

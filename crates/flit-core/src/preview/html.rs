@@ -2,6 +2,7 @@ use super::{decode, encoding_of, expand_tabs, limit_chars, syntax, text_doc, Ali
 use crate::i18n::S;
 use encoding_rs::Encoding;
 use quick_xml::escape::resolve_html5_entity;
+use smallvec::SmallVec;
 use std::borrow::Cow;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -44,8 +45,8 @@ fn entities(text: &str) -> Cow<'_, str> {
 }
 
 struct Tag<'a> {
-    name: String,
-    attrs: Vec<(&'a str, &'a str)>,
+    name: Cow<'a, str>,
+    attrs: SmallVec<[(&'a str, &'a str); 1]>,
     empty: bool,
     raw: &'a str,
 }
@@ -68,7 +69,7 @@ impl<'a> Tag<'a> {
 
 enum Token<'a> {
     Open(Tag<'a>),
-    Close(String),
+    Close(Cow<'a, str>),
     Text(Cow<'a, str>),
 }
 
@@ -106,13 +107,14 @@ impl<'a> Tokens<'a> {
     }
 
     fn tag(&mut self, closing: bool) -> Token<'a> {
-        let name = self.prefix(|c| c.is_ascii_whitespace() || matches!(c, '/' | '>' | '<')).to_ascii_lowercase();
+        let name = self.prefix(|c| c.is_ascii_whitespace() || matches!(c, '/' | '>' | '<'));
+        let name = if name.as_bytes().iter().any(u8::is_ascii_uppercase) { Cow::Owned(name.to_ascii_lowercase()) } else { Cow::Borrowed(name) };
         if closing {
             self.until(">");
             return Token::Close(name);
         }
-        let mut attrs = Vec::new();
-        let mut empty = matches!(name.as_str(), "area" | "base" | "br" | "col" | "embed" | "hr" | "img" | "input" | "link" | "meta" | "param" | "source" | "track" | "wbr");
+        let mut attrs = SmallVec::new();
+        let mut empty = matches!(name.as_ref(), "area" | "base" | "br" | "col" | "embed" | "hr" | "img" | "input" | "link" | "meta" | "param" | "source" | "track" | "wbr");
         loop {
             self.0 = self.0.trim_ascii_start();
             if let Some(rest) = self.0.strip_prefix("/>") {
@@ -146,7 +148,7 @@ impl<'a> Tokens<'a> {
             };
             attrs.push((key, value));
         }
-        let raw = if !empty && matches!(name.as_str(), "title" | "script" | "style" | "iframe") {
+        let raw = if !empty && matches!(name.as_ref(), "title" | "script" | "style" | "iframe") {
             empty = true;
             self.raw(&name)
         } else {
@@ -199,6 +201,9 @@ fn decoded(bytes: &[u8]) -> (Cow<'_, str>, &'static str) {
                 }
             }
         }
+        if let Ok(text) = std::str::from_utf8(bytes) {
+            return (Cow::Borrowed(text), encoding_of(bytes));
+        }
     }
     (Cow::Owned(decode(bytes)), encoding_of(bytes))
 }
@@ -213,8 +218,8 @@ struct Style {
     strike: bool,
 }
 
-struct Element {
-    name: String,
+struct Element<'a> {
+    name: Cow<'a, str>,
     previous: Style,
 }
 
@@ -285,22 +290,23 @@ fn block(name: &str) -> bool {
 }
 
 #[derive(Default)]
-struct Reader {
+struct Reader<'a> {
     doc: Doc,
     summary: Summary,
     style: Style,
-    stack: Vec<Element>,
+    stack: Vec<Element<'a>>,
     lists: Vec<Option<i64>>,
     grid: Option<Grid>,
     link: Option<(u32, String)>,
     pending_space: bool,
     marker: Option<String>,
     in_head: bool,
-    hidden: Option<(String, usize)>,
+    hidden: Option<(Cow<'a, str>, usize)>,
+    content: String,
     used: usize,
 }
 
-impl Reader {
+impl<'a> Reader<'a> {
     fn write(&mut self, text: &str, tone: Tone) {
         let text = if let Some((at, _)) = text.char_indices().nth(TEXT_CHARS - self.used) {
             self.doc.truncated = true;
@@ -323,7 +329,8 @@ impl Reader {
         if self.in_head || self.hidden.is_some() || self.grid.as_ref().is_some_and(|g| g.cell.is_none()) {
             return;
         }
-        let mut content = String::new();
+        let mut content = std::mem::take(&mut self.content);
+        content.clear();
         if self.style.block == Some(Block::Code) {
             expand_tabs(text, &mut content);
         } else {
@@ -341,6 +348,7 @@ impl Reader {
             }
         }
         if content.is_empty() {
+            self.content = content;
             return;
         }
         if let Some(marker) = self.marker.take() {
@@ -354,6 +362,7 @@ impl Reader {
             tone
         };
         self.write(&content, tone);
+        self.content = content;
     }
 
     fn paragraph(&mut self) {
@@ -366,7 +375,7 @@ impl Reader {
 
     fn pop(&mut self) {
         let Some(element) = self.stack.pop() else { return };
-        let name = element.name.as_str();
+        let name = element.name.as_ref();
         if block(name) {
             self.paragraph();
         }
@@ -403,8 +412,8 @@ impl Reader {
     }
 
     fn close(&mut self, tags: &[&str], boundary: &[&str]) {
-        let at = self.stack.iter().rposition(|e| tags.contains(&e.name.as_str()) || boundary.contains(&e.name.as_str()));
-        if let Some(index) = at.filter(|&i| tags.contains(&self.stack[i].name.as_str())) {
+        let at = self.stack.iter().rposition(|e| tags.contains(&e.name.as_ref()) || boundary.contains(&e.name.as_ref()));
+        if let Some(index) = at.filter(|&i| tags.contains(&self.stack[i].name.as_ref())) {
             while self.stack.len() > index {
                 self.pop();
             }
@@ -413,7 +422,7 @@ impl Reader {
 
     fn end(&mut self, name: &str) {
         if let Some((hidden, depth)) = &mut self.hidden {
-            if name == hidden {
+            if name == hidden.as_ref() {
                 *depth -= 1;
                 if *depth == 0 {
                     self.hidden = None;
@@ -426,13 +435,13 @@ impl Reader {
         }
     }
 
-    fn open(&mut self, tag: Tag<'_>) {
-        let name = tag.name.as_str();
+    fn open(&mut self, tag: Tag<'a>) {
+        let name = tag.name.as_ref();
         if name == "script" {
             self.summary.scripts += 1;
         }
         if let Some((hidden, depth)) = &mut self.hidden {
-            if name == hidden && !tag.empty {
+            if name == hidden.as_ref() && !tag.empty {
                 *depth += 1;
             }
             return;
