@@ -3,6 +3,7 @@ use crate::i18n::S;
 use encoding_rs::Encoding;
 use quick_xml::escape::resolve_html5_entity;
 use std::borrow::Cow;
+use std::collections::HashMap;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Summary {
@@ -284,12 +285,15 @@ fn block(name: &str) -> bool {
     )
 }
 
+const LINEAR_DEPTH: usize = 64;
+
 #[derive(Default)]
 struct Reader {
     doc: Doc,
     summary: Summary,
     style: Style,
     stack: Vec<Element>,
+    deep_tags: HashMap<String, Vec<usize>>,
     lists: Vec<Option<i64>>,
     grid: Option<Grid>,
     link: Option<(u32, String)>,
@@ -367,6 +371,14 @@ impl Reader {
     fn pop(&mut self) {
         let Some(element) = self.stack.pop() else { return };
         let name = element.name.as_str();
+        if self.stack.len() >= LINEAR_DEPTH {
+            if let Some(positions) = self.deep_tags.get_mut(name) {
+                positions.pop();
+                if positions.is_empty() {
+                    self.deep_tags.remove(name);
+                }
+            }
+        }
         if block(name) {
             self.paragraph();
         }
@@ -403,7 +415,9 @@ impl Reader {
     }
 
     fn close(&mut self, tags: &[&str], boundary: &[&str]) {
-        let at = self.stack.iter().rposition(|e| tags.contains(&e.name.as_str()) || boundary.contains(&e.name.as_str()));
+        let depth = self.stack.len().min(LINEAR_DEPTH);
+        let deep = (depth < self.stack.len()).then(|| tags.iter().chain(boundary).filter_map(|&name| self.deep_tags.get(name)?.last().copied()).max()).flatten();
+        let at = deep.or_else(|| self.stack[..depth].iter().rposition(|e| tags.contains(&e.name.as_str()) || boundary.contains(&e.name.as_str())));
         if let Some(index) = at.filter(|&i| tags.contains(&self.stack[i].name.as_str())) {
             while self.stack.len() > index {
                 self.pop();
@@ -546,6 +560,14 @@ impl Reader {
                 self.style.bold |= name == "th";
             }
             _ => {}
+        }
+        if self.stack.len() >= LINEAR_DEPTH {
+            let depth = self.stack.len();
+            if let Some(positions) = self.deep_tags.get_mut(name) {
+                positions.push(depth);
+            } else {
+                self.deep_tags.insert(tag.name.clone(), vec![depth]);
+            }
         }
         self.stack.push(Element { name: tag.name, previous });
         if tag.empty {
