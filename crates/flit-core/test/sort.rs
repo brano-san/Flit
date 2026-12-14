@@ -451,6 +451,41 @@ fn attributes_sort_by_their_explorer_letters_and_plain_items_come_first() {
 }
 
 #[test]
+fn rebuild_replaces_all_labels_and_keeps_offsets_valid_for_later_appends() {
+    for case in [CaseMode::Insensitive, CaseMode::Sensitive] {
+        let mut keys = SortKeys::new(case);
+        let mut listing = Listing::default();
+        for name in [b"first".as_slice(), b"second", b"third"] {
+            listing.push(name, Default::default());
+            keys.push(name);
+        }
+        keys.shrink();
+        listing.set_label(1, "Directory 123456");
+        keys.relabel(&listing);
+        let mut expected = SortKeys::new(case);
+        for name in [b"first".as_slice(), b"Directory 123456", b"third"] {
+            expected.push(name);
+        }
+        for i in 0..3 {
+            assert_eq!(keys.key(i), expected.key(i));
+        }
+        listing.clear_label(1);
+        keys.rebuild(&listing);
+        keys.push(b"tail");
+        assert_eq!(keys.len(), 4);
+        let mut plain = SortKeys::new(case);
+        plain.push(b"second");
+        plain.push(b"tail");
+        assert_eq!(keys.key(1), plain.key(0));
+        assert_eq!(keys.key(3), plain.key(1));
+        keys.rebuild(&Listing::default());
+        assert!(keys.is_empty());
+        keys.push(b"tail");
+        assert_eq!(keys.key(0), plain.key(1));
+    }
+}
+
+#[test]
 fn relabeling_the_last_sort_key_preserves_earlier_keys_and_future_pushes() {
     for case in [CaseMode::Sensitive, CaseMode::Insensitive] {
         let mut keys = SortKeys::new(case);

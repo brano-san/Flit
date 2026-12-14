@@ -252,18 +252,20 @@ impl SortKeys {
     }
 
     pub fn rebuild(&mut self, l: &Listing) {
-        let mut keys = SortKeys::new(self.case);
-        (0..l.len() as u32).for_each(|i| keys.push(l.label(i)));
-        *self = keys;
+        self.blob.clear();
+        self.offs.truncate(1);
+        self.prefix.clear();
+        self.offs.reserve_exact(l.len());
+        self.prefix.reserve_exact(l.len());
+        for i in 0..l.len() as u32 {
+            self.push_change(l.label(i));
+        }
     }
 
     pub fn relabel(&mut self, l: &Listing) {
-        if l.labels.is_empty() {
-            return;
+        if !l.labels.is_empty() {
+            self.rebuild(l);
         }
-        let mut keys = SortKeys::new(self.case);
-        (0..l.len() as u32).for_each(|i| keys.push(l.label(i)));
-        *self = keys;
     }
 
     pub fn shrink(&mut self) {
