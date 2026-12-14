@@ -20,6 +20,20 @@ fn folder_takes_the_strongest_status() {
     assert_eq!(m.get(&b"d"[..]), Some(&GitStatus::Modified));
     let m = parse_status(b"?? d/u.txt\0?? d/v.txt\0", b"");
     assert_eq!(m.get(&b"d"[..]), Some(&GitStatus::Untracked));
+    let m = parse_status(b" M d/a.txt\0UU d/b.txt\0?? d/c.txt\0 M d/d.txt\0", b"");
+    assert_eq!(m.get(&b"d"[..]), Some(&GitStatus::Conflict));
+}
+
+#[test]
+fn nested_paths_keep_the_first_commit_even_when_the_folder_reappears() {
+    let mut commits = FxHashMap::default();
+    let mut parser = LogParser::new();
+    for field in b"\x1eabc\x1fa\x1fAnn\x1f12\x1fnew\0d/new.rs\0e/lib.rs\0\x1edef\x1fd\x1fBob\x1f11\x1fold\0d/sub/old.rs\0f/mod.rs".split(|&b| b == 0) {
+        parser.feed(field, &mut commits);
+    }
+    assert_eq!(commits.len(), 3);
+    assert_eq!(commits[&b"d"[..]].message, "new");
+    assert_eq!(commits[&b"f"[..]].message, "old");
 }
 
 #[test]

@@ -319,6 +319,9 @@ fn child_of<'a>(path: &'a [u8], prefix: &[u8]) -> Option<(&'a [u8], bool)> {
 
 fn merge(map: &mut FxHashMap<Vec<u8>, GitStatus>, name: &[u8], s: GitStatus, nested: bool) {
     let s = if nested && s != GitStatus::Untracked && s != GitStatus::Conflict { GitStatus::Modified } else { s };
+    if nested && map.get(name).is_some_and(|cur| cur.rank() >= s.rank()) {
+        return;
+    }
     map.entry(name.to_vec())
         .and_modify(|cur| {
             if s.rank() > cur.rank() {
@@ -410,7 +413,10 @@ impl LogParser {
             return;
         }
         let Some(c) = &self.current else { return };
-        if let Some((name, _)) = child_of(field, b"") {
+        if let Some((name, nested)) = child_of(field, b"") {
+            if nested && commits.contains_key(name) {
+                return;
+            }
             commits.entry(name.to_vec()).or_insert_with(|| c.clone());
         }
     }
