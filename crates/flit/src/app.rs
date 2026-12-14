@@ -246,15 +246,17 @@ type Workers = (Sender<ShellJob>, Sender<ThumbJob>, Sender<SortJob>, Sender<Prev
 
 fn start_workers<P: ShellPlatform + FilePlatform + 'static>(wake: Wake, cache: Cache, refresh: Vec<IconRequest>) -> Result<Workers, PlatformError> {
     let (done_tx, done) = unbounded();
-    let (tx, refresh_wake) = (done_tx.clone(), wake.clone());
-    spawn("flit-icon-refresh", move || {
-        std::thread::sleep(ICON_REFRESH_DELAY);
-        let Ok(mut shell) = P::Shell::new() else { return };
-        let fresh: Vec<Done> = refresh.into_iter().filter_map(|req| shell.icon(&req).map(|image| Done::Refreshed { req, image })).collect();
-        if fresh.into_iter().all(|d| tx.send(d).is_ok()) {
-            refresh_wake();
-        }
-    })?;
+    if !refresh.is_empty() {
+        let (tx, refresh_wake) = (done_tx.clone(), wake.clone());
+        spawn("flit-icon-refresh", move || {
+            std::thread::sleep(ICON_REFRESH_DELAY);
+            let Ok(mut shell) = P::Shell::new() else { return };
+            let fresh: Vec<Done> = refresh.into_iter().filter_map(|req| shell.icon(&req).map(|image| Done::Refreshed { req, image })).collect();
+            if !fresh.is_empty() && fresh.into_iter().all(|d| tx.send(d).is_ok()) {
+                refresh_wake();
+            }
+        })?;
+    }
     let (preview_tx, preview_rx) = unbounded::<PreviewJob>();
     for k in 0..PREVIEW_THREADS {
         let (rx, tx, wake) = (preview_rx.clone(), done_tx.clone(), wake.clone());
@@ -2254,6 +2256,14 @@ fn open_inbox<I: SingleInstance>(instance: Option<I>, wake: Wake) -> (OpenSink, 
 
 pub fn run<P: Platform>(open: Open, instance: Option<P::Instance>, metrics: Option<PathBuf>, activated: bool, background: bool, picker: Option<(flit_core::pick::Request, crate::picker::ResultSlot)>, started: Instant) -> Result<(), PlatformError> {
     flit_core::ui::set_unix_defaults(P::caps().unix_paths);
+    let ws = Ws::<P>::new()?;
+    let waker = ws.waker();
+    let wake: Wake = Arc::new(move || waker.wake());
+    let mut graphics = Graphics::default();
+    if !background {
+        graphics.replies = start_gpu::<P>(wake.clone())?;
+        graphics.pending = 2;
+    }
     let mut saved = state::load::<P>();
     let picking = picker.is_some();
     let settings_file = settings::file::<P>();
@@ -2270,14 +2280,6 @@ pub fn run<P: Platform>(open: Open, instance: Option<P::Instance>, metrics: Opti
     }
     if let Some(mb) = settings::thumb_cache_mb(&doc) {
         saved.persisted.prefs.thumb_cache_mb = mb;
-    }
-    let ws = Ws::<P>::new()?;
-    let waker = ws.waker();
-    let wake: Wake = Arc::new(move || waker.wake());
-    let mut graphics = Graphics::default();
-    if !background {
-        graphics.replies = start_gpu::<P>(wake.clone())?;
-        graphics.pending = 2;
     }
     let (events_tx, events) = unbounded();
     let (recovery_events, recovery_wake) = (events_tx.clone(), wake.clone());
