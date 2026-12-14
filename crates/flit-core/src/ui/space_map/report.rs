@@ -57,6 +57,11 @@ impl Report {
     }
 
     pub fn finish(&mut self, ctl: &OpCtl) {
+        if ctl.is_cancelled() {
+            return;
+        }
+        self.items.shrink_to_fit();
+        self.names.shrink_to_fit();
         let mut offset = 0;
         for node in &mut self.items {
             node.first = offset;
