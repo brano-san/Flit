@@ -1,5 +1,6 @@
 use super::{bench, entries, measure, snapshot};
 use criterion::Criterion;
+use flit_core::input::Event;
 use flit_core::text::{FontMetrics, FontStyle, Gfx, GlyphBitmap, GlyphKey, ShapedGlyph, ShapedText, TextBackend};
 use flit_core::ui::{App, Effect, Persisted};
 use flit_core::{Location, ProviderRequest};
@@ -47,6 +48,21 @@ pub fn list(c: &mut Criterion) {
     assert!(app.visible_rows().2 > 0);
     assert!(!gfx.dl.instances.is_empty());
     bench(c, "frame_list_50k", || {
+        app.frame(&mut gfx, now);
+        black_box(&gfx.dl);
+        app.drain_effects().for_each(drop);
+    });
+    let mut width = 1400;
+    bench(c, "layout_resize_50k", || {
+        width = 2801 - width;
+        app.on_event(&Event::Resized { width, height: 900 }, now);
+        black_box(&app);
+        app.drain_effects().for_each(drop);
+    });
+    let mut dy = 1.0;
+    bench(c, "frame_wheel_50k", || {
+        dy = -dy;
+        app.on_event(&Event::Wheel { dx: 0.0, dy }, now);
         app.frame(&mut gfx, now);
         black_box(&gfx.dl);
         app.drain_effects().for_each(drop);
