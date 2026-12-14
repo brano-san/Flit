@@ -171,6 +171,32 @@ fn incremental_permutations_match_a_full_sort() {
 }
 
 #[test]
+fn compaction_reuses_offsets_after_deleting_and_renaming_mixed_case_files() {
+    let mut v = volume();
+    for (i, name) in ["Gone", "İ.txt", "keep.txt", "old"].iter().enumerate() {
+        v.upsert(&rec(10 + i as u64, 5, name, false));
+    }
+    v.commit();
+    let removed = v.lookup(10).unwrap();
+    v.remove(10);
+    v.upsert(&rec(13, 5, "New", false));
+    let offsets = (v.name_off.as_ptr(), v.lower_off.as_ptr());
+    v.compact();
+    assert_eq!((v.name_off.as_ptr(), v.lower_off.as_ptr()), offsets);
+    assert_eq!(v.name(removed), b"");
+    assert_eq!(v.lower_name(removed), b"");
+    assert_eq!(v.name(v.lookup(11).unwrap()), "İ.txt".as_bytes());
+    assert_eq!(v.lower_name(v.lookup(11).unwrap()), "i\u{307}.txt".as_bytes());
+    assert_eq!(v.name(v.lookup(12).unwrap()), b"keep.txt");
+    assert_eq!(v.name(v.lookup(13).unwrap()), b"New");
+    assert_eq!(v.dead_bytes, 0);
+    v.commit();
+    v.upsert(&rec(14, 5, "After", false));
+    v.commit();
+    assert_eq!(path(&v, 14), r"C:\After");
+}
+
+#[test]
 fn compaction_drops_dead_names_and_bumps_the_epoch() {
     let mut v = volume();
     let long = "x".repeat(200);

@@ -574,31 +574,24 @@ impl VolumeIndex {
         self.seg_start = Vec::new();
         self.seg_entry = Vec::new();
         self.seg_prefix = 0;
-        let (old_off, old_len) = (std::mem::take(&mut self.name_off), std::mem::take(&mut self.name_len));
-        let (old_loff, old_llen) = (std::mem::take(&mut self.lower_off), std::mem::take(&mut self.lower_len));
-        self.name_off = vec![0; n];
-        self.name_len = vec![0; n];
-        self.lower_off = vec![0; n];
-        self.lower_len = vec![0; n];
+        self.lower = Vec::with_capacity(lower.len() - self.dead_bytes);
+        let kept_names: usize = (0..n).filter(|&i| self.name_off[i] != SAME && self.attrs[i] & attr::DELETED == 0).map(|i| self.name_len[i] as usize).sum();
+        self.names = Vec::with_capacity(kept_names);
         for i in 0..n {
             if self.attrs[i] & attr::DELETED != 0 {
+                self.name_off[i] = 0;
+                self.name_len[i] = 0;
                 self.lower_off[i] = self.lower.len() as u32;
+                self.lower_len[i] = 0;
                 continue;
             }
-            let (o, l) = (old_off[i], old_len[i]);
-            self.name_len[i] = l;
-            self.name_off[i] = match o {
-                SAME => SAME,
-                o => {
-                    let at = self.names.len() as u32;
-                    self.names.extend_from_slice(&names[o as usize..o as usize + l as usize]);
-                    at
-                }
-            };
-            let (o, l) = (old_loff[i] as usize, old_llen[i] as usize);
-            let at = self.lower.len() as u32;
-            self.lower_off[i] = at;
-            self.lower_len[i] = l as u16;
+            if self.name_off[i] != SAME {
+                let o = self.name_off[i] as usize;
+                self.name_off[i] = self.names.len() as u32;
+                self.names.extend_from_slice(&names[o..o + self.name_len[i] as usize]);
+            }
+            let (o, l) = (self.lower_off[i] as usize, self.lower_len[i] as usize);
+            self.lower_off[i] = self.lower.len() as u32;
             self.lower.extend_from_slice(&lower[o..o + l]);
             self.lower.push(0);
         }
@@ -767,6 +760,7 @@ impl VolumeIndex {
         }
         self.child_counts = Default::default();
         if self.dead_bytes > (self.lower.len() / 4).max(1 << 20) {
+            self.removed_now = FxHashMap::default();
             self.compact();
         }
         let mut fresh: Vec<u32> = self.changed.iter().copied().filter(|&i| self.listed(i)).collect();
