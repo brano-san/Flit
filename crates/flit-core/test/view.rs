@@ -26,6 +26,21 @@ fn change(kind: ChangeKind, name: &str, size: u64) -> DirChange {
 }
 
 #[test]
+fn live_updates_disambiguate_different_names_with_the_same_full_hash() {
+    let a = "Report 168.txt";
+    let b = "Report 300.txt";
+    assert_eq!(hash::hash(a.as_bytes()), hash::hash(b.as_bytes()));
+    let mut view = DirView::new(snap(&[a, b]));
+    assert_eq!(view.find(b.as_bytes()), Some(1));
+    view.apply(&change(ChangeKind::Removed, a, 0));
+    assert_eq!(view.find(a.as_bytes()), None);
+    assert_eq!(view.find(b.as_bytes()), Some(1));
+    view.apply(&change(ChangeKind::Added, a, 1));
+    assert_eq!(view.find(a.as_bytes()), Some(2));
+    assert_eq!(view.find(b.as_bytes()), Some(1));
+}
+
+#[test]
 fn name_lookup_keeps_the_first_live_top_level_duplicate_across_removals() {
     let mut s = snap(&["same", "x", "same"]);
     let snapshot = Arc::make_mut(&mut s);
@@ -55,11 +70,11 @@ fn first_addition_to_a_packed_snapshot_keeps_capacity_bounded() {
     packed.order.shrink_to_fit();
     let mut view = DirView::new(s);
     view.apply(&change(ChangeKind::Added, "next", 2));
+    assert_eq!(view.find(b"next"), Some(10_000));
     let listing = view.listing();
     assert!(listing.entries.capacity() < 12_000);
     assert!(listing.names.capacity() < listing.names.len() * 12 / 10);
     assert!(view.snap().order.capacity() < 12_000);
-    assert_eq!(view.find(b"next"), Some(10_000));
     assert_eq!(view.snap().keys.len(), listing.len());
     assert_eq!(listing.name(*view.rows().last().unwrap()), b"next");
 }
