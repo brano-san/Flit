@@ -74,7 +74,7 @@ impl App {
     }
 
     pub(super) fn pretty_available(&self) -> bool {
-        !self.preview.source && matches!(self.preview.content, Content::Doc(_)) && self.preview.subject.as_ref().is_some_and(|s| preview::PrettyFormat::for_ext(&s.ext).is_some())
+        matches!(&self.preview.content, Content::Doc(d) if d.json_error.is_none()) && self.preview.subject.as_ref().is_some_and(|s| (!preview::is_json(s.kind) || self.preview.source) && preview::PrettyFormat::for_ext(&s.ext).is_some())
     }
 
     pub(super) fn toggle_pretty(&mut self) {
@@ -193,6 +193,7 @@ impl App {
         p.key = key;
         p.gen = gen;
         p.cancel.set(gen);
+        p.json_cancel.set(0);
         (p.scroll, p.hscroll) = (0.0, 0.0);
         p.doc = None;
         p.pick = Pick::default();
@@ -250,6 +251,7 @@ impl App {
                 p.image_rev += 1;
             }
             self.request_facts();
+            self.filter_json();
             return;
         }
         p.image_px = px;
@@ -299,6 +301,7 @@ impl App {
         p.restore_cover();
         p.fields = Default::default();
         let (content, bitmap, hosted) = match data {
+            PreviewData::Json(tree) => (Content::Json(Box::new(json_tree::View::new(tree))), None, None),
             PreviewData::Doc(d) => (Content::Doc(d), None, None),
             PreviewData::Image(b) => (Content::Image, Some(b), None),
             PreviewData::Folder(f) => (Content::Folder(std::sync::Arc::new(f)), None, None),
@@ -317,6 +320,7 @@ impl App {
             p.image_rev += 1;
         }
         self.request_facts();
+        self.filter_json();
         let p = &mut self.preview;
         let (Some(what), Some(path)) = (hosted, p.subject.as_ref().and_then(|s| s.path.clone())) else { return };
         p.host = Host { gen, handler: matches!(what, Hosted::Handler(_)), video: what == Hosted::Media { video: true }, ..Host::default() };

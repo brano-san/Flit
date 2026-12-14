@@ -214,8 +214,9 @@ impl App {
                 put(&mut t, &mut targets, k, Hit::Preview(details), Role::Button, S::TooltipInspectorTitle.t(), r);
             }
             self.facts_accessibility(&mut t, &mut targets, k);
+            let selected = self.json_accessibility(&mut t, &mut targets, k);
             if self.focus == Focus::Preview {
-                focus = Some(k);
+                focus = Some(selected.unwrap_or(k));
             }
         }
 
@@ -309,6 +310,7 @@ impl App {
         let Some(h) = self.a11y_hit(id) else { return };
         self.dirty = true;
         match h {
+            Hit::Preview(super::preview_pane::PaneHit::JsonAction(gen, id)) => self.json_action(gen, id, false),
             Hit::DropdownItem(k) => self.dropdown_a11y_item(k, false, self.clock()),
             Hit::Settings(sh) => self.settings_a11y_focus(sh),
             Hit::Form(k) => self.form_a11y_focus(k),
@@ -349,7 +351,7 @@ impl App {
                 self.tabs.items[self.tabs.cur].focus_row(row, crate::input::Mods::default());
                 self.dirty = true;
             }
-            Some(Hit::PaletteRow(_)) => self.a11y_focus(id),
+            Some(Hit::PaletteRow(_) | Hit::Preview(super::preview_pane::PaneHit::JsonAction(..))) => self.a11y_focus(id),
             Some(Hit::FormTile(k, i)) => self.form_tile(k, i, false),
             Some(_) => self.a11y_invoke(id, now),
             None => {}

@@ -208,6 +208,7 @@ pub(super) fn paint_command_icon<B: TextBackend>(p: &mut Paint<B>, slot: Rect, i
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Cmd {
+    JsonCopy(super::preview_pane::JsonCopy),
     Action(&'static str),
     NewItem(usize),
     Search { action: &'static str, location: crate::location::Location, folder: bool },
@@ -931,6 +932,7 @@ impl App {
             Some(Cmd::Drop(effect)) => self.drop_chosen(effect),
             Some(Cmd::PasteAs(kind)) => self.paste_as(kind),
             Some(Cmd::DropAs(kind)) => self.drop_as(kind),
+            Some(Cmd::JsonCopy(what)) => self.copy_json(what),
             Some(Cmd::Text(c)) => self.text_command(c, now),
             Some(Cmd::CopyAddress(loc)) => self.effects.push(super::Effect::SetClipboard(self.as_path_text(&loc))),
             Some(Cmd::RenameServer(address)) => self.ask_rename_server(address),

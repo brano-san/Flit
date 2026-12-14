@@ -55,6 +55,7 @@ no_extension = "sin extensión"
 [filter]
 lines = ["Filtrar {n} línea…", "Filtrar {n} líneas…", "Filtrar {n} líneas…"]
 files = ["Filtrar {n} archivo…", "Filtrar {n} archivos…", "Filtrar {n} archivos…"]
+nodes = ["Filtrar {n} nodo…", "Filtrar {n} nodos…", "Filtrar {n} nodos…"]
 
 [pretty]
 button = "Dar formato"
@@ -110,3 +111,23 @@ rendered = "Con formato"
 original = "Original"
 show_original = "Mostrar original"
 show_rendered = "Mostrar con formato"
+
+[json]
+object = "Objeto"
+array = "Matriz"
+keys = "Claves"
+nodes = "Nodos"
+depth = "Profundidad máx."
+invalid = "Error en la línea {line}, columna {column}"
+too_large = "Árbol JSON limitado a 8 MiB"
+copy_value = "Copiar valor"
+copy_key = "Copiar clave"
+copy_path = "Copiar ruta"
+
+[html]
+image = "[imagen: {alt}]"
+links = "Enlaces"
+images = "Imágenes"
+scripts = "Scripts"
+tables = "Tablas"
+forms = "Formularios"

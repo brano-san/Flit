@@ -116,7 +116,7 @@ impl App {
             Hit::Row(_) | Hit::ListEmpty | Hit::Group(_) => Some(Target::List(self.tab().id)),
             Hit::Pane(i, _) => Some(Target::Pane(self.tab().id, i)),
             Hit::Side(_) | Hit::SidePin(_) | Hit::SideEmpty | Hit::SideHeader(_) => Some(Target::Sidebar),
-            Hit::Preview(PaneHit::Body | PaneHit::ArchivePath(_)) => Some(Target::Preview),
+            Hit::Preview(PaneHit::Body | PaneHit::ArchivePath(_) | PaneHit::JsonRow(_) | PaneHit::HtmlLink(_)) => Some(Target::Preview),
             _ => None,
         }
     }

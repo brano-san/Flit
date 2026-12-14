@@ -74,8 +74,11 @@ const PROPS: &[(&str, &str)] = &[
 mod state {
     pub const ACTIVE: u32 = 1;
     pub const CHECKED: u32 = 4;
+    pub const COLLAPSED: u32 = 5;
     pub const EDITABLE: u32 = 7;
     pub const ENABLED: u32 = 8;
+    pub const EXPANDABLE: u32 = 9;
+    pub const EXPANDED: u32 = 10;
     pub const FOCUSABLE: u32 = 11;
     pub const FOCUSED: u32 = 12;
     pub const MODAL: u32 = 16;
@@ -311,6 +314,13 @@ pub(crate) fn changes(win: WindowId, old: Option<&Tree>, new: &Tree, out: &mut V
         if o.name != n.name {
             out.push(Ev::object(node(n.id), "PropertyChange", "accessible-name", 0, V::S(n.name.clone())));
         }
+        if o.expanded != n.expanded {
+            for (name, before, after) in [("expandable", o.expanded.is_some(), n.expanded.is_some()), ("expanded", o.expanded == Some(true), n.expanded == Some(true)), ("collapsed", o.expanded == Some(false), n.expanded == Some(false))] {
+                if before != after {
+                    out.push(state_event(node(n.id), name, after));
+                }
+            }
+        }
         if o.selected != n.selected {
             if selectable(n.role) {
                 out.push(state_event(node(n.id), "selected", n.selected));
@@ -384,6 +394,9 @@ fn states(t: &Tree, k: usize) -> [u32; 2] {
         (state::ACTIVE, k == 0 && t.focus.is_some()),
         (state::SELECTABLE, selectable(n.role)),
         (state::SELECTED, selectable(n.role) && n.selected),
+        (state::EXPANDABLE, n.expanded.is_some()),
+        (state::EXPANDED, n.expanded == Some(true)),
+        (state::COLLAPSED, n.expanded == Some(false)),
         (state::CHECKABLE, n.role == Role::CheckBox),
         (state::CHECKED, n.role == Role::CheckBox && n.selected),
         (state::EDITABLE, n.role == Role::Edit),
@@ -564,6 +577,9 @@ fn node_info(v: View) -> Info {
     let (t, n) = (v.tree(), v.node());
     let index = if v.k == 0 { v.hub.windows.iter().position(|w| w.id == v.win.id) } else { t.nodes[n.parent].children.iter().position(|&c| c == v.k) };
     let mut attrs = vec![("toolkit".to_owned(), TOOLKIT.to_owned())];
+    if let Some(level) = n.level {
+        attrs.push(("level".into(), level.to_string()));
+    }
     if !n.value.is_empty() {
         attrs.push(("value".into(), n.value.clone()));
     }

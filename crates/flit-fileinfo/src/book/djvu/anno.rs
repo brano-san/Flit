@@ -293,7 +293,7 @@ fn parse_xmp(xml: &str, meta: &mut Meta) {
                 if let Ok(Some(c)) = r.resolve_char_ref() {
                     text.push(c);
                 } else if let Ok(name) = r.decode() {
-                    text.push_str(quick_xml::escape::resolve_predefined_entity(&name).unwrap_or(""));
+                    text.push_str(quick_xml::escape::resolve_xml_entity(&name).unwrap_or(""));
                 }
             }
             Ok(Event::End(_)) => {

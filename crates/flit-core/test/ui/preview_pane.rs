@@ -213,8 +213,10 @@ fn inspector_source_toggles_the_current_file_and_restores_the_rendered_cache() {
     let input = b"# Title\n\n**bold**";
     a.on_preview(rendered.gen, PreviewData::Doc(preview::build(rendered.kind, input)));
     frame(&mut a);
+    let at = a.preview_rect(PaneHit::Source).unwrap();
     let click = |a: &mut App| {
         let r = a.preview_rect(PaneHit::Source).unwrap();
+        assert_eq!(r, at);
         assert!(r.right() <= a.preview.r.title.x);
         mouse(a, (r.x + r.w / 2.0, r.y + r.h / 2.0), MouseButton::Left, 1);
         frame(a);
@@ -228,6 +230,8 @@ fn inspector_source_toggles_the_current_file_and_restores_the_rendered_cache() {
     frame(&mut a);
     assert!(matches!(&a.preview.content, Content::Doc(d) if d.text.contains("**bold**")));
     assert_eq!(a.preview.source_label(), S::PreviewViewShowRendered);
+    assert_eq!(a.preview_rect(PaneHit::Source), Some(at));
+    assert!(a.preview_rect(PaneHit::Tool(PaneTool::Wrap)).is_some_and(|w| w.x > at.right()));
     click(&mut a);
     assert!(requests(&mut a).is_empty());
     assert!(matches!(&a.preview.content, Content::Doc(d) if d.paras[0].block == Block::Heading(1)));
@@ -278,7 +282,7 @@ fn inspector_source_default_survives_the_profile_and_skips_binary_files() {
     let mut a = app((1200, 700));
     a.apply_doc(&parse(r#"{"windows.inspector_view":"original"}"#));
     let doc = parse(&a.export_text());
-    for file in ["a.md", "a.csv", "a.Log", "a.srt", "a.vcf", "a.m3u", "a.rs", "a.json", "a.RTF", "a.svg", "a.svgz", "a.fb2", "a.eml", "a.pdf", "a.png", "a.zip", "a.txt"] {
+    for file in ["a.md", "a.csv", "a.Log", "a.srt", "a.vcf", "a.m3u", "a.rs", "a.json", "a.html", "a.RTF", "a.svg", "a.svgz", "a.fb2", "a.eml", "a.pdf", "a.png", "a.zip", "a.txt"] {
         let mut b = fixture((1050, 700), file, 1.25);
         b.apply_doc(&doc);
         b.set_pane_state(PaneState { visible: true, ..Default::default() });
@@ -286,14 +290,14 @@ fn inspector_source_default_survives_the_profile_and_skips_binary_files() {
         frame(&mut b);
         let req = requests(&mut b).pop().unwrap();
         let kind = preview::kind_of(file.as_bytes());
-        if matches!(file, "a.pdf" | "a.png" | "a.zip" | "a.txt") {
+        if matches!(file, "a.Log" | "a.srt" | "a.vcf" | "a.m3u" | "a.rs" | "a.pdf" | "a.png" | "a.zip" | "a.txt") {
             assert_eq!(req.kind, kind, "{file}");
         } else {
             assert_eq!(req.kind, Kind::Source, "{file}");
             b.on_preview(req.gen, PreviewData::Doc(preview::text_doc("source", None)));
             frame(&mut b);
             assert!(b.preview_rect(PaneHit::Source).is_some());
-            assert!(!b.pretty_available());
+            assert_eq!(b.pretty_available(), file == "a.json");
             b.apply_doc(&parse(r#"{"windows.inspector_view":"rendered"}"#));
             frame(&mut b);
             assert_eq!(requests(&mut b).pop().unwrap().kind, kind, "{file}");
@@ -306,6 +310,7 @@ fn pretty_is_requested_only_by_the_inspector_button() {
     let mut a = app((520, 790));
     a.animations = false;
     a.set_pane_state(PaneState { visible: true, ..Default::default() });
+    a.settings.opts.inspector_source = true;
     add_file(&mut a, "data.json");
     select(&mut a, "data.json");
     frame(&mut a);
@@ -339,6 +344,7 @@ fn pretty_is_requested_only_by_the_inspector_button() {
 fn returning_to_a_pretty_preview_keeps_the_formatted_document_and_its_original() {
     let mut a = app((1000, 700));
     a.set_pane_state(PaneState { visible: true, ..Default::default() });
+    a.settings.opts.inspector_source = true;
     add_file(&mut a, "data.json");
     select(&mut a, "data.json");
     frame(&mut a);
@@ -415,6 +421,7 @@ fn review_preview_controls_follow_the_animated_inspector_footer() {
     for (name, image) in [("test.json", false), ("test.yaml", false), ("test.toml", false), ("test.xml", false), ("test.svg", true)] {
         let mut a = app((600, 790));
         a.animations = true;
+        a.settings.opts.inspector_source = name == "test.json";
         a.set_pane_state(PaneState { visible: true, ..Default::default() });
         add_file(&mut a, name);
         select(&mut a, name);
@@ -2282,4 +2289,161 @@ fn rapid_arrow_navigation_keeps_the_last_rendered_mixed_preview() {
         assert!(!a.preview.holding, "{name}");
         a.drain_effects().for_each(drop);
     }
+}
+
+fn structured(file: &str, data: &[u8], size: (u32, u32), scale: f32) -> App {
+    let mut a = fixture(size, file, scale);
+    a.animations = false;
+    a.set_pane_state(PaneState { visible: true, ..Default::default() });
+    select(&mut a, file);
+    frame(&mut a);
+    let req = requests(&mut a).pop().unwrap();
+    let preview = if preview::is_json(req.kind) { PreviewData::Json(preview::json::parse(data, b"json", || true).unwrap()) } else { PreviewData::Doc(preview::html::build(data, false, || true).unwrap()) };
+    a.on_preview(req.gen, preview);
+    frame(&mut a);
+    a
+}
+
+fn json_view(a: &App) -> &json_tree::View {
+    let Content::Json(v) = &a.preview.content else { panic!() };
+    v
+}
+
+#[test]
+fn json_folding_stops_before_an_expanded_sibling() {
+    let mut a = structured("a.json", br#"{"a":[1],"b":[2,3,4,5]}"#, (1280, 900), 1.0);
+    let r = a.preview_rect(PaneHit::JsonRow(1)).unwrap();
+    mouse(&mut a, (r.x + 80.0, r.y + 8.0), MouseButton::Left, 2);
+    assert_eq!(json_view(&a).rows(), [0, 1, 3, 4, 5, 6, 7]);
+    press(&mut a, Key::Right, NO);
+    assert_eq!(json_view(&a).rows(), [0, 1, 2, 3, 4, 5, 6, 7]);
+}
+
+#[test]
+fn json_tree_click_navigation_copy_filter_and_escape() {
+    let mut a = structured("a.json", br#"{"items":[{"name":"Alice","other":1},true],"end":null}"#, (1280, 900), 1.0);
+    assert_eq!(json_view(&a).rows(), [0, 1, 2, 5, 6]);
+    assert!(a.preview_rect(PaneHit::Pretty).is_none());
+    let root = a.preview_rect(PaneHit::JsonRow(0)).unwrap();
+    mouse(&mut a, (root.x + 8.0, root.y + 8.0), MouseButton::Left, 1);
+    frame(&mut a);
+    assert_eq!(json_view(&a).rows(), [0]);
+    let tree = a.accessibility();
+    let item = tree.nodes.iter().find(|n| n.name == "$: {2}").unwrap();
+    assert_eq!((item.role, item.level, item.expanded), (crate::a11y::Role::TreeItem, Some(1), Some(false)));
+    press(&mut a, Key::Right, NO);
+    press(&mut a, Key::Right, NO);
+    press(&mut a, Key::Down, NO);
+    assert_eq!(json_view(&a).selected, Some(2));
+    press(&mut a, Key::Enter, NO);
+    press(&mut a, Key::Right, NO);
+    assert_eq!(json_view(&a).selected, Some(3));
+    frame(&mut a);
+    assert_eq!(a.accessibility().by_name("name: \"Alice\"").unwrap().level, Some(4));
+    press(&mut a, Key::Char('C'), Mods { ctrl: true, ..NO });
+    let r = a.preview_rect(PaneHit::JsonRow(3)).unwrap();
+    mouse(&mut a, (r.x + 98.0, r.y + 8.0), MouseButton::Right, 1);
+    assert_eq!(a.menu, [Cmd::JsonCopy(JsonCopy::Value), Cmd::JsonCopy(JsonCopy::Key), Cmd::JsonCopy(JsonCopy::Path)]);
+    a.menu_command(1, Instant::now());
+    a.menu_command(2, Instant::now());
+    let copied: Vec<_> = a.drain_effects().filter_map(|e| if let Effect::SetClipboard(s) = e { Some(s) } else { None }).collect();
+    assert_eq!(copied, ["Alice", "name", "$.items[0].name"]);
+    press(&mut a, Key::Left, NO);
+    press(&mut a, Key::Left, NO);
+    assert_eq!(json_view(&a).rows(), [0, 1, 2, 5, 6]);
+    press(&mut a, Key::End, NO);
+    assert_eq!(json_view(&a).selected, Some(6));
+    press(&mut a, Key::Home, NO);
+    assert_eq!(json_view(&a).selected, Some(0));
+    frame(&mut a);
+    let r = a.preview_rect(PaneHit::JsonRow(1)).unwrap();
+    mouse(&mut a, (r.x + 96.0, r.y + 8.0), MouseButton::Left, 2);
+    frame(&mut a);
+    assert_eq!(json_view(&a).rows(), [0, 1, 6]);
+    a.open_inspector_filter();
+    a.inspector_insert("ali");
+    a.inspector_insert("CE");
+    let mut jobs = a.drain_effects().filter_map(|e| if let Effect::FilterJson(f) = e { Some(f) } else { None }).collect::<Vec<_>>();
+    assert_eq!(jobs.len(), 2);
+    assert!(jobs[0].run().is_none());
+    let job = jobs.pop().unwrap();
+    a.on_json_rows(job.gen, job.run().unwrap());
+    a.on_json_rows(jobs[0].gen, vec![]);
+    frame(&mut a);
+    assert_eq!(json_view(&a).rows(), [0, 1, 2, 3]);
+    press(&mut a, Key::Escape, NO);
+    assert_eq!(json_view(&a).rows(), [0, 1, 6]);
+    frame(&mut a);
+    let r = a.preview_rect(PaneHit::JsonRow(1)).unwrap();
+    mouse(&mut a, (r.x + 96.0, r.y + 8.0), MouseButton::Left, 1);
+    press(&mut a, Key::Escape, NO);
+    assert_eq!(json_view(&a).selected, None);
+    press(&mut a, Key::Down, NO);
+    assert_eq!(a.subject().unwrap().title, "b.png");
+}
+
+#[test]
+fn structured_preview_keeps_source_fixed_and_file_arrows_unclaimed() {
+    for (name, input) in [("a.html", "<p>text <a href='https://example.org'>read</a>"), ("a.json", r#"{"k":true}"#)] {
+        for (size, scale) in [((1280, 900), 1.0), ((1050, 760), 1.5)] {
+            let mut a = structured(name, input.as_bytes(), size, scale);
+            a.preview.look.at = InspectorAt::Right;
+            a.preview.state.right_w = 210.0;
+            frame(&mut a);
+            let r = a.preview_rect(PaneHit::Source).unwrap();
+            let click = |a: &mut App| {
+                mouse(a, (r.x + r.w / 2.0, r.y + r.h / 2.0), MouseButton::Left, 1);
+                frame(a);
+            };
+            click(&mut a);
+            let req = requests(&mut a).pop().unwrap();
+            assert_eq!(req.kind, Kind::Source);
+            a.on_preview(req.gen, PreviewData::Doc(preview::build(preview::kind_of(name.as_bytes()), input.as_bytes())));
+            frame(&mut a);
+            assert_eq!(a.preview_rect(PaneHit::Source), Some(r));
+            assert!(a.preview_rect(PaneHit::Tool(PaneTool::Wrap)).unwrap().x > r.right());
+            assert_eq!(a.pretty_available(), name == "a.json");
+            click(&mut a);
+            assert!(requests(&mut a).is_empty());
+            assert_eq!(a.preview_rect(PaneHit::Source), Some(r));
+            assert!(!a.pretty_available());
+            assert_eq!(a.focus, Focus::Preview);
+            press(&mut a, Key::Down, NO);
+            assert_eq!(a.subject().unwrap().title, "b.png");
+        }
+    }
+}
+
+#[test]
+fn json_virtualizes_large_arrays_and_scrolls_to_the_selected_item() {
+    let input = format!("[{}\"{}\"]", "1,".repeat(200_000), "x".repeat(300));
+    let mut a = structured("a.json", input.as_bytes(), (1440, 900), 1.25);
+    let r = a.preview_rect(PaneHit::JsonRow(0)).unwrap();
+    mouse(&mut a, (r.x + 80.0, r.y + 5.0), MouseButton::Left, 1);
+    press(&mut a, Key::End, NO);
+    frame(&mut a);
+    assert!(a.preview.scroll > 1_000_000.0);
+    assert!(a.preview.buttons.len() < 100);
+    assert!(a.preview_rect(PaneHit::JsonRow(200_001)).is_some());
+    assert!(a.json_tip(200_001).unwrap().contains(&"x".repeat(300)));
+    assert!(a.accessibility().nodes.iter().filter(|n| n.level.is_some()).count() < 50);
+    let old = a.settings.opts.inspector_size;
+    a.hover = Hit::Preview(PaneHit::JsonRow(200_001));
+    a.preview_wheel(0.0, 1.0, true, Instant::now());
+    assert!(a.settings.opts.inspector_size > old);
+}
+
+#[test]
+fn html_link_has_an_inert_address_tip_and_text_zooms() {
+    let mut a = structured("a.html", b"<p><a href='file:///nothing'>read</a> more", (1200, 900), 1.0);
+    let h = PaneHit::HtmlLink(0);
+    let r = a.preview_rect(h).unwrap();
+    assert_eq!(a.html_link_tip(0).as_deref(), Some("file:///nothing"));
+    mouse(&mut a, (r.x + 3.0, r.y + 3.0), MouseButton::Left, 1);
+    a.hover = Hit::Preview(h);
+    a.preview_wheel(0.0, 3.0, true, Instant::now());
+    frame(&mut a);
+    let Content::Doc(d) = &a.preview.content else { panic!() };
+    let font = run_font(&d.runs[0], Block::Body, 1.0, crate::ui::options::mono_px(a.settings.opts.inspector_size));
+    assert!(font.px() > 13.0);
 }

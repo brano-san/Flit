@@ -1,4 +1,6 @@
 mod content;
+mod json_tree;
+pub(super) use json_tree::JsonCopy;
 mod paint;
 mod facts;
 mod summary;
@@ -68,6 +70,7 @@ const G_CUSTOM: &str = "\u{E721}";
 const G_GRID: &str = "\u{E8A9}";
 const G_DETAILS_OFF: &str = "\u{E946}";
 const G_DETAILS_ON: &str = "\u{E8A5}";
+const G_SOURCE: &str = "\u{E943}";
 const SPACE_DOT: &str = "\u{B7}";
 const AT_CHOICES: [InspectorAt; 3] = [InspectorAt::Auto, InspectorAt::Right, InspectorAt::Below];
 
@@ -122,6 +125,10 @@ pub enum PaneHit {
     Tool(PaneTool),
     Title,
     ArchivePath(u32),
+    HtmlLink(usize),
+    Subtitle,
+    JsonRow(u32),
+    JsonAction(u64, u32),
     Cover,
     CardDetails,
     CardClose,
@@ -187,6 +194,7 @@ enum Content {
     Empty,
     Loading,
     Doc(Doc),
+    Json(Box<json_tree::View>),
     Image,
     Folder(std::sync::Arc<FolderSummary>),
     Media {
@@ -365,6 +373,7 @@ pub(super) struct PreviewPane {
     presented: bool,
     types: Vec<(String, usize)>,
     filter: Option<Field>,
+    json_cancel: GenToken,
     filtering: bool,
     room: (f32, f32),
     r: Rects,
@@ -379,7 +388,10 @@ pub(super) struct PreviewPane {
 
 impl PreviewPane {
     fn source_available(&self) -> bool {
-        self.cover_origin.is_none() && !matches!(self.content, Content::Empty | Content::Loading | Content::Basic(Some(Note::Archived | Note::OnlineOnly))) && self.subject.as_ref().is_some_and(|s| s.path.is_some() && preview::has_source(s.kind, &s.ext))
+        self.cover_origin.is_none()
+            && !matches!(&self.content, Content::Doc(d) if d.json_error.is_some())
+            && !matches!(self.content, Content::Empty | Content::Basic(Some(Note::Archived | Note::OnlineOnly)))
+            && self.subject.as_ref().is_some_and(|s| s.path.is_some() && preview::has_source(s.kind, &s.ext))
     }
 
     pub(super) fn source_label(&self) -> S {
@@ -401,6 +413,7 @@ impl PreviewPane {
     fn previous_size(&self) -> Option<usize> {
         let content = match &self.content {
             Content::Doc(d) => doc_capacity(d),
+            Content::Json(v) => v.retained_bytes(),
             Content::Image => 0,
             Content::Folder(f) => f.entries.capacity() * size_of::<preview::FolderItem>() + f.entries.iter().map(|e| e.name.capacity()).sum::<usize>() + f.types.capacity() * size_of::<(String, u64)>() + f.types.iter().map(|(t, _)| t.capacity()).sum::<usize>(),
             Content::Basic(None | Some(Note::Message(_))) if self.facts_ready => self.facts.iter().map(|g| g.title.capacity() + g.rows.iter().map(|(k, v)| k.capacity() + v.capacity()).sum::<usize>()).sum(),
@@ -415,6 +428,7 @@ impl PreviewPane {
     fn held(&self) -> usize {
         let image = self.image.as_ref().map_or(0, |b| b.rgba.len() * 2);
         let doc = match &self.content {
+            Content::Json(v) => v.retained_bytes(),
             Content::Doc(d) => d.text.len() + d.runs.len() * size_of::<Run>() + d.paras.len() * size_of::<preview::Para>(),
             _ => 0,
         };
@@ -437,6 +451,9 @@ impl PreviewPane {
 
 fn doc_capacity(d: &Doc) -> usize {
     d.text.capacity()
+        + d.links.capacity() * size_of::<(Range<u32>, String)>()
+        + d.links.iter().map(|(_, url)| url.capacity()).sum::<usize>()
+        + d.html.as_ref().map_or(0, |h| h.title.capacity() + h.lang.capacity())
         + d.archive.as_ref().map_or(0, |a| a.rows.capacity() * size_of::<preview::ArchiveRow>() + a.rows.iter().map(|r| r.name.capacity()).sum::<usize>())
         + d.runs.capacity() * size_of::<Run>()
         + d.paras.capacity() * size_of::<preview::Para>()
@@ -449,6 +466,7 @@ fn ui(px: f32, sc: f32, bold: bool) -> FontStyle {
 }
 
 fn run_font(r: &Run, block: Block, sc: f32, mono: f32) -> FontStyle {
+    let sc = if r.mono { sc } else { sc * mono / super::options::mono_px(INSPECTOR_SIZE.1 as u8) };
     match block {
         Block::Footnote if r.mono => FontStyle::new(FontFamily::Mono, mono * 0.85 * sc, r.bold),
         Block::Footnote => ui(11.0, sc, r.bold),
@@ -793,7 +811,7 @@ impl App {
     }
 
     fn shows_doc(&self) -> bool {
-        matches!(self.preview.content, Content::Doc(_))
+        matches!(self.preview.content, Content::Doc(_) | Content::Json(_))
     }
 
     fn shows_folder(&self) -> bool {
@@ -803,7 +821,7 @@ impl App {
     pub(super) fn inspector_available(&self, id: &str) -> bool {
         let shown = self.preview.state.visible;
         match id {
-            "inspector.wrap" | "inspector.line_numbers" | "inspector.whitespace" => shown && matches!(&self.preview.content, Content::Doc(d) if d.archive.is_none()),
+            "inspector.wrap" | "inspector.line_numbers" | "inspector.whitespace" => shown && matches!(&self.preview.content, Content::Doc(d) if d.archive.is_none() && (d.html.is_none() || d.mono)),
             "inspector.grid" => shown && self.shows_image() && !self.preview_is_svg(),
             "inspector.scale" => shown && self.zoomable_canvas(),
             "inspector.filter" => shown && (self.shows_doc() || self.shows_folder()),
@@ -860,6 +878,8 @@ impl App {
         let p = &mut self.preview;
         p.filter = None;
         p.filtering = false;
+        self.filter_json();
+        let p = &mut self.preview;
         p.doc = None;
         p.scroll = 0.0;
         if self.focus == Focus::Preview {
@@ -914,6 +934,7 @@ impl App {
     }
 
     fn inspector_filter_changed(&mut self) {
+        self.filter_json();
         let p = &mut self.preview;
         p.doc = None;
         p.scroll = 0.0;
@@ -939,7 +960,7 @@ impl App {
         if self.preview.holding {
             return m.ctrl && !m.alt && matches!(key, Key::Char('A' | 'C') | Key::Insert);
         }
-        if self.facts_key(key, m) {
+        if self.json_key(key, m) || self.facts_key(key, m) {
             self.dirty = true;
             return true;
         }
@@ -1056,6 +1077,9 @@ impl App {
     }
 
     fn preview_menu(&mut self, x: f32, y: f32) {
+        if self.json_menu(x, y) {
+            return;
+        }
         let image = self.shows_image() && self.preview.fields.selected.is_none();
         let (a, b) = self.preview.pick.range();
         let disabled = a == b && self.preview.fields.selected.is_none();
@@ -1070,6 +1094,11 @@ impl App {
             m.entry(Cmd::Text(TextCmd::SelectAll), S::MenuFieldSelectAll.t(), keys, Mark::None, false, false);
         });
         self.flit_menu(x, y, menu);
+    }
+
+    pub(super) fn html_link_tip(&self, index: usize) -> Option<String> {
+        let Content::Doc(d) = &self.preview.content else { return None };
+        d.links.get(index).map(|(_, url)| url.clone())
     }
 
     fn preview_spot(&self, x: f32, y: f32) -> Option<Spot> {
@@ -1107,7 +1136,7 @@ impl App {
     }
 
     pub(super) fn preview_text_at(&self, x: f32, y: f32) -> bool {
-        self.preview.fields.at(x, y).is_some() || self.shows_doc() && self.preview.r.body.contains(x, y) && !self.preview.r.card.contains(x, y)
+        self.preview.fields.at(x, y).is_some() || matches!(self.preview.content, Content::Doc(_)) && self.preview.r.body.contains(x, y) && !self.preview.r.card.contains(x, y)
     }
 
     fn press_preview_body(&mut self, (x, y): (f32, f32), button: MouseButton, clicks: u8, now: Instant) {
@@ -1303,6 +1332,11 @@ impl App {
         if self.preview.holding && !matches!(h, PaneHit::Split | PaneHit::At(_) | PaneHit::Close | PaneHit::Title) {
             return;
         }
+        if !matches!(h, PaneHit::JsonRow(_) | PaneHit::Scroll(_)) {
+            if let Content::Json(v) = &mut self.preview.content {
+                v.selected = None;
+            }
+        }
         if !matches!(h, PaneHit::Split | PaneHit::Close) {
             self.focus = Focus::Preview;
         }
@@ -1321,7 +1355,8 @@ impl App {
             }
             PaneHit::Body | PaneHit::Card if self.press_fact(x, y, button) => {}
             PaneHit::Body if button == MouseButton::Left && self.zoomable_canvas() && self.preview.canvas().contains(x, y) => self.press_canvas(x, y, clicks),
-            PaneHit::Body | PaneHit::ArchivePath(_) => self.press_preview_body((x, y), button, clicks, now),
+            PaneHit::JsonRow(id) => self.press_json(id, x, y, button, clicks),
+            PaneHit::Body | PaneHit::ArchivePath(_) | PaneHit::HtmlLink(_) => self.press_preview_body((x, y), button, clicks, now),
             _ => {}
         }
     }
@@ -1368,6 +1403,7 @@ impl App {
 
     pub(super) fn preview_click(&mut self, h: PaneHit) {
         match h {
+            PaneHit::JsonAction(gen, id) => self.json_action(gen, id, true),
             PaneHit::Cover => self.toggle_cover(),
             PaneHit::Close if self.preview.cover_origin.is_some() => self.toggle_cover(),
             PaneHit::Close => self.show_inspector(false),

@@ -59,6 +59,7 @@ const ICONS: &[(u32, &str)] = &[
     (0xE921, "subtract"),
     (0xE922, "square"),
     (0xE923, "square_multiple"),
+    (0xE943, "code"),
     (0xE946, "info"),
     (0xEDA2, "hard_drive"),
 ];

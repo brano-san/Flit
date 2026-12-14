@@ -55,6 +55,7 @@ no_extension = "no extension"
 [filter]
 lines = ["Filter {n} line...", "Filter {n} lines..."]
 files = ["Filter {n} file...", "Filter {n} files..."]
+nodes = ["Filter {n} node…", "Filter {n} nodes…"]
 
 [pretty]
 button = "Pretty"
@@ -110,3 +111,23 @@ rendered = "Rendered"
 original = "Original"
 show_original = "Show original"
 show_rendered = "Show rendered view"
+
+[json]
+object = "Object"
+array = "Array"
+keys = "Keys"
+nodes = "Nodes"
+depth = "Max depth"
+invalid = "Error at line {line}, column {column}"
+too_large = "JSON tree limited to 8 MiB"
+copy_value = "Copy value"
+copy_key = "Copy key"
+copy_path = "Copy path"
+
+[html]
+image = "[image: {alt}]"
+links = "Links"
+images = "Images"
+scripts = "Scripts"
+tables = "Tables"
+forms = "Forms"

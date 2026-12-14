@@ -1,6 +1,7 @@
 #![allow(non_upper_case_globals)]
 
 use flit_core::a11y::{Role, Tree, ROOT_ID};
+use std::collections::HashMap;
 use std::mem::ManuallyDrop;
 use std::sync::{Arc, Mutex};
 use windows::core::BSTR;
@@ -41,6 +42,16 @@ impl Access {
         let reshaped = old.nodes.len() != cur.nodes.len() || old.nodes.iter().zip(&cur.nodes).any(|(a, b)| a.id != b.id || a.parent != b.parent);
         let picked = cur.nodes.iter().find(|n| n.selected && matches!(n.role, Role::ListItem | Role::DataItem | Role::TreeItem | Role::Tab) && !old.find(n.id).is_some_and(|k| old.nodes[k].selected)).map(|n| n.id);
         let announcement = cur.announcement(Some(&old)).map(|n| n.id);
+        let previous: HashMap<_, _> = old.nodes.iter().filter(|n| n.level.is_some()).map(|n| (n.id, n.expanded)).collect();
+        let expansions: Vec<_> = cur
+            .nodes
+            .iter()
+            .filter(|n| n.level.is_some())
+            .filter_map(|n| {
+                let before = *previous.get(&n.id)?;
+                (before != n.expanded).then_some((n.id, before, n.expanded))
+            })
+            .collect();
         drop(cur);
         if reshaped {
             unsafe {
@@ -52,6 +63,12 @@ impl Access {
         }
         self.raise(picked, UIA_SelectionItem_ElementSelectedEventId);
         self.raise(announcement, UIA_LiveRegionChangedEventId);
+        for (id, before, after) in expansions {
+            let el: IRawElementProviderSimple = Element { hub: self.hub.clone(), id }.into();
+            unsafe {
+                let _ = UiaRaiseAutomationPropertyChangedEvent(&el, UIA_ExpandCollapseExpandCollapseStatePropertyId, &int(expansion_state(before).0), &int(expansion_state(after).0));
+            }
+        }
     }
 
     fn raise(&self, id: Option<u64>, event: UIA_EVENT_ID) {
@@ -63,7 +80,7 @@ impl Access {
     }
 }
 
-#[implement(IRawElementProviderSimple, IRawElementProviderFragment, IRawElementProviderFragmentRoot, IInvokeProvider, ISelectionItemProvider, IToggleProvider)]
+#[implement(IRawElementProviderSimple, IRawElementProviderFragment, IRawElementProviderFragmentRoot, IInvokeProvider, ISelectionItemProvider, IToggleProvider, IExpandCollapseProvider)]
 struct Element {
     hub: Arc<Hub>,
     id: u64,
@@ -144,6 +161,14 @@ impl Element {
     fn invokable(role: Role) -> bool {
         matches!(role, Role::Button | Role::ComboBox | Role::Tab | Role::TreeItem | Role::ListItem | Role::DataItem | Role::HeaderItem | Role::Link)
     }
+
+    fn set_expanded(&self, desired: bool) -> Result<()> {
+        match self.with(|t, k| t.nodes[k].expanded)? {
+            Some(current) if current == desired => Ok(()),
+            Some(_) => self.post(WM_A11Y_INVOKE),
+            None => Err(Error::from_hresult(HRESULT(UIA_E_INVALIDOPERATION as i32))),
+        }
+    }
 }
 
 impl IRawElementProviderSimple_Impl for Element_Impl {
@@ -152,12 +177,13 @@ impl IRawElementProviderSimple_Impl for Element_Impl {
     }
 
     fn GetPatternProvider(&self, pattern: UIA_PATTERN_ID) -> Result<IUnknown> {
-        let role = self.with(|t, k| t.nodes[k].role)?;
+        let (role, level) = self.with(|t, k| (t.nodes[k].role, t.nodes[k].level))?;
         let me = self.to_object();
         match pattern {
             UIA_InvokePatternId if Element::invokable(role) => me.to_interface::<IInvokeProvider>().cast(),
             UIA_SelectionItemPatternId if matches!(role, Role::Tab | Role::TreeItem | Role::ListItem | Role::DataItem) => me.to_interface::<ISelectionItemProvider>().cast(),
             UIA_TogglePatternId if role == Role::CheckBox => me.to_interface::<IToggleProvider>().cast(),
+            UIA_ExpandCollapsePatternId if role == Role::TreeItem && level.is_some() => me.to_interface::<IExpandCollapseProvider>().cast(),
             _ => Err(Error::empty()),
         }
     }
@@ -177,6 +203,8 @@ impl IRawElementProviderSimple_Impl for Element_Impl {
                 UIA_LiveSettingPropertyId if n.role == Role::Status => int(Polite.0),
                 UIA_LiveSettingPropertyId if n.role == Role::Alert => int(Assertive.0),
                 UIA_SelectionItemIsSelectedPropertyId => flag(n.selected),
+                UIA_LevelPropertyId => n.level.map(|level| int(level as i32)).unwrap_or_default(),
+                UIA_ExpandCollapseExpandCollapseStatePropertyId if n.role == Role::TreeItem && n.level.is_some() => int(expansion_state(n.expanded).0),
                 UIA_ToggleToggleStatePropertyId => int(toggle_state(n.selected).0),
                 UIA_AutomationIdPropertyId if k != 0 => text(&format!("{:x}", n.id)),
                 UIA_FrameworkIdPropertyId => text("Flit"),
@@ -273,6 +301,28 @@ impl IRawElementProviderFragmentRoot_Impl for Element_Impl {
 impl IInvokeProvider_Impl for Element_Impl {
     fn Invoke(&self) -> Result<()> {
         self.post(WM_A11Y_INVOKE)
+    }
+}
+
+fn expansion_state(expanded: Option<bool>) -> ExpandCollapseState {
+    match expanded {
+        None => ExpandCollapseState_LeafNode,
+        Some(false) => ExpandCollapseState_Collapsed,
+        Some(true) => ExpandCollapseState_Expanded,
+    }
+}
+
+impl IExpandCollapseProvider_Impl for Element_Impl {
+    fn Expand(&self) -> Result<()> {
+        self.set_expanded(true)
+    }
+
+    fn Collapse(&self) -> Result<()> {
+        self.set_expanded(false)
+    }
+
+    fn ExpandCollapseState(&self) -> Result<ExpandCollapseState> {
+        self.with(|t, k| expansion_state(t.nodes[k].expanded))
     }
 }
 

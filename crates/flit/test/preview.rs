@@ -56,13 +56,14 @@ fn req(dir: &Dir, name: &str, details: bool) -> PreviewRequest {
 fn inspector_source_bypasses_renderers_and_bounds_compressed_svg() {
     use std::io::Write;
     let d = temp();
-    for (name, input) in [("a.md", "## **bold**"), ("a.csv", "name,\"quoted\""), ("a.rtf", r"{\rtf1\ansi Hello}"), ("a.fb2", "<FictionBook/>"), ("a.svg", "<svg/>"), ("a.rs", "fn main() {}")] {
+    for (name, input, highlighted) in [("a.md", "## **bold**", false), ("a.csv", "name,\"quoted\"", false), ("a.rtf", r"{\rtf1\ansi Hello}", false), ("a.fb2", "<FictionBook/>", true), ("a.svg", "<svg/>", true)] {
         std::fs::write(d.0.join(name), input).unwrap();
         let mut q = req(&d, name, false);
         q.kind = Kind::Source;
         let Some(PreviewData::Doc(doc)) = load(&mut Fake, &q) else { panic!("{name}") };
         assert_eq!(doc.text, input);
-        assert!(doc.tables.is_empty() && doc.runs.iter().all(|r| r.tone == preview::Tone::Plain && !r.bold));
+        assert!(doc.tables.is_empty() && doc.runs.iter().all(|r| !r.bold), "{name}");
+        assert_eq!(doc.runs.iter().any(|r| r.tone != preview::Tone::Plain), highlighted, "{name}");
         q.cancel.set(q.gen + 1);
         assert!(load(&mut Fake, &q).is_none());
     }
@@ -367,4 +368,46 @@ fn rich_picture_facts_use_original_header_and_obey_cancellation() {
     assert_eq!(find(S::PreviewSummaryDepth), Some("32"));
     r.cancel.set(0);
     assert!(facts(&mut Fake, &r).is_none());
+}
+
+#[test]
+fn structured_files_use_the_worker_and_highlighted_originals() {
+    let dir = temp();
+    for ext in ["json", "JSONC", "json5", "geojson", "webmanifest", "har", "ipynb", "jsonl", "ndjson", "HTML", "htm", "xhtml", "shtml"] {
+        let name = format!("sample.{ext}");
+        let html = preview::is_html(ext.as_bytes());
+        let input = if html { "<h1>Title</h1>" } else { r#"{"k":true}"# };
+        std::fs::write(dir.0.join(&name), input).unwrap();
+        let mut request = req(&dir, &name, false);
+        assert!(preview::has_source(request.kind, ext.as_bytes()));
+        match load(&mut Fake, &request) {
+            Some(PreviewData::Doc(d)) if html => assert_eq!(d.paras[0].block, preview::Block::Heading(1)),
+            Some(PreviewData::Json(tree)) if !html => assert!(tree.data.nodes.len() >= 2),
+            _ => panic!("{name}"),
+        }
+        request.kind = Kind::Source;
+        let Some(PreviewData::Doc(d)) = load(&mut Fake, &request) else { panic!("{name}") };
+        assert_eq!(d.text, input);
+        assert!(d.runs.iter().any(|r| r.tone != preview::Tone::Plain));
+        request.cancel.set(8);
+        assert!(load(&mut Fake, &request).is_none());
+    }
+    for ext in [b"mht".as_slice(), b"mhtml", b"xml", b"rs"] {
+        assert!(!preview::has_source(preview::kind(ext), ext));
+    }
+}
+
+#[test]
+fn json_fallback_limits_and_uses_the_error_position_after_the_text_cutoff() {
+    let dir = temp();
+    let path = dir.0.join("data.json");
+    std::fs::write(&path, format!("[123,{}\n  ?]", " ".repeat(TEXT_BYTES))).unwrap();
+    let request = req(&dir, "data.json", false);
+    let Some(PreviewData::Doc(doc)) = load(&mut Fake, &request) else { panic!() };
+    assert_eq!(doc.json_error, Some(preview::json::Error::Invalid { line: 2, column: 3 }));
+    assert!(doc.truncated && doc.runs.iter().any(|r| r.tone == preview::Tone::Number));
+    std::fs::OpenOptions::new().write(true).open(path).unwrap().set_len(preview::PRETTY_FILE_LIMIT + 1).unwrap();
+    let Some(PreviewData::Doc(doc)) = load(&mut Fake, &request) else { panic!() };
+    assert_eq!(doc.json_error, Some(preview::json::Error::TooLarge));
+    assert!(doc.text.len() <= preview::TEXT_CHARS);
 }

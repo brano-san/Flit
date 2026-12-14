@@ -152,6 +152,31 @@ fn changes_report_focus_names_selection_and_children() {
 }
 
 #[test]
+fn tree_items_report_their_level_expansion_and_state_changes() {
+    let mut tree = Tree::new("w", Rect::default());
+    let root = tree.add(0, 2, Role::Tree, "JSON", Rect::default());
+    let item = tree.add(root, ALPHA, Role::TreeItem, "items: [3]", Rect::default());
+    tree.nodes[item].level = Some(2);
+    tree.nodes[item].expanded = Some(false);
+    let old = tree.clone();
+    assert_ne!(states(&old, item)[0] & (1 << state::COLLAPSED), 0);
+    tree.nodes[item].expanded = Some(true);
+    let mut events = Vec::new();
+    changes(WIN, Some(&old), &tree, &mut events);
+    let node = Ref::Node(WIN, ALPHA);
+    assert!(events.contains(&state_event(node.clone(), "expanded", true)));
+    assert!(events.contains(&state_event(node.clone(), "collapsed", false)));
+    let hub = Hub { windows: vec![Win { id: WIN, origin: (0, 0), tree }], events: Vec::new() };
+    let info = node_info(locate(&hub, &node).unwrap());
+    assert_eq!(info.role, (91, "tree item"));
+    assert!(info.attrs.contains(&("level".into(), "2".into())));
+    assert_ne!(info.states[0] & (1 << state::EXPANDABLE), 0);
+    assert_ne!(info.states[0] & (1 << state::EXPANDED), 0);
+    assert_eq!(info.states[0] & (1 << state::COLLAPSED), 0);
+    assert_eq!(actions(Role::TreeItem)[0].event(ALPHA), Event::Invoke(ALPHA));
+}
+
+#[test]
 fn nodes_answer_accessible_and_table_calls() {
     let mut grid = Tree::new("w", Rect::new(0.0, 0.0, 400.0, 300.0));
     let g = grid.add(0, 7, Role::DataGrid, "Files", Rect::new(0.0, 0.0, 400.0, 300.0));

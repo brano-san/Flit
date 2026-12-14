@@ -55,6 +55,7 @@ no_extension = "无扩展名"
 [filter]
 lines = ["筛选 {n} 行…"]
 files = ["筛选 {n} 个文件…"]
+nodes = ["筛选 {n} 个节点…"]
 
 [pretty]
 button = "格式化"
@@ -110,3 +111,23 @@ rendered = "渲染效果"
 original = "原文"
 show_original = "显示原文"
 show_rendered = "显示渲染效果"
+
+[json]
+object = "对象"
+array = "数组"
+keys = "键"
+nodes = "节点"
+depth = "最大深度"
+invalid = "第 {line} 行第 {column} 列出错"
+too_large = "JSON 树仅支持最大 8 MiB 的文件"
+copy_value = "复制值"
+copy_key = "复制键"
+copy_path = "复制路径"
+
+[html]
+image = "[图像：{alt}]"
+links = "链接"
+images = "图像"
+scripts = "脚本"
+tables = "表格"
+forms = "表单"

@@ -197,6 +197,7 @@ enum SortJob {
 }
 
 enum PreviewJob {
+    FilterJson { window: WindowId, filter: flit_core::preview::json::Filter },
     Load { window: WindowId, req: PreviewRequest },
     Pretty { window: WindowId, req: PreviewRequest },
     Facts { window: WindowId, req: PreviewRequest },
@@ -220,6 +221,7 @@ enum Done {
     Sorted { window: WindowId, tab: TabId, gen: u64, view: ViewSpec, base_len: usize, order: Vec<u32>, ms: f64 },
     PictureShare { window: WindowId, tab: TabId, ask: u64, share: flit_core::ui::PictureShare },
     Preview { window: WindowId, gen: u64, data: PreviewData },
+    JsonRows { window: WindowId, gen: u64, rows: Vec<u32> },
     Pretty { window: WindowId, gen: u64, result: Result<flit_core::preview::Doc, flit_core::preview::PrettyError> },
     PdfPage { window: WindowId, gen: u64, page: u32, image: Option<flit_core::ui::Bitmap> },
     QuickView { window: WindowId, shown: bool },
@@ -266,6 +268,10 @@ fn start_workers<P: ShellPlatform + FilePlatform + 'static>(wake: Wake, cache: C
                     },
                     PreviewJob::Facts { window, req } => match crate::preview::facts(&mut shell, &req) {
                         Some(data) => Done::Preview { window, gen: req.gen, data },
+                        None => continue,
+                    },
+                    PreviewJob::FilterJson { window, filter } => match filter.run() {
+                        Some(rows) => Done::JsonRows { window, gen: filter.gen, rows },
                         None => continue,
                     },
                     PreviewJob::Pretty { window, req } => match crate::preview::pretty::load(&req) {
@@ -1005,6 +1011,9 @@ impl<P: Platform> Handler<P> {
                 Effect::PreviewFacts(req) => {
                     let _ = self.previews.send(PreviewJob::Facts { window: id, req });
                 }
+                Effect::FilterJson(filter) => {
+                    let _ = self.previews.send(PreviewJob::FilterJson { window: id, filter });
+                }
                 Effect::PrettyPreview(req) => {
                     let _ = self.previews.send(PreviewJob::Pretty { window: id, req });
                 }
@@ -1561,6 +1570,11 @@ impl<P: Platform> Handler<P> {
                 Done::Preview { window, gen, data } => {
                     if let Some(st) = self.windows.get_mut(&window) {
                         st.app.on_preview(gen, data);
+                    }
+                }
+                Done::JsonRows { window, gen, rows } => {
+                    if let Some(st) = self.windows.get_mut(&window) {
+                        st.app.on_json_rows(gen, rows);
                     }
                 }
                 Done::Pretty { window, gen, result } => {

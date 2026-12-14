@@ -5,13 +5,17 @@ fn styled_text(ext: &[u8]) -> bool {
     TYPES.iter().any(|e| ext.eq_ignore_ascii_case(e))
 }
 
+pub fn is_json(kind: Kind) -> bool {
+    matches!(kind, Kind::Code(i) if super::syntax::SYNTAXES.get(i as usize).is_some_and(|s| s.name == "JSON"))
+}
+
+pub fn is_html(ext: &[u8]) -> bool {
+    [b"html".as_slice(), b"htm", b"xhtml", b"shtml"].iter().any(|e| ext.eq_ignore_ascii_case(e))
+}
+
 pub fn has_source(kind: Kind, ext: &[u8]) -> bool {
-    match kind {
-        Kind::Markdown | Kind::Rtf | Kind::Code(_) => true,
-        Kind::Text => styled_text(ext),
-        Kind::Other => super::is_svg(ext) || ext.eq_ignore_ascii_case(b"fb2") || ext.eq_ignore_ascii_case(b"eml"),
-        _ => false,
-    }
+    const RENDERED: &[&[u8]] = &[b"csv", b"tsv", b"fb2", b"eml"];
+    matches!(kind, Kind::Markdown | Kind::Rtf) || is_json(kind) || is_html(ext) || super::is_svg(ext) || RENDERED.iter().any(|e| ext.eq_ignore_ascii_case(e))
 }
 
 pub fn build_file(kind: Kind, ext: &[u8], bytes: &[u8]) -> Doc {

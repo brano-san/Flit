@@ -55,6 +55,7 @@ no_extension = "keine Dateierweiterung"
 [filter]
 lines = ["{n} Zeile filtern…", "{n} Zeilen filtern…"]
 files = ["{n} Datei filtern…", "{n} Dateien filtern…"]
+nodes = ["{n} Knoten filtern…", "{n} Knoten filtern…"]
 
 [pretty]
 button = "Formatieren"
@@ -110,3 +111,23 @@ rendered = "Formatiert"
 original = "Original"
 show_original = "Original anzeigen"
 show_rendered = "Formatiert anzeigen"
+
+[json]
+object = "Objekt"
+array = "Array"
+keys = "Schlüssel"
+nodes = "Knoten"
+depth = "Max. Tiefe"
+invalid = "Fehler in Zeile {line}, Spalte {column}"
+too_large = "JSON-Baum bis 8 MiB verfügbar"
+copy_value = "Wert kopieren"
+copy_key = "Schlüssel kopieren"
+copy_path = "Pfad kopieren"
+
+[html]
+image = "[Bild: {alt}]"
+links = "Links"
+images = "Bilder"
+scripts = "Skripte"
+tables = "Tabellen"
+forms = "Formulare"

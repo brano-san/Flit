@@ -39,6 +39,8 @@ pub struct Node {
     pub children: Vec<usize>,
     pub selected: bool,
     pub enabled: bool,
+    pub level: Option<u32>,
+    pub expanded: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -51,13 +53,13 @@ pub const ROOT_ID: u64 = 1;
 
 impl Tree {
     pub fn new(name: impl Into<String>, bounds: Rect) -> Self {
-        let root = Node { id: ROOT_ID, role: Role::Window, name: name.into(), help: String::new(), value: String::new(), bounds, parent: 0, children: Vec::new(), selected: false, enabled: true };
+        let root = Node { id: ROOT_ID, role: Role::Window, name: name.into(), help: String::new(), value: String::new(), bounds, parent: 0, children: Vec::new(), selected: false, enabled: true, level: None, expanded: None };
         Self { nodes: vec![root], focus: None }
     }
 
     pub fn add(&mut self, parent: usize, id: u64, role: Role, name: impl Into<String>, bounds: Rect) -> usize {
         let k = self.nodes.len();
-        self.nodes.push(Node { id, role, name: name.into(), help: String::new(), value: String::new(), bounds, parent, children: Vec::new(), selected: false, enabled: true });
+        self.nodes.push(Node { id, role, name: name.into(), help: String::new(), value: String::new(), bounds, parent, children: Vec::new(), selected: false, enabled: true, level: None, expanded: None });
         self.nodes[parent].children.push(k);
         k
     }

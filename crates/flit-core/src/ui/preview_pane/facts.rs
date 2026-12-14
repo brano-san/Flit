@@ -176,7 +176,7 @@ impl App {
         }
         let p = &mut self.preview;
         let f = &mut p.fields;
-        if f.selected.is_none() && (matches!(p.content, Content::Doc(_)) || p.visual.is_some() && !matches!(p.content, Content::Basic(_))) && (f.card || key != Key::Home || m.shift) {
+        if f.selected.is_none() && (matches!(p.content, Content::Doc(_) | Content::Json(_)) || p.visual.is_some() && !matches!(p.content, Content::Basic(_))) && (f.card || key != Key::Home || m.shift) {
             return false;
         }
         let Some(last) = f.rows.len().checked_sub(1) else { return false };
@@ -199,7 +199,7 @@ impl App {
             }
             _ => return false,
         }
-        if f.selected.is_some() && !f.card && matches!(p.content, Content::Doc(_)) {
+        if f.selected.is_some() && !f.card && matches!(p.content, Content::Doc(_) | Content::Json(_)) {
             p.pick = Pick::default();
         }
         f.origin = None;

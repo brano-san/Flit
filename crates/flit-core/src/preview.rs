@@ -1,5 +1,7 @@
 mod formats;
-pub use formats::{build_file, has_source};
+pub mod html;
+pub mod json;
+pub use formats::{build_file, has_source, is_html, is_json};
 pub mod markdown;
 pub mod pdf;
 pub mod syntax;
@@ -84,7 +86,10 @@ pub enum PrettyFormat {
 
 impl PrettyFormat {
     pub fn for_ext(ext: &[u8]) -> Option<Self> {
-        [(b"json".as_slice(), Self::Json), (b"yaml", Self::Yaml), (b"yml", Self::Yaml), (b"toml", Self::Toml), (b"xml", Self::Xml)].into_iter().find_map(|(suffix, format)| ext.eq_ignore_ascii_case(suffix).then_some(format))
+        if is_json(kind(ext)) && !json::relaxed(ext) && !json::records(ext) {
+            return Some(Self::Json);
+        }
+        [(b"yaml".as_slice(), Self::Yaml), (b"yml", Self::Yaml), (b"toml", Self::Toml), (b"xml", Self::Xml)].into_iter().find_map(|(suffix, format)| ext.eq_ignore_ascii_case(suffix).then_some(format))
     }
 }
 
@@ -347,6 +352,9 @@ impl ArchivePreview {
 
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
 pub struct Doc {
+    pub html: Option<Box<html::Summary>>,
+    pub links: Vec<(Range<u32>, String)>,
+    pub json_error: Option<json::Error>,
     pub archive: Option<Box<ArchivePreview>>,
     pub text: String,
     pub runs: Vec<Run>,
@@ -730,6 +738,7 @@ pub struct PropGroup {
 
 #[derive(Clone, Debug)]
 pub enum PreviewData {
+    Json(json::Tree),
     Doc(Doc),
     Image(Bitmap),
     Folder(FolderSummary),

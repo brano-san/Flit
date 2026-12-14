@@ -25,6 +25,10 @@ fn sample() -> Tree {
     t.nodes[hidden].selected = true;
     let files = t.add(0, 3, Role::List, "Files", Rect::new(0.0, 30.0, 400.0, 270.0));
     t.add(files, 30, Role::ListItem, "a.txt", Rect::new(0.0, 30.0, 400.0, 20.0));
+    let tree = t.add(0, 4, Role::Tree, "JSON", Rect::new(0.0, 90.0, 400.0, 100.0));
+    let items = t.add(tree, 40, Role::TreeItem, "items: [3]", Rect::new(0.0, 90.0, 400.0, 20.0));
+    t.nodes[items].level = Some(2);
+    t.nodes[items].expanded = Some(false);
     t.focus = Some(copy);
     t
 }
@@ -113,6 +117,14 @@ fn a_hidden_window_exposes_names_roles_and_help_through_ui_automation() {
         let row: IUIAutomationSelectionItemPattern = by_name("a.txt").GetCurrentPatternAs(UIA_SelectionItemPatternId).unwrap();
         row.Select().unwrap();
         wait_for((WM_A11Y_SELECT, 30));
+
+        let items = by_name("items: [3]");
+        assert_eq!(items.CurrentControlType().unwrap(), UIA_TreeItemControlTypeId);
+        assert_eq!(i32::try_from(&items.GetCurrentPropertyValue(UIA_LevelPropertyId).unwrap()).unwrap(), 2);
+        let branch: IUIAutomationExpandCollapsePattern = items.GetCurrentPatternAs(UIA_ExpandCollapsePatternId).unwrap();
+        assert_eq!(branch.CurrentExpandCollapseState().unwrap(), ExpandCollapseState_Collapsed);
+        branch.Expand().unwrap();
+        wait_for((WM_A11Y_INVOKE, 40));
 
         PostMessageW(Some(hwnd), WM_TEST_FOCUS, WPARAM(20), LPARAM(0)).unwrap();
         wait_for((WM_A11Y_FOCUS, 20));

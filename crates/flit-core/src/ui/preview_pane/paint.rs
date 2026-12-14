@@ -123,7 +123,7 @@ impl App {
         let rich = summary.is_some_and(|s| !s.short);
         let look = self.preview.look;
         let mut tools: Vec<(&str, PaneHit, bool)> = match &self.preview.content {
-            Content::Doc(d) if d.archive.is_some() => Vec::new(),
+            Content::Doc(d) if d.archive.is_some() || d.html.is_some() && !d.mono => Vec::new(),
             Content::Doc(d) => {
                 let wrap = self.preview.effective_wrap(d);
                 let mut v = vec![(G_WRAP, PaneHit::Tool(PaneTool::Wrap), wrap)];
@@ -145,11 +145,12 @@ impl App {
             tools.retain(|(_, hit, _)| *hit != PaneHit::Tool(PaneTool::Grid));
         }
         let source = self.preview.source_available();
-        let count = 4 + tools.len() + usize::from(source);
-        let source_gap = if source && !tools.is_empty() { self.s(4.0) } else { 0.0 };
-        let spacing = self.s(if tools.len() == 4 { 36.0 } else { 28.0 }) + source_gap;
+        let slots = if source { tools.len().max(3) } else { tools.len() };
+        let count = 4 + slots + usize::from(source);
+        let source_gap = if source { self.s(4.0) } else { 0.0 };
+        let spacing = self.s(if slots == 4 { 36.0 } else { 28.0 }) + source_gap;
         let rich = rich && r.w >= spacing + self.s(50.0) + count as f32 * self.s(15.0);
-        let reserve = spacing + self.s(if rich { 50.0 } else { 30.0 });
+        let reserve = spacing + self.s(if rich || source { 50.0 } else { 30.0 });
         let bw = self.s(TOOL_W).min(((r.w - reserve) / count as f32).floor().max(self.s(12.0)));
         let y = r.y + ((r.h - bw) / 2.0).round();
         let mut x = r.x + self.s(6.0);
@@ -171,8 +172,12 @@ impl App {
             x += bw;
         }
         x += self.s(8.0);
-        if !tools.is_empty() {
+        if source || !tools.is_empty() {
             g.dl.rect(Rect::new(x - self.s(4.0), y + self.s(5.0), 1.0, bw - self.s(10.0)), t.separator);
+        }
+        if source {
+            self.toggle_tool(g, t, Rect::new(x, y, bw, bw), G_SOURCE, PaneHit::Source, self.preview.source);
+            x += bw + source_gap;
         }
         let image = self.zoomable_canvas();
         for (k, (glyph, hit, on)) in tools.into_iter().enumerate() {
@@ -188,20 +193,6 @@ impl App {
                 false => self.toggle_tool(g, t, Rect::new(x, y, bw, bw), glyph, hit, on),
             }
             x += bw;
-        }
-        if source {
-            x += source_gap;
-            let font = self.ui_font(11.5);
-            let label = self.preview.source_label().t();
-            let width = g.measure(label, font).ceil() + self.s(14.0);
-            let room = r.right() - x - self.s(if rich { 50.0 } else { 110.0 });
-            let (glyph, w, font) = if width <= room { (label, width, font) } else { ("<>", bw, FontStyle::new(FontFamily::Ui, font.px().min(bw * 0.52), false)) };
-            let button = Rect::new(x, y, w, bw);
-            let hit = PaneHit::Source;
-            let state = self.button(Hit::Preview(hit), self.preview.source, true);
-            Paint::new(g, t, self.scale).icon_button(button, glyph, font, state, t.text_dim);
-            self.preview.buttons.push((button, hit));
-            x += w;
         }
         let title = self.preview.subject.as_ref().filter(|_| !rich).map(|s| s.title.clone()).unwrap_or_default();
         let font = self.ui_font(12.5);
@@ -234,6 +225,7 @@ impl App {
 
     fn foot_blocks(&self) -> (Vec<FootBlock>, Option<(P, usize)>) {
         match &self.preview.content {
+            Content::Json(v) => (vec![("", self.settings.opts.inspector_size.to_string(), Some(PaneHit::Size))], Some((P::PreviewFilterNodes, v.rows().len()))),
             Content::Doc(d) if d.archive.is_some() => {
                 let shown = self.preview.doc.as_ref().map_or(d.paras.len(), |l| l.shown);
                 (vec![("", self.settings.opts.inspector_size.to_string(), Some(PaneHit::Size))], Some((P::PreviewFilterFiles, shown)))
@@ -682,6 +674,7 @@ impl App {
             return self.draw_types(g, t);
         }
         match &self.preview.content {
+            Content::Json(_) => return self.draw_json(g, t),
             Content::Doc(_) => return self.draw_doc(g, t),
             Content::Pdf(_) => return self.draw_pdf(g, t),
             Content::Image => return self.draw_image(g),
@@ -1008,6 +1001,11 @@ impl App {
             summary.record(&mut p.fields, b, body, g, t);
             if summary.height() > scroll {
                 summary.draw(g, t, body, &subject.title, summary_icon);
+                if !p.look.card && (d.html.is_some() || d.json_error.is_some()) && g.measure(&summary.subtitle, ui(12.0, sc, false)) > body.w - 40.0 * sc {
+                    let top = (body.y + 19.0 * sc).max(b.y);
+                    let bottom = (body.y + 40.0 * sc).min(b.bottom());
+                    p.buttons.push((Rect::new(body.x, top, body.w, (bottom - top).max(0.0)), PaneHit::Subtitle));
+                }
             }
             if let Some(cols) = columns {
                 let top = body.y + summary.height();
@@ -1092,6 +1090,19 @@ impl App {
                 let px = x0 + piece.x - shift;
                 let color = tone_color(t, dark, run.tone);
                 g.text(px, top + line.base, s, font, color, f32::INFINITY);
+                if !p.look.card && !d.links.is_empty() {
+                    let first = d.links.partition_point(|(range, _)| range.end <= piece.start);
+                    for (i, (range, _)) in d.links.iter().enumerate().skip(first).take_while(|(_, (range, _))| range.start < piece.end) {
+                        let x = |g: &mut Gfx<B>, at: u32| px + g.measure(&d.text[piece.start as usize..at as usize], font);
+                        let left = x(g, range.start.max(piece.start)).max(b.x);
+                        let right = x(g, range.end.min(piece.end)).min(b.right());
+                        let y = top.max(b.y);
+                        let bottom = (top + line.h).min(b.bottom());
+                        if right > left && bottom > y {
+                            p.buttons.push((Rect::new(left, y, right - left, bottom - y), PaneHit::HtmlLink(i)));
+                        }
+                    }
+                }
                 if run.strike {
                     let w = g.measure(s, font);
                     let y = top + line.base - (g.metrics(font).ascent * 0.35).round();

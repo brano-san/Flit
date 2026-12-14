@@ -18,6 +18,14 @@ const PAD_Y: f32 = 8.0;
 const LINE_GAP: f32 = 6.0;
 const MAX_W: f32 = 520.0;
 
+pub(super) fn clipped(s: &str, max: usize) -> &str {
+    let mut end = s.len().min(max);
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Tip {
     pub hit: Hit,
@@ -280,6 +288,9 @@ impl App {
                 PaneHit::Tool(PaneTool::Scale(Scale::Original)) => text(S::TooltipInspectorOriginal, "inspector.scale"),
                 PaneHit::Tool(PaneTool::Scale(Scale::Custom)) => text(S::TooltipInspectorCustom, "inspector.scale"),
                 PaneHit::Tool(PaneTool::Grid) => text(S::TooltipInspectorGrid, "inspector.grid"),
+                PaneHit::JsonRow(id) => (self.json_tip(id)?, None),
+                PaneHit::Subtitle => (self.preview_subtitle()?, None),
+                PaneHit::HtmlLink(index) => (self.html_link_tip(index)?, None),
                 PaneHit::ArchivePath(index) => (self.archive_path_tip(index)?, None),
                 PaneHit::Title => text(S::TooltipInspectorTitle, ""),
                 PaneHit::CardDetails => text(S::TooltipInspectorDetails, "inspector.details"),
@@ -329,8 +340,24 @@ impl App {
         let second_w = if text.command.is_some() { lead_w + s(6.0) + cmd_w + s(8.0) + caps_w } else { 0.0 };
         let cap_h = line_h + s(6.0);
         let max_w = s(MAX_W).min(w - 2.0 * s(GAP));
-        let mut rows = vec![text.line.as_str()];
         let room = (max_w - 2.0 * s(PAD_X)).max(1.0);
+        let mut rows = Vec::new();
+        if matches!(tip.hit, Hit::Preview(PaneHit::JsonRow(_) | PaneHit::HtmlLink(_) | PaneHit::Subtitle)) {
+            let limit = ((h - 2.0 * s(GAP + PAD_Y)) / (line_h + s(2.0))).max(1.0) as usize;
+            let mut rest = text.line.as_str();
+            while !rest.is_empty() {
+                let part = clipped(rest, 1024);
+                if rows.len() + 1 == limit || part.len() == rest.len() && p.g.measure(part, font) <= room {
+                    rows.push(part);
+                    break;
+                }
+                let end = p.g.hit(part, font, (room - s(6.0)).max(1.0)).max(part.chars().next().map_or(0, char::len_utf8));
+                rows.push(&rest[..end]);
+                rest = &rest[end..];
+            }
+        } else {
+            rows.push(text.line.as_str());
+        }
         for line in &text.details {
             if tip.pinned && p.g.measure(line, font) > room {
                 rows.extend(super::settings_page::wrap(p.g, line, font, room));

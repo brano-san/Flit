@@ -443,7 +443,7 @@ pub static SYNTAXES: &[Syntax] = &[
     syn("TOML", &["toml", "lock"], HASH, &[], DQ_SQ, LITERALS),
     syn("YAML", &["yml", "yaml"], HASH, &[], DQ_SQ, LITERALS),
     syn("INI", &["ini", "cfg", "conf", "inf", "reg", "url", "desktop", "properties", "gitconfig", "editorconfig", "env"], &[";", "#"], &[], DQ, LITERALS),
-    Syntax { markup: true, ..syn("XML", &["xml", "html", "htm", "xhtml", "svg", "xaml", "csproj", "vcxproj", "props", "targets", "plist", "resx", "config", "manifest", "nuspec", "xsd", "xsl"], &[], &[("<!--", "-->")], DQ_SQ, &[]) },
+    Syntax { markup: true, ..syn("XML", &["xml", "html", "htm", "xhtml", "shtml", "svg", "xaml", "csproj", "vcxproj", "props", "targets", "plist", "resx", "config", "manifest", "nuspec", "xsd", "xsl"], &[], &[("<!--", "-->")], DQ_SQ, &[]) },
     syn("CSS", &["css", "scss", "less"], &[], C_BLOCK, DQ_SQ, CSS),
     Syntax { diff: true, ..syn("Diff", &["diff", "patch"], &[], &[], &[], &[]) },
     Syntax { ident_extra: b".-", ..syn("Make", &["mk", "mak", "make"], HASH, &[], DQ_SQ, MAKE) },

@@ -10,7 +10,7 @@ const DASH: &str = "—";
 
 pub(super) struct Summary {
     icon: &'static str,
-    subtitle: String,
+    pub(super) subtitle: String,
     metrics: Vec<(S, String)>,
     packed: Option<f32>,
     stacked: bool,
@@ -51,6 +51,20 @@ impl Summary {
                 value
             }
         };
+        let encoding = (S::PreviewSummaryEncoding, doc.encoding.to_owned());
+        if let Some(h) = &doc.html {
+            let subtitle = ["HTML", &h.title, &h.lang].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+            let metrics = vec![encoding, (S::PreviewHtmlLinks, count(h.links)), (S::PreviewHtmlImages, count(h.images)), (S::PreviewHtmlScripts, count(h.scripts)), (S::PreviewHtmlTables, count(h.tables)), (S::PreviewHtmlForms, count(h.forms))];
+            return Some(Self::structured(g, subtitle, metrics, width, scale));
+        }
+        if let Some(error) = doc.json_error {
+            let subtitle = match error {
+                preview::json::Error::TooLarge => S::PreviewJsonTooLarge.t().to_owned(),
+                preview::json::Error::Invalid { line, column } => crate::tr!(S::PreviewJsonInvalid, line = line, column = column),
+                preview::json::Error::Cancelled => return None,
+            };
+            return Some(Self::structured(g, subtitle, vec![bytes, encoding], width, scale));
+        }
         let mut packed = None;
         let (icon, subtitle, metrics) = if let Some(a) = &doc.archive {
             let format = match a.format {
@@ -82,6 +96,26 @@ impl Summary {
             (icon, label, [bytes, (S::PreviewSummaryLines, count(doc.paras.len() - tail)), (S::PreviewSummaryEncoding, encoding.to_owned())])
         };
         Some(Self::arrange(g, Self { icon, subtitle, metrics: metrics.into(), packed, stacked: false, multiline: 0, scale, short }, width))
+    }
+
+    fn structured<B: TextBackend>(g: &mut Gfx<B>, subtitle: String, metrics: Vec<(S, String)>, width: f32, scale: f32) -> Self {
+        Self::arrange(g, Self { icon: CODE, subtitle, metrics, packed: None, stacked: false, multiline: 0, scale, short: false }, width)
+    }
+
+    pub(super) fn json<B: TextBackend>(g: &mut Gfx<B>, data: &preview::json::Data, bytes: u64, width: f32, scale: f32, decimal: bool) -> Self {
+        let mut metrics = Vec::new();
+        let kind = match data.raw(0).as_bytes()[0] {
+            b'{' => Some((S::PreviewJsonObject, S::PreviewJsonKeys)),
+            b'[' => Some((S::PreviewJsonArray, S::PreviewFieldItems)),
+            _ => None,
+        };
+        let mut subtitle = String::from("JSON");
+        if let Some((label, count)) = kind {
+            subtitle = format!("JSON · {}", label.t());
+            metrics.push((count, crate::ui::thousands(data.nodes[0].count as u64)));
+        }
+        metrics.extend([(S::PreviewJsonNodes, crate::ui::thousands(data.nodes.len() as u64)), (S::PreviewJsonDepth, data.depth.to_string()), (S::DetailsColumnSize, size(bytes, decimal)), (S::PreviewSummaryEncoding, data.encoding.to_owned())]);
+        Self::structured(g, subtitle, metrics, width, scale)
     }
 
     fn visual<B: TextBackend>(g: &mut Gfx<B>, pane: &PreviewPane, scale: f32) -> Option<Self> {
@@ -386,6 +420,10 @@ impl PreviewPane {
 }
 
 impl App {
+    pub(in crate::ui) fn preview_subtitle(&self) -> Option<String> {
+        Some(self.preview.doc.as_ref()?.summary.as_ref()?.subtitle.clone())
+    }
+
     pub(in crate::ui) fn archive_path_tip(&self, index: u32) -> Option<String> {
         let Content::Doc(doc) = &self.preview.content else { return None };
         let row = doc.archive.as_ref()?.rows.get(index as usize)?;
@@ -397,7 +435,7 @@ impl App {
         let Some(s) = &p.subject else { return };
         let Some(summary) = p.visual.as_ref().or_else(|| p.doc.as_ref()?.summary.as_ref()) else { return };
         let b = p.r.body;
-        let body = Rect { y: if matches!(p.content, Content::Basic(_) | Content::Doc(_)) { b.y - p.scroll } else { b.y }, ..b };
+        let body = Rect { y: if matches!(p.content, Content::Basic(_) | Content::Doc(_) | Content::Json(_)) { b.y - p.scroll } else { b.y }, ..b };
         let id = |key: usize| hash::hash(&("preview summary", p.gen, key));
         let title = t.add(parent, id(0), Role::Text, &s.title, if summary.short { p.r.title } else { Rect { h: self.s(41.0), ..body } });
         t.nodes[title].help.clone_from(&summary.subtitle);

@@ -458,6 +458,7 @@ pub enum Effect {
     Search(SearchRequest),
     Preview(PreviewRequest),
     PrettyPreview(PreviewRequest),
+    FilterJson(crate::preview::json::Filter),
     PreviewFacts(PreviewRequest),
     PreviewPdfPage { req: PreviewRequest, page: u32, tile: Option<crate::preview::pdf::Tile> },
     ViewPictures { tab: TabId, ask: u64, snap: Arc<crate::listing::DirSnapshot>, cancel: GenToken },

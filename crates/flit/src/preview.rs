@@ -249,7 +249,49 @@ fn source(path: &FsPath, ext: &[u8]) -> Option<PreviewData> {
     } else {
         reader.take(TEXT_BYTES as u64).read_to_end(&mut bytes).ok()?;
     }
-    (!preview::looks_binary(&bytes)).then(|| PreviewData::Doc(preview::build(Kind::Source, &bytes)))
+    let syntax = std::str::from_utf8(ext).ok().and_then(|e| preview::syntax::by_ext(if e.eq_ignore_ascii_case("fb2") { "xml" } else { e }));
+    (!preview::looks_binary(&bytes)).then(|| PreviewData::Doc(preview::build(syntax.map_or(Kind::Source, Kind::Code), &bytes)))
+}
+
+fn structured(req: &PreviewRequest, ext: &[u8]) -> Option<PreviewData> {
+    let source = req.kind == Kind::Source;
+    let current = || req.cancel.is_current(req.gen);
+    let html = preview::is_html(ext);
+    let (mut file, meta) = regular_file(&std_path(&req.path))?;
+    let limit = preview::PRETTY_FILE_LIMIT;
+    let large = meta.len() > limit || req.size > limit;
+    let cap = if html || large || source { TEXT_BYTES } else { limit as usize + 1 };
+    let mut bytes = Vec::with_capacity(cap.min(meta.len() as usize));
+    while bytes.len() < cap && current() {
+        let n = (cap - bytes.len()).min(TEXT_BYTES);
+        if file.by_ref().take(n as u64).read_to_end(&mut bytes).ok()? < n {
+            break;
+        }
+    }
+    if !current() || preview::looks_binary(&bytes) {
+        return None;
+    }
+    if html {
+        let mut doc = preview::html::build(&bytes, source, current)?;
+        doc.truncated |= meta.len() > bytes.len() as u64;
+        return Some(PreviewData::Doc(doc));
+    }
+    let error = if large {
+        Some(preview::json::Error::TooLarge)
+    } else if source {
+        None
+    } else {
+        match preview::json::parse(&bytes, ext, current) {
+            Ok(tree) => return Some(PreviewData::Json(tree)),
+            Err(preview::json::Error::Cancelled) => return None,
+            Err(error) => Some(error),
+        }
+    };
+    bytes.truncate(TEXT_BYTES);
+    let mut doc = preview::build(preview::kind(b"json"), &bytes);
+    doc.json_error = error;
+    doc.truncated |= meta.len() > bytes.len() as u64;
+    Some(PreviewData::Doc(doc))
 }
 
 pub fn load<S: Shell>(shell: &mut S, req: &PreviewRequest) -> Option<PreviewData> {
@@ -260,6 +302,10 @@ pub fn load<S: Shell>(shell: &mut S, req: &PreviewRequest) -> Option<PreviewData
         return Some(PreviewData::Props(shell.properties(&req.path)));
     }
     let ext = extension(&req.path);
+    if matches!(req.kind, Kind::Source | Kind::Code(_)) && (preview::is_html(ext) || preview::is_json(preview::kind(ext))) {
+        let data = structured(req, ext);
+        return req.cancel.is_current(req.gen).then(|| data.unwrap_or_else(cannot_open));
+    }
     let render_file = !matches!(req.kind, Kind::Folder | Kind::Source);
     if render_file && is_ours(ext) {
         return Some(PreviewData::Basic { poster: None, note: None });
