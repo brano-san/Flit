@@ -17,7 +17,7 @@ pub enum PathKind {
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct FsPath {
-    s: Vec<u8>,
+    s: Box<[u8]>,
     root: u16,
     kind: PathKind,
 }
@@ -40,19 +40,19 @@ pub fn is_label(input: &[u8], label: S) -> bool {
 
 impl FsPath {
     pub fn computer() -> Self {
-        Self { s: Vec::new(), root: 0, kind: PathKind::Computer }
+        Self { s: Box::default(), root: 0, kind: PathKind::Computer }
     }
 
     pub fn unix_root() -> Self {
-        Self { s: vec![b'/'], root: 1, kind: PathKind::Unix }
+        Self { s: Box::new(*b"/"), root: 1, kind: PathKind::Unix }
     }
 
     pub fn recycle_bin() -> Self {
-        Self { s: RECYCLE_BIN_SHELL.as_bytes().to_vec(), root: RECYCLE_BIN_SHELL.len() as u16, kind: PathKind::RecycleBin }
+        Self { s: RECYCLE_BIN_SHELL.as_bytes().into(), root: RECYCLE_BIN_SHELL.len() as u16, kind: PathKind::RecycleBin }
     }
 
     pub fn home_page() -> Self {
-        Self { s: HOME_SHELL.as_bytes().to_vec(), root: HOME_SHELL.len() as u16, kind: PathKind::Home }
+        Self { s: HOME_SHELL.as_bytes().into(), root: HOME_SHELL.len() as u16, kind: PathKind::Home }
     }
 
     pub fn network() -> Self {
@@ -132,17 +132,17 @@ impl FsPath {
         if rest.contains(['?', '#', '\\']) {
             return None;
         }
-        let mut path = Self::shell(base.as_bytes(), b"")?;
+        let mut s = base.into_bytes();
+        s.push(b'\\');
+        let root = u16::try_from(s.len()).ok()?;
         for part in rest.split('/').filter(|part| !part.is_empty()) {
             let name = crate::name::percent_decode(part.as_bytes());
-            match name.as_slice() {
-                b"." => {}
-                b".." => path = path.parent_in_root().unwrap_or(path),
-                name if name.contains(&0) || name.contains(&b'/') || name.contains(&b'\\') => return None,
-                name => path.push(name),
+            if name.contains(&0) || name.contains(&b'/') || name.contains(&b'\\') {
+                return None;
             }
+            Self::add_segment(&mut s, root, b'\\', &name);
         }
-        Some(path)
+        Some(Self { s: s.into_boxed_slice(), root, kind: PathKind::Shell })
     }
 
     fn normalized(self) -> Self {
@@ -218,8 +218,13 @@ impl FsPath {
         if input[0] == b'/' && (unix_host || input.get(1) != Some(&b'/')) {
             return Self::with_segments(b"/".to_vec(), PathKind::Unix, b'/', &input[1..]);
         }
-        let win: Vec<u8> = input.iter().map(|&c| if c == b'/' { b'\\' } else { c }).collect();
-        let mut rest: &[u8] = &win;
+        let win;
+        let mut rest = if input.contains(&b'/') {
+            win = input.iter().map(|&c| if c == b'/' { b'\\' } else { c }).collect::<Vec<_>>();
+            win.as_slice()
+        } else {
+            input
+        };
         let mut verbatim = false;
         if rest.starts_with(br"\\?\") || rest.starts_with(br"\\.\") {
             verbatim = true;
@@ -254,20 +259,27 @@ impl FsPath {
         None
     }
 
-    fn with_segments(root: Vec<u8>, kind: PathKind, sep: u8, rest: &[u8]) -> Option<Self> {
-        let mut p = Self { root: u16::try_from(root.len()).ok()?, s: root, kind };
+    fn with_segments(mut s: Vec<u8>, kind: PathKind, sep: u8, rest: &[u8]) -> Option<Self> {
+        let root = u16::try_from(s.len()).ok()?;
+        let rest = rest.strip_prefix(&[sep]).unwrap_or(rest);
+        s.reserve_exact(rest.len());
         for seg in rest.split(|&c| c == sep) {
-            match seg {
-                b"" | b"." => {}
-                b".." => {
-                    if let Some(up) = p.parent_in_root() {
-                        p = up;
-                    }
+            Self::add_segment(&mut s, root, sep, seg);
+        }
+        Some(Self { root, s: s.into_boxed_slice(), kind })
+    }
+
+    fn add_segment(s: &mut Vec<u8>, root: u16, sep: u8, seg: &[u8]) {
+        match seg {
+            b"" | b"." => {}
+            b".." => s.truncate(Self::parent_len(s, root, sep)),
+            _ => {
+                if s.len() > root as usize {
+                    s.push(sep);
                 }
-                _ => p.push(seg),
+                s.extend_from_slice(seg);
             }
         }
-        Some(p)
     }
 
     pub fn kind(&self) -> PathKind {
@@ -283,7 +295,7 @@ impl FsPath {
     }
 
     pub(crate) fn root_path(&self) -> Self {
-        Self { s: self.root_bytes().to_vec(), root: self.root, kind: self.kind }
+        Self { s: self.root_bytes().into(), root: self.root, kind: self.kind }
     }
 
     pub fn is_root(&self) -> bool {
@@ -303,9 +315,9 @@ impl FsPath {
     }
 
     pub fn is_inside(&self, folder: &Self) -> bool {
-        let (p, f) = (&self.s, &folder.s);
+        let (p, f) = (self.as_bytes(), folder.as_bytes());
         let head = p.get(..f.len()).filter(|_| p.len() > f.len());
-        head.is_some_and(|h| if folder.case_sensitive() { h == f.as_slice() } else { h.eq_ignore_ascii_case(f) }) && (folder.is_root() || p[f.len()] == folder.sep())
+        head.is_some_and(|h| if folder.case_sensitive() { h == f } else { h.eq_ignore_ascii_case(f) }) && (folder.is_root() || p[f.len()] == folder.sep())
     }
 
     pub fn sep(&self) -> u8 {
@@ -344,13 +356,6 @@ impl FsPath {
         }
     }
 
-    fn push(&mut self, seg: &[u8]) {
-        if !self.is_root() {
-            self.s.push(self.sep());
-        }
-        self.s.extend_from_slice(seg);
-    }
-
     pub fn join(&self, child: &[u8]) -> Self {
         if matches!(self.kind, PathKind::Computer | PathKind::RecycleBin | PathKind::Home) {
             let mut b = child.to_vec();
@@ -359,22 +364,25 @@ impl FsPath {
             }
             return Self::parse_bytes(&b).unwrap_or_else(Self::computer);
         }
-        let mut s = Vec::with_capacity(self.s.len() + 1 + child.len());
+        let mut s = Vec::with_capacity(self.s.len() + usize::from(!self.is_root()) + child.len());
         s.extend_from_slice(&self.s);
-        let mut p = Self { s, root: self.root, kind: self.kind };
-        p.push(child);
-        p.normalized()
+        if !self.is_root() {
+            s.push(self.sep());
+        }
+        s.extend_from_slice(child);
+        Self { s: s.into_boxed_slice(), root: self.root, kind: self.kind }.normalized()
+    }
+
+    fn parent_len(s: &[u8], root: u16, sep: u8) -> usize {
+        s.iter().rposition(|&c| c == sep).unwrap_or(0).max(root as usize)
     }
 
     fn parent_in_root(&self) -> Option<Self> {
         if self.is_root() {
             return None;
         }
-        let sep = self.sep();
-        let cut = self.s.iter().rposition(|&c| c == sep).unwrap_or(0).max(self.root as usize);
-        let mut p = self.clone();
-        p.s.truncate(cut);
-        Some(p)
+        let cut = Self::parent_len(&self.s, self.root, self.sep());
+        Some(Self { s: self.s[..cut].into(), root: self.root, kind: self.kind })
     }
 
     pub fn parent(&self) -> Option<Self> {
@@ -426,8 +434,8 @@ impl FsPath {
         let mut out = Vec::new();
         let mut p = Some(self.clone());
         while let Some(cur) = p {
-            out.push((name::display(cur.file_name()).into_owned(), cur.clone()));
             p = cur.parent();
+            out.push((name::display(cur.file_name()).into_owned(), cur));
         }
         out.reverse();
         out

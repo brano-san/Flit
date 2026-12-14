@@ -45,19 +45,19 @@ const EDITABLE: [(u32, S); 2] = [(attr::READONLY, S::PropertiesReadOnly), (attr:
 struct AttrEditing {
     items: Vec<FsPath>,
     at: usize,
-    offered: Vec<u32>,
+    folders: bool,
     shown: u32,
     unblock_at: Option<usize>,
 }
 
 impl AttrEditing {
     fn op(&self, controls: &[Control]) -> Option<FileOp> {
-        let flags: Vec<bool> = match controls.get(self.at) {
-            Some(Control::Flags { items, .. }) => items.iter().map(|(_, on)| *on).collect(),
-            _ => Vec::new(),
+        let flags = match controls.get(self.at) {
+            Some(Control::Flags { items, .. }) => items.as_slice(),
+            _ => &[],
         };
         let (mut set, mut clear) = (0, 0);
-        for (&bit, on) in self.offered.iter().zip(flags) {
+        for ((bit, _), &(_, on)) in editable_attributes(self.folders).zip(flags) {
             let had = self.shown & bit != 0;
             if on && !had {
                 set |= bit;
@@ -70,11 +70,8 @@ impl AttrEditing {
     }
 }
 
-fn editable_attributes(entries: &[Entry]) -> (Vec<u32>, u32) {
-    let folders = entries.iter().any(|e| e.is_dir());
-    let offered: Vec<u32> = EDITABLE.iter().map(|&(bit, _)| bit).filter(|&bit| bit != attr::READONLY || !folders).collect();
-    let shown = entries.iter().fold(attr::READONLY | attr::HIDDEN, |acc, e| acc & e.attrs);
-    (offered, shown)
+fn editable_attributes(folders: bool) -> impl Iterator<Item = (u32, S)> {
+    EDITABLE.into_iter().filter(move |&(bit, _)| bit != attr::READONLY || !folders)
 }
 
 pub(super) fn measured_items(paths: &[FsPath], entries: &[Entry], archive_root: bool) -> Vec<(FsPath, Option<u64>)> {
@@ -214,10 +211,11 @@ impl App {
         }
         let editing = !self.caps.unix_paths && !packed && !folder && matches!(t.view_loc, Location::Local(_)) && paths.iter().all(|p| matches!(p.kind(), PathKind::Drive | PathKind::Unc));
         let attr_editing = editing.then(|| {
-            let (offered, shown) = editable_attributes(&entries);
-            let names = offered.iter().filter_map(|&bit| EDITABLE.iter().find(|(b, _)| *b == bit)).map(|&(bit, label)| (label.t().to_owned(), shown & bit != 0)).collect();
+            let folders = entries.iter().any(Entry::is_dir);
+            let shown = entries.iter().fold(attr::READONLY | attr::HIDDEN, |acc, e| acc & e.attrs);
+            let names = editable_attributes(folders).map(|(bit, label)| (label.t().to_owned(), shown & bit != 0)).collect();
             controls.push(Control::flags(S::PropertiesAttributes.t(), names));
-            AttrEditing { items: paths.clone(), at: controls.len() - 1, offered, shown, unblock_at: None }
+            AttrEditing { items: paths.clone(), at: controls.len() - 1, folders, shown, unblock_at: None }
         });
         if let [e] = entries.as_slice() {
             let (label, attrs) = if editing { ("", attributes_text(e.attrs & !(attr::READONLY | attr::HIDDEN))) } else { (S::PropertiesAttributes.t(), attributes_text(e.attrs)) };
