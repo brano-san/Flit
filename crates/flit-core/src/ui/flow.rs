@@ -26,14 +26,14 @@ struct Span {
 
 pub(super) struct Flow {
     p: FlowParams,
-    spans: Vec<Span>,
+    spans: smallvec::SmallVec<[Span; 1]>,
     end: f64,
 }
 
 impl Flow {
     pub fn new(p: FlowParams, v: Option<&DirView>) -> Self {
         let p = FlowParams { per: p.per.max(1), cell: (p.cell.0.max(1.0), p.cell.1.max(1.0)), head: p.head.max(1.0), ..p };
-        let mut f = Self { p, spans: Vec::new(), end: 0.0 };
+        let mut f = Self { p, spans: smallvec::SmallVec::new(), end: 0.0 };
         let Some(v) = v else { return f };
         let (groups, n) = (v.groups(), v.rows().len());
         if groups.is_empty() {

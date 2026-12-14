@@ -351,15 +351,14 @@ impl App {
         let gap = self.s(6.0);
         let chev_w = self.s(16.0);
         let now = self.last_frame.unwrap_or_else(Instant::now);
-        let here = self.current_location().clone();
-        if self.addr.shift_for.as_ref() != Some(&here) {
+        if self.addr.shift_for.as_ref() != Some(self.current_location()) {
             self.addr.shift = 0.0;
-            self.addr.shift_for = Some(here);
+            self.addr.shift_for = Some(self.current_location().clone());
         }
         let tab = &self.tabs.items[self.tabs.cur];
         let real = tab.crumbs.len();
         let ghosts = if self.settings.opts.breadcrumbs { &tab.ghosts[..] } else { &[] };
-        let crumbs: Vec<&(String, Location)> = tab.crumbs.iter().chain(ghosts).collect();
+        let crumbs: smallvec::SmallVec<[_; 8]> = tab.crumbs.iter().chain(ghosts).collect();
         let own = self.tabs.panels.here == self.tabs.panels.active;
         let open = match self.nav.palette.as_ref().map(|p| &p.pick) {
             Some(palette::Pick::Crumb(i)) if own => Some(*i),
@@ -370,7 +369,7 @@ impl App {
         }
         let skip = self.compact_skip(&tab.crumbs);
         let marked = |i: usize| if tab.subfolders && i + 1 == real { tab::SUBFOLDERS_MARK } else { "" };
-        let widths: Vec<f32> = crumbs.iter().enumerate().map(|(i, (label, _))| if i < skip { 0.0 } else { g.measure(label, font) + g.measure(marked(i), font) + 2.0 * gap }).collect();
+        let widths: smallvec::SmallVec<[f32; 8]> = crumbs.iter().enumerate().map(|(i, (label, _))| if i < skip { 0.0 } else { g.measure(label, font) + g.measure(marked(i), font) + 2.0 * gap }).collect();
         let n = widths.len();
         let span = |end: usize| widths[..end].iter().sum::<f32>() + chev_w * end.saturating_sub(1 + skip) as f32;
         let (all, upto) = (span(n), span(real));
@@ -385,8 +384,12 @@ impl App {
         let drop = self.drop_spot();
         let (left, right) = (x < view.x - 0.5, x + all > view.right() + 0.5);
         self.layout.crumb_arrows = if over { [Rect::new(area.x, area.y + s3, arrow_w, area.h - s6), Rect::new(area.x + arrow_w, area.y + s3, arrow_w, area.h - s6)] } else { [Rect::default(); 2] };
-        let mut rects = vec![Rect::default(); n];
-        let mut chevrons = vec![Rect::default(); n];
+        let mut rects = std::mem::take(&mut self.layout.crumbs);
+        let mut chevrons = std::mem::take(&mut self.layout.crumb_chevrons);
+        for slots in [&mut rects, &mut chevrons] {
+            slots.clear();
+            slots.resize(n, Rect::default());
+        }
         let visible = |r: Rect| if r.right() > view.x && r.x < view.right() { Rect::new(r.x.max(view.x), r.y, r.right().min(view.right()) - r.x.max(view.x), r.h) } else { Rect::default() };
         g.dl.set_clip(Some(view));
         for i in skip..n {
