@@ -100,7 +100,7 @@ fn list(archive: &FsPath, inner: &str, out: &mut ListingBuilder<'_>, utc_offset:
             children.len() - 1
         });
         let c = &mut children[k];
-        c.size += item.size;
+        c.size = c.size.saturating_add(item.size);
         c.dir |= cut.is_some() || item.dir;
         c.modified = c.modified.max(item.modified);
     }

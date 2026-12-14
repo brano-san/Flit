@@ -76,8 +76,8 @@ struct Plan<'a> {
 }
 
 impl Plan<'_> {
-    fn declared(&self) -> u64 {
-        self.steps.iter().map(|&(i, _)| self.index.items[i].size).sum()
+    fn declared(&self) -> Option<u64> {
+        self.steps.iter().try_fold(0u64, |total, &(i, _)| total.checked_add(self.index.items[i].size))
     }
 }
 
@@ -145,7 +145,7 @@ impl Out<'_> {
                 self.skipped.push(rel);
                 self.job.update(|p| {
                     p.items += 1;
-                    p.bytes += item.size;
+                    p.bytes = p.bytes.saturating_add(item.size);
                 });
                 Ok(None)
             }
@@ -200,7 +200,7 @@ impl Out<'_> {
                 return Err(bomb());
             }
             f.write_all(&buf[..n]).map_err(io_error)?;
-            self.job.update(|p| p.bytes += n as u64);
+            self.job.update(|p| p.bytes = p.bytes.saturating_add(n as u64));
         }
         stamp(&f, item.modified);
         Ok(())
@@ -380,7 +380,7 @@ fn rar(plan: &Plan<'_>, out: &mut Out<'_>, by_ordinal: &HashMap<usize, (usize, &
                             }
                         };
                         if result.is_ok() {
-                            out.job.update(|p| p.bytes += item.size);
+                            out.job.update(|p| p.bytes = p.bytes.saturating_add(item.size));
                         }
                         out.commit(&part, &dest, result)?;
                         next
@@ -410,7 +410,7 @@ fn no_space(need: u64, free: u64) -> PlatformError {
 }
 
 fn check(plan: &Plan<'_>, env: &Env<'_>) -> Result<(u64, u64), PlatformError> {
-    let declared = plan.declared();
+    let declared = plan.declared().ok_or_else(bomb)?;
     if plan.index.declared && declared > BOMB_FLOOR && declared / plan.index.packed.max(1) > BOMB_RATIO {
         return Err(bomb());
     }
@@ -471,7 +471,7 @@ pub fn archives(list: &[FsPath], dest: Option<&FsPath>, place: Place, job: &Job,
     job.update(|p| {
         p.stage = Stage::Running;
         p.total_items = work.iter().map(|(_, i, ..)| i.items.len() as u64).sum();
-        p.total_bytes = work.iter().map(|(_, i, ..)| i.items.iter().map(|x| x.size).sum::<u64>()).sum();
+        p.total_bytes = work.iter().flat_map(|(_, i, ..)| &i.items).fold(0u64, |total, item| total.saturating_add(item.size));
     });
     let mut done = Vec::new();
     for (a, index, target, own) in &work {
@@ -520,15 +520,19 @@ pub fn entries(archive: &FsPath, items: &[FsPath], dest: &FsPath, job: &Job, env
         sources.insert(inner[cut..].to_owned(), item.clone());
     }
     steps.sort_by_key(|&(i, _)| index.items[i].ordinal);
+    let plan = Plan { archive, index: &index, steps, target: dest.clone() };
     job.update(|p| {
         p.stage = Stage::Running;
-        p.total_items = steps.len() as u64;
-        p.total_bytes = steps.iter().map(|&(i, _)| index.items[i].size).sum();
+        p.total_items = plan.steps.len() as u64;
+        p.total_bytes = plan.declared().unwrap_or(u64::MAX);
     });
-    let plan = Plan { archive, index: &index, steps, target: dest.clone() };
     let pairs = |c: Vec<(String, String)>| c.into_iter().map(|(old, new)| (sources.get(&old).cloned().unwrap_or_else(|| archive.clone()), dest.join(new.as_bytes()))).collect::<Pairs>();
     match run(&plan, job, env) {
         Ok(c) => Ok(pairs(c)),
         Err((c, e)) => Err((pairs(c), e)),
     }
 }
+
+#[cfg(test)]
+#[path = "../test/extract.rs"]
+mod tests;

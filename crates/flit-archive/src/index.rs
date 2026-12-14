@@ -54,7 +54,7 @@ pub fn unix_ticks(secs: i64) -> i64 {
     if secs <= 0 {
         0
     } else {
-        (secs + UNIX_EPOCH_SECS) * TICKS_PER_SEC
+        secs.checked_add(UNIX_EPOCH_SECS).and_then(|s| s.checked_mul(TICKS_PER_SEC)).unwrap_or(0)
     }
 }
 
