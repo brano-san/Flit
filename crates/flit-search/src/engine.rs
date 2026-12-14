@@ -243,19 +243,17 @@ struct Prepared<'q> {
 }
 
 impl<'q> Prepared<'q> {
-    fn prefix_candidates<'v>(&self, v: &'v VolumeIndex) -> Option<(usize, &'v [u32], bool)> {
+    fn prefix_candidates<'v>(&self, v: &'v VolumeIndex) -> Option<(usize, &'v [u32])> {
         let (k, _, _) = self.driver.as_ref()?;
         let Filter::Match(Scope::Name, Pattern::Glob(pattern)) = &self.query.terms[*k].filter else { return None };
-        let end = memchr::memchr2(b'*', b'?', pattern)?;
-        if end == 0 {
+        let prefix = pattern.strip_suffix(b"*")?;
+        if prefix.is_empty() || memchr::memchr2(b'*', b'?', prefix).is_some() {
             return None;
         }
-        let prefix = &pattern[..end];
         let perm = &v.perms[Order::Name as usize];
         let from = perm.partition_point(|&i| v.lower_name(i) < prefix);
         let count = perm[from..].partition_point(|&i| v.lower_name(i).starts_with(prefix));
-        let exact = pattern[end..] == *b"*";
-        (exact || count <= perm.len() / 16).then_some((*k, &perm[from..from + count], exact))
+        Some((*k, &perm[from..from + count]))
     }
 
     fn new(query: &'q Query) -> Self {
@@ -526,8 +524,7 @@ fn scan(v: &VolumeIndex, p: &Prepared<'_>, scope: &PathScope, access: Option<&dy
     let children = if p.query.uses(&|f| matches!(f, Filter::Children(..))) { Some(v.child_counts(cancel)?) } else { None };
     let children = children.as_deref().map_or(&[][..], Vec::as_slice);
     let memo = &FilterMemo { paths: &paths, scope, children, depth: p.query.uses(&|f| matches!(f, Filter::Depth(..))) };
-    if let Some((k, candidates, exact)) = p.prefix_candidates(v) {
-        let skip = exact.then_some(k);
+    if let Some((k, candidates)) = p.prefix_candidates(v) {
         return chunks(candidates.len(), p.tasks)
             .into_par_iter()
             .map_init(Scratch::default, |sc, (a, b)| {
@@ -535,10 +532,10 @@ fn scan(v: &VolumeIndex, p: &Prepared<'_>, scope: &PathScope, access: Option<&dy
                     return None;
                 }
                 let part = &candidates[a..b];
-                if exact && p.query.terms.len() == 1 && scope.is_empty() && access.is_none() {
+                if p.query.terms.len() == 1 && scope.is_empty() && access.is_none() {
                     return Some(part.to_vec());
                 }
-                Some(part.iter().copied().filter(|&i| p.matches(v, i, skip, false, memo, sc) && visible(i)).collect())
+                Some(part.iter().copied().filter(|&i| p.matches(v, i, Some(k), false, memo, sc) && visible(i)).collect())
             })
             .collect();
     }
