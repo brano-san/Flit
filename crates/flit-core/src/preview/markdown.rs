@@ -49,7 +49,7 @@ impl Markdown {
     }
 
     fn code(&mut self, text: &str, lang: Option<u8>) {
-        let (mut expanded, mut state) = (String::new(), None);
+        let (mut expanded, mut state, mut spans) = (String::new(), None, Vec::new());
         for raw in text.lines() {
             let line = if raw.contains(['\t', '\r']) {
                 expanded.clear();
@@ -59,7 +59,7 @@ impl Markdown {
                 raw
             };
             if let Some(k) = lang {
-                self.doc.highlighted(line, &SYNTAXES[k as usize], &mut state);
+                self.doc.highlighted(line, &SYNTAXES[k as usize], &mut state, &mut spans);
             } else {
                 self.doc.run(line, Tone::Plain, false, true);
             }

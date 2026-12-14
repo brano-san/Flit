@@ -83,6 +83,20 @@ fn copied_images_get_straight_alpha_back_from_premultiplied_pixels() {
 }
 
 #[test]
+fn text_and_markdown_limit_unicode_at_the_same_boundary() {
+    let exact = "я".repeat(TEXT_CHARS);
+    let longer = format!("{exact}🚀");
+    for doc in [text_doc(&exact, None), markdown_doc(&exact)] {
+        assert_eq!(doc.text, exact);
+        assert!(!doc.truncated);
+    }
+    for doc in [text_doc(&longer, None), markdown_doc(&longer)] {
+        assert_eq!(doc.text, exact);
+        assert!(doc.truncated);
+    }
+}
+
+#[test]
 fn text_docs_are_capped_and_expand_tabs() {
     let d = text_doc("a\tb\r\nsecond", None);
     assert_eq!(texts(&d), ["a   b", "second"]);
