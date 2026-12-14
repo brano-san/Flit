@@ -510,11 +510,11 @@ pub fn add(items: &[FsPath], archive: &FsPath, inner: &str, job: &Job, env: &Env
     let dropped = |key: &str| drop_roots.iter().any(|r| key == r || (key.starts_with(r.as_str()) && key.as_bytes().get(r.len()) == Some(&b'/')));
     add_progress(job, &sources, if format == Format::Zip { 0 } else { index.entries as u64 }, if format == Format::Zip { 0 } else { index.unpacked });
     let part = real.with_file_name(format!("~{}-{}.flit-part", std::process::id(), crate::extract::next_part()));
+    if job.cancelled() {
+        return Err(fail(cancelled()));
+    }
+    let file = crate::security::create(&part).map_err(|e| fail(io_error(e)))?;
     let result = (|| -> Result<(), PlatformError> {
-        if job.cancelled() {
-            return Err(cancelled());
-        }
-        let file = crate::security::create(&part).map_err(io_error)?;
         crate::security::preserve(&original, &part).map_err(io_error)?;
         let written = file.try_clone().map_err(io_error)?;
         if format != Format::Zip {

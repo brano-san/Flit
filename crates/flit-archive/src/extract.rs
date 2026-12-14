@@ -68,6 +68,25 @@ fn existing_ancestor(p: &Path) -> Option<&Path> {
     p.ancestors().find(|a| a.exists())
 }
 
+fn directory_exists(path: &Path) -> io::Result<bool> {
+    let meta = match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        result => result?,
+    };
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+    }
+    if !meta.is_dir() {
+        return Err(io::ErrorKind::NotADirectory.into());
+    }
+    Ok(true)
+}
+
 struct Plan<'a> {
     archive: &'a FsPath,
     index: &'a Index,
@@ -111,9 +130,25 @@ impl Out<'_> {
         (rel, p, f)
     }
 
+    fn ensure_dir(&mut self, dir: &Path) -> Result<(), PlatformError> {
+        if dir == self.target || self.made.contains(dir) {
+            return Ok(());
+        }
+        let mut path = self.target.clone();
+        for component in dir.strip_prefix(&self.target).map_err(|_| io_error(io::ErrorKind::InvalidInput.into()))?.components() {
+            let std::path::Component::Normal(name) = component else { return Err(io_error(io::ErrorKind::InvalidInput.into())) };
+            path.push(name);
+            if !directory_exists(&path).map_err(io_error)? {
+                fs::create_dir(&path).map_err(io_error)?;
+            }
+        }
+        self.made.insert(path);
+        Ok(())
+    }
+
     fn dir(&mut self, rel: &str) -> Result<(), PlatformError> {
         let (_, p, _) = self.dest(rel);
-        fs::create_dir_all(&p).map_err(io_error)?;
+        self.ensure_dir(&p)?;
         self.job.update(|pr| pr.items += 1);
         Ok(())
     }
@@ -121,10 +156,7 @@ impl Out<'_> {
     fn prepare(&mut self, item: &Item, rel: &str) -> Result<Option<(PathBuf, bool)>, PlatformError> {
         let (rel, dest, dest_fs) = self.dest(rel);
         let parent = dest.parent().map(Path::to_path_buf).unwrap_or_else(|| self.target.clone());
-        if !self.made.contains(&parent) {
-            fs::create_dir_all(&parent).map_err(io_error)?;
-            self.made.insert(parent.clone());
-        }
+        self.ensure_dir(&parent)?;
         let Some(existing) = meta_of(&dest) else { return Ok(Some((dest, true))) };
         if existing.attrs & attr::DIR != 0 {
             self.skipped.push(rel);
@@ -173,12 +205,12 @@ impl Out<'_> {
     fn file(&mut self, item: &Item, rel: &str, declared: bool, reader: &mut dyn Read, read_failure: fn(io::Error) -> PlatformError) -> Result<(), PlatformError> {
         let Some((dest, fresh)) = self.prepare(item, rel)? else { return Ok(()) };
         let part = if fresh && declared && item.size <= DIRECT { dest.clone() } else { Self::part(&dest) };
-        let result = self.write(&part, item, declared, reader, read_failure);
+        let file = File::create_new(&part).map_err(io_error)?;
+        let result = self.write(file, item, declared, reader, read_failure);
         self.commit(&part, &dest, result)
     }
 
-    fn write(&mut self, part: &Path, item: &Item, declared: bool, reader: &mut dyn Read, read_failure: fn(io::Error) -> PlatformError) -> Result<(), PlatformError> {
-        let mut f = File::create_new(part).map_err(io_error)?;
+    fn write(&mut self, mut f: File, item: &Item, declared: bool, reader: &mut dyn Read, read_failure: fn(io::Error) -> PlatformError) -> Result<(), PlatformError> {
         let mut buf = vec![0u8; CHUNK];
         let mut total = 0u64;
         loop {
@@ -372,6 +404,7 @@ fn rar(plan: &Plan<'_>, out: &mut Out<'_>, by_ordinal: &HashMap<usize, (usize, &
                 match out.prepare(item, rel)? {
                     Some((dest, _)) => {
                         let part = Out::part(&dest);
+                        File::create_new(&part).map_err(io_error)?;
                         let (next, result) = match header.extract_to(&part) {
                             Ok(next) => (next, File::options().write(true).open(&part).map(|f| stamp(&f, item.modified)).map_err(io_error)),
                             Err(e) => {
@@ -465,7 +498,15 @@ pub fn archives(list: &[FsPath], dest: Option<&FsPath>, place: Place, job: &Job,
             Place::OwnFolder => true,
             Place::Smart => roots_of(&index) > 1,
         };
-        let target = if own { base.join(archive::stem(a.file_name())) } else { base };
+        let target = if own {
+            let stem = archive::stem(a.file_name());
+            if matches!(stem, b"" | b"." | b"..") || cfg!(windows) && !crate::names::safe_component(&flit_core::name::display(stem), true) {
+                return Err((Vec::new(), named(a, io_error(io::ErrorKind::InvalidInput.into()))));
+            }
+            base.join(stem)
+        } else {
+            base
+        };
         work.push((a, index, target, own));
     }
     job.update(|p| {
@@ -475,7 +516,7 @@ pub fn archives(list: &[FsPath], dest: Option<&FsPath>, place: Place, job: &Job,
     });
     let mut done = Vec::new();
     for (a, index, target, own) in &work {
-        let fresh = *own && !std_path(target).exists();
+        let fresh = *own && !directory_exists(&std_path(target)).map_err(|e| (done.clone(), named(a, io_error(e))))?;
         let plan = Plan { archive: a, index, steps: index.items.iter().enumerate().map(|(i, it)| (i, it.path.clone())).collect(), target: target.clone() };
         let result = run(&plan, job, env);
         let created = match &result {

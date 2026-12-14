@@ -234,6 +234,63 @@ fn hostile_names_never_leave_the_target() {
 }
 
 #[test]
+fn extraction_keeps_preexisting_staging_files_on_a_name_collision() {
+    let t = Temp::new("occupied");
+    t.write("data.zip", &raw_zip(&[(b"note", b"new", 0)]));
+    t.write("data.rar", &raw_rar(&[("note", b"new", false)]));
+    t.write("extra", b"more");
+    t.write("out/data.zip", &raw_zip(&[(b"note", b"old", 0)]));
+    t.write("out/note", b"old");
+    let first = extract::next_part() + 1;
+    let occupied: Vec<_> = (first..first + 32).map(|id| format!("out/~{}-{id}.flit-part", std::process::id())).collect();
+    for path in &occupied {
+        t.write(path, b"busy");
+    }
+    let zip = extract(&t.fs("data.zip"), &t.fs("out"), Place::Here);
+    let rar = extract(&t.fs("data.rar"), &t.fs("out"), Place::Here);
+    let _ = run(FileOp::Copy { items: vec![t.fs("extra")], dest: t.fs("out/data.zip") }, Resolve::Replace);
+    assert_eq!(occupied.iter().filter(|path| fs::read(t.path(path)).is_ok_and(|data| data == b"busy")).count(), occupied.len());
+    for path in occupied {
+        assert_eq!(t.read(&path), b"busy");
+    }
+    assert_eq!(t.read("out/note"), if zip.error.is_some() && rar.error.is_some() { b"old" } else { b"new" });
+}
+
+#[test]
+fn extraction_keeps_directory_links_intact_and_skips_their_contents() {
+    let t = Temp::new("linked-directory");
+    t.write("data.zip", &raw_zip(&[(b"sub/folder/note", b"new", 0)]));
+    t.write("out/existing/folder/note", b"old");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(t.path("out/existing"), t.path("out/sub")).unwrap();
+    #[cfg(windows)]
+    if let Err(e) = std::os::windows::fs::symlink_dir(t.path("out/existing"), t.path("out/sub")) {
+        if e.raw_os_error() == Some(1314) {
+            return;
+        }
+        panic!("{e}");
+    }
+    let out = extract(&t.fs("data.zip"), &t.fs("out"), Place::Here);
+    assert_eq!(t.read("out/existing/folder/note"), b"old");
+    assert!(out.error.is_some());
+    assert!(t.path("out/sub").is_symlink());
+    t.write("sub.zip", &raw_zip(&[(b"folder/note", b"new", 0)]));
+    let out = extract(&t.fs("sub.zip"), &t.fs("out"), Place::OwnFolder);
+    assert_eq!(t.read("out/existing/folder/note"), b"old");
+    assert!(out.error.is_some());
+}
+
+#[test]
+fn an_automatic_extraction_folder_must_be_a_child_of_the_destination() {
+    let t = Temp::new("automatic");
+    t.write("...zip", &raw_zip(&[(b"note", b"new", 0)]));
+    fs::create_dir_all(t.path("out")).unwrap();
+    let out = extract(&t.fs("...zip"), &t.fs("out"), Place::OwnFolder);
+    assert!(out.error.is_some());
+    assert!(!t.path("note").exists());
+}
+
+#[test]
 fn decompression_bombs_and_full_disks_are_refused() {
     let t = Temp::new("bomb");
     let mut zip = raw_zip(&[(b"huge.bin", b"tiny", 0)]);
