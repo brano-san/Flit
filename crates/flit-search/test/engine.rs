@@ -288,6 +288,12 @@ fn visibility_hides_entries_of_unlistable_folders() {
     let e = sample();
     let sort = Sort { key: SortKey::Name, descending: false };
     let deny = Deny("src");
+    for text in ["report*", "rep*txt", "r?port*", "report* !ext:zip"] {
+        let q = parse(text, clock()).unwrap();
+        let mut rs = e.search_as(&q, sort, Some(&deny), &|| false).unwrap();
+        let (batch, _) = e.rows(&mut rs, 0, 10);
+        assert!(batch.entries(true).unwrap().all(|(name, _)| name != b"Report.TXT"));
+    }
     let q = parse("report", clock()).unwrap();
     let mut rs = e.search_as(&q, sort, Some(&deny), &|| false).unwrap();
     assert_eq!(rs.total, 2, "Report.TXT lives in the hidden folder");
@@ -362,7 +368,7 @@ fn every_scan_path_agrees_with_the_plain_matcher() {
     v.commit();
     let e = ready(Engine { volumes: vec![v], version: 1 });
     let v = &e.volumes[0];
-    for text in [".", "r", "rep", "report-1", "докум", "ext:rs;h", "ext:", "ext:gz", "!ext:h", "size:>1k", "!size:<2k", "!dm:today", "rep size:<3k", "*.jpg", "img* !size:>4k", "regex:^rep\\d"] {
+    for text in [".", "r", "rep", "report-1", "докум", "ext:rs;h", "ext:", "ext:gz", "!ext:h", "size:>1k", "!size:<2k", "!dm:today", "rep size:<3k", "*.jpg", "img* !size:>4k", "ДОК*", "img_0042.jpg12*.h", "rep*", "missing*", "!rep*", "regex:^rep\\d"] {
         let q = parse(text, clock()).unwrap();
         let expected: Vec<u32> = (0..v.len() as u32)
             .filter(|&i| v.listed(i))

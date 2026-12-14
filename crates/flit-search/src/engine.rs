@@ -242,6 +242,21 @@ struct Prepared<'q> {
 }
 
 impl<'q> Prepared<'q> {
+    fn prefix_candidates<'v>(&self, v: &'v VolumeIndex) -> Option<(usize, &'v [u32], bool)> {
+        let (k, _, _) = self.driver.as_ref()?;
+        let Filter::Match(Scope::Name, Pattern::Glob(pattern)) = &self.query.terms[*k].filter else { return None };
+        let end = memchr::memchr2(b'*', b'?', pattern)?;
+        if end == 0 {
+            return None;
+        }
+        let prefix = &pattern[..end];
+        let perm = &v.perms[Order::Name as usize];
+        let from = perm.partition_point(|&i| v.lower_name(i) < prefix);
+        let count = perm[from..].partition_point(|&i| v.lower_name(i).starts_with(prefix));
+        let exact = pattern[end..] == *b"*";
+        (exact || count <= perm.len() / 16).then_some((*k, &perm[from..from + count], exact))
+    }
+
     fn new(query: &'q Query) -> Self {
         let finders = query
             .terms
@@ -477,6 +492,22 @@ fn scan(v: &VolumeIndex, p: &Prepared<'_>, scope: &PathScope, access: Option<&dy
     let children = if p.query.uses(&|f| matches!(f, Filter::Children(..))) { Some(v.child_counts(cancel)?) } else { None };
     let children = children.as_deref().map_or(&[][..], Vec::as_slice);
     let memo = &FilterMemo { paths: &paths, scope, children, depth: p.query.uses(&|f| matches!(f, Filter::Depth(..))) };
+    if let Some((k, candidates, exact)) = p.prefix_candidates(v) {
+        let skip = exact.then_some(k);
+        return chunks(candidates.len(), p.tasks)
+            .into_par_iter()
+            .map_init(Scratch::default, |sc, (a, b)| {
+                if cancel() {
+                    return None;
+                }
+                let part = &candidates[a..b];
+                if exact && p.query.terms.len() == 1 && scope.is_empty() && access.is_none() {
+                    return Some(part.to_vec());
+                }
+                Some(part.iter().copied().filter(|&i| p.matches(v, i, skip, false, memo, sc) && visible(i)).collect())
+            })
+            .collect();
+    }
     let parts: Vec<Option<Vec<u32>>> = match &p.driver {
         Some((k, finder, exact)) => {
             let skip = exact.then_some(*k);
