@@ -5,8 +5,11 @@ mod synthetic;
 
 use flit_core::listing::{ChangeKind, Label};
 use flit_core::preview::json;
+use flit_core::provider::OpCtl;
 use flit_core::sort::{self, CaseMode, ViewSpec};
+use flit_core::tags::{FileKey, TagStore, Tagged, Tags};
 use flit_core::thumbs::ThumbAtlas;
+use flit_core::ui::space_map::Report;
 use flit_core::ui::{App, Effect, Persisted};
 use flit_core::view::DirView;
 use flit_core::{DirChange, DirSnapshot, Entry, FsPath, ListingBuilder, Location, Meta, ProviderRequest};
@@ -26,7 +29,7 @@ fn stage<T>(name: &str, run: impl FnOnce() -> T) -> T {
 }
 
 fn directory(n: usize) {
-    let Some(path) = FsPath::parse(r"C:\bench") else { return };
+    let Some(path) = FsPath::parse(r"C:\bench") else { std::process::exit(1) };
     let mut view = stage("listing", || {
         let mut batch = |_: &ListingBuilder<'_>| true;
         let mut b = ListingBuilder::new(CaseMode::Insensitive, &mut batch);
@@ -104,6 +107,46 @@ fn thumbnails() {
     }
 }
 
+fn metadata() {
+    let Some(path) = FsPath::parse(r"C:\work\projects\flit\images") else { std::process::exit(1) };
+    let names: Vec<_> = (0..100_000).map(|id| format!("photo-{id}.jpg")).collect();
+    let paths = stage("parse_paths", || (0..10_000).filter_map(|_| FsPath::parse_bytes(path.as_bytes())).collect::<Vec<_>>());
+    assert_eq!(paths.len(), 10_000);
+    drop(paths);
+    let store = stage("tag_store", || {
+        let mut store = TagStore::default();
+        store.files.reserve(names.len());
+        for (i, name) in names.iter().enumerate() {
+            store.files.insert(FileKey { volume: 1, id: i as u64 }, Tagged { path: path.join(name.as_bytes()), mask: 1 });
+        }
+        store
+    });
+    let tags = stage("tags", || Tags::new(1, &store, &Default::default()));
+    assert_eq!(tags.files.len(), names.len());
+    assert!(tags.has_volume(1));
+    drop((tags, store));
+    let mut batch = |_: &ListingBuilder<'_>| true;
+    let mut b = ListingBuilder::new(CaseMode::Insensitive, &mut batch);
+    for name in &names {
+        b.push(name.as_bytes(), Meta::default());
+    }
+    b.keys.shrink();
+    b.listing.set_label(0, "Фотографии");
+    stage("relabel", || b.keys.relabel(&b.listing));
+    assert_eq!(b.keys.len(), names.len());
+    let ctl = OpCtl::default();
+    let map = stage("space_map", || {
+        let mut map = Report::new();
+        for (k, name) in names.iter().enumerate() {
+            map.push(0, name.as_bytes(), 1, k as u64);
+        }
+        map.finish(&ctl);
+        map
+    });
+    assert_eq!(map.children(0).len(), names.len());
+    stage("crumbs", || path.crumbs());
+}
+
 fn main() {
     println!("Entry={} FsPath={} Location={} DirSnapshot={} DirView={}", size_of::<Entry>(), size_of::<FsPath>(), size_of::<Location>(), size_of::<DirSnapshot>(), size_of::<DirView>());
     rayon::broadcast(|_| ());
@@ -117,4 +160,5 @@ fn main() {
     let data = format!("[{}]", vec![record; 10_000].join(","));
     let tree = stage("json", || json::parse(data.as_bytes(), b"json", || true));
     assert_eq!(tree.as_ref().map(|t| t.data.nodes.len()), Ok(90_001));
+    metadata();
 }
