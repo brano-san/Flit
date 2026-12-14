@@ -37,6 +37,32 @@ pub trait IndexSink {
 pub const NONE: u32 = u32::MAX;
 pub const ROOT: u32 = 1 << 30;
 pub const KEPT_ATTRS: u32 = attr::DIR | attr::HIDDEN | attr::SYSTEM | attr::READONLY | attr::LINK;
+const _: () = assert!(KEPT_ATTRS < 1 << 6);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct IndexAttrs(u8);
+
+impl IndexAttrs {
+    const ROOT_BIT: u8 = 1 << 6;
+    const DELETED_BIT: u8 = 1 << 7;
+
+    pub fn new(attrs: u32, root: bool) -> Self {
+        Self((attrs & KEPT_ATTRS) as u8 | if root { Self::ROOT_BIT } else { 0 })
+    }
+
+    #[inline]
+    pub fn bits(self) -> u32 {
+        let kept = u32::from(self.0) & KEPT_ATTRS;
+        let root = if self.0 & Self::ROOT_BIT != 0 { ROOT } else { 0 };
+        let deleted = if self.0 & Self::DELETED_BIT != 0 { attr::DELETED } else { 0 };
+        kept | root | deleted
+    }
+
+    fn set_deleted(&mut self, deleted: bool) {
+        self.0 = (self.0 & !Self::DELETED_BIT) | if deleted { Self::DELETED_BIT } else { 0 };
+    }
+}
+
 pub const MAX_DEPTH: usize = 1024;
 pub const FRESH_CHUNK: usize = 1 << 14;
 const MAX_NAME: usize = u16::MAX as usize;
@@ -81,7 +107,7 @@ pub struct FreshColumns {
     pub parents: Vec<u64>,
     pub sizes: Vec<u64>,
     pub modified: Vec<i64>,
-    pub attrs: Vec<u32>,
+    pub attrs: Vec<IndexAttrs>,
 }
 
 fn room<T>(settled: bool, v: &mut Vec<T>, extra: usize) {
@@ -150,7 +176,7 @@ pub struct VolumeIndex {
     seg_prefix: usize,
     pub sizes: Vec<u64>,
     pub modified: Vec<i64>,
-    pub attrs: Vec<u32>,
+    pub attrs: Vec<IndexAttrs>,
     pub perms: [Vec<u32>; 4],
     pub ranks: [Vec<u32>; 4],
     by_id: HashTable<u32>,
@@ -218,7 +244,7 @@ impl VolumeIndex {
     pub fn parent_id(&self, i: u32) -> u64 {
         let k = i as usize;
         match self.parents[k] {
-            _ if self.attrs[k] & ROOT != 0 => self.ids[k],
+            _ if self.attrs[k].bits() & ROOT != 0 => self.ids[k],
             NONE => self.orphan_parents.get(&i).copied().unwrap_or(self.ids[k]),
             p => self.ids[p as usize],
         }
@@ -285,12 +311,12 @@ impl VolumeIndex {
 
     #[inline]
     pub fn listed(&self, i: u32) -> bool {
-        self.attrs[i as usize] & (attr::DELETED | ROOT) == 0
+        self.attrs[i as usize].bits() & (attr::DELETED | ROOT) == 0
     }
 
     #[inline]
     pub fn is_dir(&self, i: u32) -> bool {
-        self.attrs[i as usize] & attr::DIR != 0
+        self.attrs[i as usize].bits() & attr::DIR != 0
     }
 
     #[inline]
@@ -335,7 +361,7 @@ impl VolumeIndex {
                 out.clear();
                 return;
             }
-            if self.attrs[cur as usize] & ROOT != 0 {
+            if self.attrs[cur as usize].bits() & ROOT != 0 {
                 break;
             }
             chain.push(cur);
@@ -459,7 +485,7 @@ impl VolumeIndex {
         let rooted = |i: usize| parent_ids[i] == ids[i];
         let lookup = |id: u64| by_id.find(hash::hash(&id), |&j| ids[j as usize] == id).copied();
         self.parents = (0..n).into_par_iter().map(|i| if rooted(i) { NONE } else { lookup(parent_ids[i]).unwrap_or(NONE) }).collect();
-        attrs.par_iter_mut().enumerate().for_each(|(i, a)| *a = (*a & KEPT_ATTRS) | if rooted(i) { ROOT } else { 0 });
+        attrs.par_iter_mut().enumerate().for_each(|(i, a)| *a = IndexAttrs::new(a.bits() & KEPT_ATTRS, rooted(i)));
         self.attrs = attrs;
         self.seg_start = Vec::new();
         self.seg_entry = Vec::new();
@@ -475,7 +501,7 @@ impl VolumeIndex {
         self.sizes = sizes;
         self.modified = modified;
         self.by_id = by_id;
-        self.live = self.attrs.iter().filter(|&&a| a & ROOT == 0).count();
+        self.live = self.attrs.iter().filter(|a| a.bits() & ROOT == 0).count();
         self.changed = (0..n as u32).collect();
         self.changed_bits = vec![u64::MAX; n / 64];
         if !n.is_multiple_of(64) {
@@ -486,7 +512,7 @@ impl VolumeIndex {
 
     fn resolve(&mut self, i: u32, pid: u64) {
         let k = i as usize;
-        if self.attrs[k] & ROOT != 0 {
+        if self.attrs[k].bits() & ROOT != 0 {
             self.parents[k] = NONE;
             self.orphan_parents.remove(&i);
             return;
@@ -506,11 +532,11 @@ impl VolumeIndex {
 
     fn revive(&mut self, id: u64) -> Option<u32> {
         let i = self.removed_now.remove(&id)?;
-        self.attrs[i as usize] &= !attr::DELETED;
+        self.attrs[i as usize].set_deleted(false);
         self.dead_bytes -= self.lower_len[i as usize] as usize + 1;
         self.removed_dirs -= self.is_dir(i) as usize;
         self.index_id(i);
-        self.live += (self.attrs[i as usize] & ROOT == 0) as usize;
+        self.live += (self.attrs[i as usize].bits() & ROOT == 0) as usize;
         Some(i)
     }
 
@@ -518,7 +544,7 @@ impl VolumeIndex {
         let orphans = std::mem::take(&mut self.orphans);
         for i in orphans {
             let Some(&pid) = self.orphan_parents.get(&i) else { continue };
-            if self.attrs[i as usize] & attr::DELETED == 0 && self.parents[i as usize] == NONE {
+            if self.attrs[i as usize].bits() & attr::DELETED == 0 && self.parents[i as usize] == NONE {
                 self.resolve(i, pid);
                 if self.parents[i as usize] != NONE {
                     self.touch(i);
@@ -545,13 +571,13 @@ impl VolumeIndex {
                 if state[c] != UNKNOWN {
                     break state[c];
                 }
-                if self.attrs[c] & attr::DELETED != 0 {
+                if self.attrs[c].bits() & attr::DELETED != 0 {
                     state[c] = DEAD;
                     break DEAD;
                 }
                 chain.push(cur);
                 let p = self.parents[c];
-                if p == NONE || self.attrs[c] & ROOT != 0 || chain.len() > MAX_DEPTH {
+                if p == NONE || self.attrs[c].bits() & ROOT != 0 || chain.len() > MAX_DEPTH {
                     break ALIVE;
                 }
                 cur = p;
@@ -561,7 +587,7 @@ impl VolumeIndex {
             }
         }
         for i in 0..n as u32 {
-            if state[i as usize] == DEAD && self.attrs[i as usize] & attr::DELETED == 0 {
+            if state[i as usize] == DEAD && self.attrs[i as usize].bits() & attr::DELETED == 0 {
                 let id = self.ids[i as usize];
                 self.remove(id);
             }
@@ -575,10 +601,10 @@ impl VolumeIndex {
         self.seg_entry = Vec::new();
         self.seg_prefix = 0;
         self.lower = Vec::with_capacity(lower.len() - self.dead_bytes);
-        let kept_names: usize = (0..n).filter(|&i| self.name_off[i] != SAME && self.attrs[i] & attr::DELETED == 0).map(|i| self.name_len[i] as usize).sum();
+        let kept_names: usize = (0..n).filter(|&i| self.name_off[i] != SAME && self.attrs[i].bits() & attr::DELETED == 0).map(|i| self.name_len[i] as usize).sum();
         self.names = Vec::with_capacity(kept_names);
         for i in 0..n {
-            if self.attrs[i] & attr::DELETED != 0 {
+            if self.attrs[i].bits() & attr::DELETED != 0 {
                 self.name_off[i] = 0;
                 self.name_len[i] = 0;
                 self.lower_off[i] = self.lower.len() as u32;
@@ -708,7 +734,7 @@ impl VolumeIndex {
         let slot = |i: u32| -> usize {
             match self.parents[i as usize] {
                 NONE => n,
-                p if self.attrs[p as usize] & ROOT != 0 => n,
+                p if self.attrs[p as usize].bits() & ROOT != 0 => n,
                 p => p as usize,
             }
         };
@@ -798,7 +824,7 @@ impl IndexSink for VolumeIndex {
         if r.parent != r.id && flit_core::name::is_operation_stage(r.name) {
             return self.remove(r.id);
         }
-        let attrs = (r.attrs & KEPT_ATTRS) | if r.parent == r.id { ROOT } else { 0 };
+        let attrs = IndexAttrs::new(r.attrs, r.parent == r.id);
         let found = self.lookup(r.id).or_else(|| self.revive(r.id));
         let i = match found {
             Some(i) => {
@@ -809,9 +835,9 @@ impl IndexSink for VolumeIndex {
                 }
                 self.sizes[k] = r.size;
                 self.modified[k] = r.modified;
-                let was_dir = self.attrs[k] & attr::DIR != 0;
+                let was_dir = self.attrs[k].bits() & attr::DIR != 0;
                 self.attrs[k] = attrs;
-                self.removed_dirs += (was_dir && attrs & attr::DIR == 0) as usize;
+                self.removed_dirs += (was_dir && attrs.bits() & attr::DIR == 0) as usize;
                 if self.parent_id(i) != r.parent || self.parents[k] == NONE {
                     self.resolve(i, r.parent);
                 }
@@ -831,7 +857,7 @@ impl IndexSink for VolumeIndex {
                 self.modified.push(r.modified);
                 self.attrs.push(attrs);
                 self.index_id(i);
-                self.live += (attrs & ROOT == 0) as usize;
+                self.live += (attrs.bits() & ROOT == 0) as usize;
                 self.resolve(i, r.parent);
                 i
             }
@@ -843,10 +869,10 @@ impl IndexSink for VolumeIndex {
         let Some(i) = self.unindex_id(id) else { return };
         self.orphan_parents.remove(&i);
         let k = i as usize;
-        self.attrs[k] |= attr::DELETED;
+        self.attrs[k].set_deleted(true);
         self.dead_bytes += self.lower_len[k] as usize + 1;
-        self.removed_dirs += (self.attrs[k] & attr::DIR != 0) as usize;
-        self.live -= (self.attrs[k] & ROOT == 0) as usize;
+        self.removed_dirs += (self.attrs[k].bits() & attr::DIR != 0) as usize;
+        self.live -= (self.attrs[k].bits() & ROOT == 0) as usize;
         self.removed_now.insert(id, i);
         self.touch(i);
     }

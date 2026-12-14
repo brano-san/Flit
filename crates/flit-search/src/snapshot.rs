@@ -1,4 +1,4 @@
-use crate::index::{fold_name, Checkpoint, FreshColumns, IndexRecord, IndexSink, Order, VolumeIndex, FRESH_CHUNK, KEPT_ATTRS, ROOT, SAME};
+use crate::index::{fold_name, Checkpoint, FreshColumns, IndexAttrs, IndexRecord, IndexSink, Order, VolumeIndex, FRESH_CHUNK, KEPT_ATTRS, ROOT, SAME};
 use flit_core::attr;
 use rayon::prelude::*;
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -128,9 +128,9 @@ pub fn save_to<W: Write>(v: &VolumeIndex, cp: Checkpoint, w: W) -> io::Result<W>
     put_bytes(&mut out, v.id.as_bytes())?;
     put_bytes(&mut out, &v.root)?;
     out.put(&[v.sep])?;
-    let alive = |i: u32| v.attrs[i as usize] & attr::DELETED == 0;
+    let alive = |i: u32| v.attrs[i as usize].bits() & attr::DELETED == 0;
     let count = (0..v.len() as u32).filter(|&i| alive(i)).count();
-    let roots: Vec<u32> = (0..v.len() as u32).filter(|&i| alive(i) && v.attrs[i as usize] & ROOT != 0).collect();
+    let roots: Vec<u32> = (0..v.len() as u32).filter(|&i| alive(i) && v.attrs[i as usize].bits() & ROOT != 0).collect();
     let by_name = &v.perms[Order::Name as usize];
     out.put(&(count as u64).to_le_bytes())?;
     if v.pending() == 0 && roots.len() + by_name.len() == count {
@@ -181,7 +181,7 @@ fn put_record(buf: &mut Vec<u8>, v: &VolumeIndex, i: u32) {
     buf.extend_from_slice(&v.parent_id(i).to_le_bytes());
     buf.extend_from_slice(&v.sizes[k].to_le_bytes());
     buf.extend_from_slice(&v.modified[k].to_le_bytes());
-    buf.extend_from_slice(&(v.attrs[k] & KEPT_ATTRS).to_le_bytes());
+    buf.extend_from_slice(&(v.attrs[k].bits() & KEPT_ATTRS).to_le_bytes());
     buf.extend_from_slice(&(name.len() as u16).to_le_bytes());
     buf.extend_from_slice(name);
 }
@@ -426,7 +426,7 @@ fn load_from<R: Read + Seek>(mut r: R, bulk: bool) -> Result<(VolumeIndex, Check
         v = VolumeIndex::new(&h.id, &h.root, h.sep);
         v.reserve(h.count, named.lower.len());
         for i in 0..h.count {
-            v.upsert(&IndexRecord { id: cols.ids[i], parent: cols.parents[i], name: named.name(i as u32), size: cols.sizes[i], modified: cols.modified[i], attrs: cols.attrs[i] });
+            v.upsert(&IndexRecord { id: cols.ids[i], parent: cols.parents[i], name: named.name(i as u32), size: cols.sizes[i], modified: cols.modified[i], attrs: cols.attrs[i].bits() });
         }
     }
     v.commit();
@@ -456,7 +456,7 @@ fn scan_table<R: Read>(s: &mut Stream<R>, body: u64, cols: &mut FreshColumns, to
             cols.parents.push(word(1));
             cols.sizes.push(word(2));
             cols.modified.push(word(3) as i64);
-            cols.attrs.push(u32::from_le_bytes(f[32..36].try_into().unwrap_or_default()) & KEPT_ATTRS);
+            cols.attrs.push(IndexAttrs::new(u32::from_le_bytes(f[32..36].try_into().unwrap_or_default()), false));
             Ok(())
         })?;
         let block = s.marked();

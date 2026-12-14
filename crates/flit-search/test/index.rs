@@ -17,6 +17,22 @@ fn path(v: &VolumeIndex, id: u64) -> String {
 }
 
 #[test]
+fn attributes_keep_only_indexed_bits_and_separate_internal_markers() {
+    assert_eq!(size_of::<IndexAttrs>(), 1);
+    for root in [false, true] {
+        for mask in 0..=u8::MAX {
+            let mut attrs = IndexAttrs::new(u32::from(mask) | ROOT | attr::DELETED, root);
+            let expected = u32::from(mask) & KEPT_ATTRS | if root { ROOT } else { 0 };
+            assert_eq!(attrs.bits(), expected);
+            attrs.set_deleted(true);
+            assert_eq!(attrs.bits(), expected | attr::DELETED);
+            attrs.set_deleted(false);
+            assert_eq!(attrs.bits(), expected);
+        }
+    }
+}
+
+#[test]
 fn lowercase_folds_unicode_and_keeps_invalid_bytes() {
     assert_eq!(lowercase("ÄÖ Straße ДОК".as_bytes()), "äö straße док".as_bytes());
     assert_eq!(lowercase(b"A\xFFB"), b"a\xFFb");

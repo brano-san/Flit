@@ -22,7 +22,7 @@ fn rows(v: &VolumeIndex) -> Vec<(String, u64, i64, u32)> {
         .map(|&i| {
             let mut p = Vec::new();
             v.path_into(i, false, &mut Vec::new(), &mut p);
-            (String::from_utf8(p).unwrap(), v.sizes[i as usize], v.modified[i as usize], v.attrs[i as usize] & KEPT_ATTRS)
+            (String::from_utf8(p).unwrap(), v.sizes[i as usize], v.modified[i as usize], v.attrs[i as usize].bits() & KEPT_ATTRS)
         })
         .collect()
 }
