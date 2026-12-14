@@ -2,19 +2,32 @@ use super::*;
 
 #[test]
 fn events_are_taken_per_window() {
+    listen(-7);
+    listen(-8);
     post(-7, HostEvent::Ready { gen: 1, ms: 2 });
+    listen(-7);
     post(-8, HostEvent::Ready { gen: 3, ms: 4 });
     post(-7, HostEvent::Failed { gen: 5, message: "x".into() });
     assert_eq!(take(HWND(-7isize as _)), [HostEvent::Ready { gen: 1, ms: 2 }, HostEvent::Failed { gen: 5, message: "x".into() }]);
     assert_eq!(take(HWND(-8isize as _)), [HostEvent::Ready { gen: 3, ms: 4 }]);
     assert!(take(HWND(-7isize as _)).is_empty());
+    forget(HWND(-7isize as _));
+    forget(HWND(-8isize as _));
 }
 
 #[test]
 fn forgetting_a_window_drops_its_undelivered_events() {
+    listen(-9);
     post(-9, HostEvent::Ready { gen: 1, ms: 2 });
     forget(HWND(-9isize as _));
-    assert!(take(HWND(-9isize as _)).is_empty());
+    for gen in 2..=65 {
+        post(-9, HostEvent::Released { gen });
+    }
+    assert_eq!(take(HWND(-9isize as _)).len(), 0);
+    listen(-9);
+    post(-9, HostEvent::Ready { gen: 66, ms: 1 });
+    assert_eq!(take(HWND(-9isize as _)), [HostEvent::Ready { gen: 66, ms: 1 }]);
+    forget(HWND(-9isize as _));
 }
 
 #[test]

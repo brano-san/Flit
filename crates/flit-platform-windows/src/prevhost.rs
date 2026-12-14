@@ -5,7 +5,7 @@ use flit_core::FsPath;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use windows::core::{w, Interface, BSTR, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, RPC_E_CALL_CANCELED, WPARAM};
@@ -85,7 +85,7 @@ struct Watched {
     reported: bool,
 }
 
-static EVENTS: Mutex<Vec<(isize, HostEvent)>> = Mutex::new(Vec::new());
+static EVENTS: LazyLock<Mutex<HashMap<isize, Vec<HostEvent>>>> = LazyLock::new(Default::default);
 static QUEUE: Mutex<VecDeque<Job>> = Mutex::new(VecDeque::new());
 static WORKER: OnceLock<isize> = OnceLock::new();
 static WORKER_THREAD: AtomicU32 = AtomicU32::new(0);
@@ -102,18 +102,23 @@ thread_local! {
     static MF: Cell<bool> = const { Cell::new(false) };
 }
 
+fn listen(parent: isize) {
+    EVENTS.lock().unwrap_or_else(|e| e.into_inner()).entry(parent).or_default();
+}
+
 fn post(parent: isize, ev: HostEvent) {
-    EVENTS.lock().unwrap_or_else(|e| e.into_inner()).push((parent, ev));
+    {
+        let mut events = EVENTS.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(queue) = events.get_mut(&parent) else { return };
+        queue.push(ev);
+    }
     unsafe {
         let _ = PostMessageW(Some(HWND(parent as _)), WM_HOSTED, WPARAM(0), LPARAM(0));
     }
 }
 
 pub(crate) fn take(parent: HWND) -> Vec<HostEvent> {
-    let mut all = EVENTS.lock().unwrap_or_else(|e| e.into_inner());
-    let (mine, rest): (Vec<_>, Vec<_>) = all.drain(..).partition(|(p, _)| *p == parent.0 as isize);
-    *all = rest;
-    mine.into_iter().map(|(_, e)| e).collect()
+    EVENTS.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&(parent.0 as isize)).map(std::mem::take).unwrap_or_default()
 }
 
 fn send(job: Job) {
@@ -349,6 +354,7 @@ unsafe fn stage_window(rc: &RECT, bg: u32) -> windows::core::Result<HWND> {
 fn host_window(parent: HWND, bg: u32) -> Option<HWND> {
     host_class();
     let key = parent.0 as isize;
+    listen(key);
     let hwnd = match HOSTS.with(|h| h.borrow().get(&key).copied()) {
         Some(h) => HWND(h as _),
         None => unsafe {
@@ -419,10 +425,10 @@ pub(crate) fn command(parent: HWND, cmd: HostCmd) {
 }
 
 pub(crate) fn forget(parent: HWND) {
+    EVENTS.lock().unwrap_or_else(|e| e.into_inner()).remove(&(parent.0 as isize));
     if HOSTS.with(|h| h.borrow_mut().remove(&(parent.0 as isize))).is_some() {
         send(Job::Close { parent: parent.0 as isize });
     }
-    take(parent);
 }
 
 #[implement(IMFMediaEngineNotify)]
