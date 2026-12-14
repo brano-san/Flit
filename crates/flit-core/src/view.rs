@@ -918,12 +918,11 @@ impl DirView {
     pub(crate) fn apply_filter(&mut self, filter: Option<NameFilter>) {
         let prev = self.filter.take();
         self.filter = filter;
-        if let (Some(f), Some(p)) = (&mut self.filter, &prev) {
-            if f.narrows(p) {
-                f.seed_from(p, &self.snap.listing);
-            }
+        match (&mut self.filter, prev) {
+            (Some(f), Some(p)) if f.narrows(&p) => f.refine(p, &self.snap.listing, &self.snap.order),
+            _ => self.refilter(),
         }
-        self.rows_changed();
+        self.regroup();
         self.prune();
     }
 

@@ -150,6 +150,22 @@ fn growing_snapshots_keep_the_filter() {
 }
 
 #[test]
+fn narrowing_keeps_rows_outside_the_visible_order_ready_for_later_changes() {
+    let mut v = DirView::new(snap(&["report", "reply", "rope", "readme"]));
+    let hidden = |name: &str| DirChange { meta: Some(Meta { attrs: attr::HIDDEN, ..Default::default() }), ..added(name) };
+    v.apply_all([hidden("reply"), hidden("report")]);
+    v.set_filter("re");
+    v.set_filter("repo");
+    assert!(v.rows().is_empty());
+    v.apply_all([added("reply"), added("report")]);
+    assert_eq!(rows(&v), ["report"]);
+    v.set_filter("repor");
+    v.apply(&added("report2"));
+    v.set_filter("report2");
+    assert_eq!(rows(&v), ["report2"]);
+}
+
+#[test]
 fn narrowing_reuses_previous_matches() {
     let names: Vec<String> = (0..100_000).map(|i| format!("Item {i} {}", if i % 3 == 0 { "Ёлка" } else { "x" })).collect();
     let refs: Vec<&str> = names.iter().map(String::as_str).collect();

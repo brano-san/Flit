@@ -831,7 +831,7 @@ pub fn sort(l: &Listing, k: &SortKeys, view: ViewSpec, out: &mut Vec<u32>) {
     out.extend(items.iter().map(|it| it.idx));
 }
 
-fn own_pool() -> Option<&'static rayon::ThreadPool> {
+pub(crate) fn own_pool() -> Option<&'static rayon::ThreadPool> {
     static POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
     POOL.get_or_init(|| rayon::ThreadPoolBuilder::new().thread_name(|k| format!("flit-ui-sort-{k}")).build().ok()).as_ref()
 }
