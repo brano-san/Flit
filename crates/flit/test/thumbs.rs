@@ -24,6 +24,66 @@ fn bitmap(side: u32, seed: u8) -> Bitmap {
 }
 
 #[test]
+fn failed_rotation_never_appends_new_records_to_the_old_segment() {
+    let d = temp("rotation");
+    let mut c = ThumbCache::new(d.0.clone(), 8);
+    let big = bitmap(512, 7);
+    c.put(1, &big);
+    c.put(2, &big);
+    let next = seg_path(&d.0, 2);
+    fs::create_dir(&next).unwrap();
+    c.put(3, &big);
+    fs::remove_dir(next).unwrap();
+    c.put(4, &big);
+    assert_eq!(c.get(4).unwrap().rgba, big.rgba);
+    c.release();
+    assert_eq!(c.get(4).unwrap().rgba, big.rgba);
+}
+
+#[test]
+fn an_exhausted_segment_number_does_not_wrap_or_overwrite_records() {
+    let d = temp("exhausted");
+    fs::create_dir_all(&d.0).unwrap();
+    let mut file = File::create(seg_path(&d.0, u32::MAX)).unwrap();
+    file.write_all(&header(1, MAX_SIDE, MAX_SIDE)).unwrap();
+    file.set_len(MIN_SEGMENT + HEAD).unwrap();
+    drop(file);
+    let mut c = ThumbCache::new(d.0.clone(), 8);
+    c.put(2, &bitmap(64, 1));
+    assert!(!seg_path(&d.0, 0).exists());
+    assert_eq!(c.get(1).unwrap().width, MAX_SIDE);
+}
+
+#[test]
+fn invalid_dimensions_are_discarded_before_computing_pixel_bytes() {
+    let d = temp("dimensions");
+    fs::create_dir_all(&d.0).unwrap();
+    fs::write(seg_path(&d.0, 1), header(1, u32::MAX, u32::MAX)).unwrap();
+    let mut c = ThumbCache::new(d.0.clone(), 8);
+    assert_eq!(c.used(), 0);
+    let good = bitmap(64, 1);
+    c.put(2, &good);
+    c.release();
+    assert_eq!(c.get(2).unwrap().rgba, good.rgba);
+}
+
+#[test]
+fn old_small_segments_do_not_keep_an_open_file_per_segment() {
+    let d = temp("readers");
+    fs::create_dir_all(&d.0).unwrap();
+    let mut c = ThumbCache::new(d.0.clone(), 100);
+    for n in 1..=32 {
+        fs::write(seg_path(&d.0, n), [header(n.into(), 1, 1).as_slice(), &[n as u8; 4]].concat()).unwrap();
+    }
+    for n in (1..=32).chain(1..=32) {
+        assert_eq!(c.get(n).unwrap().rgba, [n as u8; 4]);
+    }
+    assert!(c.readers.len() <= SEGMENTS as usize, "{} open files", c.readers.len());
+    c.release();
+    assert!(c.readers.is_empty());
+}
+
+#[test]
 fn another_instance_can_replace_a_segment_this_one_is_reading() {
     let d = temp("shared");
     let (one, two) = (bitmap(64, 1), bitmap(64, 2));

@@ -98,8 +98,11 @@ impl ThumbCache {
             let Some((key, dimensions)) = head.split_first_chunk() else { break };
             let (Some(w), Some(h)) = (dimensions.first_chunk(), dimensions.last_chunk()) else { break };
             let (key, w, h) = (u64::from_le_bytes(*key), u32::from_le_bytes(*w), u32::from_le_bytes(*h));
+            if !sane(w, h) {
+                break;
+            }
             let len = w as u64 * h as u64 * 4;
-            if !sane(w, h) || at + HEAD + len > total || r.seek_relative(len as i64).is_err() {
+            if at + HEAD + len > total || r.seek_relative(len as i64).is_err() {
                 break;
             }
             self.index.insert(key, Rec { seg: n, at, w, h });
@@ -112,6 +115,11 @@ impl ThumbCache {
         self.load();
         let rec = *self.index.get(&key)?;
         let read = |readers: &mut FxHashMap<u32, File>| -> std::io::Result<Vec<u8>> {
+            if readers.len() >= SEGMENTS as usize && !readers.contains_key(&rec.seg) {
+                if let Some(oldest) = readers.keys().min().copied() {
+                    readers.remove(&oldest);
+                }
+            }
             let f = match readers.entry(rec.seg) {
                 Entry::Occupied(e) => e.into_mut(),
                 Entry::Vacant(e) => e.insert(open_shared(&seg_path(&self.dir, rec.seg))?),
@@ -142,9 +150,10 @@ impl ThumbCache {
             Some((n, len)) if len < seg_limit && self.out.is_some() => Some((n, len)),
             Some((n, len)) if len < seg_limit => self.open(n, len),
             last => {
-                let n = last.map_or(1, |s| s.0 + 1);
+                let n = last.map_or(Some(1), |s| s.0.checked_add(1))?;
+                let opened = self.open(n, 0)?;
                 self.segs.push_back((n, 0));
-                self.open(n, 0)
+                Some(opened)
             }
         }
     }
