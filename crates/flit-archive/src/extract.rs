@@ -111,6 +111,7 @@ struct Out<'a> {
     cap: u64,
     free: u64,
     written: u64,
+    buffer: Vec<u8>,
     skipped: Vec<String>,
     made: HashSet<PathBuf>,
     zone: Option<Vec<u8>>,
@@ -220,13 +221,13 @@ impl Out<'_> {
     }
 
     fn write(&mut self, mut f: File, item: &Item, declared: bool, reader: &mut dyn Read, read_failure: fn(io::Error) -> PlatformError) -> Result<(), PlatformError> {
-        let mut buf = vec![0u8; CHUNK];
+        self.buffer.resize(CHUNK, 0);
         let mut total = 0u64;
         loop {
             if self.job.cancelled() {
                 return Err(cancelled());
             }
-            let n = match reader.read(&mut buf) {
+            let n = match reader.read(&mut self.buffer) {
                 Ok(0) => break,
                 Ok(n) => n,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
@@ -240,7 +241,7 @@ impl Out<'_> {
             if (declared && total > item.size) || (!declared && self.written > self.cap) {
                 return Err(bomb());
             }
-            f.write_all(&buf[..n]).map_err(io_error)?;
+            f.write_all(&self.buffer[..n]).map_err(io_error)?;
             self.job.update(|p| p.bytes = p.bytes.saturating_add(n as u64));
         }
         if declared && total != item.size {
@@ -481,7 +482,7 @@ fn run(plan: &Plan<'_>, job: &Job, env: &Env<'_>) -> Result<Created, (Created, P
     };
     let fresh: Vec<&String> = roots.iter().filter(|r| !target.join(r).exists()).collect();
     let zone = crate::zone::read(&std_path(plan.archive));
-    let mut out = Out { job, target: target.clone(), target_fs: plan.target.clone(), archive: plan.archive, renamed: HashMap::new(), cap, free, written: 0, skipped: Vec::new(), made: HashSet::new(), zone };
+    let mut out = Out { job, target: target.clone(), target_fs: plan.target.clone(), archive: plan.archive, renamed: HashMap::new(), cap, free, written: 0, buffer: Vec::new(), skipped: Vec::new(), made: HashSet::new(), zone };
     let result = fs::create_dir_all(&target).map_err(io_error).and_then(|()| stream(plan, &mut out, archive::password(plan.archive).as_ref()));
     let mut created: Vec<(String, String)> = fresh.iter().filter(|r| target.join(r).exists()).map(|r| ((*r).clone(), (*r).clone())).collect();
     created.extend(out.renamed.iter().filter(|(_, new)| target.join(new).exists()).map(|(old, new)| (old.clone(), new.clone())));
