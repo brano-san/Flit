@@ -7,7 +7,8 @@ use flit_core::{attr, FsPath, Meta};
 use flit_proto::listing::EntryBatch;
 use memchr::memmem::Finder;
 use rayon::prelude::*;
-use std::cmp::Ordering;
+use std::cmp::{Ordering, Reverse};
+use std::collections::BinaryHeap;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::atomic::{AtomicU64, AtomicU8};
 use std::sync::OnceLock;
@@ -686,6 +687,40 @@ impl SummaryRows<'_> {
             None => (range.start as u32..range.end as u32).enumerate().try_for_each(accept),
         }
     }
+
+    fn count_parents(&self, cancel: Cancel<'_>, mut emit: impl FnMut(u32, u32)) -> Option<()> {
+        let n = self.volume.len();
+        let threshold = (n / 64).max(1024);
+        let slot = |parent: u32| (parent as usize).min(n);
+        let mut sparse = FxHashMap::<u32, u32>::default();
+        let mut dense = Vec::<u32>::new();
+        self.visit(0..self.len(), cancel, |i| {
+            let parent = self.volume.parents[i as usize];
+            if dense.is_empty() {
+                *sparse.entry(parent).or_default() += 1;
+                if sparse.len() == threshold {
+                    dense = vec![0; n + 1];
+                    for (id, count) in std::mem::take(&mut sparse) {
+                        dense[slot(id)] = count;
+                    }
+                }
+            } else {
+                dense[slot(parent)] += 1;
+            }
+        })?;
+        for (i, count) in dense.into_iter().enumerate() {
+            if i.is_multiple_of(MIN_CHUNK) && cancel() {
+                return None;
+            }
+            if count > 0 {
+                emit(if i == n { NONE } else { i as u32 }, count);
+            }
+        }
+        for (id, count) in sparse {
+            emit(id, count);
+        }
+        Some(())
+    }
 }
 
 impl Stream {
@@ -919,29 +954,29 @@ impl Engine {
     }
 
     pub fn result_folders(&self, rs: &ResultSet, cancel: Cancel<'_>) -> Option<flit_core::query_attrs::FolderCounts> {
-        let mut counts = FxHashMap::<(usize, u32), u64>::default();
+        const MAX_FOLDERS: usize = 256;
+        let mut counts = BinaryHeap::new();
         for stream in &rs.streams {
             let v = &self.volumes[stream.vol];
             let rows = stream.summary_rows(v, order_of(rs.sort.key));
-            rows.visit(0..rows.len(), cancel, |i| {
-                let parent = v.parents[i as usize];
-                *counts.entry((stream.vol, parent)).or_default() += 1;
+            rows.count_parents(cancel, |parent, count| {
+                let key = (Reverse(count), stream.vol, parent);
+                if counts.len() < MAX_FOLDERS {
+                    counts.push(key);
+                } else if let Some(mut worst) = counts.peek_mut() {
+                    if key < *worst {
+                        *worst = key;
+                    }
+                }
             })?;
-        }
-        const MAX_FOLDERS: usize = 256;
-        let key = |&((vol, parent), count): &((usize, u32), u64)| (std::cmp::Reverse(count), vol, parent);
-        let mut counts: Vec<_> = counts.into_iter().collect();
-        if counts.len() > MAX_FOLDERS {
-            counts.select_nth_unstable_by_key(MAX_FOLDERS, key);
-            counts.truncate(MAX_FOLDERS);
         }
         let mut chain = Vec::new();
         let folders = counts
             .into_iter()
-            .map(|((vol, parent), count)| {
+            .map(|(Reverse(count), vol, parent)| {
                 let mut path = Vec::new();
                 self.volumes[vol].parent_path_into(parent, &mut chain, &mut path);
-                (path, count)
+                (path, u64::from(count))
             })
             .collect();
         Some(flit_core::query_attrs::finish_folder_counts(folders))

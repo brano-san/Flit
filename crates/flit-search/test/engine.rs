@@ -369,6 +369,30 @@ fn parallel_facets_merge_before_truncating_and_stop_on_cancellation() {
 }
 
 #[test]
+fn dense_folder_counts_preserve_orphans_and_ties_across_volumes() {
+    let mut engine = Engine::default();
+    for drive in ["D:", "C:"] {
+        let mut v = VolumeIndex::new(drive, format!("{drive}\\").as_bytes(), b'\\');
+        put(&mut v, 5, 5, ".", 0, 0, true);
+        for id in 100..1400 {
+            put(&mut v, id, 5, &format!("dir{id:04}"), 0, 0, true);
+            put(&mut v, id + 2000, id, "match", 0, 0, false);
+        }
+        for id in 5000..5003 {
+            put(&mut v, id, 9999, "match", 0, 0, false);
+        }
+        put(&mut v, 6000, 1399, "match", 0, 0, false);
+        v.commit();
+        engine.volumes.push(v);
+    }
+    let rs = engine.search(&parse("match", clock()).unwrap(), Sort { key: SortKey::Name, descending: true }, &|| false).unwrap();
+    let result = engine.result_folders(&rs, &|| false).unwrap();
+    assert_eq!(result.len(), 256);
+    assert_eq!(result[..4], [(br"C:\".to_vec(), 3), (br"D:\".to_vec(), 3), (br"C:\dir1399".to_vec(), 2), (br"D:\dir1399".to_vec(), 2)]);
+    assert_eq!(result[4..], (100..352).map(|id| (format!(r"D:\dir{id:04}").into_bytes(), 1)).collect::<Vec<_>>());
+}
+
+#[test]
 fn folder_summary_keeps_only_the_highest_counts_and_earliest_ties() {
     let mut v = VolumeIndex::new("C:", b"C:\\", b'\\');
     put(&mut v, 5, 5, ".", 0, 0, true);
