@@ -27,6 +27,7 @@ pub struct ThumbCache {
     out: Option<File>,
     readers: FxHashMap<u32, File>,
     loaded: bool,
+    write_disabled: bool,
 }
 
 fn seg_path(dir: &Path, n: u32) -> PathBuf {
@@ -53,6 +54,26 @@ fn open_shared(path: &Path) -> std::io::Result<File> {
     File::open(path)
 }
 
+#[cfg(target_os = "linux")]
+fn lock_segment(file: &File) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    #[cfg(test)]
+    if tests::REFUSE_LOCK.get() {
+        return Err(io::Error::from_raw_os_error(libc::EOPNOTSUPP));
+    }
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn same_segment(file: &File, path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    file.metadata().and_then(|a| path.symlink_metadata().map(|b| (a.dev(), a.ino()) == (b.dev(), b.ino()))).unwrap_or(false)
+}
+
 fn sane(w: u32, h: u32) -> bool {
     (1..=MAX_SIDE).contains(&w) && (1..=MAX_SIDE).contains(&h)
 }
@@ -73,7 +94,7 @@ fn write_record(out: &mut File, head: &[u8], rgba: &[u8]) -> io::Result<()> {
 
 impl ThumbCache {
     pub fn new(dir: PathBuf, limit_mb: u32) -> Self {
-        Self { dir, limit: (limit_mb as u64) << 20, index: FxHashMap::default(), segs: VecDeque::new(), out: None, readers: FxHashMap::default(), loaded: false }
+        Self { dir, limit: (limit_mb as u64) << 20, index: FxHashMap::default(), segs: VecDeque::new(), out: None, readers: FxHashMap::default(), loaded: false, write_disabled: false }
     }
 
     fn load(&mut self) {
@@ -153,22 +174,24 @@ impl ThumbCache {
         }
     }
 
-    fn writer(&mut self) -> Option<(u32, u64)> {
+    fn writer(&mut self) -> io::Result<(u32, u64)> {
         let seg_limit = (self.limit / SEGMENTS).max(MIN_SEGMENT);
         let last = self.segs.back().copied();
         if let Some((n, len)) = last.filter(|&(_, len)| len < seg_limit) {
-            if self.out.is_some() || self.open(n, Some(len)).is_some() {
-                return Some((n, len));
+            if self.out.is_some() || self.open(n, Some(len)).is_ok() {
+                return Ok((n, len));
             }
         }
-        let n = last.map_or(Some(1), |s| s.0.checked_add(1))?;
+        if self.write_disabled {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        let n = last.map_or(Some(1), |s| s.0.checked_add(1)).ok_or(io::ErrorKind::InvalidData)?;
         self.open(n, None)?;
         self.segs.push_back((n, 0));
-        Some((n, 0))
+        Ok((n, 0))
     }
 
-    fn open(&mut self, n: u32, existing: Option<u64>) -> Option<()> {
-        fs::create_dir_all(&self.dir).ok()?;
+    fn open(&mut self, n: u32, existing: Option<u64>) -> io::Result<()> {
         let mut options = OpenOptions::new();
         options.write(true).create_new(existing.is_none());
         #[cfg(windows)]
@@ -182,19 +205,23 @@ impl ThumbCache {
             use std::os::unix::fs::OpenOptionsExt;
             options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
         }
-        let mut f = options.open(seg_path(&self.dir, n)).ok()?;
+        let path = seg_path(&self.dir, n);
+        let mut f = options.open(&path)?;
         #[cfg(target_os = "linux")]
-        {
-            use std::os::fd::AsRawFd;
-            if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-                return None;
+        if let Err(error) = lock_segment(&f) {
+            if error.kind() == io::ErrorKind::Unsupported || matches!(error.raw_os_error(), Some(libc::EOPNOTSUPP | libc::ENOSYS | libc::EINVAL)) {
+                self.write_disabled = true;
+                if existing.is_none() && f.metadata().is_ok_and(|m| m.len() == 0) && same_segment(&f, &path) {
+                    let _ = fs::remove_file(&path);
+                }
             }
+            return Err(error);
         }
-        if f.seek(SeekFrom::End(0)).ok()? != existing.unwrap_or(0) {
-            return None;
+        if f.seek(SeekFrom::End(0))? != existing.unwrap_or(0) {
+            return Err(io::ErrorKind::InvalidData.into());
         }
         self.out = Some(f);
-        Some(())
+        Ok(())
     }
 
     pub fn put(&mut self, key: u64, b: &Bitmap) {
@@ -202,19 +229,21 @@ impl ThumbCache {
         if !sane(b.width, b.height) || b.rgba.len() != (b.width * b.height * 4) as usize || self.index.contains_key(&key) {
             return;
         }
-        let Some((n, at)) = self.writer().or_else(|| {
-            let next = self.segs.back().map_or(Some(1), |s| s.0.checked_add(1))?;
-            if !seg_path(&self.dir, next).symlink_metadata().ok()?.is_file() {
-                return None;
-            }
-            self.release();
-            self.load();
-            if self.index.contains_key(&key) {
-                return None;
-            }
-            self.writer()
-        }) else {
+        if self.write_disabled || (self.out.is_none() && fs::create_dir_all(&self.dir).is_err()) {
             return;
+        }
+        let (n, at) = match self.writer() {
+            Ok(slot) => slot,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                self.release();
+                self.load();
+                if self.index.contains_key(&key) {
+                    return;
+                }
+                let Ok(slot) = self.writer() else { return };
+                slot
+            }
+            Err(_) => return,
         };
         if self.out.as_mut().is_none_or(|f| write_record(f, &header(key, b.width, b.height), &b.rgba).is_err()) {
             self.out = None;

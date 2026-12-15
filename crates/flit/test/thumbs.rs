@@ -219,3 +219,40 @@ fn bench_thumb_cache() {
     eprintln!("BENCH thumb cache index rebuild of 500 thumbnails {:>8.2} ms", t.elapsed().as_secs_f64() * 1e3);
     assert!(t.elapsed() < std::time::Duration::from_millis(30), "index rebuild took {:?}", t.elapsed());
 }
+
+#[cfg(target_os = "linux")]
+thread_local! {
+    pub(super) static REFUSE_LOCK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn unsupported_locks_do_not_leave_empty_segments_or_disable_reopening() {
+    let dir = temp("no-lock");
+    let mut cache = ThumbCache::new(dir.0.clone(), 100);
+    let pic = bitmap(64, 1);
+    REFUSE_LOCK.set(true);
+    cache.put(1, &pic);
+    REFUSE_LOCK.set(false);
+    for key in 2..=16 {
+        cache.put(key, &pic);
+    }
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+    assert_eq!(cache.used(), 0);
+    cache.release();
+    cache.put(17, &pic);
+    assert!(cache.get(17).is_some());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore]
+fn trace_segment_creation() {
+    let dir = temp("trace");
+    let mut cache = ThumbCache::new(dir.0.clone(), 100);
+    let pic = bitmap(64, 1);
+    for key in 1..=16 {
+        cache.put(key, &pic);
+    }
+    println!("files={} indexed={}", fs::read_dir(&dir.0).unwrap().count(), cache.index.len());
+}
