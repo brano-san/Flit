@@ -101,6 +101,26 @@ fn copy_review_probes_each_target_once_and_only_checks_sources_of_conflicts() {
 }
 
 #[test]
+fn sparse_copy_review_does_not_reserve_the_whole_batch_after_a_dense_prefix() {
+    let source = path("/src");
+    let dest = path("/out");
+    let items = (0..4096).map(|i| source.join(i.to_string().as_bytes())).collect::<Vec<_>>();
+    for (count, stride) in [(65, 1), (129, 1), (513, 1), (257, 8)] {
+        let mut fs = Files::default();
+        let matches = || items.iter().step_by(stride).take(count);
+        for item in matches() {
+            fs.items.insert(item.clone(), Meta::default());
+            fs.items.insert(dest.join(item.file_name()), Meta::default());
+        }
+        let op = FileOp::Copy { items: items.clone(), dest: dest.clone() };
+        let rows = collect(&fs, &op, &OpCtl::default());
+        assert_eq!(rows.len(), count);
+        assert!(rows.capacity() <= count * 2, "{count} conflicts kept capacity for {} rows", rows.capacity());
+        assert!(rows.iter().map(|row| &row.source).eq(matches()));
+    }
+}
+
+#[test]
 fn move_pairs_keep_their_destinations_and_probe_only_unrelated_paths() {
     let pairs = vec![(path("/a"), path("/a")), (path("/a"), path("/a/into")), (path("/a"), path("/missing")), (path("/b"), path("/new-b")), (path("/a"), path("/new-a"))];
     let fs = Probes::default();

@@ -19,7 +19,7 @@ pub fn collect(fs: &dyn Fs, op: &FileOp, ctl: &OpCtl) -> Vec<Conflict> {
 }
 
 fn review<'a>(fs: &dyn Fs, ctl: &OpCtl, mut roots: impl ExactSizeIterator<Item = (Cow<'a, FsPath>, Cow<'a, FsPath>)>) -> Vec<Conflict> {
-    let batch = roots.len().min(MAX_REVIEW_ROWS);
+    let batch = roots.len();
     let mut pending = Vec::new();
     let mut conflicts = Vec::new();
     while let Some((source, target)) = pending.pop().or_else(|| roots.next()) {
@@ -47,8 +47,10 @@ fn review<'a>(fs: &dyn Fs, ctl: &OpCtl, mut roots: impl ExactSizeIterator<Item =
                 }
             }
         }
-        if conflicts.len() == 64 {
-            conflicts.reserve_exact(batch.saturating_sub(conflicts.len()));
+        let count = conflicts.len();
+        if count == conflicts.capacity() && count >= 256 && batch - roots.len() <= count * 2 {
+            let target = batch.min(MAX_REVIEW_ROWS).min(count * 4);
+            conflicts.reserve_exact(target.saturating_sub(count));
         }
         conflicts.push(Conflict { source: source.into_owned(), target: target.into_owned(), from, to });
     }
