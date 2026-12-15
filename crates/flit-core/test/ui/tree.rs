@@ -359,3 +359,28 @@ fn recursive_close_of_multiple_paths_respects_component_boundaries() {
     app.tree_close(true);
     assert_eq!(app.tab().tree.open, FxHashSet::from_iter([b"alphabet".to_vec(), br"alphabet\same".to_vec()]));
 }
+
+#[test]
+fn recursive_open_traverses_a_deep_loaded_tree_without_listing_it_again() {
+    let mut app = tree_app();
+    let mut paths = Vec::new();
+    let mut folder = String::from("a");
+    for _ in 0..512 {
+        paths.push(folder.clone());
+        folder.push_str(r"\a");
+    }
+    let nested: Vec<_> = paths.iter().rev().map(|p| (p.as_str(), "a")).collect();
+    let t = app.tab();
+    let snap = snapshot(t.gen, t.location(), ViewSpec { deep: true, ..t.view_spec }, &["a"], &nested);
+    t.slot.publish(Arc::new(snap));
+    app.poll();
+    app.run_action("select.all", Instant::now());
+    app.tree_open(true);
+    assert_eq!(app.shown_rows(), 513);
+    app.run_action("select.all", Instant::now());
+    app.tree_open(true);
+    assert_eq!(app.tab().tree.open.len(), 513);
+    assert!(app.tab().tree.probes.is_empty());
+    app.tree_close(true);
+    assert_eq!(app.shown_rows(), 1);
+}
