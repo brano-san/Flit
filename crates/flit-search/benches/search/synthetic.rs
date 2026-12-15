@@ -4,6 +4,12 @@ use flit_search::index::{IndexRecord, IndexSink, VolumeIndex};
 pub const NOW: i64 = 133_700_000_000_000_000;
 
 pub fn synthetic(n: usize) -> VolumeIndex {
+    let mut v = pending(n);
+    v.commit();
+    v
+}
+
+pub fn pending(n: usize) -> VolumeIndex {
     let mut seed = 0x2545F4914F6CDD1Du64;
     let mut rnd = move || {
         seed ^= seed << 13;
@@ -49,6 +55,5 @@ pub fn synthetic(n: usize) -> VolumeIndex {
         let modified = NOW - ((r >> 24) % (3 * 365 * 86_400)) as i64 * 10_000_000;
         v.upsert(&IndexRecord { id, parent, name: name.as_bytes(), size, modified, attrs: if is_dir { attr::DIR } else { 0 } });
     }
-    v.commit();
     v
 }

@@ -53,6 +53,15 @@ fn bench_size(c: &mut Criterion, n: usize, label: &str) {
 }
 
 fn bench_maintenance(c: &mut Criterion) {
+    c.bench_function("first_commit_1048576", |b| {
+        let pending = synthetic::pending(1 << 20);
+        if std::env::var_os("FLIT_BENCH_ALLOC").is_some() {
+            let mut working = pending.clone();
+            let (_, calls, bytes, _, peak) = allocations::sample(|| working.commit());
+            eprintln!("allocations first_commit_1048576 {calls} {bytes} peak={peak}");
+        }
+        b.iter_batched_ref(|| pending.clone(), |working| black_box(working.commit()), BatchSize::PerIteration);
+    });
     let mut v = synthetic(1_000_000);
     for order in [Order::Size, Order::Modified] {
         v.build_order(order);

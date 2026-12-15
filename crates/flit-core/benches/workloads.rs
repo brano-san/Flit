@@ -151,7 +151,13 @@ fn typing(c: &mut Criterion) {
     let input: Vec<_> = (0..100_000).map(|i| (format!("{prefix}{:06}.txt", (i * 7919) % 100_000).encode_utf16().collect(), Meta::default())).collect();
     let build = || snapshot(path.clone(), &input, ViewSpec::default(), 1);
     bench(c, "long_prefix_snapshot_100k", build);
-    let mut view = DirView::new(build());
+    let snap = build();
+    bench(c, "long_prefix_sort_100k", || {
+        let mut order = Vec::new();
+        sort::sort(black_box(&snap.listing), &snap.keys, snap.view, &mut order);
+        order
+    });
+    let mut view = DirView::new(snap);
     bench(c, "long_prefix_typing_100k", || {
         for needle in ["99", "999", "9999", "99999"] {
             view.set_filter(black_box(needle));
@@ -177,6 +183,32 @@ fn typing(c: &mut Criterion) {
             });
         }
     }
+}
+
+fn distinct_prefixes(c: &mut Criterion) {
+    let mut batch = |_: &ListingBuilder<'_>| true;
+    let mut builder = ListingBuilder::new(CaseMode::Insensitive, &mut batch);
+    for i in 0..100_000u64 {
+        let id = i.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        builder.push(format!("{id:016x}.dat").as_bytes(), Meta::default());
+    }
+    bench(c, "random_prefix_sort_100k", || {
+        let mut order = Vec::new();
+        sort::sort(black_box(&builder.listing), &builder.keys, ViewSpec::default(), &mut order);
+        assert_eq!(order.len(), 100_000);
+        order
+    });
+    for (i, entry) in builder.listing.entries.iter_mut().enumerate() {
+        if i % 100 != 0 {
+            entry.attrs |= attr::HIDDEN;
+        }
+    }
+    bench(c, "mostly_hidden_sort_100k", || {
+        let mut order = Vec::new();
+        sort::sort(black_box(&builder.listing), &builder.keys, ViewSpec::default(), &mut order);
+        assert_eq!(order.len(), 1000);
+        order
+    });
 }
 
 fn inspector(c: &mut Criterion) {
@@ -223,5 +255,5 @@ fn tags(c: &mut Criterion) {
     bench(c, "tag_store_encode_10k", || postcard::to_stdvec(black_box(&store)).unwrap_or_else(measure::fail));
 }
 
-criterion_group!(workloads, inspector, frame::list, tags, recycle_bin, directories, typing, frame::tree, frame::changes);
+criterion_group!(workloads, inspector, frame::list, tags, recycle_bin, directories, typing, distinct_prefixes, frame::tree, frame::changes);
 criterion_main!(workloads);
