@@ -9,6 +9,7 @@ use rayon::prelude::*;
 use std::cmp::Ordering;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::atomic::{AtomicU64, AtomicU8};
+use std::sync::OnceLock;
 
 const MIN_CHUNK: usize = 4096;
 const LIGHT_TASKS: usize = 16;
@@ -240,6 +241,7 @@ struct Prepared<'q> {
     finders: Vec<Option<Finder<'q>>>,
     driver: Option<(usize, Finder<'q>, bool)>,
     tasks: usize,
+    regex_copies: Vec<OnceLock<regex::bytes::Regex>>,
 }
 
 impl<'q> Prepared<'q> {
@@ -275,7 +277,11 @@ impl<'q> Prepared<'q> {
             _ => false,
         });
         let tasks = if heavy { rayon::current_num_threads() * 4 } else { LIGHT_TASKS };
-        Self { query, finders, driver, tasks }
+        let regex_copies = match query.terms.as_slice() {
+            [term] if matches!(term.filter, Filter::Match(Scope::Name, Pattern::Regex(_))) => (1..rayon::current_num_threads()).map(|_| OnceLock::new()).collect(),
+            _ => Vec::new(),
+        };
+        Self { query, finders, driver, tasks, regex_copies }
     }
 
     fn pattern(&self, k: usize, p: &Pattern, lower: &[u8], original: &[u8]) -> bool {
@@ -368,7 +374,10 @@ impl<'q> Prepared<'q> {
                 match &term.filter {
                     Filter::Ext(list) => return listed.filter(|&i| has_ext(v, i, list) != term.negate).collect(),
                     Filter::Match(Scope::Name, Pattern::Regex(re)) => {
-                        let re = re.clone();
+                        let re = match rayon::current_thread_index() {
+                            Some(worker) if worker > 0 && v.len() > MIN_CHUNK => self.regex_copies[worker - 1].get_or_init(|| re.clone()),
+                            _ => re,
+                        };
                         return listed.filter(|&i| re.is_match(v.name(i)) != term.negate).collect();
                     }
                     Filter::Match(Scope::Path, Pattern::Text(needle)) if !needle.contains(&v.sep) => {

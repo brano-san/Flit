@@ -2,7 +2,13 @@
 mod allocations;
 
 use flit_core::attr;
+use flit_search::engine::Engine;
 use flit_search::index::{IndexRecord, IndexSink, Order, VolumeIndex};
+use flit_search::proto::{Sort, SortKey};
+use flit_search::query::{parse, Clock};
+use std::sync::Mutex;
+
+static SERIAL: Mutex<()> = Mutex::new(());
 
 fn files(n: u64) -> VolumeIndex {
     let mut v = VolumeIndex::new("C:", b"C:\\", b'\\');
@@ -17,6 +23,7 @@ fn files(n: u64) -> VolumeIndex {
 
 #[test]
 fn full_rewrite_needs_no_insertion_points() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     const N: u64 = 65_536;
     let mut v = files(N);
     for i in 0..N {
@@ -26,4 +33,26 @@ fn full_rewrite_needs_no_insertion_points() {
     let (_, bytes) = allocations::count(|| v.commit());
     assert!(v.perms[Order::Name as usize].iter().copied().eq((1..=N as u32).rev()));
     assert!(bytes < N as usize * (2 * size_of::<u32>() + 2 * size_of::<usize>() + size_of::<usize>() / 2), "{bytes}");
+}
+
+#[test]
+fn warm_regex_search_reuses_its_cache_on_short_volumes() -> Result<(), String> {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().map_err(|e| e.to_string())?;
+    pool.install(|| {
+        for n in [100_000, 1] {
+            let engine = Engine { volumes: vec![files(n)], version: 1 };
+            for (text, count) in [(r"regex:^img_\d{3}5", 0), (r"regex:^file\d{4}5", n / 10)] {
+                let query = parse(text, Clock { now: 0, utc_offset_min: 0 })?;
+                let search = || {
+                    let result = engine.search(&query, Sort { key: SortKey::Name, descending: false }, &|| false);
+                    assert_eq!(result.map(|rs| rs.total), Some(count));
+                };
+                search();
+                let (calls, bytes) = allocations::count(search);
+                assert!(bytes < 8192 + n as usize * 3 && calls < 180, "{n} {text} {calls} {bytes}");
+            }
+        }
+        Ok(())
+    })
 }
