@@ -9,6 +9,8 @@ try {
     $failed = $failed -or ($LASTEXITCODE -ne 0)
     & cargo test --workspace -- --test-threads=2
     $failed = $failed -or ($LASTEXITCODE -ne 0)
+    & cargo test --manifest-path fuzz/Cargo.toml --locked --lib -- --test-threads=2
+    $failed = $failed -or ($LASTEXITCODE -ne 0)
 }
 finally {
     Pop-Location
