@@ -49,12 +49,24 @@ const TYPING_W: f32 = 320.0;
 pub(super) const MIN_W: f32 = 90.0;
 const G_FILTER: &str = "\u{E721}";
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub(super) struct FilterRects {
-    pub bar: Rect,
     pub field: Rect,
-    inner: Rect,
+    pub inner: Rect,
     pub close: Rect,
+}
+
+impl FilterRects {
+    pub(super) fn place(bar: Rect, room: f32, typing: bool, scale: f32) -> Self {
+        let s = |v: f32| (v * scale).round();
+        let w = s(if typing { TYPING_W } else { BOX_W }).min(room).max(0.0);
+        let field = Rect::new(bar.x + s(6.0), bar.y + s(3.0), w, (bar.h - s(6.0)).max(0.0));
+        let side = (field.h - s(4.0)).max(0.0);
+        let close = if typing { Rect::new(field.right() - side - s(2.0), field.y + s(2.0), side, side) } else { Rect::default() };
+        let edge = if typing { close.x } else { field.right() };
+        let inner = Rect::new(field.x + s(24.0), field.y, (edge - s(4.0) - field.x - s(24.0)).max(0.0), field.h);
+        Self { field, inner, close }
+    }
 }
 
 impl Tab {
@@ -213,20 +225,7 @@ impl App {
     pub(super) fn layout_filter(&mut self) {
         let bar = self.status_face();
         let typing = self.focus == Focus::Filter || self.tab().filter.as_ref().is_some_and(|f| !f.text().is_empty());
-        let sc = self.scale;
-        let s = |v: f32| (v * sc).round();
-        let r = &mut self.nav.filter;
-        if bar.h <= 0.0 {
-            *r = FilterRects::default();
-            return;
-        }
-        r.bar = bar;
-        let w = s(if typing { TYPING_W } else { BOX_W }).min(bar.w / 3.0).max(0.0);
-        r.field = Rect::new(bar.x + s(6.0), bar.y + s(3.0), w, (bar.h - s(6.0)).max(0.0));
-        let side = (r.field.h - s(4.0)).max(0.0);
-        r.close = if typing { Rect::new(r.field.right() - side - s(2.0), r.field.y + s(2.0), side, side) } else { Rect::default() };
-        let edge = if typing { r.close.x } else { r.field.right() };
-        r.inner = Rect::new(r.field.x + s(24.0), r.field.y, (edge - s(4.0) - r.field.x - s(24.0)).max(0.0), r.field.h);
+        self.nav.filter = if bar.h <= 0.0 { FilterRects::default() } else { FilterRects::place(bar, bar.w / 3.0, typing, self.scale) };
     }
 
     pub(super) fn fit_filter(&mut self, right: f32) {
@@ -248,16 +247,9 @@ impl App {
         r.field.contains(x, y).then_some(Hit::FilterField)
     }
 
-    pub(super) fn draw_filter<B: TextBackend>(&mut self, g: &mut Gfx<B>, t: &Theme, arena: &bumpalo::Bump) {
-        let r = &self.nav.filter;
-        if r.field.w <= 0.0 {
-            return;
-        }
-        let (field, inner, close) = (r.field, r.inner, r.close);
-        let focused = self.active && self.focus == Focus::Filter;
-        let (s4, scale) = (self.s(4.0), self.scale);
-        let font = self.ui_font(12.0);
-        let lit = if focused { 0.0 } else { self.lit(Hit::FilterField).max(self.lit(Hit::FilterClose)) };
+    pub(super) fn paint_filter_frame<B: TextBackend>(&self, g: &mut Gfx<B>, t: &Theme, r: &FilterRects, focused: bool, field_hit: Hit, close_hit: Hit) {
+        let (field, close, s4) = (r.field, r.close, self.s(4.0));
+        let lit = if focused { 0.0 } else { self.lit(field_hit).max(self.lit(close_hit)) };
         if lit > 0.0 {
             g.dl.round_rect(field, super::widgets::faded(t.button_hover, lit), s4);
         }
@@ -267,12 +259,25 @@ impl App {
         }
         centered(g, Rect::new(field.x + s4, field.y, self.s(18.0), field.h), G_FILTER, self.icon_font(11.0), t.text_dim);
         if close.w > 0.0 {
-            let lit = self.lit(Hit::FilterClose);
+            let lit = self.lit(close_hit);
             if lit > 0.0 {
                 g.dl.round_rect(close, super::widgets::faded(t.button_hover, lit), s4);
             }
             centered(g, close, G_CLOSE, self.icon_font(8.0), t.text_dim);
         }
+    }
+
+    pub(super) fn draw_filter<B: TextBackend>(&mut self, g: &mut Gfx<B>, t: &Theme, arena: &bumpalo::Bump) {
+        let r = &self.nav.filter;
+        if r.field.w <= 0.0 {
+            return;
+        }
+        let rects = *r;
+        let (field, inner) = (r.field, r.inner);
+        let focused = self.active && self.focus == Focus::Filter;
+        let (s4, scale) = (self.s(4.0), self.scale);
+        let font = self.ui_font(12.0);
+        self.paint_filter_frame(g, t, &rects, focused, Hit::FilterField, Hit::FilterClose);
         if let Some(f) = self.tab().filter.as_ref().filter(|_| focused && self.nav.palette.is_none()) {
             let (_, suggestions) = filter_completions(f.text(), f.edit.caret, self.tag_defs());
             if !suggestions.is_empty() {

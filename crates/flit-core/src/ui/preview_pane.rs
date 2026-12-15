@@ -39,7 +39,6 @@ pub const HALF: f32 = 0.0;
 const OLD_RIGHT_W: f32 = 340.0;
 const OLD_BOTTOM_H: f32 = 260.0;
 const MAX_SIDE: f32 = 4000.0;
-const TOOLS_H: f32 = 38.0;
 const FOOT_H: f32 = 24.0;
 const TOOL_W: f32 = 26.0;
 const PAD: f32 = 12.0;
@@ -871,6 +870,14 @@ impl App {
         self.dirty = true;
     }
 
+    pub(super) fn open_focused_filter(&mut self) {
+        if self.focus == Focus::Preview && self.inspector_available("inspector.filter") {
+            self.open_inspector_filter();
+        } else {
+            self.open_filter();
+        }
+    }
+
     fn close_inspector_filter(&mut self) {
         let p = &mut self.preview;
         p.filter = None;
@@ -1234,6 +1241,7 @@ impl App {
         }
         let sc = self.scale;
         let s = |v: f32| (v * sc).round();
+        let tools_h = (super::HEADER_H * self.content_px()).round();
         let st = self.preview.state;
         let shown = st.visible && !self.search.active && !self.on_home();
         let foot_h = if matches!(self.preview.content, Content::Media { .. }) {
@@ -1272,7 +1280,7 @@ impl App {
             l.bottom = l.status.y;
         }
         let pane = r.pane;
-        r.tools = Rect::new(pane.x, pane.y, pane.w, s(TOOLS_H));
+        r.tools = Rect::new(pane.x, pane.y, pane.w, tools_h);
         r.foot = Rect::new(pane.x, pane.bottom() - foot_h, pane.w, foot_h);
         let top = r.tools.bottom() + s(8.0);
         r.body = Rect::new(pane.x + s(PAD), top, (pane.w - 2.0 * s(PAD)).max(0.0), (r.foot.y - s(6.0) - top).max(0.0));

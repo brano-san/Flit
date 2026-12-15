@@ -251,11 +251,11 @@ impl Summary {
             return self.px(40.0);
         }
         self.px(if self.metrics.is_empty() {
-            56.0
+            68.0
         } else if self.stacked {
-            66.0 + 26.0 * self.metrics.len() as f32 + 16.0 * self.multiline.count_ones() as f32
+            78.0 + 26.0 * self.metrics.len() as f32 + 16.0 * self.multiline.count_ones() as f32
         } else {
-            107.0 + 50.0 * ((self.metrics.len() - 1) / self.cols()) as f32
+            119.0 + 50.0 * ((self.metrics.len() - 1) / self.cols()) as f32
         }) + if self.packed.is_some() { self.px(12.0) } else { 0.0 }
     }
 
@@ -327,13 +327,13 @@ impl Summary {
         }
         let bottom = body.y + self.height();
         if let Some(ratio) = self.packed.filter(|_| !self.short) {
-            let bar = Rect::new(body.x, bottom - self.px(25.0), body.w, self.px(5.0));
+            let bar = Rect::new(body.x, bottom - self.px(37.0), body.w, self.px(5.0));
             g.dl.round_rect(bar, t.input_border, bar.h / 2.0);
             if ratio > 0.0 {
                 g.dl.round_rect(Rect { w: (bar.w * ratio).round().max(1.0), ..bar }, t.accent, bar.h / 2.0);
             }
         }
-        g.dl.rect(Rect::new(body.x, bottom - self.px(9.0), body.w, 1.0), t.separator);
+        g.dl.rect(Rect::new(body.x, bottom - self.px(if self.short { 9.0 } else { 13.0 }), body.w, 1.0), t.separator);
     }
 }
 

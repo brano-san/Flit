@@ -1112,6 +1112,31 @@ fn a_text_filter_uses_the_inspector_footer_with_the_status_bar_disabled() {
 }
 
 #[test]
+fn ctrl_f_filters_the_inspector_it_has_focus_and_the_cross_clears_it() {
+    let mut a = text_preview((1200, 700), "alpha\nbeta");
+    a.animations = false;
+    let body = a.preview.r.body;
+    mouse(&mut a, (body.x + 5.0, body.y + 5.0), MouseButton::Left, 1);
+    frame(&mut a);
+    press(&mut a, Key::Char('F'), CTRL);
+    assert!(a.inspector_field_focused());
+    assert!(a.tab().filter.is_none());
+    a.on_event(&Event::Char('b'), Instant::now());
+    frame(&mut a);
+    assert_eq!(a.preview.doc.as_ref().unwrap().shown, 1);
+    let cross = a.preview.buttons.iter().find(|(_, h)| *h == PaneHit::FilterClear).map(|(r, _)| *r).expect("clear button");
+    assert!(a.preview.r.filter.contains(cross.x + cross.w / 2.0, cross.y + cross.h / 2.0));
+    mouse(&mut a, (cross.x + cross.w / 2.0, cross.y + cross.h / 2.0), MouseButton::Left, 1);
+    frame(&mut a);
+    assert!(a.preview.filter.is_none());
+    assert_eq!(a.preview.doc.as_ref().unwrap().shown, 2);
+    a.focus = Focus::List;
+    press(&mut a, Key::Char('F'), CTRL);
+    assert_eq!(a.focus, Focus::Filter);
+    assert!(a.preview.filter.is_none());
+}
+
+#[test]
 fn online_only_files_show_basic_info_until_the_download_button_is_clicked() {
     use crate::listing::{ChangeKind, DirChange};
     let mut a = app((1200, 700));

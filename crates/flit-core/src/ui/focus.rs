@@ -129,7 +129,8 @@ impl App {
     pub(super) fn draw_kb_focus<B: TextBackend>(&mut self, g: &mut Gfx<B>, t: &Theme) {
         if let Some(r) = self.kb_rect() {
             let w = self.s(2.0).max(2.0);
-            g.dl.outline(r.inset(w / 2.0, w / 2.0), t.focus_ring, self.s(4.0), w);
+            let radius = if self.focus == Focus::Preview { 0.0 } else { self.s(4.0) };
+            g.dl.outline(r.inset(w / 2.0, w / 2.0), t.focus_ring, radius, w);
         }
     }
 }

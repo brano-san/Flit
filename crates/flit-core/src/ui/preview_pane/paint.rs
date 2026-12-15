@@ -116,8 +116,7 @@ impl App {
 
     fn draw_inspector_tools<B: TextBackend>(&mut self, g: &mut Gfx<B>, t: &Theme) {
         let r = self.preview.r.tools;
-        g.dl.rect(r, t.chrome);
-        g.dl.rect(Rect::new(r.x, r.y, r.w, 1.0), t.separator);
+        g.dl.rect(r, t.header);
         g.dl.rect(Rect::new(r.x, r.bottom() - 1.0, r.w, 1.0), t.separator);
         let summary = self.preview.visual.as_ref().or_else(|| self.preview.doc.as_ref()?.summary.as_ref());
         let rich = summary.is_some_and(|s| !s.short);
@@ -151,7 +150,7 @@ impl App {
         let spacing = self.s(if slots == 4 { 36.0 } else { 28.0 }) + source_gap;
         let rich = rich && r.w >= spacing + self.s(50.0) + count as f32 * self.s(15.0);
         let reserve = spacing + self.s(if rich || source { 50.0 } else { 30.0 });
-        let bw = self.s(TOOL_W).min(((r.w - reserve) / count as f32).floor().max(self.s(12.0)));
+        let bw = self.s(TOOL_W).min(r.h - 4.0 * self.s(2.0)).min(((r.w - reserve) / count as f32).floor().max(self.s(12.0)));
         let y = r.y + ((r.h - bw) / 2.0).round();
         let mut x = r.x + self.s(6.0);
         self.tool_button(g, t, Rect::new(x, y, bw, bw), if self.shows_cover() { super::super::G_BACK } else { G_CLOSE }, PaneHit::Close, false);
@@ -311,15 +310,16 @@ impl App {
             g.dl.beneath(right_from, |dl| crate::ui::bottom::bar_piece(dl, t, r, piece, false, radius));
         }
         let Some((label, count)) = filterable else { return };
-        let fr = Rect::new(r.x + self.s(6.0), r.y + self.s(2.0), (right - r.x - self.s(12.0)).clamp(0.0, self.s(260.0)), block_h);
+        let focused = self.preview.filtering && self.focus == Focus::Preview;
+        let typing = focused || self.preview.filter.as_ref().is_some_and(|f| !f.text().is_empty());
+        let rects = crate::ui::filter::FilterRects::place(r, right - r.x - self.s(12.0), typing, self.scale);
+        let (fr, inner) = (rects.field, rects.inner);
         self.preview.r.filter = fr;
         let left_from = g.dl.instances.len();
-        let focused = self.preview.filtering && self.focus == Focus::Preview;
-        let mut p = Paint::new(g, t, self.scale);
-        p.field(fr, focused);
-        centered(g, Rect::new(fr.x + self.s(2.0), fr.y, self.s(18.0), fr.h), "\u{E721}", self.icon_font(10.0), t.text_dim);
-        let clear_w = if self.preview.filter.is_some() { self.s(18.0) } else { 0.0 };
-        let inner = Rect::new(fr.x + self.s(22.0), fr.y, (fr.w - self.s(26.0) - clear_w).max(0.0), fr.h);
+        self.paint_filter_frame(g, t, &rects, focused, Hit::Preview(PaneHit::Filter), Hit::Preview(PaneHit::FilterClear));
+        if rects.close.w > 0.0 {
+            self.preview.buttons.push((rects.close, PaneHit::FilterClear));
+        }
         let placeholder = crate::trn!(label, count);
         let preedit = focused.then_some(&self.preedit);
         let sc = self.scale;
@@ -329,10 +329,6 @@ impl App {
             self.preview.filter = None;
         }
         self.preview.buttons.push((fr, PaneHit::Filter));
-        if clear_w > 0.0 {
-            let cr = Rect::new(fr.right() - clear_w - self.s(2.0), fr.y, clear_w, fr.h);
-            self.tool_button(g, t, cr, G_CLOSE, PaneHit::FilterClear, false);
-        }
         let piece = Rect::new(r.x, r.y, fr.right() + self.s(6.0) - r.x, r.h);
         g.dl.beneath(left_from, |dl| crate::ui::bottom::bar_piece(dl, t, r, piece, true, radius));
     }
