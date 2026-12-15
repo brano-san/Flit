@@ -270,31 +270,30 @@ pub enum Column {
 pub const GIT_COLUMNS: [Column; 5] = [Column::GitStatus, Column::GitMessage, Column::GitAuthor, Column::GitDate, Column::GitHash];
 pub const SHELL_COLUMNS: [Column; 10] = [Column::ImageSize, Column::Duration, Column::Artist, Column::Version, Column::DateTaken, Column::CameraModel, Column::Album, Column::Title, Column::Authors, Column::Company];
 pub const PORTABLE_COLUMNS: [Column; 3] = [Column::Rating, Column::Comment, Column::PortableTags];
-pub const REPO_COLUMNS: [Column; 19] = [
-    Column::Name,
-    Column::Type,
-    Column::Modified,
-    Column::Folders,
-    Column::Files,
-    Column::Size,
-    Column::Volume,
-    Column::Created,
-    Column::Accessed,
-    Column::FolderUsage,
-    Column::Tag,
-    Column::GitStatus,
-    Column::GitMessage,
-    Column::GitAuthor,
-    Column::GitDate,
-    Column::GitHash,
-    Column::Rating,
-    Column::Comment,
-    Column::PortableTags,
-];
-pub const COLUMNS: [Column; 14] = [Column::Name, Column::Type, Column::Modified, Column::Folders, Column::Files, Column::Size, Column::Volume, Column::Created, Column::Accessed, Column::FolderUsage, Column::Tag, Column::Rating, Column::Comment, Column::PortableTags];
+const FILE_COLUMNS: [Column; 11] = [Column::Name, Column::Type, Column::Modified, Column::Folders, Column::Files, Column::Size, Column::Volume, Column::Created, Column::Accessed, Column::FolderUsage, Column::Tag];
+pub const COLUMNS: [Column; FILE_COLUMNS.len() + PORTABLE_COLUMNS.len()] = file_columns(&[], &[]);
+pub const REPO_COLUMNS: [Column; COLUMNS.len() + GIT_COLUMNS.len()] = file_columns(&[], &GIT_COLUMNS);
 pub const BIN_COLUMNS: [Column; 4] = [Column::Name, Column::Origin, Column::Deleted, Column::Size];
 pub const COMPUTER_COLUMNS: [Column; 6] = [Column::Name, Column::Type, Column::Size, Column::Free, Column::Percent, Column::FileSystem];
 pub const MENU_COLUMNS: [Column; 10] = [Column::Name, Column::Type, Column::Size, Column::Folders, Column::Files, Column::Created, Column::Modified, Column::Accessed, Column::Volume, Column::FolderUsage];
+
+const fn file_columns<const N: usize>(shell: &[Column], git: &[Column]) -> [Column; N] {
+    let attributes: &[Column] = if shell.is_empty() { &[] } else { &[Column::Attributes] };
+    let groups: [&[Column]; 5] = [&FILE_COLUMNS, attributes, shell, git, &PORTABLE_COLUMNS];
+    let mut columns = [Column::Name; N];
+    let (mut group, mut at) = (0, 0);
+    while group < groups.len() {
+        let mut i = 0;
+        while i < groups[group].len() {
+            columns[at] = groups[group][i];
+            at += 1;
+            i += 1;
+        }
+        group += 1;
+    }
+    assert!(at == N);
+    columns
+}
 
 impl Column {
     pub(super) fn title(self) -> &'static str {

@@ -1471,3 +1471,37 @@ fn a_mouse_drag_in_the_list_still_draws_a_rubber_band_and_does_not_scroll() {
     assert_eq!(app.tab().scroll, 0.0);
     assert!(selected(&app).len() > 3, "the band selected rows: {:?}", selected(&app).len());
 }
+
+#[test]
+fn persisted_column_ids_accept_only_permutations_of_the_original_set() {
+    let default = Columns::default();
+    let mut columns = default;
+    columns.order.reverse();
+    let mut ids = columns.order;
+    ids.sort_unstable();
+    assert_eq!(ids, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 32, 33, 34]);
+    assert_eq!(columns.sanitized().order, columns.order);
+    for id in u8::MIN..=u8::MAX {
+        let mut invalid = columns;
+        invalid.order[0] = id;
+        let expected = if id == columns.order[0] { columns.order } else { default.order };
+        assert_eq!(invalid.sanitized().order, expected, "id {id}");
+    }
+}
+
+#[test]
+fn platform_columns_keep_git_between_shell_and_portable_metadata() {
+    use crate::ui::{GIT_COLUMNS, PORTABLE_COLUMNS, SHELL_COLUMNS};
+    for (columns, windows, git) in [(&COLUMNS[..], false, false), (&REPO_COLUMNS[..], false, true), (&WINDOWS_COLUMNS[..], true, false), (&WINDOWS_REPO_COLUMNS[..], true, true)] {
+        let mut expected = vec![Column::Name, Column::Type, Column::Modified, Column::Folders, Column::Files, Column::Size, Column::Volume, Column::Created, Column::Accessed, Column::FolderUsage, Column::Tag];
+        if windows {
+            expected.push(Column::Attributes);
+            expected.extend(SHELL_COLUMNS);
+        }
+        if git {
+            expected.extend(GIT_COLUMNS);
+        }
+        expected.extend(PORTABLE_COLUMNS);
+        assert_eq!(columns, expected);
+    }
+}

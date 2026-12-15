@@ -99,39 +99,17 @@ pub const DEFAULT_ORDER: [Column; ORDERED] = [
     Column::Comment,
     Column::PortableTags,
 ];
-const ALL_COLUMNS: [Column; ORDERED] = [
-    Column::Name,
-    Column::Modified,
-    Column::Type,
-    Column::Size,
-    Column::Origin,
-    Column::Deleted,
-    Column::Created,
-    Column::Tag,
-    Column::Folders,
-    Column::Accessed,
-    Column::Volume,
-    Column::FolderUsage,
-    Column::Free,
-    Column::FileSystem,
-    Column::Percent,
-    Column::Files,
-    Column::Attributes,
-    Column::ImageSize,
-    Column::Duration,
-    Column::Artist,
-    Column::Version,
-    Column::DateTaken,
-    Column::CameraModel,
-    Column::Album,
-    Column::Title,
-    Column::Authors,
-    Column::Company,
-    Column::GitStatus,
-    Column::Rating,
-    Column::Comment,
-    Column::PortableTags,
-];
+const COLUMN_BY_ID: [Option<Column>; Column::PortableTags as usize + 1] = {
+    let mut columns = [None; Column::PortableTags as usize + 1];
+    let mut i = 0;
+    while i < DEFAULT_ORDER.len() {
+        let column = DEFAULT_ORDER[i];
+        assert!(columns[column as usize].is_none());
+        columns[column as usize] = Some(column);
+        i += 1;
+    }
+    columns
+};
 
 fn git_widths() -> [f32; 5] {
     GIT_WIDTHS
@@ -226,7 +204,7 @@ impl Columns {
     }
 
     pub fn ordered(&self, kinds: &[Column]) -> Vec<Column> {
-        let mut out: Vec<Column> = self.order.iter().filter_map(|&id| ALL_COLUMNS.iter().copied().find(|&c| c as u8 == id)).filter(|c| kinds.contains(c)).collect();
+        let mut out: Vec<Column> = self.order.iter().filter_map(|&id| COLUMN_BY_ID.get(id as usize).copied().flatten()).filter(|c| kinds.contains(c)).collect();
         let missing: Vec<Column> = kinds.iter().copied().filter(|c| !out.contains(c)).collect();
         out.extend(missing);
         if let Some(k) = out.iter().position(|&c| c == Column::Name) {
@@ -282,9 +260,8 @@ impl Columns {
             }
         }
         self.hidden &= 0xFE;
-        let mut seen = self.order;
-        seen.sort_unstable();
-        if seen != ALL_COLUMNS.map(|c| c as u8) {
+        let mut remaining = COLUMN_BY_ID;
+        if !self.order.iter().all(|&id| remaining.get_mut(id as usize).and_then(Option::take).is_some()) {
             self.order = d.order;
         }
         self
@@ -651,65 +628,8 @@ fn bucket_label(s: &mut impl std::fmt::Write, table: &[S], bucket: u64) {
 
 const NO_ITEMS: &str = "--";
 const G_CALENDAR: &str = "\u{E787}";
-const WINDOWS_COLUMNS: [Column; 25] = [
-    Column::Name,
-    Column::Type,
-    Column::Modified,
-    Column::Folders,
-    Column::Files,
-    Column::Size,
-    Column::Volume,
-    Column::Created,
-    Column::Accessed,
-    Column::FolderUsage,
-    Column::Tag,
-    Column::Attributes,
-    Column::ImageSize,
-    Column::Duration,
-    Column::Artist,
-    Column::Version,
-    Column::DateTaken,
-    Column::CameraModel,
-    Column::Album,
-    Column::Title,
-    Column::Authors,
-    Column::Company,
-    Column::Rating,
-    Column::Comment,
-    Column::PortableTags,
-];
-const WINDOWS_REPO_COLUMNS: [Column; 30] = [
-    Column::Name,
-    Column::Type,
-    Column::Modified,
-    Column::Folders,
-    Column::Files,
-    Column::Size,
-    Column::Volume,
-    Column::Created,
-    Column::Accessed,
-    Column::FolderUsage,
-    Column::Tag,
-    Column::Attributes,
-    Column::ImageSize,
-    Column::Duration,
-    Column::Artist,
-    Column::Version,
-    Column::DateTaken,
-    Column::CameraModel,
-    Column::Album,
-    Column::Title,
-    Column::Authors,
-    Column::Company,
-    Column::GitStatus,
-    Column::GitMessage,
-    Column::GitAuthor,
-    Column::GitDate,
-    Column::GitHash,
-    Column::Rating,
-    Column::Comment,
-    Column::PortableTags,
-];
+const WINDOWS_COLUMNS: [Column; COLUMNS.len() + 1 + super::SHELL_COLUMNS.len()] = super::file_columns(&super::SHELL_COLUMNS, &[]);
+const WINDOWS_REPO_COLUMNS: [Column; WINDOWS_COLUMNS.len() + super::GIT_COLUMNS.len()] = super::file_columns(&super::SHELL_COLUMNS, &super::GIT_COLUMNS);
 
 const fn without_tags<const N: usize>(all: &[Column]) -> [Column; N] {
     let mut columns = [Column::Name; N];
@@ -721,6 +641,7 @@ const fn without_tags<const N: usize>(all: &[Column]) -> [Column; N] {
         }
         i += 1;
     }
+    assert!(k == N);
     columns
 }
 
