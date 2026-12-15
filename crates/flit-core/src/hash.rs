@@ -44,6 +44,7 @@ impl Hasher for FxHasher {
     fn write_usize(&mut self, i: usize) {
         self.add(i as u64)
     }
+    #[inline]
     fn finish(&self) -> u64 {
         self.0
     }
