@@ -851,6 +851,19 @@ impl VolumeIndex {
         out
     }
 
+    fn trim_sparse_orders(&mut self) {
+        let n = self.by_id.len();
+        if n <= self.by_id.capacity() / 3 {
+            let ids = &self.ids;
+            self.by_id.shrink_to(n + n / 16, |&j| hash::hash(&ids[j as usize]));
+        }
+        for perm in &mut self.perms {
+            if perm.len() <= perm.capacity() / 2 {
+                perm.shrink_to(perm.len() + perm.len() / 16);
+            }
+        }
+    }
+
     pub fn commit(&mut self) -> bool {
         self.resolve_orphans();
         if self.removed_now.capacity() >= 16_384 {
@@ -899,6 +912,9 @@ impl VolumeIndex {
         }
         for &i in &self.changed {
             self.changed_bits[i as usize / 64] = 0;
+        }
+        if self.settled && self.changed.len() >= 16_384 {
+            self.trim_sparse_orders();
         }
         if self.settled && self.changed.capacity() >= 65_536 {
             self.changed = Vec::new();

@@ -120,6 +120,8 @@ fn a_large_batch_releases_removal_buffers_after_the_last_chance_to_revive_ids() 
         v.upsert(&rec(id, 5, "a", false));
     }
     v.commit();
+    v.build_order(Order::Size);
+    v.build_order(Order::Modified);
     v.shrink();
     let old = v.lookup(10);
     for id in 10..40_010 {
@@ -130,10 +132,15 @@ fn a_large_batch_releases_removal_buffers_after_the_last_chance_to_revive_ids() 
     assert!(v.commit());
     assert_eq!(v.live(), 1);
     assert_eq!(v.removed_now.capacity(), 0);
+    assert!(v.by_id.capacity() < 16);
+    assert!(v.perms.iter().all(|p| p.capacity() <= 2));
+    assert_eq!(v.lookup(10), old);
     assert_eq!(v.perms[0], [old.unwrap()]);
     v.upsert(&rec(11, 5, "new", false));
     assert!(v.commit());
-    assert_eq!(v.perms[0], brute(&v, Order::Name));
+    for order in [Order::Name, Order::Size, Order::Modified] {
+        assert_eq!(v.perms[order as usize], brute(&v, order));
+    }
 }
 
 #[test]
