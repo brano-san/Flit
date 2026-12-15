@@ -12,6 +12,50 @@ thread_local! {
     pub(super) static REJECT_SIZE_WORKER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+#[test]
+fn queued_frames_flush_in_order_before_the_queue_is_empty() {
+    #[derive(Default)]
+    struct Output {
+        bytes: Vec<u8>,
+        flushed: Vec<usize>,
+    }
+
+    impl Write for Output {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            self.bytes.write(&data[..data.len().min(4096)])
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.flushed.push(self.bytes.len());
+            Ok(())
+        }
+    }
+
+    let mut batch = EntryBatch::default();
+    for _ in 0..4096 {
+        batch.push(&[b'a'; 128], Meta::default());
+    }
+    let (tx, rx) = unbounded();
+    for id in 1..=3 {
+        tx.send(Event::Entries { id, batch: batch.clone() }).unwrap();
+    }
+    drop(tx);
+    let mut out = Output::default();
+    let ours = hello("test".into());
+    write_loop(&mut out, ours.clone(), rx);
+    assert_eq!(out.flushed.len(), 3);
+    let mut input = out.bytes.as_slice();
+    read_hello(&mut input, &ours).unwrap();
+    for id in 1..=3 {
+        let event: Event = read_frame(&mut input, &mut Vec::new()).unwrap();
+        assert_eq!(event, Event::Entries { id, batch: batch.clone() });
+        if id == 2 {
+            assert_eq!(out.flushed[1], out.bytes.len() - input.len());
+        }
+    }
+    assert!(input.is_empty());
+}
+
 struct Client {
     to: PipeWriter,
     from: Receiver<Event>,

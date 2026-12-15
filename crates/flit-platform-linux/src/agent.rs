@@ -14,7 +14,7 @@ use flit_proto::provider::{check_replay, Event, ReqId, Request, Undo, VERSION};
 use flit_proto::transport::{encode, read_frame, read_hello, Hello, ProtoError, Protocol};
 use std::collections::HashMap;
 use std::ffi::OsStr;
-use std::io::{self, BufWriter, Read, Write};
+use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 
 const BATCH_EVERY: Duration = Duration::from_millis(16);
 const BATCH_MAX: usize = 4096;
+const FLUSH_BYTES: usize = 1 << 20;
 const UNAVAILABLE: FsError = FsError { kind: FsErrorKind::Unavailable, code: 0 };
 
 pub fn hello(build: String) -> Hello {
@@ -74,21 +75,22 @@ impl Ctx {
     }
 }
 
-fn write_loop(output: impl Write, ours: Hello, events: crossbeam_channel::Receiver<Event>) {
-    let mut w = BufWriter::with_capacity(1 << 20, output);
+fn write_loop(mut output: impl Write, ours: Hello, events: crossbeam_channel::Receiver<Event>) {
     let mut buf = Vec::new();
-    if encode(&ours, &mut buf).is_err() {
+    if encode(&ours, &mut buf).is_err() || output.write_all(&buf).and_then(|()| output.flush()).is_err() {
         return;
     }
-    let _ = w.write_all(&buf).and_then(|()| w.flush());
     while let Ok(ev) = events.recv() {
         buf.clear();
         for ev in std::iter::once(ev).chain(events.try_iter()) {
             if let Err(e) = encode(&ev, &mut buf) {
                 eprintln!("flit-wsl-agent: dropped an event: {e}");
             }
+            if buf.len() >= FLUSH_BYTES {
+                break;
+            }
         }
-        if w.write_all(&buf).and_then(|()| w.flush()).is_err() {
+        if output.write_all(&buf).and_then(|()| output.flush()).is_err() {
             return;
         }
     }
