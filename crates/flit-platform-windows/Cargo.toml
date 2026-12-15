@@ -105,5 +105,9 @@ proptest.workspace = true
 name = "directwrite"
 harness = false
 
+[[bench]]
+name = "watch"
+harness = false
+
 [lints]
 workspace = true

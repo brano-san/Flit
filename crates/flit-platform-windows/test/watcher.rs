@@ -257,3 +257,26 @@ fn bin_review_notices_first_use_before_the_sid_folder_exists() {
     drop(w);
     std::fs::remove_dir_all(base).unwrap();
 }
+
+#[test]
+fn staging_changes_never_send_empty_batches() {
+    let (root, dir) = temp_dir("stage");
+    let (tx, rx) = crossbeam_channel::unbounded();
+    let mut watcher = DirWatcher::new(tx, Arc::new(|| {})).unwrap();
+    watcher.watch(1, 1, Some(&dir));
+    let stage = root.join(".flit-stage-data.flit-partial");
+    std::fs::create_dir(&stage).unwrap();
+    std::fs::remove_dir(&stage).unwrap();
+    std::fs::create_dir(root.join("visible")).unwrap();
+    let mut empty = 0;
+    loop {
+        let ProviderEvent::Changes { changes, .. } = next_event(&rx) else { panic!("unexpected rescan") };
+        empty += usize::from(changes.is_empty());
+        if changes.iter().any(|change| change.name == b"visible") {
+            break;
+        }
+    }
+    drop(watcher);
+    std::fs::remove_dir_all(&root).unwrap();
+    assert_eq!(empty, 0);
+}

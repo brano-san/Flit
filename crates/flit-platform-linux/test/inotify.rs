@@ -185,3 +185,35 @@ fn launcher_names_follow_renames_new_launchers_and_trust_changes() {
     let (last, _) = settle(&rx, 1);
     assert_eq!(last[&b"web.desktop"[..]].label, Label::Clear, "a launcher that is no longer trusted loses its name");
 }
+
+#[test]
+fn staged_writes_do_not_wake_subscribers_and_one_subscriber_takes_the_original_names() {
+    let dir = Temp::new("notify-batch");
+    let keys = vec![1, 2];
+    let watches = Mutex::new(Watches { dirs: HashMap::from([(1, (dir.path().to_owned(), keys))]), keys: HashMap::new() });
+    let (mut pending, mut overflow) = (HashMap::new(), false);
+    let (tx, rx) = unbounded();
+    let emit = |key, notice| tx.send((key, notice)).unwrap();
+    for _ in 0..100 {
+        parse(&event(1, libc::IN_MODIFY, b".flit-stage-data.flit-partial"), &mut pending, &mut overflow);
+        flush(&watches, std::mem::take(&mut pending), overflow, &emit);
+    }
+    let empty = rx.try_iter().count();
+    for i in 0..256 {
+        let bytes = event(1, libc::IN_DELETE, format!("name{i}").as_bytes());
+        parse(&bytes, &mut pending, &mut overflow);
+        parse(&bytes, &mut pending, &mut overflow);
+    }
+    let names: Vec<_> = pending[&1].names.iter().map(|name| name.as_ptr()).collect();
+    flush(&watches, pending, overflow, &emit);
+    let mut reused = 0;
+    for key in [1, 2] {
+        let (actual, Notice::Changes(changes)) = rx.try_recv().unwrap() else { panic!("unexpected rescan") };
+        assert_eq!((actual, changes.len()), (key, 256));
+        for (i, change) in changes.iter().enumerate() {
+            assert_eq!(change.name, format!("name{i}").as_bytes());
+            reused += usize::from(change.name.as_ptr() == names[i]);
+        }
+    }
+    assert_eq!((empty, reused), (0, 256));
+}
