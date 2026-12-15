@@ -6,7 +6,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
-[dependencies]
+[target.'cfg(windows)'.dependencies]
 flit-core.workspace = true
 flit-search.workspace = true
 flit-platform.workspace = true
@@ -16,8 +16,6 @@ crc32fast.workspace = true
 crossbeam-channel.workspace = true
 rayon.workspace = true
 tracing.workspace = true
-
-[target.'cfg(windows)'.dependencies]
 windows-core.workspace = true
 
 [target.'cfg(windows)'.dependencies.windows]

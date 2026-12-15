@@ -14,14 +14,12 @@ name = "flit-wsl-agent"
 path = "src/bin/flit-wsl-agent.rs"
 required-features = ["agent"]
 
-[dependencies]
+[target.'cfg(target_os = "linux")'.dependencies]
 flit-core.workspace = true
 flit-search.workspace = true
 flit-platform.workspace = true
 flit-proto.workspace = true
 crossbeam-channel.workspace = true
-
-[target.'cfg(target_os = "linux")'.dependencies]
 libc.workspace = true
 
 [lints]
