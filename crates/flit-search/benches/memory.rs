@@ -204,6 +204,52 @@ fn summary_buffers() {
     stage("drop_folders", || drop(counts));
 }
 
+fn long_extensions() {
+    for len in [24, 25, 32] {
+        let prefix = "A".repeat(len - 5);
+        let names: Vec<_> = (0..20_000).map(|id| format!("n.{prefix}{id:05}")).collect();
+        println!("extension_bytes={len}");
+        let facets = stage("unique_facets", || {
+            let mut facets = FacetCounts::default();
+            for name in &names {
+                facets.add(name.as_bytes(), Meta::default(), 0);
+            }
+            facets
+        });
+        let folder = stage("unique_preview", || {
+            let mut folder = FolderSummary::default();
+            for name in &names {
+                folder.add(name.as_bytes(), false, false, 1, 0);
+            }
+            folder
+        });
+        assert_eq!(facets.finish().extensions[..5], folder.finish(true).types);
+    }
+}
+
+fn repeated_modifications() {
+    let root = IndexRecord { id: 1, parent: 1, name: b".", size: 0, modified: 0, attrs: flit_core::attr::DIR };
+    for n in [32_768, 32_769, 65_536, 65_537] {
+        let mut volume = VolumeIndex::new("C:", b"C:\\", b'\\');
+        volume.upsert(&root);
+        let mut update = |modified| {
+            for id in 2..n + 2 {
+                volume.upsert(&IndexRecord { id, name: b"a.txt", attrs: 0, modified, ..root });
+            }
+            assert!(volume.commit());
+            if modified == 0 {
+                volume.shrink();
+            }
+        };
+        update(0);
+        println!("modified_files={n}");
+        for modified in 1..=3 {
+            stage("modify_batch", || update(modified));
+        }
+        assert!(volume.modified[1..].iter().all(|&m| m == 3));
+    }
+}
+
 fn git_folders() {
     let mut porcelain = String::new();
     for i in 0..100_000 {
@@ -294,4 +340,6 @@ fn main() {
     git_folders();
     view_buffers();
     summary_buffers();
+    long_extensions();
+    repeated_modifications();
 }
