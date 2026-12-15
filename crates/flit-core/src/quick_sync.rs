@@ -9,6 +9,9 @@ pub struct Snapshot {
 
 pub trait QuickAccess {
     fn pinned(&mut self) -> Option<Snapshot>;
+    fn tracks(&self, _folder: &FsPath) -> bool {
+        true
+    }
     fn stamp(&mut self) -> Option<(u64, u128)>;
     fn set_pinned(&mut self, folder: &FsPath, pin: bool) -> bool;
     fn is_dir(&mut self, path: &FsPath) -> bool;
@@ -17,6 +20,9 @@ pub trait QuickAccess {
 impl<T: QuickAccess + ?Sized> QuickAccess for Box<T> {
     fn pinned(&mut self) -> Option<Snapshot> {
         (**self).pinned()
+    }
+    fn tracks(&self, folder: &FsPath) -> bool {
+        (**self).tracks(folder)
     }
     fn stamp(&mut self) -> Option<(u64, u128)> {
         (**self).stamp()
@@ -159,7 +165,9 @@ impl<Q: QuickAccess> QuickSync<Q> {
 
     fn hold(&mut self, p: FsPath, pin: bool) {
         self.held.retain(|(x, _, _)| !same(x, &p));
-        self.held.push((p, pin, HOLD_POLLS));
+        if self.quick.tracks(&p) {
+            self.held.push((p, pin, HOLD_POLLS));
+        }
     }
 
     pub fn resume(&mut self) {

@@ -53,20 +53,25 @@ fn the_read_limit_counts_pinned_folders_and_marks_the_list_partial() {
 
 struct Explorer {
     items: Vec<(FsPath, bool)>,
-    standard: Vec<FsPath>,
+    shell: ShellQuickAccess,
     pinned_now: Vec<String>,
 }
 
 impl QuickAccess for Explorer {
+    fn tracks(&self, folder: &FsPath) -> bool {
+        self.shell.tracks(folder)
+    }
     fn pinned(&mut self) -> Option<Snapshot> {
-        Some(Snapshot { pinned: synced(self.items.clone(), &self.standard), complete: true })
+        Some(Snapshot { pinned: synced(self.items.clone(), &self.shell.standard), complete: true })
     }
     fn stamp(&mut self) -> Option<(u64, u128)> {
         Some((1, 0))
     }
     fn set_pinned(&mut self, folder: &FsPath, pin: bool) -> bool {
+        self.items.retain(|(path, _)| !path.same(folder));
         if pin {
             self.pinned_now.push(folder.display().into_owned());
+            self.items.push((folder.clone(), true));
         }
         true
     }
@@ -79,13 +84,32 @@ impl QuickAccess for Explorer {
 fn turning_sync_on_leaves_standard_folders_out_of_bookmarks() {
     let standard = vec![p(r"C:\Users\me\Desktop"), p(r"C:\Users\me\Downloads"), p(r"C:\Users\me\Documents"), p(r"C:\Users\me\Pictures")];
     let items = vec![(p(r"C:\Users\me\Desktop"), true), (p(r"c:\users\me\downloads"), true), (p(r"C:\Users\me\Documents"), true), (p(r"C:\Users\me\Pictures"), true), (p(r"D:\Projects"), true), (p(r"C:\Temp"), false)];
-    let mut sync = flit_core::quick_sync::QuickSync::new(Explorer { items, standard, pinned_now: Vec::new() });
+    let shell = ShellQuickAccess { store: None, standard };
+    let mut sync = flit_core::quick_sync::QuickSync::new(Box::new(Explorer { items, shell, pinned_now: Vec::new() }));
     let flit = [Location::from_local(p(r"C:\Users\me\Desktop")), Location::from_local(p(r"E:\Work"))];
     let change = sync.enable(&flit);
     assert_eq!(change.added, [p(r"D:\Projects")], "standard folders stay in Places, an ordinary pinned folder becomes a bookmark");
     let pinned = &sync.quick().pinned_now;
     assert!(pinned.iter().any(|x| x == r"E:\Work"));
     assert!(pinned.iter().any(|x| x == r"C:\Users\me\Desktop"), "a standard folder the user bookmarked in Flit may be pinned in Quick access");
+    let merged = flit_core::quick_sync::apply_incoming(&flit, &change).unwrap();
+    let mut bookmarks = merged.clone();
+    for _ in 0..2 * flit_core::quick_sync::HOLD_POLLS {
+        if let Some(change) = sync.poll() {
+            if let Some(updated) = flit_core::quick_sync::apply_incoming(&bookmarks, &change) {
+                bookmarks = updated;
+            }
+        }
+    }
+    assert!(sync.quick().items.iter().any(|(path, pinned)| *pinned && path.same(&p(r"C:\Users\me\Desktop"))));
+    assert_eq!(bookmarks, merged);
+    let mut extended = bookmarks.clone();
+    extended.push(Location::from_local(p(r"c:\users\me\downloads")));
+    sync.flit_changed(&bookmarks, &extended);
+    assert!(sync.quick().pinned_now.iter().any(|x| x.eq_ignore_ascii_case(r"C:\Users\me\Downloads")));
+    for _ in 0..=flit_core::quick_sync::HOLD_POLLS {
+        assert_eq!(sync.poll(), None);
+    }
 }
 
 #[test]

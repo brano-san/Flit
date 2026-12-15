@@ -6,11 +6,14 @@ use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::UI::Shell::PropertiesSystem::PSGetPropertyKeyFromName;
 use windows::Win32::UI::Shell::{BHID_EnumItems, IEnumShellItems, IShellItem, IShellItem2, SHCreateItemFromParsingName, SIGDN_FILESYSPATH};
 
+fn contains(paths: &[FsPath], folder: &FsPath) -> bool {
+    paths.iter().any(|path| path.as_bytes().eq_ignore_ascii_case(folder.as_bytes()))
+}
+
 pub(crate) fn imported(items: Vec<(FsPath, bool)>, known: &[FsPath]) -> Vec<Location> {
-    let same = |a: &FsPath, b: &FsPath| a.as_bytes().eq_ignore_ascii_case(b.as_bytes());
     let mut out: Vec<FsPath> = Vec::new();
     for (path, pinned) in items {
-        if !pinned || !matches!(path.kind(), PathKind::Drive | PathKind::Unc) || known.iter().any(|k| same(k, &path)) || out.iter().any(|o| same(o, &path)) {
+        if !pinned || !matches!(path.kind(), PathKind::Drive | PathKind::Unc) || contains(known, &path) || contains(&out, &path) {
             continue;
         }
         out.push(path);
@@ -94,6 +97,10 @@ impl ShellQuickAccess {
 }
 
 impl QuickAccess for ShellQuickAccess {
+    fn tracks(&self, folder: &FsPath) -> bool {
+        !contains(&self.standard, folder)
+    }
+
     fn pinned(&mut self) -> Option<Snapshot> {
         crate::com_sta();
         match unsafe { read() } {
