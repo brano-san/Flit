@@ -1015,6 +1015,37 @@ thread_local! {
     pub(super) static REFUSE_THREAD: std::cell::Cell<&'static str> = const { std::cell::Cell::new("") };
 }
 
+#[cfg(panic = "unwind")]
+#[test]
+fn remote_worker_lost_before_first_response_wakes_the_caller() {
+    struct LostWorker;
+    impl Fs for LostWorker {
+        fn read_dir(&self, _: &FsPath, _: &mut ListingBuilder<'_>) -> Result<(), FsError> {
+            std::panic::resume_unwind(Box::new("remote worker exited"));
+        }
+        fn seek_penalty(&self, _: &FsPath) -> Option<bool> {
+            None
+        }
+    }
+    let (events, _) = unbounded();
+    let (wake, woke) = unbounded();
+    let provider = LocalProvider::new::<_, NoWatch, NoShell>(
+        LostWorker,
+        1,
+        events,
+        Arc::new(move || {
+            let _ = wake.send(());
+        }),
+    )
+    .unwrap();
+    let (slot, cancel) = (Arc::new(SnapshotSlot::default()), GenToken::default());
+    cancel.set(1);
+    provider.submit(request(1, r"\\srv\share", &slot, &cancel));
+    woke.recv_timeout(Duration::from_secs(2)).unwrap();
+    let snapshot = slot.take().unwrap();
+    assert!(snapshot.done && snapshot.error.is_some());
+}
+
 #[test]
 fn a_silent_share_reports_not_responding_until_it_answers() {
     let (release, gate) = bounded::<()>(0);

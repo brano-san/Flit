@@ -729,7 +729,7 @@ fn list_remote(fs: Arc<dyn Fs>, mut job: ListJob, watch: Sender<WatchCmd>, wake:
     });
     let arm_cancel = cancel.clone();
     let report = move |error, elapsed| {
-        if !heard.load(Ordering::Acquire) && cancel.is_current(gen) {
+        if !heard.swap(true, Ordering::AcqRel) && cancel.is_current(gen) {
             out.publish(snapshot(gen, &path, Listing::default(), SortKeys::new(case), view, true, Some(error), elapsed));
             wake();
         }
@@ -738,11 +738,11 @@ fn list_remote(fs: Arc<dyn Fs>, mut job: ListJob, watch: Sender<WatchCmd>, wake:
         tracing::warn!("cannot start network listing: {e}");
         report(FsError { kind: FsErrorKind::Unavailable, code: e.code }, Duration::ZERO);
     };
-    let timed_out = report.clone();
-    spawn("flit-fs-remote-watchdog".into(), move || {
-        if matches!(done.recv_timeout(timeout), Err(crossbeam_channel::RecvTimeoutError::Timeout)) {
-            timed_out(FsError::not_responding(), timeout);
-        }
+    let watchdog = report.clone();
+    spawn("flit-fs-remote-watchdog".into(), move || match done.recv_timeout(timeout) {
+        Ok(()) => {}
+        Err(crossbeam_channel::RecvTimeoutError::Timeout) => watchdog(FsError::not_responding(), timeout),
+        Err(crossbeam_channel::RecvTimeoutError::Disconnected) => watchdog(FsError { kind: FsErrorKind::Unavailable, code: -1 }, Duration::ZERO),
     })
     .map_err(failed)?;
     spawn("flit-fs-remote".into(), move || {
