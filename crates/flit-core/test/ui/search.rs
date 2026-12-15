@@ -853,6 +853,25 @@ fn w3_sys_only_exact_saved_history_entries_can_be_opened_by_a_search_link() {
 }
 
 #[test]
+fn partial_shell_results_remain_pageable_after_a_provider_error() {
+    let mut a = app();
+    a.open_search();
+    a.on_event(&Event::Char('f'), t0());
+    requests(&mut a);
+    let gen = gen_of(&a);
+    a.on_search_event(SearchEvent::Error { message: "provider stopped".into() }, t0());
+    a.on_search_event(SearchEvent::Found { gen, total: 2 * PAGE, folders: 0, done: true, source: SearchSource::Shell }, t0());
+    a.on_search_event(SearchEvent::Rows { gen, from: 0, rows: page(0, PAGE) }, t0());
+    frame(&mut a);
+    assert_eq!(requests(&mut a), [SearchRequest::Rows { gen, from: PAGE, to: 2 * PAGE }]);
+    a.on_search_event(SearchEvent::Rows { gen, from: PAGE, rows: page(PAGE, PAGE) }, t0());
+    frame(&mut a);
+    assert_eq!(a.search.rows.len(), (2 * PAGE) as usize);
+    assert_eq!(a.search.error.as_deref(), Some("provider stopped"));
+    assert!(requests(&mut a).is_empty());
+}
+
+#[test]
 fn rejected_pages_finish_the_current_request_and_allow_a_new_search() {
     let mut a = app();
     a.open_search();

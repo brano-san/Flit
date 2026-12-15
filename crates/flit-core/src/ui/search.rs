@@ -202,6 +202,7 @@ pub(super) struct SearchView {
     home: Option<Within>,
     total: u64,
     done: bool,
+    query_failed: bool,
     rows: FxHashMap<u64, SearchRow>,
     stale: FxHashMap<u64, SearchRow>,
     groups: Vec<u64>,
@@ -307,6 +308,7 @@ impl SearchView {
         self.started = None;
         self.walking = false;
         self.done = true;
+        self.query_failed = true;
         self.error = Some(message);
     }
 
@@ -844,6 +846,7 @@ impl App {
         s.gen += 1;
         s.total = 0;
         s.done = false;
+        s.query_failed = false;
         s.walking = false;
         s.folders = 0;
         s.source = None;
@@ -921,7 +924,7 @@ impl App {
 
     fn request_visible_pages(&mut self) {
         let s = &self.search;
-        if !s.done || s.total == 0 || s.error.is_some() {
+        if !s.done || s.total == 0 || s.query_failed {
             return;
         }
         let (first, last) = self.search_row_range();
