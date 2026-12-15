@@ -1312,12 +1312,8 @@ struct Incoming {
     xds: Option<(crate::xds::Offer, winit::platform::x11::SelectionType)>,
 }
 
-enum Arrival {
-    Enter,
-    Over,
-    Drop,
-    LateDrop,
-}
+mod arrival;
+use arrival::Arrival;
 
 const OFFERED_TO_FLIT: u32 = drop_effect::COPY | drop_effect::MOVE | drop_effect::LINK;
 
@@ -1694,23 +1690,20 @@ impl<H: WindowHandler<LinuxWindows>> Loop<H> {
         let keys = self.drop_keys(el);
         let (handler, w) = (&mut self.handler, &self.nodes[i].window);
         let Some(d) = self.incoming.as_mut() else { return };
-        let Some(paths) = d.paths.clone() else { return };
+        let Some(paths) = d.paths.as_deref() else { return };
         let content = d.content.is_some() || d.xds.is_some();
         let (mods, ask) = crate::xdnd::incoming_choice(content, keys, proposed, d.preferred);
         let (x, y) = (d.at.0, d.at.1);
         let allowed = if content { drop_effect::COPY } else { OFFERED_TO_FLIT };
-        let reenter = !matches!(arrival, Arrival::Enter) && ask != d.ask;
-        if reenter {
-            handler.drag(w, DragEvent::Leave);
-        }
+        let enter = arrival.enter(paths, d.at, mods, allowed, ask, d.ask);
         d.ask = ask;
-        let enter = DragEvent::Enter { paths, x, y, mods, allowed, right: ask };
         let dropping = matches!(arrival, Arrival::Drop | Arrival::LateDrop);
         let mut saving = None;
-        let event = match arrival {
-            Arrival::Enter => enter,
-            Arrival::Over | Arrival::Drop | Arrival::LateDrop => {
-                if reenter {
+        let event = match enter {
+            Some(enter) if matches!(arrival, Arrival::Enter) => enter,
+            enter => {
+                if let Some(enter) = enter {
+                    handler.drag(w, DragEvent::Leave);
                     handler.drag(w, enter);
                 }
                 if dropping {
