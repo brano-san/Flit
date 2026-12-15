@@ -96,6 +96,17 @@ fn directories(c: &mut Criterion) {
 
 fn typing(c: &mut Criterion) {
     let path = FsPath::parse(r"C:\bench").ok_or("directory path").unwrap_or_else(measure::fail);
+    {
+        let input: Vec<_> = (0..1_000_000).map(|i| (format!("r{i:06}").encode_utf16().collect(), Meta::default())).collect();
+        let mut view = DirView::new(snapshot(path.clone(), &input, ViewSpec::default(), 1));
+        view.set_filter("r");
+        bench(c, "filter_empty_retype_1m", || {
+            view.set_filter(black_box("rx"));
+            assert!(view.rows().is_empty());
+            view.set_filter(black_box("r"));
+            assert_eq!(view.rows().len(), 1_000_000);
+        });
+    }
     let prefix = "Отчёт за декабрь — ".repeat(6);
     let input: Vec<_> = (0..100_000).map(|i| (format!("{prefix}{:06}.txt", (i * 7919) % 100_000).encode_utf16().collect(), Meta::default())).collect();
     let build = || snapshot(path.clone(), &input, ViewSpec::default(), 1);
@@ -146,6 +157,8 @@ fn inspector(c: &mut Criterion) {
     bench(c, "html_reading", render);
     let deep = format!("{}text{}", "<i>".repeat(6000), "</b>".repeat(6000));
     bench(c, "html_unmatched_6k", || html::build(black_box(deep.as_bytes()), false, || true).ok_or("html").unwrap_or_else(measure::fail));
+    let distinct = (0..8000).map(|i| format!("<x{i}>")).collect::<String>();
+    bench(c, "html_distinct_8k", || html::build(black_box(distinct.as_bytes()), false, || true).ok_or("html").unwrap_or_else(measure::fail));
     let markdown = "## Section\n\n- **Title** and [link](page.md)\n- Example with ~text~\n\n".repeat(140);
     bench(c, "markdown_doc", || preview::markdown_doc(black_box(&markdown)));
     let rust = "pub fn sum(xs: &[u32]) -> u32 {\n    xs.iter().fold(0, |acc, x| acc + x)\n}\n".repeat(128);

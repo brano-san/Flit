@@ -1,7 +1,7 @@
 #[path = "../../../tools/measure/allocations.rs"]
 mod allocations;
 
-use criterion::{criterion_group, criterion_main, Criterion};
+use criterion::{criterion_group, criterion_main, BatchSize, Criterion};
 use flit_core::attr;
 use flit_search::engine::Engine;
 use flit_search::index::{IndexRecord, IndexSink, Order, VolumeIndex};
@@ -136,29 +136,47 @@ fn bench_maintenance(c: &mut Criterion) {
             black_box(working.commit())
         });
     });
-    working.clone_from(&v);
-    let mut next = 50_000_000u64;
+    drop(working);
     g.bench_function("commit_one_new_file", |b| {
-        b.iter(|| {
-            next += 1;
-            working.upsert(&IndexRecord { id: next, parent: 100 + next % 1000, name: b"Fresh.txt", size: next, modified: NOW, attrs: 0 });
-            black_box(working.commit());
-        })
+        b.iter_batched_ref(
+            || v.clone(),
+            |working| {
+                working.upsert(&IndexRecord { id: 50_000_001, parent: 101, name: b"Fresh.txt", size: 50_000_001, modified: NOW, attrs: 0 });
+                black_box(working.commit())
+            },
+            BatchSize::PerIteration,
+        )
     });
-    working.clone_from(&v);
-    next = 50_000_000;
     g.bench_function("commit_hundred_renames", |b| {
-        b.iter(|| {
-            next += 1;
-            for k in 0..100u64 {
-                let id = 200_000 + (next * 7919 + k * 104_729) % 700_000;
-                let name = format!("renamed {next} {k}.txt");
-                working.upsert(&IndexRecord { id, parent: 100 + id % 1000, name: name.as_bytes(), size: k, modified: NOW, attrs: 0 });
+        b.iter_batched_ref(
+            || v.clone(),
+            |working| {
+                for k in 0..100u64 {
+                    let id = 200_000 + (k * 104_729) % 700_000;
+                    let name = format!("renamed {k}.txt");
+                    working.upsert(&IndexRecord { id, parent: 100 + id % 1000, name: name.as_bytes(), size: k, modified: NOW, attrs: 0 });
+                }
+                black_box(working.commit())
+            },
+            BatchSize::PerIteration,
+        )
+    });
+    g.bench_function("fixed_reorder_100", |b| {
+        let move_files = |working: &mut VolumeIndex, last| {
+            let (prefix, size, modified) = if last { ("\u{10ffff}", u64::MAX, i64::MAX) } else { ("!", 0, i64::MIN) };
+            for k in 0..100 {
+                let name = format!("{prefix}{k:02}.txt");
+                working.upsert(&IndexRecord { id: 200_000 + k, parent: 101, name: name.as_bytes(), size, modified, attrs: 0 });
             }
             black_box(working.commit());
+        };
+        let mut working = v.clone();
+        move_files(&mut working, false);
+        b.iter(|| {
+            move_files(&mut working, true);
+            move_files(&mut working, false);
         })
     });
-    drop(working);
     let mut bytes = Vec::new();
     flit_search::snapshot::save(&v, Default::default(), &mut bytes);
     g.bench_function("snapshot_save", |b| b.iter(|| flit_search::snapshot::save(black_box(&v), Default::default(), &mut bytes)));
@@ -167,7 +185,52 @@ fn bench_maintenance(c: &mut Criterion) {
     g.finish();
 }
 
+fn flat(n: u64) -> VolumeIndex {
+    let mut v = VolumeIndex::new("C:", b"C:\\", b'\\');
+    v.upsert(&IndexRecord { id: 1, parent: 1, name: b".", size: 0, modified: 0, attrs: attr::DIR });
+    for k in 0..n {
+        let name = format!("file{k:05}.txt");
+        v.upsert(&IndexRecord { id: k + 2, parent: 1, name: name.as_bytes(), size: k, modified: NOW, attrs: 0 });
+    }
+    v.commit();
+    v
+}
+
+fn bench_flat(c: &mut Criterion) {
+    let clock = Clock { now: NOW, utc_offset_min: 0 };
+    let sort = Sort { key: SortKey::Name, descending: false };
+    for n in [1, 100_000] {
+        let engine = Engine { volumes: vec![flat(n)], version: 1 };
+        for (text, count) in [(r"regex:^file\d{4}5", n / 10), (r"regex:^img_\d{3}5", 0)] {
+            let query = parse(text, clock).unwrap_or_else(|error| failed(&format!("{error}")));
+            let label = format!("flat_{n}/{text}");
+            c.bench_function(&label, |b| {
+                measure(b, &label, || {
+                    let rs = engine.search(black_box(&query), sort, &|| false).unwrap_or_else(|| failed("cancelled"));
+                    assert_eq!(rs.total, count);
+                    black_box(rs)
+                });
+            });
+        }
+    }
+    c.bench_function("rewrite_65536", |b| {
+        let mut v = flat(65_536);
+        for k in 0..65_536 {
+            let name = format!("file{:05}.txt", 65_535 - k);
+            v.upsert(&IndexRecord { id: k + 2, parent: 1, name: name.as_bytes(), size: k, modified: NOW, attrs: 0 });
+        }
+        if std::env::var_os("FLIT_BENCH_ALLOC").is_some() {
+            v.clone().commit();
+            let mut working = v.clone();
+            let (calls, bytes) = allocations::count(|| working.commit());
+            eprintln!("allocations rewrite_65536 {calls} {bytes}");
+        }
+        b.iter_batched_ref(|| v.clone(), |working| black_box(working.commit()), BatchSize::PerIteration);
+    });
+}
+
 fn benches(c: &mut Criterion) {
+    bench_flat(c);
     bench_maintenance(c);
     bench_size(c, 1_000_000, "search_1m");
     if std::env::var_os("FLIT_BENCH_10M").is_some() {
