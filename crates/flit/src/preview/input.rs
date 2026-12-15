@@ -28,10 +28,14 @@ pub(super) fn regular_file(path: &Path) -> Option<(File, std::fs::Metadata)> {
     meta.is_file().then_some((file, meta))
 }
 
-pub(super) fn signature(path: &FsPath, _image: bool) -> Vec<u8> {
-    head(path, 4).unwrap_or_default()
+pub(super) fn signature(path: &FsPath, image: bool) -> Vec<u8> {
+    const PNG_FORMAT_END: usize = 26;
+    head(path, if image { PNG_FORMAT_END } else { 4 }).unwrap_or_default()
 }
 
-pub(super) fn dimensions(path: &FsPath, _magic: &[u8]) -> Option<(u32, u32, u8)> {
-    head(path, TEXT_BYTES).and_then(|b| flit_fileinfo::picture::dimensions(&b))
+pub(super) fn dimensions(path: &FsPath, magic: &[u8]) -> Option<(u32, u32, u8)> {
+    if flit_fileinfo::picture::sniff(magic) == Some("jpeg") {
+        return flit_fileinfo::picture::dimensions(&head(path, TEXT_BYTES)?);
+    }
+    flit_fileinfo::picture::dimensions(magic)
 }
