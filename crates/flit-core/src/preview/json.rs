@@ -334,16 +334,28 @@ pub struct Filter {
 
 impl Filter {
     pub fn run(&self) -> Option<Vec<u32>> {
-        let mut kept = vec![false; self.data.nodes.len()];
         let mut rows = Vec::new();
-        let matches = |s: &str| s.contains(&self.query) || s.to_lowercase().contains(&self.query);
+        let mut lower = String::new();
+        let mut index = String::new();
+        let numeric = self.query.bytes().all(|b| b.is_ascii_digit());
+        let mut matches = |s: &str| s.contains(&self.query) || super::lowercase_contains(s, &self.query, &mut lower);
         for (i, node) in self.data.nodes.iter().enumerate().rev() {
             if i % 1024 == 0 && !self.cancel.is_current(self.gen) {
                 return None;
             }
             let id = i as u32;
-            if kept[i] || id != 0 && matches(&self.data.key(id)) || !matches!(self.data.raw(id).as_bytes()[0], b'[' | b'{') && matches(&self.data.value(id)) {
-                kept[node.parent as usize] = true;
+            if rows.last().is_some_and(|&child| self.data.contains_descendant(id, child)) {
+                rows.push(id);
+                continue;
+            }
+            let key_matches = if id == 0 {
+                false
+            } else if node.key_end == 0 {
+                numeric && formatted(Some(&mut index), format_args!("{}", node.key)).contains(&self.query)
+            } else {
+                matches(&self.data.key(id))
+            };
+            if key_matches || !matches!(self.data.raw(id).as_bytes()[0], b'[' | b'{') && matches(&self.data.value(id)) {
                 rows.push(id);
             }
         }
