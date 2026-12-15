@@ -19,7 +19,7 @@ impl Probe {
     }
 }
 
-static PROBES: [Probe; 6] = [const { Probe::new() }; 6];
+static PROBES: [Probe; 7] = [const { Probe::new() }; 7];
 
 struct Handlers<const N: usize>;
 
@@ -96,6 +96,16 @@ fn marked_files_get_their_slot_and_each_slot_image_comes_once() {
     assert!(reply.images.is_empty(), "an image the window already has is not sent again");
     assert_eq!(PROBES[0].images.load(Ordering::SeqCst), 1);
     assert_eq!(PROBES[0].made.load(Ordering::SeqCst), 1, "one long-lived shell object");
+}
+
+#[test]
+fn a_batch_scrolled_entirely_out_of_view_reserves_no_result_slots() {
+    let (o, rx) = started::<Handlers<6>>(HUNG, BUDGET);
+    o.send(job(1, (0..64).map(|key| item(key, "mark")).collect(), Vec::new(), &shown(&[])));
+    let (_, reply) = rx.recv_timeout(WAIT).unwrap();
+    assert_eq!(reply.skipped.len(), 64);
+    assert_eq!(reply.found.capacity(), 0);
+    assert_eq!(PROBES[6].asked.load(Ordering::SeqCst), 0);
 }
 
 #[test]

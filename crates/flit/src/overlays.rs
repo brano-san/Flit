@@ -102,12 +102,15 @@ fn spawn_worker<S: Shell + 'static>(id: u64, rx: Receiver<Job>, gate: Arc<Gate>,
 fn serve<S: Shell>(shell: &mut Option<S>, me: u64, gate: &Gate, deliver: &Deliver, job: Job) -> bool {
     let Job { window, batch, shown } = job;
     let started = Instant::now();
-    let mut reply = OverlayReply { id: batch.id, size: batch.size, found: Vec::with_capacity(batch.items.len()), ..OverlayReply::default() };
+    let mut reply = OverlayReply { id: batch.id, size: batch.size, ..OverlayReply::default() };
     let mut items = batch.items.into_iter();
     while let Some(item) = items.next() {
         if !locked(&shown).contains(&item.key) || started.elapsed() >= gate.budget {
             reply.skipped.push(item.key);
             continue;
+        }
+        if reply.found.is_empty() {
+            reply.found.reserve_exact(1 + items.len());
         }
         let Some(sh) = shell.as_mut() else {
             reply.found.push((item.key, None));
