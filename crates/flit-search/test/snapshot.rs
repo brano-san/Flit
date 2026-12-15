@@ -89,6 +89,34 @@ fn version_one_snapshots_with_the_old_checksum_still_load() {
 }
 
 #[test]
+fn short_and_interrupted_reads_hash_only_the_bytes_returned() {
+    struct Short(io::Cursor<Vec<u8>>, bool);
+
+    impl Read for Short {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.1 = !self.1;
+            if self.1 {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            buf.fill(0xAA);
+            let n = 7.min(buf.len());
+            self.0.read(&mut buf[..n])
+        }
+    }
+
+    impl Seek for Short {
+        fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+            self.0.seek(to)
+        }
+    }
+
+    let mut buf = Vec::new();
+    save(&sample(), Checkpoint::default(), &mut buf);
+    let (back, _) = load_from(Short(io::Cursor::new(buf), false), true).unwrap();
+    assert_eq!(rows(&back), rows(&sample()));
+}
+
+#[test]
 fn snapshots_larger_than_one_write_chunk_stream_with_the_same_checksum() {
     let mut v = sample();
     for k in 0..60_000u64 {

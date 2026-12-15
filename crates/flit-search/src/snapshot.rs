@@ -222,6 +222,7 @@ struct Stream<R> {
     buf: Vec<u8>,
     mark: usize,
     pos: usize,
+    end: usize,
     left: u64,
     sum: Option<Sum>,
     failure: Option<String>,
@@ -229,37 +230,36 @@ struct Stream<R> {
 
 impl<R: Read> Stream<R> {
     fn new(r: R, left: u64) -> Self {
-        Self { r, buf: Vec::new(), mark: 0, pos: 0, left, sum: None, failure: None }
+        Self { r, buf: Vec::new(), mark: 0, pos: 0, end: 0, left, sum: None, failure: None }
     }
 
     fn fill(&mut self, need: usize) -> bool {
-        while self.buf.len() - self.pos < need {
+        while self.end - self.pos < need {
             if self.left == 0 || self.failure.is_some() {
                 return false;
             }
             if self.mark > 0 {
-                self.buf.drain(..self.mark);
+                self.buf.copy_within(self.mark..self.end, 0);
+                self.end -= self.mark;
                 self.pos -= self.mark;
                 self.mark = 0;
             }
-            let want = (need - (self.buf.len() - self.pos)).max(READ).min(usize::try_from(self.left).unwrap_or(usize::MAX));
-            let at = self.buf.len();
-            self.buf.resize(at + want, 0);
-            match self.r.read(&mut self.buf[at..]) {
-                Ok(0) => {
-                    self.buf.truncate(at);
-                    self.left = 0;
-                }
+            let want = (need - (self.end - self.pos)).max(READ).min(usize::try_from(self.left).unwrap_or(usize::MAX));
+            let at = self.end;
+            if self.buf.len() < at + want {
+                self.buf.resize(at + want, 0);
+            }
+            match self.r.read(&mut self.buf[at..at + want]) {
+                Ok(0) => self.left = 0,
                 Ok(got) => {
-                    self.buf.truncate(at + got);
+                    self.end += got;
                     self.left -= got as u64;
                     if let Some(sum) = &mut self.sum {
-                        sum.feed(&self.buf[at..]);
+                        sum.feed(&self.buf[at..self.end]);
                     }
                 }
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => self.buf.truncate(at),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                 Err(e) => {
-                    self.buf.truncate(at);
                     self.failure = Some(format!("the snapshot could not be read: {e}"));
                 }
             }
@@ -295,13 +295,13 @@ impl<R: Read> Stream<R> {
     }
 
     fn exhausted(&mut self) -> bool {
-        self.pos == self.buf.len() && !self.fill(1)
+        self.pos == self.end && !self.fill(1)
     }
 
     fn skip_rest(&mut self) {
         while self.left > 0 && self.failure.is_none() {
-            self.mark = self.buf.len();
-            self.pos = self.buf.len();
+            self.mark = self.end;
+            self.pos = self.end;
             self.fill(1);
         }
     }
@@ -366,7 +366,7 @@ fn load_from<R: Read + Seek>(mut r: R, bulk: bool) -> Result<(VolumeIndex, Check
         return Err(format!("snapshot version {version} is not supported"));
     }
     let mut sum = Sum::new(version);
-    sum.feed(&s.buf);
+    sum.feed(&s.buf[..s.end]);
     s.sum = Some(sum);
     let mut cols = FreshColumns { ids: Vec::new(), parents: Vec::new(), sizes: Vec::new(), modified: Vec::new(), attrs: Vec::new() };
     let mut totals = Vec::new();
@@ -386,7 +386,6 @@ fn load_from<R: Read + Seek>(mut r: R, bulk: bool) -> Result<(VolumeIndex, Check
     let h = scanned?;
     let mut v = VolumeIndex::new(&h.id, &h.root, h.sep);
     s.r.seek(SeekFrom::Start(0)).map_err(seek)?;
-    s.buf.clear();
     let mut names = Stream { buf: s.buf, sum: Some(Sum::new(version)), ..Stream::new(s.r, body) };
     names.take(h.table as usize)?;
     fill_names(&mut names, h.count, &totals, &mut v)?;
@@ -418,7 +417,7 @@ fn scan_table<R: Read>(s: &mut Stream<R>, body: u64, cols: &mut FreshColumns, to
         return Err("the snapshot record count is impossible".into());
     }
     let count = count as usize;
-    let table = body - s.left - (s.buf.len() - s.pos) as u64;
+    let table = body - s.left - (s.end - s.pos) as u64;
     *cols = FreshColumns { ids: Vec::with_capacity(count), parents: Vec::with_capacity(count), sizes: Vec::with_capacity(count), modified: Vec::with_capacity(count), attrs: Vec::with_capacity(count) };
     totals.reserve_exact(count.div_ceil(FRESH_CHUNK));
     let block_size = block_size();
@@ -437,8 +436,13 @@ fn scan_table<R: Read>(s: &mut Stream<R>, body: u64, cols: &mut FreshColumns, to
         let first = from / FRESH_CHUNK;
         totals.par_extend(starts.par_iter().enumerate().map_init(Vec::new, |scratch, (k, &at)| {
             names_at(block, at).take(chunk_len(count, first + k)).fold((0, 0), |(lower, names), name| {
-                let (original, len, same) = fold_name(name, scratch);
-                (lower + len + 1, names + if same { 0 } else { original.len() })
+                let (len, same) = if name.is_ascii() {
+                    (name.len(), !name.iter().any(u8::is_ascii_uppercase))
+                } else {
+                    let (_, len, same) = fold_name(name, scratch);
+                    (len, same)
+                };
+                (lower + len + 1, names + if same { 0 } else { name.len() })
             })
         }));
     }
