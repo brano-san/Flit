@@ -411,15 +411,21 @@ fn load_from<R: Read + Seek>(mut r: R, bulk: bool) -> Result<(VolumeIndex, Check
     }
     let mut stored = [0u8; 8];
     s.r.read_exact(&mut stored).map_err(seek)?;
-    if s.sum.as_ref().map(Sum::value) != Some(u64::from_le_bytes(stored)) {
+    let expected = u64::from_le_bytes(stored);
+    if s.sum.as_ref().map(Sum::value) != Some(expected) {
         return Err("the snapshot checksum does not match".into());
     }
     let h = scanned?;
     let mut v = VolumeIndex::new(&h.id, &h.root, h.sep);
-    s.r.seek(SeekFrom::Start(h.table)).map_err(seek)?;
+    s.r.seek(SeekFrom::Start(0)).map_err(seek)?;
     s.buf.clear();
-    let names = Stream { buf: s.buf, ..Stream::new(s.r, body - h.table) };
-    fill_names(names, h.count, &totals, &mut v)?;
+    let mut names = Stream { buf: s.buf, sum: Some(Sum::new(version)), ..Stream::new(s.r, body) };
+    names.take(h.table as usize)?;
+    fill_names(&mut names, h.count, &totals, &mut v)?;
+    if !names.exhausted() || names.sum.as_ref().map(Sum::value) != Some(expected) {
+        return Err("the snapshot changed while loading".into());
+    }
+    drop(names);
     let rejected = if bulk { v.adopt_fresh(cols).err() } else { Some(cols) };
     if let Some(cols) = rejected {
         let named = v;
@@ -476,7 +482,7 @@ fn scan_table<R: Read>(s: &mut Stream<R>, body: u64, cols: &mut FreshColumns, to
 
 type Part<'a> = (&'a mut [u8], &'a mut [u8], usize, usize, &'a mut [u32], &'a mut [u16], &'a mut [u32], &'a mut [u16]);
 
-fn fill_names<R: Read>(mut s: Stream<R>, count: usize, totals: &[(usize, usize)], v: &mut VolumeIndex) -> Result<(), String> {
+fn fill_names<R: Read>(s: &mut Stream<R>, count: usize, totals: &[(usize, usize)], v: &mut VolumeIndex) -> Result<(), String> {
     let mut lower = vec![0u8; totals.iter().map(|t| t.0).sum()];
     let mut names = vec![0u8; totals.iter().map(|t| t.1).sum()];
     let (mut name_off, mut name_len, mut lower_off, mut lower_len) = (vec![0u32; count], vec![0u16; count], vec![0u32; count], vec![0u16; count]);
