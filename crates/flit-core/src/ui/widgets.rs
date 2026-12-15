@@ -589,7 +589,7 @@ impl Arrivals {
         }
         self.owner = Some(owner);
         self.born.retain(|b| animate && drawn.contains(&b.0) && now.saturating_duration_since(b.1) < POP);
-        self.seen = drawn.to_vec();
+        drawn.clone_into(&mut self.seen);
         !self.born.is_empty()
     }
 

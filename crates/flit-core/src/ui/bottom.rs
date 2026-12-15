@@ -284,7 +284,7 @@ impl App {
             right = self.counter(g, t, right, BottomHit::Files, &files, settled);
             right = self.counter(g, t, right, BottomHit::Folders, &dirs, settled);
         }
-        let mut arrived: Vec<(u8, usize, usize)> = Vec::new();
+        let mut arrived = bumpalo::collections::Vec::new_in(arena);
         let stats = self.tab().stats;
         let at = g.dl.instances.len();
         if let Some(done) = stats.op.or(stats.done).filter(|d| d.as_millis() > ELAPSED_MIN_MS) {
@@ -433,8 +433,8 @@ impl App {
             arrived.push((ARRIVE_UNDO, at, g.dl.instances.len()));
         }
         let now = self.last_frame.unwrap_or_else(std::time::Instant::now);
-        let keys: Vec<u8> = arrived.iter().map(|a| a.0).collect();
-        if self.bar_arrivals.settle(self.tab().id, &keys, self.animations, now) {
+        let keys = arena.alloc_slice_fill_iter(arrived.iter().map(|a| a.0));
+        if self.bar_arrivals.settle(self.tab().id, keys, self.animations, now) {
             self.motion = true;
         }
         for &(key, from, to) in &arrived {
