@@ -835,6 +835,62 @@ fn wait_for(slot: &SnapshotSlot) -> Arc<DirSnapshot> {
 }
 
 #[test]
+fn unc_and_shell_listings_bypass_blocked_local_reads_after_navigation() {
+    struct BlockLocal(Sender<()>, crossbeam_channel::Receiver<()>);
+    impl Fs for BlockLocal {
+        fn read_dir(&self, path: &FsPath, out: &mut ListingBuilder<'_>) -> Result<(), FsError> {
+            if path.kind() == PathKind::Drive {
+                self.0.send(()).unwrap();
+                let _ = self.1.recv();
+            }
+            out.push(b"ready", Meta::default());
+            Ok(())
+        }
+        fn seek_penalty(&self, _: &FsPath) -> Option<bool> {
+            None
+        }
+        fn remote(&self, path: &FsPath) -> bool {
+            matches!(path.kind(), PathKind::Unc | PathKind::Shell)
+        }
+    }
+    let (release, gate) = bounded(0);
+    let (entered, blocked) = unbounded();
+    let (events, _) = unbounded();
+    let (wake, woke) = unbounded();
+    let provider = LocalProvider::new::<_, NoWatch, NoShell>(
+        BlockLocal(entered, gate),
+        4,
+        events,
+        Arc::new(move || {
+            let _ = wake.send(());
+        }),
+    )
+    .unwrap();
+    let cancel = GenToken::default();
+    cancel.set(1);
+    for tab in 1..=4 {
+        provider.submit(request(tab, r"C:\blocked", &Arc::default(), &cancel));
+    }
+    for _ in 0..4 {
+        blocked.recv_timeout(Duration::from_secs(5)).unwrap();
+    }
+    cancel.set(2);
+    let slots = [Arc::new(SnapshotSlot::default()), Arc::new(SnapshotSlot::default())];
+    for (tab, path, out) in [(1, p(r"\\srv\share"), &slots[0]), (2, FsPath::network(), &slots[1])] {
+        provider.submit(ProviderRequest::List { tab, gen: 2, path, view: ViewSpec::default(), case: CaseMode::Insensitive, out: out.clone(), cancel: cancel.clone() });
+    }
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut ready = [false; 2];
+    while !ready.iter().all(|&r| r) && woke.recv_deadline(deadline).is_ok() {
+        for (r, slot) in ready.iter_mut().zip(&slots) {
+            *r |= slot.take().is_some_and(|s| s.done && s.listing.len() == 1 && s.listing.name(0) == b"ready");
+        }
+    }
+    drop(release);
+    assert_eq!(ready, [true, true]);
+}
+
+#[test]
 fn a_hanging_share_never_blocks_local_listings() {
     let (release, gate) = bounded::<()>(0);
     let (tx, _rx) = unbounded();

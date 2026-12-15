@@ -617,7 +617,14 @@ impl Provider for LocalProvider {
             ProviderRequest::List { tab, gen, path, view, case, out, cancel } => {
                 let watch = pending().remove(&tab).filter(|(g, _)| *g == gen).map(|(_, p)| p);
                 let job = ListJob { tab, gen, path, view, case, out, cancel, watch, tags: self.tags.get(), picker_mime: self.picker_mime };
-                self.jobs.send(job).map_err(drop)
+                if matches!(job.path.kind(), PathKind::Unc | PathKind::Shell) {
+                    if !job.cancel.is_current(job.gen) {
+                        return;
+                    }
+                    list_remote(self.measure_fs.clone(), job, self.watch.clone(), self.measure_wake.clone(), REMOTE_TIMEOUT)
+                } else {
+                    self.jobs.send(job).map_err(drop)
+                }
             }
             ProviderRequest::DirSizes { tab, gen, dir, items, cancel, allowed } => self.sizes.send(SizesJob { tab, gen, dir, items, cancel, allowed }).map_err(drop),
             ProviderRequest::Watch { tab, gen, path: Some(path) } => {
