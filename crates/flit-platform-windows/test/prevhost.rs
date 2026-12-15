@@ -2,12 +2,11 @@ use super::*;
 
 #[test]
 fn events_are_taken_per_window() {
-    listen(-7);
-    listen(-8);
-    post(-7, HostEvent::Ready { gen: 1, ms: 2 });
-    listen(-7);
-    post(-8, HostEvent::Ready { gen: 3, ms: 4 });
-    post(-7, HostEvent::Failed { gen: 5, message: "x".into() });
+    let first = listen(-7);
+    let second = listen(-8);
+    post(first, HostEvent::Ready { gen: 1, ms: 2 });
+    post(second, HostEvent::Ready { gen: 3, ms: 4 });
+    post(listen(-7), HostEvent::Failed { gen: 5, message: "x".into() });
     assert_eq!(take(HWND(-7isize as _)), [HostEvent::Ready { gen: 1, ms: 2 }, HostEvent::Failed { gen: 5, message: "x".into() }]);
     assert_eq!(take(HWND(-8isize as _)), [HostEvent::Ready { gen: 3, ms: 4 }]);
     assert!(take(HWND(-7isize as _)).is_empty());
@@ -17,17 +16,30 @@ fn events_are_taken_per_window() {
 
 #[test]
 fn forgetting_a_window_drops_its_undelivered_events() {
-    listen(-9);
-    post(-9, HostEvent::Ready { gen: 1, ms: 2 });
+    let first = listen(-9);
+    post(first, HostEvent::Ready { gen: 1, ms: 2 });
     forget(HWND(-9isize as _));
     for gen in 2..=65 {
-        post(-9, HostEvent::Released { gen });
+        post(first, HostEvent::Released { gen });
     }
     assert_eq!(take(HWND(-9isize as _)).len(), 0);
-    listen(-9);
-    post(-9, HostEvent::Ready { gen: 66, ms: 1 });
+    post(listen(-9), HostEvent::Ready { gen: 66, ms: 1 });
     assert_eq!(take(HWND(-9isize as _)), [HostEvent::Ready { gen: 66, ms: 1 }]);
     forget(HWND(-9isize as _));
+}
+
+#[test]
+fn delayed_release_cannot_reach_a_reused_window_handle() {
+    let hwnd = HWND(-10isize as _);
+    let path = FsPath::parse(r"C:\docs\one.pdf").unwrap();
+    let first = listen(-10);
+    let session = Session { host: HWND::default(), gen: 1, path: path.clone(), handler: None, media: None, shown: (0.0, 0.0, false) };
+    SESSIONS.with(|sessions| sessions.borrow_mut().insert(first, session));
+    forget(hwnd);
+    post(listen(-10), HostEvent::Ready { gen: 1, ms: 1 });
+    released(&[path], 0);
+    assert_eq!(take(hwnd), [HostEvent::Ready { gen: 1, ms: 1 }]);
+    forget(hwnd);
 }
 
 #[test]
@@ -140,7 +152,7 @@ fn installed_handlers_open_or_are_kept_out() {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
         let _ = CoEnableCallCancellation(None);
         let top = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("flit preview test"), WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 900, 700, None, None, None, None).unwrap();
-        let host = host_window(top, 0xffffff).unwrap();
+        let (host, _) = host_window(top, 0xffffff).unwrap();
         place(host, Some(Rect { x: 0.0, y: 0.0, w: 880.0, h: 660.0 }));
         let clsid_of = |file: &str| crate::preview::handler(file.rsplit('.').next().unwrap().as_bytes());
         if let Ok(file) = std::env::var("FLIT_HANDLER_FILE") {
