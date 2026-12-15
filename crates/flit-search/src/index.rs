@@ -680,17 +680,36 @@ impl VolumeIndex {
         }
     }
 
-    fn order_unchanged(&self, order: Order) -> bool {
-        let perm = &self.perms[order as usize];
-        let ranks = &self.ranks[order as usize];
-        self.changed.iter().all(|&i| {
-            let Some(&rank) = ranks.get(i as usize) else { return false };
+    fn repair_order(&mut self, order: Order) -> bool {
+        let o = order as usize;
+        for &i in &self.changed {
+            let Some(&rank) = self.ranks[o].get(i as usize) else { return false };
             if !self.listed(i) {
-                return rank == NONE;
+                if rank != NONE {
+                    return false;
+                }
+                continue;
             }
-            let pos = rank as usize;
-            rank != NONE && (pos == 0 || self.before(order, perm[pos - 1], i)) && (pos + 1 == perm.len() || self.before(order, i, perm[pos + 1]))
-        })
+            if rank == NONE {
+                return false;
+            }
+            let perm = &self.perms[o];
+            let p = rank as usize;
+            let left = if p > 0 && self.before(order, i, perm[p - 1]) {
+                p - 1
+            } else if p + 1 < perm.len() && self.before(order, perm[p + 1], i) {
+                p
+            } else {
+                continue;
+            };
+            let (a, b) = (perm[left], perm[left + 1]);
+            if order == Order::Name || (left > 0 && !self.before(order, perm[left - 1], b)) || (left + 2 < perm.len() && !self.before(order, a, perm[left + 2])) {
+                return false;
+            }
+            self.perms[o].swap(left, left + 1);
+            self.ranks[o].swap(a as usize, b as usize);
+        }
+        true
     }
 
     fn merge_into(&mut self, order: Order, fresh: &[u32]) -> std::ops::Range<usize> {
@@ -865,7 +884,7 @@ impl VolumeIndex {
         }
         let mut fresh = None;
         for order in [Order::Name, Order::Size, Order::Modified] {
-            if !self.has_order(order) || self.order_unchanged(order) {
+            if !self.has_order(order) || self.repair_order(order) {
                 continue;
             }
             let entries = fresh.get_or_insert_with(|| self.changed.iter().copied().filter(|&i| self.listed(i)).collect::<Vec<u32>>());

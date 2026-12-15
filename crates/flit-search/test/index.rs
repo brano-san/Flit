@@ -465,3 +465,30 @@ fn root_transitions_and_late_parents_refresh_path_order_and_live_counts() {
     assert!(!v.has_order(Order::Path));
     assert_eq!(v.child_counts(&|| false).unwrap()[v.lookup(20).unwrap() as usize], 1);
 }
+
+#[test]
+fn distant_neighbor_swaps_and_partial_repairs_keep_inverse_ranks() {
+    let mut v = volume();
+    let update = |v: &mut VolumeIndex, id, key| {
+        v.upsert(&IndexRecord { size: key, modified: key as i64, ..rec(id, 5, &format!("item{id:03}"), false) });
+    };
+    for id in 10..110 {
+        update(&mut v, id, id * 10);
+    }
+    for order in [Order::Size, Order::Modified] {
+        v.build_order(order);
+    }
+    for changes in [[(10, 111), (60, 589), (109, 1079)], [(10, 100), (60, 0), (109, 1090)], [(15, 161), (16, 149), (109, 0)]] {
+        for (id, key) in changes {
+            update(&mut v, id, key);
+        }
+        v.commit();
+        for order in [Order::Size, Order::Modified] {
+            let expected = brute(&v, order);
+            assert_eq!(v.perms[order as usize], expected);
+            for (p, &i) in expected.iter().enumerate() {
+                assert_eq!(v.ranks[order as usize][i as usize], p as u32);
+            }
+        }
+    }
+}
