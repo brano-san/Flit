@@ -510,6 +510,49 @@ fn folder_sizes_applied_in_one_batch_match_one_by_one() {
 }
 
 #[test]
+fn tree_size_refresh_prunes_selection_by_branch_group_even_with_a_filtered_root() {
+    let mut s = snap(&[]);
+    let data = Arc::make_mut(&mut s);
+    let known = Meta { attrs: attr::DIR | attr::SIZE_KNOWN, size: 1024, ..Default::default() };
+    data.listing.push(b"root", known);
+    data.listing.push_nested(b"child", known, 0, b"root");
+    data.listing.push(b"other", Meta { attrs: attr::DIR, ..Default::default() });
+    for i in 0..3 {
+        data.keys.push(data.listing.name(i));
+    }
+    data.view.tree = true;
+    data.view.group.field = GroupField::Size;
+    sort::sort(&data.listing, &data.keys, data.view, &mut data.order);
+    let mut v = DirView::new(s);
+    v.set_shape(Some(FxHashSet::from_iter([b"root".to_vec()])), FxHashSet::default());
+    v.set_filter("child;other");
+    let unknown = v.groups().iter().position(|g| g.first == 2).unwrap();
+    v.toggle_group(unknown);
+    v.set_selected(1, true);
+    v.focus = Some(1);
+    v.anchor = Some(1);
+    let check_child = |v: &DirView| {
+        assert_eq!(v.rows(), [1]);
+        assert_eq!(v.selected_count(), 1);
+        assert_eq!(v.selected().collect::<Vec<_>>(), [1]);
+        assert_eq!((v.focus, v.anchor), (Some(1), Some(1)));
+    };
+    check_child(&v);
+    v.invalidate_dir_stats(1);
+    check_child(&v);
+    v.set_dir_stats(1, DirStats { size: 1024, ..Default::default() });
+    check_child(&v);
+    v.toggle_group(unknown);
+    v.invalidate_dir_stats(1);
+    let branch = v.groups().iter().position(|g| g.first == 1).unwrap();
+    v.toggle_group(branch);
+    assert_eq!(v.rows(), [2]);
+    assert!(!v.is_visible(1));
+    assert_eq!(v.selected_count(), 0);
+    assert_eq!((v.focus, v.anchor), (None, None));
+}
+
+#[test]
 fn clearing_folder_statistics_preserves_sort_and_group_order() {
     for field in [SortField::Name, SortField::Size, SortField::Files, SortField::Folders, SortField::Items, SortField::Volume, SortField::FolderUsage] {
         for group in [GroupField::None, GroupField::Size, GroupField::Items, GroupField::Volume, GroupField::FolderUsage] {

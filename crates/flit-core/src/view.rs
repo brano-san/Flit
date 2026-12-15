@@ -464,11 +464,12 @@ impl DirView {
 
     pub(crate) fn is_visible(&self, i: u32) -> bool {
         let (l, v) = (&self.snap.listing, &self.snap.view);
+        let root = || self.pos.get(i as usize).and_then(|&r| self.roots.get(r as usize)).copied().unwrap_or(i);
         (i as usize) < l.len()
             && sort::visible(l, i, v)
             && self.filter.as_ref().is_none_or(|f| f.matched(i))
             && (self.shaped.is_none() || self.pos.get(i as usize).is_some_and(|&r| r != u32::MAX))
-            && (self.groups.is_empty() || self.collapsed.is_empty() || !self.collapsed.contains(&sort::group_id(l, i, v)))
+            && (self.groups.is_empty() || self.collapsed.is_empty() || !self.collapsed.contains(&sort::group_id(l, root(), v)))
     }
 
     #[inline]
