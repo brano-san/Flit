@@ -3,7 +3,7 @@ use crate::{corrupt, io_error};
 use flit_core::archive::Format;
 use flit_platform::PlatformError;
 use std::fs::File;
-use std::io::{self, BufReader, Read};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
 const MAX_MEMBERS: usize = 100_000;
@@ -29,6 +29,36 @@ fn named(raws: Vec<Raw>) -> Vec<Member> {
 
 fn tar_file(path: &Path) -> Result<BufReader<File>, PlatformError> {
     Ok(BufReader::new(File::open(path).map_err(io_error)?))
+}
+
+struct TarReader {
+    file: BufReader<File>,
+    position: u64,
+}
+
+impl Read for TarReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.file.read(buf)?;
+        self.position += n as u64;
+        Ok(n)
+    }
+}
+
+impl Seek for TarReader {
+    fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
+        match from {
+            SeekFrom::Current(n) if n >= 0 && n as u64 <= self.file.buffer().len() as u64 => {
+                self.file.consume(n as usize);
+                self.position += n as u64;
+            }
+            _ => self.position = self.file.seek(from)?,
+        }
+        Ok(self.position)
+    }
+}
+
+fn seekable_tar(path: &Path) -> Result<tar::Archive<TarReader>, PlatformError> {
+    Ok(tar::Archive::new(TarReader { file: tar_file(path)?, position: 0 }))
 }
 
 fn tar_damaged(e: io::Error) -> PlatformError {
@@ -91,7 +121,7 @@ pub fn members(path: &Path) -> Result<Vec<Member>, PlatformError> {
         }
         Format::SevenZ => named(index::sevenz_index(path, None)?.0),
         Format::Rar => named(index::rar_index(path, None, 0)?),
-        Format::Tar => tar_members(tar::Archive::new(tar_file(path)?).entries_with_seek().map_err(io_error)?)?,
+        Format::Tar => tar_members(seekable_tar(path)?.entries_with_seek().map_err(io_error)?)?,
         Format::TarGz => tar_members(tar::Archive::new(flate2::read::MultiGzDecoder::new(tar_file(path)?)).entries().map_err(io_error)?)?,
         Format::TarZst => tar_members(tar::Archive::new(index::zst_file(path)?).entries().map_err(io_error)?)?,
         Format::Gz | Format::Zst | Format::Lzh => return Err(corrupt("This archive format has no member listing")),
@@ -163,7 +193,7 @@ pub fn read_member(path: &Path, name: &str, max: u64) -> Result<Vec<u8>, Platfor
             }
             Err(missing())
         }
-        Format::Tar => tar_member(tar::Archive::new(tar_file(path)?).entries_with_seek().map_err(io_error)?, name, max, false),
+        Format::Tar => tar_member(seekable_tar(path)?.entries_with_seek().map_err(io_error)?, name, max, false),
         Format::TarGz => tar_member(tar::Archive::new(flate2::read::MultiGzDecoder::new(tar_file(path)?)).entries().map_err(io_error)?, name, max, true),
         Format::TarZst => tar_member(tar::Archive::new(index::zst_file(path)?).entries().map_err(io_error)?, name, max, true),
         Format::Gz | Format::Zst | Format::Lzh => Err(corrupt("This archive format has no member listing")),
