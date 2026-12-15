@@ -52,6 +52,10 @@ impl AsRawFd for Parent {
 }
 
 impl Parent {
+    fn new(dir: OwnedFd) -> Self {
+        Self { dir, dev: OnceCell::new() }
+    }
+
     fn device(&self) -> io::Result<u64> {
         if let Some(&dev) = self.dev.get() {
             return Ok(dev);
@@ -375,7 +379,7 @@ fn batch_parent(to: &FsPath, create: bool, last: &mut LastParent) -> io::Result<
         }
         r => r,
     }?;
-    let opened = Rc::new(Parent { dir, dev: OnceCell::new() });
+    let opened = Rc::new(Parent::new(dir));
     *last = Some((parent, opened.clone()));
     Ok(opened)
 }
@@ -548,30 +552,25 @@ impl<'a> Engine<'a> {
         false
     }
 
-    fn dest_fs(&mut self, dir: RawFd) -> Option<String> {
-        let Ok(node) = node_at(dir, c".", false) else {
+    fn dest_fs(&mut self, dir: &Parent) -> Option<&str> {
+        let Ok(dev) = dir.device() else {
             self.dest_fs = None;
             return None;
         };
-        let dev = node.dev;
-        match &self.dest_fs {
-            Some((known, fs)) if *known == dev => fs.clone(),
-            _ => {
-                let fs = self.volumes.get_mut().file_system(dev);
-                self.dest_fs = Some((dev, fs.clone()));
-                fs
-            }
+        if self.dest_fs.as_ref().is_none_or(|(known, _)| *known != dev) {
+            self.dest_fs = Some((dev, self.volumes.get_mut().file_system(dev)));
         }
+        self.dest_fs.as_ref()?.1.as_deref()
     }
 
-    fn bad_name_at(&mut self, dir: RawFd, name: &[u8]) -> Option<BadName> {
+    fn bad_name_at(&mut self, dir: &Parent, name: &[u8]) -> Option<BadName> {
         let fs = self.dest_fs(dir)?;
-        limits::windows_names(&fs).then(|| limits::bad_name(name)).flatten()
+        limits::windows_names(fs).then(|| limits::bad_name(name)).flatten()
     }
 
-    fn fits(&mut self, ddir: RawFd, src: &FsPath, dst: &mut FsPath, node: &Node) -> bool {
+    fn fits(&mut self, ddir: &Parent, src: &FsPath, dst: &mut FsPath, node: &Node) -> bool {
         let Some(fs) = self.dest_fs(ddir) else { return true };
-        if limits::windows_names(&fs) && limits::bad_name(dst.file_name()).is_some() {
+        if limits::windows_names(fs) && limits::bad_name(dst.file_name()).is_some() {
             *dst = sibling(dst, &limits::fat_safe(dst.file_name()));
             if let Some(bad) = limits::bad_name(dst.file_name()) {
                 self.note(limits::bad_name_error(dst, bad));
@@ -579,7 +578,7 @@ impl<'a> Engine<'a> {
                 return false;
             }
         }
-        let Some(limit) = limits::max_file_size(&fs).filter(|&l| node.kind() == libc::S_IFREG && limits::exceeds(node.size, Some(l))) else { return true };
+        let Some(limit) = limits::max_file_size(fs).filter(|&l| node.kind() == libc::S_IFREG && limits::exceeds(node.size, Some(l))) else { return true };
         let unasked = self.job.ctl().policy().is_some();
         if self.job.resolve(limits::over_limit(src, dst, node.size, limit)).is_some() {
             self.skip(node);
@@ -872,7 +871,7 @@ impl<'a> Engine<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn transfer(&mut self, sdir: RawFd, sname: &CStr, src: &FsPath, ddir: RawFd, mut dst: FsPath, node: &Node, mode: Mode) -> Res {
+    fn transfer(&mut self, sdir: RawFd, sname: &CStr, src: &FsPath, parent: &Parent, mut dst: FsPath, node: &Node, mode: Mode) -> Res {
         if self.stopped() || src == &dst {
             return Res::Nothing;
         }
@@ -880,9 +879,10 @@ impl<'a> Engine<'a> {
             self.note(format!("{}: the destination folder is inside the source folder", src.display()));
             return Res::Nothing;
         }
-        if mode != Mode::Move && !self.fits(ddir, src, &mut dst, node) {
+        if mode != Mode::Move && !self.fits(parent, src, &mut dst, node) {
             return Res::Nothing;
         }
+        let ddir = parent.as_raw_fd();
         let group = self.job.has_companions(src);
         let mut replace = false;
         let dname = loop {
@@ -903,7 +903,7 @@ impl<'a> Engine<'a> {
             if replace {
                 match self.replace_file((sdir, sname), (ddir, &dname, &dst), node, mode) {
                     Ok(()) => return Res::Whole(dst),
-                    Err(e) if mode == Mode::Move && e.raw_os_error() == Some(libc::EXDEV) => return self.transfer(sdir, sname, src, ddir, dst, node, Mode::Across),
+                    Err(e) if mode == Mode::Move && e.raw_os_error() == Some(libc::EXDEV) => return self.transfer(sdir, sname, src, parent, dst, node, Mode::Across),
                     Err(e) if self.trouble(src, &e) => continue,
                     Err(_) => return Res::Nothing,
                 }
@@ -924,7 +924,7 @@ impl<'a> Engine<'a> {
             }
             let blamed = if mode != Mode::Move && e.raw_os_error() == Some(libc::EROFS) { &dst } else { src };
             match e.raw_os_error() {
-                Some(libc::EXDEV) if mode == Mode::Move => return self.transfer(sdir, sname, src, ddir, dst, node, Mode::Across),
+                Some(libc::EXDEV) if mode == Mode::Move => return self.transfer(sdir, sname, src, parent, dst, node, Mode::Across),
                 Some(libc::EEXIST) => {}
                 _ if self.trouble(blamed, &e) => continue,
                 _ => return Res::Nothing,
@@ -977,7 +977,7 @@ impl<'a> Engine<'a> {
         let mut out = Children::default();
         let (sfd, dfd) = loop {
             match open_dir_at(sdir, sname).map_err(|e| (src, e)).and_then(|s| open_dir_at(ddir, dname).map(|d| (s, d)).map_err(|e| (dst, e))) {
-                Ok(fds) => break fds,
+                Ok((s, d)) => break (s, Parent::new(d)),
                 Err((p, e)) if self.trouble(p, &e) => {}
                 Err(_) => {
                     out.skip();
@@ -1015,7 +1015,7 @@ impl<'a> Engine<'a> {
                 out.skip();
                 continue;
             }
-            let result = self.transfer(sfd.as_raw_fd(), n, &s, dfd.as_raw_fd(), dst.join(n.to_bytes()), &child, mode);
+            let result = self.transfer(sfd.as_raw_fd(), n, &s, &dfd, dst.join(n.to_bytes()), &child, mode);
             out.add(s, result);
         }
         if fresh && mode != Mode::Move {
@@ -1040,7 +1040,7 @@ impl<'a> Engine<'a> {
                     continue;
                 }
             };
-            let result = engine.transfer(item.dir.as_raw_fd(), &item.name, &from, dest.as_raw_fd(), to.clone(), &item.node, mode);
+            let result = engine.transfer(item.dir.as_raw_fd(), &item.name, &from, &dest, to.clone(), &item.node, mode);
             if matches!(result, Res::Nothing) && host(&to).is_some_and(|p| std::fs::symlink_metadata(p).is_ok()) {
                 engine.note(flit_platform::companion_collision(&to));
             }
@@ -1056,7 +1056,7 @@ impl<'a> Engine<'a> {
         self.preparing();
         let dest_fd = loop {
             match host(dest).ok_or_else(|| errno(libc::EINVAL)).and_then(open_dir) {
-                Ok(fd) => break fd,
+                Ok(fd) => break Parent::new(fd),
                 Err(e) if self.trouble(dest, &e) => {}
                 Err(_) => return,
             }
@@ -1077,7 +1077,7 @@ impl<'a> Engine<'a> {
             let Some(t) = t else { continue };
             let dup = item.parent().as_ref() == Some(dest);
             let dst = if dup { dest.join(&numbered(dest_fd.as_raw_fd(), item.file_name(), t.node.is_dir(), flit_core::name::copy_suffix_in(self.lang).as_bytes(), true)) } else { dest.join(item.file_name()) };
-            let r = self.transfer(t.dir.as_raw_fd(), &t.name, item, dest_fd.as_raw_fd(), dst, &t.node, Mode::Copy);
+            let r = self.transfer(t.dir.as_raw_fd(), &t.name, item, &dest_fd, dst, &t.node, Mode::Copy);
             self.keep_group(item, r, Mode::Copy);
         }
     }
@@ -1130,7 +1130,7 @@ impl<'a> Engine<'a> {
                 break;
             }
             let (Some(t), Some(fd)) = (t, &dests[k]) else { continue };
-            let r = self.transfer(t.dir.as_raw_fd(), &t.name, from, fd.as_raw_fd(), to.clone(), &t.node, Mode::Move);
+            let r = self.transfer(t.dir.as_raw_fd(), &t.name, from, fd, to.clone(), &t.node, Mode::Move);
             if let Res::Whole(to) = &r {
                 placed[k] = Some(to.clone());
             }
@@ -1144,7 +1144,7 @@ impl<'a> Engine<'a> {
             return self.note(format!("\"{}\" is not a valid name", flit_core::name::display(name)));
         }
         let to = sibling(item, name);
-        if let Some(bad) = open_parent(&to, false).ok().and_then(|d| self.bad_name_at(d.as_raw_fd(), name)) {
+        if let Some(bad) = open_parent(&to, false).ok().and_then(|d| self.bad_name_at(&d, name)) {
             return self.note(limits::bad_name_error(&to, bad));
         }
         let renamed = top(item).and_then(|t| {
@@ -1263,7 +1263,7 @@ impl<'a> Engine<'a> {
         }
     }
 
-    fn flatten_dir(&mut self, root_fd: RawFd, root: &FsPath, dfd: RawFd, dir: &FsPath, dev: u64) {
+    fn flatten_dir(&mut self, root_fd: &Parent, root: &FsPath, dfd: RawFd, dir: &FsPath, dev: u64) {
         let list = match names(dfd) {
             Ok(l) => l,
             Err(e) => return self.fail(dir, &e),
@@ -1317,7 +1317,10 @@ impl<'a> Engine<'a> {
             }
             let Some(t) = t else { continue };
             match open_dir_at(t.dir.as_raw_fd(), &t.name) {
-                Ok(fd) => self.flatten_dir(fd.as_raw_fd(), d, fd.as_raw_fd(), d, t.node.dev),
+                Ok(fd) => {
+                    let root = Parent::new(fd);
+                    self.flatten_dir(&root, d, root.as_raw_fd(), d, t.node.dev);
+                }
                 Err(e) => self.fail(d, &e),
             }
         }
