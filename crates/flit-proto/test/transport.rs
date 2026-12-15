@@ -88,3 +88,39 @@ fn limited_frames() {
     let r: Vec<u8> = read_frame_limited(&mut Cursor::new(wire), &mut Vec::new(), 128).unwrap();
     assert_eq!(r, vec![7u8; 100]);
 }
+
+#[test]
+fn an_encoding_error_preserves_other_frames_in_the_same_batch() {
+    struct Broken;
+
+    impl Serialize for Broken {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            use serde::ser::SerializeSeq;
+            let mut seq = serializer.serialize_seq(Some(2))?;
+            seq.serialize_element(&17u8)?;
+            Err(serde::ser::Error::custom("incomplete event"))
+        }
+    }
+
+    let mut batch = Vec::new();
+    encode(&123u32, &mut batch).unwrap();
+    let before = batch.clone();
+    let err = encode(&Broken, &mut batch).unwrap_err();
+    assert_eq!(batch, before);
+    assert!(std::error::Error::source(&err).is_some());
+    encode(&456u32, &mut batch).unwrap();
+    let mut reader = batch.as_slice();
+    for value in [123, 456] {
+        assert_eq!(read_frame::<_, u32>(&mut reader, &mut Vec::new()).unwrap(), value);
+    }
+    assert!(reader.is_empty());
+}
+
+#[test]
+fn truncated_hello_keeps_the_io_error_and_an_invalid_payload_is_not_flit() {
+    let ours = Hello::new(Protocol::Index, 4);
+    let error = read_hello(&mut &[2, 0, 0, 0, 3][..], &ours).unwrap_err();
+    let source = std::error::Error::source(&error).unwrap().downcast_ref::<io::Error>().unwrap();
+    assert_eq!(source.kind(), io::ErrorKind::UnexpectedEof);
+    assert!(matches!(read_hello(&mut &[1, 0, 0, 0, 3][..], &ours), Err(ProtoError::NotFlit)));
+}
