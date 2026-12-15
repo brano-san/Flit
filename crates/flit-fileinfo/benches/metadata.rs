@@ -25,7 +25,7 @@ fn metadata(c: &mut Criterion) {
     let fb2 = format!("<FictionBook><description><title-info><book-title>Example</book-title><lang>en</lang></title-info></description><body><section>{body}</section></body></FictionBook>");
     let fb2 = Fixture::new("book.fb2", fb2.as_bytes()).unwrap_or_else(measure::fail);
     let epub = Fixture::new("book.epub", &epub()).unwrap_or_else(measure::fail);
-    let exe = std::env::current_exe().unwrap_or_else(measure::fail);
+    let exe = std::env::var_os("FLIT_BENCH_EXE").map(std::path::PathBuf::from).unwrap_or_else(|| std::env::current_exe().unwrap_or_else(measure::fail));
     for (name, path) in [("fb2", &fb2.0), ("epub", &epub.0), ("executable", &exe)] {
         let read = || flit_fileinfo::read(black_box(path), 256).ok_or(name).unwrap_or_else(measure::fail);
         assert!(!read().groups.is_empty());

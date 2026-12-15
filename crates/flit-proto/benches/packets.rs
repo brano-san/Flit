@@ -5,12 +5,12 @@ use criterion::{criterion_group, criterion_main, Criterion};
 use flit_core::{Listing, Meta};
 use flit_proto::listing::EntryBatch;
 use flit_proto::provider::Event;
-use flit_proto::transport::{decode, encode, read_frame};
+use flit_proto::transport::{decode, encode, read_frame, write_frame};
 use measure::bench;
 use std::hint::black_box;
 
 fn packets(c: &mut Criterion) {
-    for n in [1, 1024] {
+    for n in [1, 1024, 4096] {
         let mut batch = EntryBatch::default();
         for i in 0..n {
             batch.push(format!("Документ {i:04}.txt").as_bytes(), Meta { size: i * 8191, modified: 133_700_000_000_000_000, ..Meta::default() });
@@ -20,6 +20,9 @@ fn packets(c: &mut Criterion) {
         encode(&event, &mut packet).unwrap_or_else(measure::fail);
         assert_eq!(decode::<Event>(&packet[4..]).unwrap_or_else(measure::fail), event);
         let mut output = Vec::new();
+        bench(c, &format!("entries_write_{n}"), || {
+            write_frame(&mut std::io::sink(), black_box(&event)).unwrap_or_else(measure::fail);
+        });
         bench(c, &format!("entries_encode_{n}"), || {
             output.clear();
             encode(black_box(&event), &mut output).unwrap_or_else(measure::fail);
