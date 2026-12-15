@@ -248,3 +248,32 @@ fn letter_case_beyond_ascii_does_not_make_duplicates() {
     assert!(change.added.is_empty(), "{change:?}");
     assert!(sync.quick().changes().is_empty());
 }
+
+#[test]
+fn an_explorer_edit_during_a_hold_is_applied_once_after_the_hold() {
+    for pin in [true, false] {
+        for delay in 0..HOLD_POLLS {
+            let mut sync = running(Fake::with(if pin { &[r"C:\Work"] } else { &[r"C:\Work", r"D:\Photos"] }));
+            let old = [l(r"C:\Work")];
+            let both = [old[0].clone(), l(r"D:\Photos")];
+            if pin {
+                sync.flit_changed(&old, &both);
+            } else {
+                sync.flit_changed(&both, &old);
+            }
+            for _ in 0..delay {
+                assert_eq!(sync.poll(), None);
+            }
+            sync.quick.explorer(if pin { &[r"C:\Work"] } else { &[r"C:\Work", r"D:\Photos"] });
+            for _ in delay..HOLD_POLLS - 1 {
+                assert_eq!(sync.poll(), None);
+            }
+            let paths = vec![p(r"D:\Photos")];
+            let expected = if pin { Change { removed: paths, ..Default::default() } } else { Change { added: paths, ..Default::default() } };
+            assert_eq!(sync.poll(), Some(expected), "pin={pin}, delay={delay}");
+            sync.quick.calls.clear();
+            assert_eq!(sync.poll(), None);
+            assert_eq!(sync.quick.calls, ["stamp"]);
+        }
+    }
+}
