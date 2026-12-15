@@ -112,9 +112,7 @@ fn tar_skips_reuse_buffered_blocks_and_keep_the_logical_position() {
     assert_eq!(reader.stream_position().unwrap(), 64);
 }
 
-#[test]
-fn tar_index_rejects_a_skip_past_the_end_of_a_truncated_file() {
-    let s = Scratch::new("truncated");
+fn truncated_tar(s: &Scratch) -> PathBuf {
     let path = s.0.join("truncated.tar");
     let mut tar = tar::Builder::new(File::create(&path).unwrap());
     let mut header = tar::Header::new_gnu();
@@ -122,6 +120,20 @@ fn tar_index_rejects_a_skip_past_the_end_of_a_truncated_file() {
     header.set_mode(0o644);
     tar.append_data(&mut header, "large", io::repeat(7).take(65537)).unwrap();
     tar.into_inner().unwrap().set_len(16384).unwrap();
+    path
+}
+
+#[test]
+fn tar_member_rejects_a_short_payload_even_when_the_header_fits_the_limit() {
+    let s = Scratch::new("short-member");
+    let path = truncated_tar(&s);
+    assert!(read_member(&path, "large", 65537).is_err());
+}
+
+#[test]
+fn tar_index_rejects_a_skip_past_the_end_of_a_truncated_file() {
+    let s = Scratch::new("truncated");
+    let path = truncated_tar(&s);
     let archive = flit_core::FsPath::parse(path.to_str().unwrap()).unwrap();
     assert!(crate::preview(&archive).is_err());
 }

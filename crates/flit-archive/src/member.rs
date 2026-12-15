@@ -112,7 +112,11 @@ fn tar_member<R: Read>(entries: tar::Entries<'_, R>, name: &str, max: u64, strea
         let e = e.map_err(tar_damaged)?;
         if tar_regular(&e) && String::from_utf8_lossy(&e.path_bytes()) == name {
             let size = e.size();
-            return capped(e, size, max);
+            let data = capped(e, size, max)?;
+            if data.len() as u64 != size {
+                return Err(tar_damaged(io::ErrorKind::UnexpectedEof.into()));
+            }
+            return Ok(data);
         }
         if streamed {
             skipped = skipped.saturating_add(e.size());
