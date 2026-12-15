@@ -1,4 +1,4 @@
-use crate::index::{self, entry_text, rar_error, sevenz_error, Raw};
+use crate::index::{self, rar_error, sevenz_error, Raw};
 use crate::{corrupt, io_error};
 use flit_core::archive::Format;
 use flit_platform::PlatformError;
@@ -24,7 +24,14 @@ fn sniffed(path: &Path) -> Result<Format, PlatformError> {
 }
 
 fn named(raws: Vec<Raw>) -> Vec<Member> {
-    raws.into_iter().filter(|r| !r.dir && !r.link).take(MAX_MEMBERS).map(|r| Member { name: entry_text(&r.name, r.utf8, None), size: r.size }).collect()
+    raws.into_iter()
+        .filter(|r| !r.dir && !r.link)
+        .take(MAX_MEMBERS)
+        .map(|r| {
+            let name = String::from_utf8(r.name).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+            Member { name, size: r.size }
+        })
+        .collect()
 }
 
 fn tar_file(path: &Path) -> Result<BufReader<File>, PlatformError> {
@@ -153,7 +160,7 @@ pub fn read_member(path: &Path, name: &str, max: u64) -> Result<Vec<u8>, Platfor
             let mut f = File::open(path).map_err(io_error)?;
             let len = f.metadata().map_err(io_error)?.len();
             let raws = index::zip_entries(&mut f, len, 0)?;
-            let ordinal = raws.iter().position(|r| !r.dir && entry_text(&r.name, r.utf8, None) == name).ok_or_else(missing)?;
+            let ordinal = raws.iter().position(|r| !r.dir && String::from_utf8_lossy(&r.name) == name).ok_or_else(missing)?;
             let mut zip = zip::ZipArchive::new(BufReader::new(f)).map_err(|e| corrupt(&format!("The ZIP archive cannot be read: {e}")))?;
             let k = if zip.len() == raws.len() { Some(ordinal) } else { zip.index_for_name(name) };
             let entry = zip.by_index(k.ok_or_else(missing)?).map_err(|e| corrupt(&format!("The ZIP entry cannot be read: {e}")))?;

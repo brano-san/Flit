@@ -89,12 +89,9 @@ fn le64(b: &[u8], at: usize) -> u64 {
 }
 
 fn read_at(f: &mut (impl Read + Seek), at: u64, len: usize) -> std::io::Result<Vec<u8>> {
-    let mut buf = Vec::new();
+    let mut buf = vec![0; len];
     f.seek(SeekFrom::Start(at))?;
-    f.take(len as u64).read_to_end(&mut buf)?;
-    if buf.len() != len {
-        return Err(std::io::ErrorKind::UnexpectedEof.into());
-    }
+    f.read_exact(&mut buf)?;
     Ok(buf)
 }
 

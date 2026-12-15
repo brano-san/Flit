@@ -79,6 +79,16 @@ fn members_are_listed_and_read_from_zip_tar_7z_and_rar() {
 }
 
 #[test]
+fn zip_member_lookup_preserves_lossy_names_and_first_match() {
+    let s = Scratch::new("lossy");
+    let path = s.0.join("names.zip");
+    let zip = crate::tests::raw_zip(&[(b"\xff.txt", b"first", 0), (b"\xfe.txt", b"second", 0)]);
+    fs::write(&path, zip).unwrap();
+    assert_eq!(members(&path).unwrap().iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["�.txt", "�.txt"]);
+    assert_eq!(read_member(&path, "�.txt", 10).unwrap(), b"first");
+}
+
+#[test]
 fn tar_skips_reuse_buffered_blocks_and_keep_the_logical_position() {
     let s = Scratch::new("skip");
     let path = s.0.join("blocks");
