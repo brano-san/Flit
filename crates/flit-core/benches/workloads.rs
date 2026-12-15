@@ -47,6 +47,19 @@ fn snapshot(path: FsPath, input: &[(Vec<u16>, Meta)], view: ViewSpec, gen: u64) 
     Arc::new(DirSnapshot { gen, path, listing: builder.listing, keys: builder.keys, order, view, done: true, error: None, elapsed: Duration::ZERO })
 }
 
+fn recycle_bin(c: &mut Criterion) {
+    let input = vec![("README.md".encode_utf16().collect(), Meta::default()); 10_000];
+    let snap = snapshot(FsPath::recycle_bin(), &input, ViewSpec::default(), 1);
+    bench(c, "recycle_first_lookup_10k", || DirView::new(snap.clone()).find(black_box(b"README.md")));
+    let mut view = DirView::new(snap);
+    assert_eq!(view.find(b"README.md"), Some(0));
+    bench(c, "recycle_restore_1k_of_10k", || {
+        for _ in 0..1000 {
+            black_box(view.find(black_box(b"README.md")));
+        }
+    });
+}
+
 fn directories(c: &mut Criterion) {
     let path = FsPath::parse(r"C:\bench").ok_or("directory path").unwrap_or_else(measure::fail);
     for (label, n) in [("10k", 10_000), ("100k", 100_000), ("1m", 1_000_000)] {
@@ -143,5 +156,5 @@ fn tags(c: &mut Criterion) {
     bench(c, "tag_store_encode_10k", || postcard::to_stdvec(black_box(&store)).unwrap_or_else(measure::fail));
 }
 
-criterion_group!(workloads, inspector, frame::list, tags, directories);
+criterion_group!(workloads, inspector, frame::list, tags, recycle_bin, directories);
 criterion_main!(workloads);
