@@ -9,6 +9,7 @@ use memchr::memmem::Finder;
 use rayon::prelude::*;
 use std::cmp::{Ordering, Reverse};
 use std::collections::BinaryHeap;
+use std::ops::Range;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::atomic::{AtomicU64, AtomicU8};
 use std::sync::OnceLock;
@@ -258,7 +259,7 @@ struct Prepared<'q> {
 }
 
 impl<'q> Prepared<'q> {
-    fn prefix_candidates<'v>(&self, v: &'v VolumeIndex) -> Option<(usize, &'v [u32])> {
+    fn prefix_candidates(&self, v: &VolumeIndex) -> Option<(usize, Range<usize>)> {
         if v.pending() != 0 {
             return None;
         }
@@ -271,7 +272,23 @@ impl<'q> Prepared<'q> {
         let perm = &v.perms[Order::Name as usize];
         let from = perm.partition_point(|&i| v.lower_name(i) < prefix);
         let count = perm[from..].partition_point(|&i| v.lower_name(i).starts_with(prefix));
-        Some((*k, &perm[from..from + count]))
+        Some((*k, from..from + count))
+    }
+
+    fn ordered_range(&self, v: &VolumeIndex, order: Order) -> Option<Range<usize>> {
+        let perm = &v.perms[order as usize];
+        let [term] = self.query.terms.as_slice() else {
+            return self.query.terms.is_empty().then_some(0..perm.len());
+        };
+        match (order, &term.filter) {
+            (Order::Name, Filter::Match(Scope::Name, Pattern::Glob(_))) => self.prefix_candidates(v).map(|(_, range)| range),
+            (Order::Modified, &Filter::Modified(lo, hi)) if !term.negate => {
+                let from = perm.partition_point(|&i| v.modified[i as usize] < lo);
+                let count = perm[from..].partition_point(|&i| v.modified[i as usize] < hi);
+                Some(from..from + count)
+            }
+            _ => None,
+        }
     }
 
     fn new(query: &'q Query) -> Self {
@@ -549,7 +566,8 @@ fn scan(v: &VolumeIndex, p: &Prepared<'_>, scope: &PathScope, access: Option<&dy
     let children = if p.query.uses(&|f| matches!(f, Filter::Children(..))) { Some(v.child_counts(cancel)?) } else { None };
     let children = children.as_deref().map_or(&[][..], Vec::as_slice);
     let memo = &FilterMemo { paths: &paths, scope, children, depth: p.query.uses(&|f| matches!(f, Filter::Depth(..))) };
-    if let Some((k, candidates)) = p.prefix_candidates(v) {
+    if let Some((k, range)) = p.prefix_candidates(v) {
+        let candidates = &v.perms[Order::Name as usize][range];
         return chunks(candidates.len(), p.tasks)
             .into_par_iter()
             .map_init(Scratch::default, |sc, (a, b)| {
@@ -652,7 +670,12 @@ fn ranked_bits(parts: Vec<Vec<u32>>, rank: &[u32], n: usize, descending: bool) -
 }
 enum Kind {
     List(Vec<u32>),
-    Perm(Option<Vec<u64>>),
+    Range(Range<usize>),
+    Masked(Vec<u64>),
+}
+
+fn marked(bits: &[u64], i: u32) -> bool {
+    bits.get(i as usize / 64).is_some_and(|w| w & (1 << (i % 64)) != 0)
 }
 
 struct Stream {
@@ -664,7 +687,8 @@ struct Stream {
 struct SummaryRows<'a> {
     volume: &'a VolumeIndex,
     indices: Option<&'a [u32]>,
-    bits: Option<&'a [u64]>,
+    kind: &'a Kind,
+    order: Order,
 }
 
 impl SummaryRows<'_> {
@@ -672,12 +696,23 @@ impl SummaryRows<'_> {
         self.indices.map_or_else(|| self.volume.len(), <[u32]>::len)
     }
 
-    fn visit(&self, range: std::ops::Range<usize>, cancel: Cancel<'_>, mut visit: impl FnMut(u32)) -> Option<()> {
+    fn visit(&self, range: Range<usize>, cancel: Cancel<'_>, mut visit: impl FnMut(u32)) -> Option<()> {
         let accept = |(at, i): (usize, u32)| {
             if at.is_multiple_of(MIN_CHUNK) && cancel() {
                 return None;
             }
-            if (self.indices.is_some() || self.volume.listed(i)) && self.bits.is_none_or(|b| b.get(i as usize / 64).is_some_and(|w| w & (1 << (i % 64)) != 0)) {
+            let include = match self.kind {
+                Kind::Range(bounds) if self.indices.is_none() => {
+                    if bounds.len() == self.volume.perms[self.order as usize].len() {
+                        self.volume.listed(i)
+                    } else {
+                        bounds.contains(&(self.volume.ranks[self.order as usize][i as usize] as usize))
+                    }
+                }
+                Kind::Masked(bits) => (self.indices.is_some() || self.volume.listed(i)) && marked(bits, i),
+                _ => true,
+            };
+            if include {
                 visit(i);
             }
             Some(())
@@ -725,25 +760,28 @@ impl SummaryRows<'_> {
 
 impl Stream {
     fn summary_rows<'a>(&'a self, volume: &'a VolumeIndex, order: Order) -> SummaryRows<'a> {
-        let (indices, bits) = match &self.kind {
-            Kind::List(ids) => (Some(ids.as_slice()), None),
-            Kind::Perm(bits) => {
-                let perm = &volume.perms[order as usize];
-                let sequential = volume.pending() == 0 && volume.len() <= perm.len().saturating_mul(2);
-                ((!sequential).then_some(perm.as_slice()), bits.as_deref())
-            }
+        let perm = &volume.perms[order as usize];
+        let indices = match &self.kind {
+            Kind::List(ids) => Some(ids.as_slice()),
+            Kind::Range(bounds) => (volume.pending() != 0 || volume.len() > bounds.len().saturating_mul(8)).then(|| perm.get(bounds.clone()).unwrap_or_default()),
+            Kind::Masked(_) => (volume.pending() != 0 || volume.len() > perm.len().saturating_mul(2)).then_some(perm.as_slice()),
         };
-        SummaryRows { volume, indices, bits }
+        SummaryRows { volume, indices, kind: &self.kind, order }
     }
 
     fn peek(&mut self, v: &VolumeIndex, order: Order, descending: bool) -> Option<u32> {
         match &self.kind {
             Kind::List(l) => l.get(self.pos).copied(),
-            Kind::Perm(bits) => {
+            Kind::Range(bounds) => {
+                let ids = v.perms[order as usize].get(bounds.clone())?;
+                let pos = if descending { ids.len().checked_sub(self.pos + 1)? } else { self.pos };
+                ids.get(pos).copied()
+            }
+            Kind::Masked(bits) => {
                 let perm = &v.perms[order as usize];
                 while self.pos < perm.len() {
                     let i = if descending { perm[perm.len() - 1 - self.pos] } else { perm[self.pos] };
-                    if bits.as_ref().is_none_or(|b| b.get(i as usize / 64).is_some_and(|w| w & (1 << (i % 64)) != 0)) {
+                    if marked(bits, i) {
                         return Some(i);
                     }
                     self.pos += 1;
@@ -771,8 +809,8 @@ impl ResultSet {
         let v = &e.volumes[stream.vol];
         match &stream.kind {
             Kind::List(ids) => Some((v, ids, false)),
-            Kind::Perm(None) => Some((v, &v.perms[order_of(self.sort.key) as usize], self.sort.descending)),
-            Kind::Perm(Some(_)) => None,
+            Kind::Range(bounds) => Some((v, v.perms[order_of(self.sort.key) as usize].get(bounds.clone())?, self.sort.descending)),
+            Kind::Masked(_) => None,
         }
     }
 
@@ -848,24 +886,24 @@ impl Engine {
                 continue;
             }
             let before = total;
-            let (kind, pos) = if query.terms.is_empty() && access.is_none() && v.pending() == 0 {
+            let committed = access.is_none() && v.pending() == 0;
+            let range = if committed && scope.is_empty() { p.ordered_range(v, order) } else { None };
+            let (kind, pos) = if let Some(bounds) = range {
+                total += bounds.len() as u64;
+                (Kind::Range(bounds), 0)
+            } else if query.terms.is_empty() && committed {
                 let perm = &v.perms[order as usize];
-                if scope.is_empty() {
-                    total += perm.len() as u64;
-                    (Kind::Perm(None), 0)
-                } else {
-                    let mut bits = vec![0; v.len().div_ceil(64)];
-                    for (n, &i) in perm.iter().enumerate() {
-                        if n.is_multiple_of(MIN_CHUNK) && cancel() {
-                            return None;
-                        }
-                        if !scope.rejects(v, i) {
-                            bits[i as usize / 64] |= 1 << (i % 64);
-                            total += 1;
-                        }
+                let mut bits = vec![0; v.len().div_ceil(64)];
+                for (n, &i) in perm.iter().enumerate() {
+                    if n.is_multiple_of(MIN_CHUNK) && cancel() {
+                        return None;
                     }
-                    (Kind::Perm(Some(bits)), 0)
+                    if !scope.rejects(v, i) {
+                        bits[i as usize / 64] |= 1 << (i % 64);
+                        total += 1;
+                    }
                 }
+                (Kind::Masked(bits), 0)
             } else {
                 let rank = &v.ranks[order as usize];
                 let parts = scan(v, &p, &scope, access, cancel)?;
@@ -901,7 +939,7 @@ impl Engine {
                 } else {
                     let n = v.perms[order as usize].len();
                     let (bits, pos) = ranked_bits(parts, rank, n, sort.descending);
-                    (Kind::Perm(Some(bits)), pos)
+                    (Kind::Masked(bits), pos)
                 }
             };
             if total > before {

@@ -165,7 +165,7 @@ fn w3_review_exclusions_keep_the_permutation_and_filter_by_ancestor_and_exact_fi
     let mut q = parse("", clock()).unwrap();
     q.paths.exclude = [r"c:\PROJECTS", r"D:\backup\report.bak", r"D:\backup\not-found", r"Q:\"].map(|p| FsPath::parse(p).unwrap()).to_vec();
     let mut set = e.search(&q, sort, &|| false).unwrap();
-    assert!(set.streams.iter().all(|s| matches!(s.kind, Kind::Perm(Some(_)))));
+    assert!(set.streams.iter().all(|s| matches!(s.kind, Kind::Masked(_))));
     let (batch, _) = e.rows(&mut set, 0, 10);
     assert_eq!(set.total, 2);
     assert_eq!(batch.entries(true).unwrap().map(|(n, _)| n).collect::<Vec<_>>(), [b"notes".as_slice(), b"backup"]);
@@ -184,7 +184,7 @@ fn w3_review_exclusions_keep_the_permutation_and_filter_by_ancestor_and_exact_fi
     let mut q = parse("", clock()).unwrap();
     q.paths.exclude = vec![FsPath::parse(r"C:\not-found").unwrap(), FsPath::parse(r"D:\").unwrap()];
     let set = e.search(&q, sort, &|| false).unwrap();
-    assert!(matches!(&set.streams[..], [Stream { kind: Kind::Perm(None), .. }]));
+    assert!(matches!(&set.streams[..], [Stream { kind: Kind::Range(bounds), .. }] if *bounds == (0..6)));
     assert_eq!(set.total, 6);
 }
 
@@ -320,7 +320,7 @@ fn summaries_are_independent_of_storage_order_and_respect_visibility_and_cancell
                 for &i in &ids {
                     bits[i as usize / 64] |= 1 << (i % 64);
                 }
-                stream.kind = Kind::Perm(Some(bits));
+                stream.kind = Kind::Masked(bits);
             }
             list.kind = Kind::List(ids);
         }
@@ -455,6 +455,32 @@ struct Deny(&'static str);
 impl Visibility for Deny {
     fn can_list(&self, v: &VolumeIndex, dir: u32) -> bool {
         dir == crate::index::NONE || v.name(dir) != self.0.as_bytes()
+    }
+}
+
+#[test]
+fn ordered_ranges_match_full_scans_for_pages_and_summaries() {
+    let mut engine = sample();
+    for volumes in [2, 1] {
+        engine.volumes.truncate(volumes);
+        for (text, key) in [("report*", SortKey::Name), ("main*", SortKey::Name), ("absent*", SortKey::Name), ("dm:today", SortKey::Modified), ("dm:week", SortKey::Modified), ("dm:1601..1602", SortKey::Modified), ("dm:2024..2020", SortKey::Modified)] {
+            let query = parse(text, clock()).unwrap();
+            for descending in [false, true] {
+                let sort = Sort { key, descending };
+                let mut actual = engine.search(&query, sort, &|| false).unwrap();
+                let mut reference = engine.search_as(&query, sort, Some(&Deny("nothing")), &|| false).unwrap();
+                assert!(actual.streams.iter().all(|s| matches!(s.kind, Kind::Range(_))));
+                assert_eq!(actual.total, reference.total, "{text}");
+                for from in [actual.total.saturating_sub(1), 0, 1] {
+                    assert_eq!(engine.rows(&mut actual, from, from + 2), engine.rows(&mut reference, from, from + 2), "{text}");
+                }
+                assert_eq!(engine.result_facets(&actual, 60, &|| false), engine.result_facets(&reference, 60, &|| false));
+                assert_eq!(engine.result_folders(&actual, &|| false), engine.result_folders(&reference, &|| false));
+                if volumes == 1 {
+                    assert!(actual.materialized() <= 1);
+                }
+            }
+        }
     }
 }
 
