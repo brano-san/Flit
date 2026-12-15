@@ -195,6 +195,9 @@ impl Session {
             Some(s) => self.shared.read_sorted(s.sort),
             None => self.shared.read(),
         };
+        if cancel() {
+            return;
+        }
         let (from, to) = match page {
             Page::Refresh if c.version == engine.version => return,
             Page::Refresh => (0, FIRST_PAGE),
