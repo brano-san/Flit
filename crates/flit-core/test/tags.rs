@@ -94,3 +94,23 @@ fn tag_queries_quote_names_and_are_detected() {
         assert!(!has_tag_term(no), "{no}");
     }
 }
+
+#[test]
+fn published_counts_follow_overlapping_masks_and_tag_removal() {
+    let mut store = TagStore::default();
+    for k in 1..MAX_TAGS {
+        store.add(&format!("t{k}"), 0).unwrap();
+    }
+    for (n, mask) in [u32::MAX, 1 << 31, 0x5555_5555, 0xAAAA_AAAA].into_iter().enumerate() {
+        store.update(key(n as u64), p(&format!(r"C:\tags\{n}")), |_| mask);
+    }
+    let before = Tags::new(1, &store, &Default::default());
+    assert_eq!(before.count(31), 3);
+    assert_eq!(before.count(0), 2);
+    assert!(store.delete(0));
+    let after = Tags::new(2, &store, &Default::default());
+    assert_eq!(after.count(31), 0);
+    assert_eq!(after.count(30), 3);
+    assert_eq!(before.count(31), 3);
+    assert_eq!(bits(u32::MAX).collect::<Vec<_>>(), (0..MAX_TAGS).collect::<Vec<_>>());
+}

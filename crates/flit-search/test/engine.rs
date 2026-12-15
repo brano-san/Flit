@@ -624,3 +624,41 @@ fn name_scans_agree_with_the_plain_matcher_through_renames_removals_and_compacti
     assert!(v.seg_start.is_empty(), "a new entry keeps the implicit layout");
     check(&v, "appended");
 }
+
+#[test]
+fn child_counts_include_uncommitted_moves_and_do_not_leak_into_clones() {
+    let mut e = sample();
+    let original = e.clone();
+    assert!(names(&e, "empty:true", SortKey::Name, false).is_empty());
+    put(&mut e.volumes[0], 12, 10, "main.rs", 1200, 0, false);
+    assert_eq!(names(&e, "child-count:3", SortKey::Name, false), [r"C:\Projects"]);
+    e.volumes[0].remove(13);
+    assert_eq!(names(&e, "empty:true", SortKey::Name, false), [r"C:\Projects\src"]);
+    assert!(names(&original, "empty:true", SortKey::Name, false).is_empty());
+    e.volumes[0].commit();
+    assert_eq!(names(&e, "empty:true", SortKey::Name, false), [r"C:\Projects\src"]);
+}
+
+#[test]
+fn path_group_boundaries_match_materialized_rows_in_both_directions() {
+    let mut e = sample();
+    for volumes in [2, 1] {
+        e.volumes.truncate(volumes);
+        for text in ["", "report", "r"] {
+            for descending in [false, true] {
+                let query = parse(text, clock()).unwrap();
+                let sort = Sort { key: SortKey::Path, descending };
+                let mut rs = e.search(&query, sort, &|| false).unwrap();
+                let groups = e.groups(&mut rs).unwrap();
+                if volumes == 1 {
+                    assert_eq!(rs.materialized(), 1);
+                }
+                let (_, dirs) = e.rows(&mut rs, 0, MAX_ROWS);
+                let mut expected = vec![0];
+                expected.extend(dirs.windows(2).enumerate().filter(|(_, w)| w[0] != w[1]).map(|(k, _)| k as u64 + 1));
+                assert_eq!(groups, expected, "{volumes}, {text}, {descending}");
+                assert_eq!(e.groups(&mut rs).unwrap(), expected);
+            }
+        }
+    }
+}

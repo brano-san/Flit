@@ -130,6 +130,20 @@ fn bench_maintenance(c: &mut Criterion) {
             black_box(working.commit())
         });
     });
+    g.bench_function("metadata_path_order", |b| {
+        let k = 500_000;
+        let i = k as u32;
+        let mut record = IndexRecord { id: v.ids[k], parent: v.parent_id(i), name: v.name(i), size: v.sizes[k], modified: v.modified[k], attrs: v.attrs[k].bits() };
+        working.build_order(Order::Path);
+        let rank = working.ranks[Order::Path as usize][k];
+        measure(b, "metadata_path_order", || {
+            record.modified ^= 1;
+            working.upsert(&record);
+            assert!(working.commit());
+            working.build_order(Order::Path);
+            assert_eq!(working.ranks[Order::Path as usize][k], rank);
+        });
+    });
     drop(working);
     g.bench_function("commit_one_new_file", |b| {
         b.iter_batched_ref(
@@ -232,7 +246,27 @@ fn bench_flat(c: &mut Criterion) {
     });
 }
 
+fn grouped(c: &mut Criterion) {
+    let clock = Clock { now: NOW, utc_offset_min: 0 };
+    for (name, text) in [("all", ""), ("wide", "e"), ("narrow", "report")] {
+        c.bench_function(&format!("groups_200k_{name}"), |b| {
+            let mut engine = Engine { volumes: vec![synthetic(200_000)], version: 1 };
+            engine.build_order(Order::Path);
+            let query = parse(text, clock).unwrap_or_else(|_| failed("invalid query"));
+            let sort = Sort { key: SortKey::Path, descending: false };
+            measure(b, name, || {
+                let mut rs = engine.search(black_box(&query), sort, &|| false).unwrap_or_else(|| failed("search cancelled"));
+                let groups = engine.groups(&mut rs).unwrap_or_else(|| failed("no groups"));
+                assert!(groups.len() > 1);
+                black_box(engine.rows(&mut rs, 0, 64));
+                black_box(groups);
+            });
+        });
+    }
+}
+
 fn benches(c: &mut Criterion) {
+    grouped(c);
     bench_flat(c);
     bench_maintenance(c);
     bench_size(c, 1_000_000, "search_1m");

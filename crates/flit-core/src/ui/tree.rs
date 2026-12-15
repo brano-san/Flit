@@ -1,11 +1,18 @@
 use super::tab::TreeFold;
 use super::{App, Effect, Focus, LayoutMode, Tab};
-use crate::hash::FxHashSet;
+use crate::hash::{FxHashMap, FxHashSet};
 use crate::input::{Key, Mods};
 use crate::provider::{GenToken, ProviderRequest, SnapshotSlot};
 use crate::render::Rect;
 use crate::view::{rel_path, Line};
 use std::sync::Arc;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Expansion {
+    Open,
+    Recursive,
+    Children,
+}
 
 pub(super) struct Probe {
     rel: Vec<u8>,
@@ -37,9 +44,19 @@ impl TreeState {
     }
 
     fn close(&mut self, rel: &[u8], sep: u8, all: bool) {
-        self.open.remove(rel);
         if all {
-            self.open.retain(|k| !(k.len() > rel.len() && k.starts_with(rel) && k[rel.len()] == sep));
+            self.close_branches(|path| path.starts_with(rel) && (path.len() == rel.len() || path[rel.len()] == sep));
+        } else {
+            self.open.remove(rel);
+        }
+    }
+
+    fn close_branches(&mut self, mut matches: impl FnMut(&[u8]) -> bool) {
+        self.open.retain(|path| !matches(path));
+        for probe in &mut self.probes {
+            if probe.all && matches(&probe.rel) {
+                probe.all = false;
+            }
         }
     }
 }
@@ -157,11 +174,8 @@ impl App {
 
     pub(super) fn tree_open(&mut self, all: bool) {
         let (before, targets) = (self.shown_rows(), self.tree_targets(false));
-        for &i in &targets {
-            if let Some(rel) = self.rel_of(i) {
-                self.expand(rel, all);
-            }
-        }
+        let paths = targets.iter().filter_map(|&i| self.rel_of(i)).collect();
+        self.expand(paths, if all { Expansion::Recursive } else { Expansion::Open });
         self.shape_view();
         self.fold_tree(targets.first().copied(), before);
     }
@@ -169,9 +183,26 @@ impl App {
     pub(super) fn tree_close(&mut self, all: bool) {
         let (before, targets) = (self.shown_rows(), self.tree_targets(true));
         let sep = self.tab().view.as_ref().map_or(b'\\', |v| v.separator());
-        for &i in &targets {
-            if let Some(rel) = self.rel_of(i) {
-                self.tab_mut().tree.close(&rel, sep, all);
+        if all && targets.len() > 4 {
+            let paths: FxHashSet<_> = targets.iter().filter_map(|&i| self.rel_of(i)).collect();
+            let mut lengths = None;
+            self.tab_mut().tree.close_branches(|path| {
+                if paths.contains(path) {
+                    return true;
+                }
+                let lengths = lengths.get_or_insert_with(|| {
+                    let mut lengths: Vec<_> = paths.iter().map(Vec::len).collect();
+                    lengths.sort_unstable();
+                    lengths.dedup();
+                    lengths
+                });
+                lengths.iter().take_while(|&&len| len < path.len()).any(|&len| path[len] == sep && paths.contains(&path[..len]))
+            });
+        } else {
+            for &i in &targets {
+                if let Some(rel) = self.rel_of(i) {
+                    self.tab_mut().tree.close(&rel, sep, all);
+                }
             }
         }
         self.shape_view();
@@ -186,7 +217,7 @@ impl App {
         if self.tab().tree.open.contains(&rel) {
             self.tab_mut().tree.close(&rel, sep, all);
         } else {
-            self.expand(rel, all);
+            self.expand(vec![rel], if all { Expansion::Recursive } else { Expansion::Open });
         }
         self.shape_view();
         self.fold_tree(Some(i), before);
@@ -262,47 +293,69 @@ impl App {
         self.tab_mut().tree.swallow.take() == Some(c)
     }
 
-    fn expand(&mut self, rel: Vec<u8>, all: bool) {
-        let deep = self.tab().deep_loaded();
+    fn expand(&mut self, roots: Vec<Vec<u8>>, mode: Expansion) {
         let t = self.tab_mut();
-        t.tree.open.insert(rel.clone());
-        if deep || t.tree.loaded.contains(&rel) {
-            if all {
-                for child in self.child_dirs(&rel) {
-                    self.expand(child, true);
+        let deep = t.deep_loaded();
+        let all = mode != Expansion::Open;
+        let single_reply = mode == Expansion::Children && roots.len() == 1;
+        let mut children = None;
+        let mut requests = Vec::new();
+        let mut stack: Vec<_> = roots.into_iter().rev().map(|rel| (rel, mode != Expansion::Children)).collect();
+        while let Some((rel, open)) = stack.pop() {
+            if open && !deep && !t.tree.loaded.contains(&rel) {
+                t.tree.open.insert(rel.clone());
+                requests.push(rel);
+                continue;
+            }
+            if let Some(v) = t.view.as_ref().filter(|_| all) {
+                let l = v.listing();
+                let dirs = l.entries.iter().enumerate().filter(|(_, entry)| entry.is_dir() && entry.attrs & crate::listing::attr::DELETED == 0).map(|(i, _)| i as u32);
+                let indices = if single_reply && !open {
+                    dirs.filter(|&i| l.folder(i) == rel).collect()
+                } else {
+                    let kids = children.get_or_insert_with(|| {
+                        let mut kids = FxHashMap::<&[u8], Vec<u32>>::default();
+                        for i in dirs {
+                            let folder = l.folder(i);
+                            if !folder.is_empty() {
+                                kids.entry(folder).or_default().push(i);
+                            }
+                        }
+                        kids
+                    });
+                    kids.remove(rel.as_slice()).unwrap_or_default()
+                };
+                for i in indices.into_iter().rev() {
+                    let mut child = Vec::with_capacity(rel.len() + 1 + l.name(i).len());
+                    rel_path(l, i, v.separator(), &mut child);
+                    stack.push((child, true));
                 }
             }
-            return;
-        }
-        if let Some(p) = t.tree.probes.iter_mut().find(|p| p.rel == rel) {
-            p.all |= all;
-            return;
-        }
-        let gen = self.gen();
-        let t = self.tab_mut();
-        let loc = t.view_loc.join(&rel);
-        let probe = Probe { rel, gen, slot: Arc::default(), cancel: GenToken::default(), all };
-        probe.cancel.set(gen);
-        let mut view = t.view_spec;
-        (view.deep, view.tree) = (false, false);
-        let req = ProviderRequest::List { tab: 0, gen, path: loc.path().clone(), view, case: self.case, out: probe.slot.clone(), cancel: probe.cancel.clone() };
-        self.tab_mut().tree.probes.push(probe);
-        self.effects.push(Effect::Provider { provider: loc.provider(), req });
-    }
-
-    fn child_dirs(&self, rel: &[u8]) -> Vec<Vec<u8>> {
-        let Some(v) = &self.tab().view else { return Vec::new() };
-        let (l, sep) = (v.listing(), v.separator());
-        let mut out = Vec::new();
-        let mut path = Vec::new();
-        for i in 0..l.len() as u32 {
-            let e = &l.entries[i as usize];
-            if e.is_dir() && e.attrs & crate::listing::attr::DELETED == 0 && l.folder(i) == rel {
-                rel_path(l, i, sep, &mut path);
-                out.push(path.clone());
+            if open {
+                t.tree.open.insert(rel);
             }
         }
-        out
+        if requests.is_empty() {
+            return;
+        }
+        let mut wanted: FxHashSet<_> = requests.iter().map(Vec::as_slice).collect();
+        for probe in &mut t.tree.probes {
+            if wanted.remove(probe.rel.as_slice()) {
+                probe.all |= all;
+            }
+        }
+        for rel in requests.iter().filter(|r| wanted.remove(r.as_slice())) {
+            let gen = self.gen();
+            let t = self.tab_mut();
+            let loc = t.view_loc.join(rel);
+            let probe = Probe { rel: rel.clone(), gen, slot: Arc::default(), cancel: GenToken::default(), all };
+            probe.cancel.set(gen);
+            let mut view = t.view_spec;
+            (view.deep, view.tree) = (false, false);
+            let req = ProviderRequest::List { tab: 0, gen, path: loc.path().clone(), view, case: self.case, out: probe.slot.clone(), cancel: probe.cancel.clone() };
+            self.tab_mut().tree.probes.push(probe);
+            self.effects.push(Effect::Provider { provider: loc.provider(), req });
+        }
     }
 
     pub(super) fn reopen_tree(&mut self, k: usize) {
@@ -311,9 +364,7 @@ impl App {
         }
         let mut open: Vec<Vec<u8>> = self.tabs.items[k].tree.open.iter().cloned().collect();
         open.sort_unstable_by_key(|r| r.len());
-        for rel in open {
-            self.expand(rel, false);
-        }
+        self.expand(open, Expansion::Open);
     }
 
     pub(super) fn poll_tree(&mut self) -> bool {
@@ -329,21 +380,32 @@ impl App {
                 }
                 None => true,
             });
+            if done.is_empty() {
+                continue;
+            }
+            if let Some(v) = &mut t.view {
+                v.graft_many(done.iter().map(|(rel, snap, _)| (rel.as_slice(), &snap.listing)));
+            }
+            let mut recursive = Vec::new();
             for (rel, snap, all) in done {
-                let t = &mut self.tabs.items[k];
-                t.tree.loaded.insert(rel.clone());
-                if let Some(v) = &mut t.view {
-                    v.graft(&rel, &snap.listing);
+                if snap.error.is_some() && snap.listing.is_empty() {
+                    continue;
                 }
                 if all && k == self.tabs.cur {
-                    for child in self.child_dirs(&rel) {
-                        self.expand(child, true);
+                    recursive.push(rel.clone());
+                }
+                t.tree.loaded.insert(rel);
+            }
+            if k == self.tabs.cur {
+                changed = true;
+                if !recursive.is_empty() {
+                    let open = t.tree.open.len();
+                    self.expand(recursive, Expansion::Children);
+                    let t = &mut self.tabs.items[k];
+                    if t.tree.open.len() != open {
+                        t.apply_shape();
                     }
                 }
-                changed |= k == self.tabs.cur;
-            }
-            if changed && k == self.tabs.cur {
-                self.tabs.items[k].apply_shape();
             }
         }
         if changed {

@@ -335,10 +335,7 @@ impl App {
             return;
         }
         if let Some(v) = &mut self.tab_mut().view {
-            let rows = v.rows().to_vec();
-            for i in rows {
-                v.invalidate_dir_stats(i);
-            }
+            v.invalidate_dir_stats_many(v.rows().to_vec());
         }
         self.compute_dir_sizes();
         self.dirty = true;

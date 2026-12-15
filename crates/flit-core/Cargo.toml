@@ -33,5 +33,9 @@ harness = false
 name = "workloads"
 harness = false
 
+[[bench]]
+name = "algorithms"
+harness = false
+
 [lints]
 workspace = true

@@ -518,3 +518,112 @@ fn folder_sizes_applied_in_one_batch_match_one_by_one() {
     sort::sort(batch.listing(), &batch.snap.keys, by_size, &mut expected);
     assert_eq!(batch.rows(), expected.as_slice());
 }
+
+#[test]
+fn tree_size_refresh_prunes_selection_by_branch_group_even_with_a_filtered_root() {
+    let mut s = snap(&[]);
+    let data = Arc::make_mut(&mut s);
+    let known = Meta { attrs: attr::DIR | attr::SIZE_KNOWN, size: 1024, ..Default::default() };
+    data.listing.push(b"root", known);
+    data.listing.push_nested(b"child", known, 0, b"root");
+    data.listing.push(b"other", Meta { attrs: attr::DIR, ..Default::default() });
+    for i in 0..3 {
+        data.keys.push(data.listing.name(i));
+    }
+    data.view.tree = true;
+    data.view.group.field = GroupField::Size;
+    sort::sort(&data.listing, &data.keys, data.view, &mut data.order);
+    let mut v = DirView::new(s);
+    v.set_shape(Some(FxHashSet::from_iter([b"root".to_vec()])), FxHashSet::default());
+    v.set_filter("child;other");
+    let unknown = v.groups().iter().position(|g| g.first == 2).unwrap();
+    v.toggle_group(unknown);
+    v.set_selected(1, true);
+    v.focus = Some(1);
+    v.anchor = Some(1);
+    let check_child = |v: &DirView| {
+        assert_eq!(v.rows(), [1]);
+        assert_eq!(v.selected_count(), 1);
+        assert_eq!(v.selected().collect::<Vec<_>>(), [1]);
+        assert_eq!((v.focus, v.anchor), (Some(1), Some(1)));
+    };
+    check_child(&v);
+    v.invalidate_dir_stats(1);
+    check_child(&v);
+    v.set_dir_stats(1, DirStats { size: 1024, ..Default::default() });
+    check_child(&v);
+    v.toggle_group(unknown);
+    v.invalidate_dir_stats(1);
+    let branch = v.groups().iter().position(|g| g.first == 1).unwrap();
+    v.toggle_group(branch);
+    assert_eq!(v.rows(), [2]);
+    assert!(!v.is_visible(1));
+    assert_eq!(v.selected_count(), 0);
+    assert_eq!((v.focus, v.anchor), (None, None));
+}
+
+#[test]
+fn clearing_folder_statistics_preserves_sort_and_group_order() {
+    for field in [SortField::Name, SortField::Size, SortField::Files, SortField::Folders, SortField::Items, SortField::Volume, SortField::FolderUsage] {
+        for group in [GroupField::None, GroupField::Size, GroupField::Items, GroupField::Volume, GroupField::FolderUsage] {
+            let mut s = snap(&["a", "b", "c"]);
+            let data = Arc::make_mut(&mut s);
+            for i in 0..3 {
+                data.listing.set_meta(i, Meta { attrs: attr::DIR, ..Default::default() });
+            }
+            data.view.sort.field = field;
+            data.view.group.field = group;
+            let mut v = DirView::new(s);
+            let sizes = |n: u32| DirStats { size: 2_000_000 * n as u64, files: 100 * n, folders: n, partial: false };
+            v.set_dir_stats_many(&[(0, sizes(3)), (1, sizes(1)), (2, sizes(2))]);
+            v.invalidate_dir_stats(0);
+            let mut expected = Vec::new();
+            sort::sort(v.listing(), &v.snap.keys, v.snap.view, &mut expected);
+            assert_eq!(v.snap.order, expected, "{field:?} {group:?}");
+            assert_eq!(v.groups(), DirView::new(v.snap.clone()).groups());
+            assert!(v.listing().stats(0).is_none());
+        }
+    }
+}
+
+#[test]
+fn size_updates_keep_filtered_selection_and_refresh_totals() {
+    let mut s = snap(&["dir-a", "dir-b", "dir-c"]);
+    for i in 0..3 {
+        Arc::make_mut(&mut s).listing.set_meta(i, Meta { attrs: attr::DIR, ..Default::default() });
+    }
+    let mut v = DirView::new(s);
+    v.set_filter("a;b");
+    v.select_all();
+    let held = v.snap.clone();
+    assert_eq!((v.selected_size(), v.live_size()), (0, 0));
+    let stats = DirStats { size: 12, ..Default::default() };
+    v.set_dir_stats_many(&[(0, stats), (1, stats), (2, stats), (33, stats)]);
+    assert_eq!((v.selected_size(), v.live_size()), (24, 36));
+    v.invalidate_dir_stats(0);
+    assert_eq!((v.selected_size(), v.live_size()), (12, 24));
+    assert_eq!(v.selected().collect::<Vec<_>>(), [0, 1]);
+    assert_eq!(held.listing.total, 0);
+    assert_eq!(v.listing().total, 24);
+}
+
+#[test]
+fn stable_metadata_updates_preserve_selection_and_refresh_size_and_filter_state() {
+    let mut v = DirView::new(snap(&["file1", "file2", "other"]));
+    v.set_filter("file size:>1");
+    v.select_all();
+    let held = v.snap.clone();
+    v.focus = Some(0);
+    v.anchor = Some(1);
+    let revision = v.selection_rev();
+    assert_eq!((v.selected_size(), v.live_size()), (10, 15));
+    v.apply(&change(ChangeKind::Modified, "file1", 42));
+    assert_eq!((v.selected_size(), v.live_size()), (47, 52));
+    assert_eq!(v.selection_rev(), revision);
+    assert_eq!((v.focus, v.anchor), (Some(0), Some(1)));
+    assert_eq!(held.listing.entries[0].size, 5);
+    v.apply_all([change(ChangeKind::Modified, "file1", 0), change(ChangeKind::Modified, "file2", 7)]);
+    assert_eq!(rows(&v), ["file2"]);
+    assert_eq!((v.selected_count(), v.focus, v.anchor), (1, None, Some(1)));
+    assert_eq!((v.selected_size(), v.live_size()), (7, 12));
+}

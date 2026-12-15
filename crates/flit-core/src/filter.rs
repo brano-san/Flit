@@ -237,16 +237,20 @@ impl NameFilter {
         }
     }
 
-    pub(crate) fn refresh_entries(&mut self, listing: &Listing, touched: &[u32], relabeled: bool) {
+    pub(crate) fn refresh_entries(&mut self, listing: &Listing, touched: &[u32], relabeled: bool) -> bool {
         if !relabeled && self.attributes.is_empty() {
-            return;
+            return false;
         }
+        let mut changed = false;
         let mut buf = String::new();
         for &i in touched {
             if (i as usize) < self.matched.len() {
-                self.matched[i as usize] = self.matches_entry(listing, i, &mut buf);
+                let hit = self.matches_entry(listing, i, &mut buf);
+                changed |= self.matched[i as usize] != hit;
+                self.matched[i as usize] = hit;
             }
         }
+        changed
     }
 
     pub fn seed_from(&mut self, prev: &NameFilter, listing: &Listing) {
