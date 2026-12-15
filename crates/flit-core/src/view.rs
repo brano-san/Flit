@@ -759,67 +759,73 @@ impl DirView {
     }
 
     pub fn set_dir_stats_many(&mut self, items: &[(u32, DirStats)]) {
-        if let [(i, stats)] = items {
-            return self.set_dir_stats(*i, *stats);
-        }
-        let mut touched = Vec::with_capacity(items.len());
-        for &(i, stats) in items {
-            let Some(e) = self.listing().entries.get(i as usize) else { continue };
-            let mut m = e.meta();
-            if m.attrs & attr::DELETED != 0 {
-                continue;
-            }
-            m.size = stats.size;
-            m.attrs |= attr::SIZE_KNOWN;
-            let snap = Arc::make_mut(&mut self.snap);
-            snap.listing.set_stats(i, stats);
-            snap.listing.set_meta(i, m);
-            touched.push(i);
-        }
-        if touched.is_empty() {
-            return;
-        }
-        self.reorder(touched);
-        self.rows_changed();
-        self.prune();
+        self.update_stats(items.iter().map(|&(i, stats)| (i, Some(stats))));
     }
 
     pub fn set_dir_stats(&mut self, i: u32, stats: DirStats) {
-        let Some(e) = self.listing().entries.get(i as usize) else { return };
-        let mut m = e.meta();
-        if m.attrs & attr::DELETED != 0 {
-            return;
-        }
-        m.size = stats.size;
-        m.attrs |= attr::SIZE_KNOWN;
-        let snap = Arc::make_mut(&mut self.snap);
-        let row = sort::find_row(&snap.listing, &snap.keys, &snap.view, &snap.order, i).or_else(|| snap.order.iter().position(|&p| p == i));
-        if let Some(r) = row {
-            snap.order.remove(r);
-        }
-        snap.listing.set_stats(i, stats);
-        snap.listing.set_meta(i, m);
-        if !sort::incremental(&snap.view) {
-            self.full_sort();
-        } else if sort::visible(&snap.listing, i, &snap.view) {
-            let p = sort::insert_pos(&snap.listing, &snap.keys, &snap.view, &snap.order, i);
-            snap.order.insert(p, i);
-        }
-        self.rows_changed();
-        self.prune();
+        self.update_stats([(i, Some(stats))]);
     }
 
     pub fn invalidate_dir_stats(&mut self, i: u32) {
-        let Some(e) = self.listing().entries.get(i as usize) else { return };
-        if !e.is_dir() || e.attrs & (attr::VOLUME | attr::DELETED) != 0 {
+        self.invalidate_dir_stats_many([i]);
+    }
+
+    pub(crate) fn invalidate_dir_stats_many(&mut self, rows: impl IntoIterator<Item = u32>) {
+        self.update_stats(rows.into_iter().map(|i| (i, None)));
+    }
+
+    fn update_stats(&mut self, items: impl IntoIterator<Item = (u32, Option<DirStats>)>) {
+        use sort::SortField;
+        let view = self.snap.view;
+        let reorder = matches!(view.sort.field, SortField::Size | SortField::Items | SortField::Files | SortField::Folders | SortField::Volume | SortField::FolderUsage | SortField::Percent)
+            || matches!(view.group.field, GroupField::Size | GroupField::Items | GroupField::Volume | GroupField::FolderUsage | GroupField::Percent);
+        let mut touched = smallvec::SmallVec::<[u32; 1]>::new();
+        let mut old_row = None;
+        let mut changed = false;
+        for (i, stats) in items {
+            let Some(e) = self.listing().entries.get(i as usize) else { continue };
+            if e.attrs & attr::DELETED != 0 {
+                continue;
+            }
+            let mut meta = e.meta();
+            if let Some(stats) = stats {
+                meta.size = stats.size;
+                meta.attrs |= attr::SIZE_KNOWN;
+            } else {
+                if !e.is_dir() || e.attrs & attr::VOLUME != 0 || (e.attrs & attr::SIZE_KNOWN == 0 && e.size == 0 && self.listing().stats(i).is_none()) {
+                    continue;
+                }
+                meta.size = 0;
+                meta.attrs &= !attr::SIZE_KNOWN;
+            }
+            if reorder {
+                if touched.is_empty() && sort::incremental(&view) && sort::visible(self.listing(), i, &view) {
+                    old_row = sort::find_row(self.listing(), &self.snap.keys, &view, &self.snap.order, i).or_else(|| self.snap.order.iter().position(|&p| p == i));
+                }
+                touched.push(i);
+            }
+            let snap = Arc::make_mut(&mut self.snap);
+            if let Some(stats) = stats {
+                snap.listing.set_stats(i, stats);
+            }
+            snap.listing.set_meta(i, meta);
+            changed = true;
+        }
+        if !changed {
             return;
         }
-        let mut meta = e.meta();
-        meta.attrs &= !attr::SIZE_KNOWN;
-        meta.size = 0;
-        let snap = Arc::make_mut(&mut self.snap);
-        snap.listing.set_meta(i, meta);
-        self.rows_changed();
+        if reorder {
+            if touched.len() == 1 && sort::incremental(&view) {
+                self.reposition(touched[0], old_row);
+            } else {
+                self.reorder(touched.into_vec());
+            }
+            self.rows_changed();
+            self.prune();
+        } else {
+            self.selected_size.clear();
+            self.live_size.clear();
+        }
     }
 
     pub fn graft(&mut self, folder: &[u8], child: &Listing) -> usize {

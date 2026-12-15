@@ -508,3 +508,48 @@ fn folder_sizes_applied_in_one_batch_match_one_by_one() {
     sort::sort(batch.listing(), &batch.snap.keys, by_size, &mut expected);
     assert_eq!(batch.rows(), expected.as_slice());
 }
+
+#[test]
+fn clearing_folder_statistics_preserves_sort_and_group_order() {
+    for field in [SortField::Name, SortField::Size, SortField::Files, SortField::Folders, SortField::Items, SortField::Volume, SortField::FolderUsage] {
+        for group in [GroupField::None, GroupField::Size, GroupField::Items, GroupField::Volume, GroupField::FolderUsage] {
+            let mut s = snap(&["a", "b", "c"]);
+            let data = Arc::make_mut(&mut s);
+            for i in 0..3 {
+                data.listing.set_meta(i, Meta { attrs: attr::DIR, ..Default::default() });
+            }
+            data.view.sort.field = field;
+            data.view.group.field = group;
+            let mut v = DirView::new(s);
+            let sizes = |n: u32| DirStats { size: 2_000_000 * n as u64, files: 100 * n, folders: n, partial: false };
+            v.set_dir_stats_many(&[(0, sizes(3)), (1, sizes(1)), (2, sizes(2))]);
+            v.invalidate_dir_stats(0);
+            let mut expected = Vec::new();
+            sort::sort(v.listing(), &v.snap.keys, v.snap.view, &mut expected);
+            assert_eq!(v.snap.order, expected, "{field:?} {group:?}");
+            assert_eq!(v.groups(), DirView::new(v.snap.clone()).groups());
+            assert!(v.listing().stats(0).is_none());
+        }
+    }
+}
+
+#[test]
+fn size_updates_keep_filtered_selection_and_refresh_totals() {
+    let mut s = snap(&["dir-a", "dir-b", "dir-c"]);
+    for i in 0..3 {
+        Arc::make_mut(&mut s).listing.set_meta(i, Meta { attrs: attr::DIR, ..Default::default() });
+    }
+    let mut v = DirView::new(s);
+    v.set_filter("a;b");
+    v.select_all();
+    let held = v.snap.clone();
+    assert_eq!((v.selected_size(), v.live_size()), (0, 0));
+    let stats = DirStats { size: 12, ..Default::default() };
+    v.set_dir_stats_many(&[(0, stats), (1, stats), (2, stats), (33, stats)]);
+    assert_eq!((v.selected_size(), v.live_size()), (24, 36));
+    v.invalidate_dir_stats(0);
+    assert_eq!((v.selected_size(), v.live_size()), (12, 24));
+    assert_eq!(v.selected().collect::<Vec<_>>(), [0, 1]);
+    assert_eq!(held.listing.total, 0);
+    assert_eq!(v.listing().total, 24);
+}

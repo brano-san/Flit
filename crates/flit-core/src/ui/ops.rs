@@ -1471,12 +1471,13 @@ impl App {
             let root = t.view_loc.path().clone();
             let Some(v) = &mut t.view else { return };
             let changes_source = matches!(report.op, FileOp::Move { .. } | FileOp::MoveTo(_) | FileOp::Rename { .. } | FileOp::Trash(_) | FileOp::Delete(_) | FileOp::Restore(_) | FileOp::Flatten(_));
+            let mut stale = smallvec::SmallVec::<[u32; 4]>::new();
             for path in report.items.iter().flat_map(|(from, to)| std::iter::once(to).chain(changes_source.then_some(from))) {
                 let mut child = path.clone();
                 while let Some(parent) = child.parent() {
                     if parent.same(&root) {
                         if let Some(i) = v.find(child.file_name()) {
-                            v.invalidate_dir_stats(i);
+                            stale.push(i);
                         }
                         break;
                     }
@@ -1486,6 +1487,7 @@ impl App {
                     child = parent;
                 }
             }
+            v.invalidate_dir_stats_many(stale);
         });
         self.compute_dir_sizes();
         if self.archive_then(tab, &p.then, &report, error_kind, now) {
