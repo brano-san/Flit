@@ -6,7 +6,7 @@ use flit_core::FsPath;
 use sha2::digest::DynDigest;
 use std::fmt::Write as _;
 use std::fs::File;
-use std::io::Read;
+use std::io::{Read, Seek};
 use std::sync::Arc;
 
 const CHUNK: usize = 1 << 20;
@@ -99,6 +99,7 @@ pub fn hash_file(file: &FsPath, kinds: &[HashKind], job: &Job) -> Result<Vec<Str
 }
 
 pub fn hash_open_file<D: FileDigest>(mut f: File, kinds: &[HashKind], job: &Job, io: fn(std::io::Error) -> PlatformError) -> Result<Vec<String>, PlatformError> {
+    f.rewind().map_err(io)?;
     let total = f.metadata().map_err(io)?.len();
     job.update(|p| {
         p.stage = Stage::Running;
