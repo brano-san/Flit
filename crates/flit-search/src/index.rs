@@ -634,18 +634,24 @@ impl VolumeIndex {
         if fresh.len() < KEYED {
             return fresh.par_sort_unstable_by(|&a, &b| self.cmp_name(a, b));
         }
-        let mut keyed: Vec<(u64, u32)> = fresh.par_iter().map(|&i| (self.name_prefix(i), i)).collect();
+        let mut keyed: Vec<_> = fresh.par_iter().map(|&i| self.name_prefix(i)).collect();
         *fresh = Vec::new();
-        keyed.par_sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| self.cmp_name(a.1, b.1)));
-        *fresh = keyed.par_iter().map(|k| k.1).collect();
+        keyed.par_sort_unstable_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)).then_with(|| self.cmp_name(a.2, b.2)));
+        *fresh = keyed.par_iter().map(|k| k.2).collect();
     }
 
-    fn name_prefix(&self, i: u32) -> u64 {
+    fn name_prefix(&self, i: u32) -> (u64, u32, u32) {
         let name = self.lower_name(i);
-        let mut key = [0u8; 8];
-        let n = name.len().min(8);
-        key[..n].copy_from_slice(&name[..n]);
-        u64::from_be_bytes(key)
+        let mut head = [0; 8];
+        let mut tail = [0; 4];
+        if let Some((first, rest)) = name.split_first_chunk() {
+            head = *first;
+            let n = rest.len().min(tail.len());
+            tail[..n].copy_from_slice(&rest[..n]);
+        } else {
+            head[..name.len()].copy_from_slice(name);
+        }
+        (u64::from_be_bytes(head), u32::from_be_bytes(tail), i)
     }
 
     fn key(&self, order: Order, i: u32) -> (i64, u32) {
