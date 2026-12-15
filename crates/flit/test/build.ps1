@@ -17,9 +17,15 @@ foreach ($crate in $Crates) {
     $env:CARGO_MANIFEST_DIR = $previous
     $deps = @()
     if ($crate -eq 'flit') {
-        & cargo build --locked --manifest-path (Join-Path $root 'Cargo.toml') -p flate2
+        $artifacts = & cargo build --locked --manifest-path (Join-Path $root 'Cargo.toml') -p flate2 --message-format=json-render-diagnostics
         if ($LASTEXITCODE) { throw 'Cannot build flate2 for the resource test' }
-        $deps = @('-L',"dependency=$target/debug/deps",'--extern',"flate2=$target/debug/libflate2.rlib")
+        $libraries = $artifacts | ForEach-Object { ($_ | ConvertFrom-Json).filenames } | Where-Object { $_ -like '*.rlib' }
+        $flate2 = $libraries | Where-Object { (Split-Path -Leaf $_) -like 'libflate2*.rlib' }
+        if (@($flate2).Count -ne 1) { throw 'Expected a single flate2 library' }
+        $deps = @('--extern',"flate2=$flate2")
+        foreach ($dir in ($libraries | Split-Path -Parent | Sort-Object -Unique)) {
+            $deps += @('-L',"dependency=$dir")
+        }
     }
     & rustc --edition=2021 (Join-Path $current 'build.rs') @deps -o $script
     if ($LASTEXITCODE) { throw "Cannot compile $crate build script" }
