@@ -1,7 +1,5 @@
 use crate::{Field, Found, Section};
-use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
-use std::path::Path;
 
 mod icon;
 mod imports;
@@ -20,11 +18,6 @@ const DIR_DEBUG: usize = 6;
 const DIR_LOAD_CONFIG: usize = 10;
 const DIR_DELAY_IMPORT: usize = 13;
 const DIR_CLR: usize = 14;
-
-pub(super) fn read(file: &mut File, path: &Path) -> Option<Found> {
-    let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-    parse(file, &ext)
-}
 
 #[derive(Clone, Copy, Default)]
 struct Dir {
@@ -61,7 +54,7 @@ struct Headers {
     subsystem_version: (u16, u16),
 }
 
-fn parse(r: &mut (impl Read + Seek), ext: &str) -> Option<Found> {
+pub(super) fn parse(r: &mut (impl Read + Seek), ext: &str) -> Option<Found> {
     let len = r.seek(SeekFrom::End(0)).ok()?;
     let dos = crate::read_at(r, 0, 64.min(len) as usize)?;
     if !dos.starts_with(b"MZ") {

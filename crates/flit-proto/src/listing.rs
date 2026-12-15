@@ -28,8 +28,43 @@ pub struct WireEntry {
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
 pub struct EntryBatch {
+    #[serde(with = "name_bytes")]
     pub names: Vec<u8>,
     pub entries: Vec<WireEntry>,
+}
+
+mod name_bytes {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(bytes: &[u8], s: S) -> Result<S::Ok, S::Error> {
+        if s.is_human_readable() {
+            bytes.serialize(s)
+        } else {
+            s.serialize_bytes(bytes)
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
+        struct Names;
+
+        impl serde::de::Visitor<'_> for Names {
+            type Value = Vec<u8>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a buffer of entry names")
+            }
+
+            fn visit_bytes<E>(self, bytes: &[u8]) -> Result<Vec<u8>, E> {
+                Ok(bytes.to_vec())
+            }
+        }
+
+        if d.is_human_readable() {
+            Vec::deserialize(d)
+        } else {
+            d.deserialize_byte_buf(Names)
+        }
+    }
 }
 
 impl EntryBatch {
@@ -47,15 +82,16 @@ impl EntryBatch {
     }
 
     pub fn entries(&self, windows_names: bool) -> Result<impl Iterator<Item = (&[u8], Meta)> + '_, ProtoError> {
-        let total: u64 = self.entries.iter().map(|e| e.name_len as u64).sum();
-        if total != self.names.len() as u64 {
-            return Err(ProtoError::Invalid("name lengths do not match the name buffer"));
-        }
-        let mut off = 0;
+        let mismatch = || ProtoError::Invalid("name lengths do not match the name buffer");
+        let mut rest = self.names.as_slice();
         for e in &self.entries {
-            check_name(&self.names[off..off + e.name_len as usize], windows_names)?;
+            let (name, tail) = rest.split_at_checked(e.name_len as usize).ok_or_else(mismatch)?;
+            check_name(name, windows_names)?;
             check_meta(&e.meta)?;
-            off += e.name_len as usize;
+            rest = tail;
+        }
+        if !rest.is_empty() {
+            return Err(mismatch());
         }
         let mut off = 0;
         Ok(self.entries.iter().map(move |e| {
@@ -66,7 +102,10 @@ impl EntryBatch {
     }
 
     pub fn append_to(&self, l: &mut Listing, windows_names: bool) -> Result<(), ProtoError> {
-        for (name, meta) in self.entries(windows_names)? {
+        let entries = self.entries(windows_names)?;
+        l.entries.reserve(self.entries.len());
+        l.names.reserve(self.names.len());
+        for (name, meta) in entries {
             l.push(name, meta);
         }
         Ok(())

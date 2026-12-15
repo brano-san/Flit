@@ -39,7 +39,12 @@ struct Head {
 struct ViewRecord {
     view: FolderView,
     prefs: ViewPrefs,
+    #[serde(serialize_with = "write_legacy_folders")]
     folders: Vec<(u64, FolderView)>,
+}
+
+fn write_legacy_folders<S: serde::Serializer>(folders: &[(u64, FolderView)], s: S) -> Result<S::Ok, S::Error> {
+    s.collect_seq(folders.iter().map(|&(key, view)| (key, legacy(view))))
 }
 
 type Look = (LayoutMode, Sizes);
@@ -179,17 +184,17 @@ fn with_attributes(mut v: FolderView, (extra, widths, order): Attributed) -> Fol
 type Shelled = (u32, Vec<f32>, Vec<u8>, u8, u8);
 
 #[derive(Serialize, Deserialize)]
-struct ShellRecord {
-    view: Shelled,
-    defaults: Shelled,
-    folders: Vec<Shelled>,
+struct ShellRecord<T = Shelled> {
+    view: T,
+    defaults: T,
+    folders: Vec<T>,
 }
 
-fn shelled(v: &FolderView) -> Shelled {
+fn shelled(v: &FolderView) -> (u32, &[f32], &[u8], u8, u8) {
     let c = &v.columns;
     let sort = SortField::ALL.iter().position(|&f| f == v.sort.field).unwrap_or(0) as u8;
     let group = GroupField::ALL.iter().position(|&f| f == v.group.field).unwrap_or(0) as u8;
-    (c.extra, c.extra_widths.to_vec(), c.order.to_vec(), sort, group)
+    (c.extra, &c.extra_widths, &c.order, sort, group)
 }
 
 fn with_shell(mut v: FolderView, (extra, widths, order, sort, group): Shelled) -> FolderView {
@@ -505,37 +510,22 @@ impl Saved {
         let zooms = ZoomRecord { view: zoomed(&p.view), defaults: zoomed(&p.prefs.defaults), folders: folders.iter().map(|(_, v)| zoomed(v)).collect(), retain_filter: p.prefs.retain_filter };
         let wides = WideRecord { view: wide(&p.view), defaults: wide(&p.prefs.defaults), folders: folders.iter().map(|(_, v)| wide(v)).collect() };
         let attributes = AttributesRecord { view: attributed(&p.view), defaults: attributed(&p.prefs.defaults), folders: folders.iter().map(|(_, v)| attributed(v)).collect() };
-        let shells = ShellRecord { view: shelled(&p.view), defaults: shelled(&p.prefs.defaults), folders: folders.iter().map(|(_, v)| shelled(v)).collect() };
         let hashes = GitHashRecord { view: hash_width(&p.view), defaults: hash_width(&p.prefs.defaults), folders: folders.iter().map(|(k, v)| (*k, hash_width(v))).collect() };
-        let views = ViewRecord { view: legacy(p.view), prefs, folders: folders.into_iter().map(|(k, v)| (k, legacy(v))).collect() };
-        let mut bytes = postcard::to_stdvec(&self.head()).ok()?;
-        bytes.extend(postcard::to_stdvec(&self.nav).ok()?);
-        bytes.extend(postcard::to_stdvec(&views).ok()?);
-        bytes.extend(postcard::to_stdvec(&layouts).ok()?);
-        bytes.extend(postcard::to_stdvec(&self.pane).ok()?);
+        let views = ViewRecord { view: legacy(p.view), prefs, folders };
+        let shells = ShellRecord { view: shelled(&p.view), defaults: shelled(&p.prefs.defaults), folders: views.folders.iter().map(|(_, v)| shelled(v)).collect() };
         let mut side = self.side.clone();
         side.sanitize_servers();
         side.quick.visits.retain(|(location, _)| !network_needs_home(location));
-        bytes.extend(postcard::to_stdvec(&side).ok()?);
-        bytes.extend(postcard::to_stdvec(&p.archive.clone().sanitized()).ok()?);
-        bytes.extend(postcard::to_stdvec(&Tools { streams: p.prefs.show_streams, ..self.tools.clone() }).ok()?);
-        bytes.extend(postcard::to_stdvec(&SplitPrefs::default()).ok()?);
-        bytes.extend(postcard::to_stdvec(&p.archive.clone().sanitized().compression.word).ok()?);
-        bytes.extend(postcard::to_stdvec(&gits).ok()?);
-        bytes.extend(postcard::to_stdvec(&p.prefs.command_descriptions).ok()?);
-        bytes.extend(postcard::to_stdvec(&QuickRecord { quick: side.quick, deep: p.folders.deep_keys() }).ok()?);
-        bytes.extend(postcard::to_stdvec(&zooms).ok()?);
-        bytes.extend(postcard::to_stdvec(&self.nav.files).ok()?);
-        bytes.extend(postcard::to_stdvec(&wides).ok()?);
-        bytes.extend(postcard::to_stdvec(&FILES_COLUMN_CHOSEN).ok()?);
-        bytes.extend(postcard::to_stdvec(&IntegrationRecord { git: p.prefs.git_integration, places: self.side.quick.places.clone(), places_hidden: self.side.quick.places_hidden.clone() }).ok()?);
-        bytes.extend(postcard::to_stdvec(&(p.prefs.count_folders, p.prefs.count_files)).ok()?);
-        bytes.extend(postcard::to_stdvec(&attributes).ok()?);
-        bytes.extend(postcard::to_stdvec(&shells).ok()?);
-        bytes.extend(postcard::to_stdvec(&hashes).ok()?);
-        bytes.extend(postcard::to_stdvec(&side.saved_servers).ok()?);
+        let archive = p.archive.clone().sanitized();
+        let tools = Tools { streams: p.prefs.show_streams, ..self.tools.clone() };
+        let head = (self.head(), &self.nav, &views, layouts, &self.pane, &side, &archive, tools, SplitPrefs::default(), archive.compression.word, gits, p.prefs.command_descriptions);
+        let mut bytes = postcard::to_stdvec(&head).ok()?;
+        let quick = QuickRecord { quick: side.quick, deep: p.folders.deep_keys() };
+        let integration = IntegrationRecord { git: p.prefs.git_integration, places: self.side.quick.places.clone(), places_hidden: self.side.quick.places_hidden.clone() };
+        let tail = (quick, zooms, &self.nav.files, wides, FILES_COLUMN_CHOSEN, integration, (p.prefs.count_folders, p.prefs.count_files), attributes, shells, hashes, side.saved_servers);
+        bytes = postcard::to_extend(&tail, bytes).ok()?;
         if self.tools.commands != flit_core::ui::CommandUsage::default() {
-            bytes.extend(postcard::to_stdvec(&self.tools.commands).ok()?);
+            bytes = postcard::to_extend(&self.tools.commands, bytes).ok()?;
         }
         Some(bytes)
     }

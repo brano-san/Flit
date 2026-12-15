@@ -1,6 +1,11 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod app;
+#[cfg(test)]
+#[path = "../../../tools/measure/allocations.rs"]
+mod allocations;
+#[cfg(test)]
+static IO_PROBE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 mod diagnose;
 mod find;
 mod git;

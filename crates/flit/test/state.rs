@@ -11,6 +11,24 @@ impl<const HAS_STATE_DIR: bool> ProfilePlatform for TestProfile<HAS_STATE_DIR> {
 }
 
 #[test]
+#[ignore]
+fn profile_io_probe() {
+    let _guard = crate::IO_PROBE.lock().unwrap();
+    let saved = classic();
+    for (n, expected_len, expected_hash) in [(0, 1201, 15296286867709790084u64), (1000, 377199, 11777081346401327164)] {
+        for i in 0..n {
+            saved.persisted.folders.put(folder_key(&loc(&format!(r"D:\media\{i}"))), saved.persisted.view);
+        }
+        let bytes = saved.encode().unwrap();
+        let hash = bytes.iter().fold(0u64, |h, &b| h.wrapping_mul(31).wrapping_add(b as u64));
+        assert_eq!((bytes.len(), hash), (expected_len, expected_hash));
+        let (output, calls, size, _, _) = crate::allocations::sample(|| saved.encode().unwrap());
+        assert_eq!(output, bytes);
+        println!("state {n} calls={calls} bytes={size} len={} hash={hash}", output.len());
+    }
+}
+
+#[test]
 fn window_state_is_written_only_when_the_profile_has_a_state_directory() {
     let scratch = crate::find::tests::Scratch::new("state-profile", &["profile/"]);
     let state = classic();
@@ -496,7 +514,8 @@ fn a_cut_or_unknown_shell_record_keeps_every_older_setting() {
     assert_eq!(cut.view.columns.width(Column::Version), 123.0);
     assert_eq!((cut.view.sort.field, cut.view.group.field), (SortField::Name, GroupField::Type));
     let mut future = bytes[..bytes.len() - newer_len(&s)].to_vec();
-    let mut record = shelled(&s.persisted.view);
+    let (extra, widths, order, sort, group) = shelled(&s.persisted.view);
+    let mut record: Shelled = (extra, widths.to_vec(), order.to_vec(), sort, group);
     (record.3, record.4) = (200, 200);
     record.0 |= 1 << 30;
     record.1.push(77.0);

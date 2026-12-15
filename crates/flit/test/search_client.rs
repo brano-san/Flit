@@ -192,7 +192,7 @@ mod service {
     use super::*;
     use flit_platform_linux::sock::{self, UnixConn};
     use flit_platform_linux::WalkIndex;
-    use flit_proto::transport::{read_frame, read_hello};
+    use flit_proto::transport::{read_frame, read_hello, write_frame};
     use std::path::{Path, PathBuf};
 
     struct Dir(PathBuf);

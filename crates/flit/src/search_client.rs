@@ -6,7 +6,7 @@ use flit_core::tr;
 use flit_core::ui::{IndexState, IndexVolume, SearchBackend, SearchEvent, SearchKey, SearchRequest, SearchRow, SearchScope, SearchSort, SearchSource};
 use flit_core::FsPath;
 use flit_platform::{start_indexer, Duplex, FilePlatform, IndexSource, PlatformError, ProfilePlatform, SearchPlatform, Service, Wake, WindowId};
-use flit_proto::transport::{handshake, read_frame_limited, write_frame, Hello, Protocol, MAX_FRAME};
+use flit_proto::transport::{handshake, read_frame_limited, write_frame_buffered, Hello, Protocol, MAX_FRAME};
 use flit_proto::ProtoError;
 use flit_search::engine::MAX_ROWS;
 use flit_search::index::lowercase;
@@ -219,7 +219,7 @@ impl Hits {
 }
 
 enum Link<C> {
-    Remote { conn: C, alive: Arc<AtomicBool> },
+    Remote { conn: C, frame: Vec<u8>, alive: Arc<AtomicBool> },
     Local { session: Session, latest: Arc<WindowSearch> },
 }
 
@@ -446,7 +446,7 @@ impl<P: SearchPlatform + FilePlatform + ProfilePlatform + 'static> Worker<P> {
                             tracing::info!("flit-indexd is reachable again; search uses the service");
                         }
                         self.failed_at = None;
-                        self.links.insert(window, Link::Remote { conn, alive });
+                        self.links.insert(window, Link::Remote { conn, frame: Vec::new(), alive });
                         self.send(window, SearchEvent::Status { backend: SearchBackend::Service, volumes: Vec::new(), note: None });
                         return true;
                     }
@@ -496,8 +496,8 @@ impl<P: SearchPlatform + FilePlatform + ProfilePlatform + 'static> Worker<P> {
         let note = self.remote_failed.clone();
         let (out, wake) = (self.out.clone(), self.wake.clone());
         match self.links.get_mut(&window) {
-            Some(Link::Remote { conn, .. }) => {
-                if let Err(e) = write_frame(conn, &msg) {
+            Some(Link::Remote { conn, frame, .. }) => {
+                if let Err(e) = write_frame_buffered(conn, &msg, frame) {
                     self.lost(window, format!("cannot send to flit-indexd: {e}"));
                 }
             }

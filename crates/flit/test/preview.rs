@@ -53,6 +53,31 @@ fn req(dir: &Dir, name: &str, details: bool) -> PreviewRequest {
 }
 
 #[test]
+#[ignore]
+fn preview_io_probe() {
+    let _guard = crate::IO_PROBE.lock().unwrap();
+    let dir = temp();
+    for i in 0..256 {
+        std::fs::write(dir.0.join(format!("report{i:04}.txt")), []).unwrap();
+    }
+    let folder_req = req(&dir, "", false);
+    let load_folder = || folder(&folder_req).unwrap();
+    assert_eq!(load_folder().files, 256);
+    let (calls, size) = crate::allocations::count(load_folder);
+    println!("folder calls={calls} bytes={size}");
+    for n in [200, 65536, 200000] {
+        std::fs::write(dir.0.join("probe.txt"), vec![b'x'; n]).unwrap();
+        let mut q = req(&dir, "probe.txt", false);
+        q.kind = Kind::Source;
+        let load_source = || load(&mut Fake, &q).unwrap();
+        assert!(matches!(load_source(), PreviewData::Doc(_)));
+        let (data, calls, size, _, _) = crate::allocations::sample(load_source);
+        assert!(matches!(data, PreviewData::Doc(doc) if doc.text.len() == n.min(preview::TEXT_CHARS)));
+        println!("source {n} calls={calls} bytes={size}");
+    }
+}
+
+#[test]
 fn inspector_source_bypasses_renderers_and_bounds_compressed_svg() {
     use std::io::Write;
     let d = temp();
@@ -76,6 +101,20 @@ fn inspector_source_bypasses_renderers_and_bounds_compressed_svg() {
     q.kind = Kind::Source;
     assert!(matches!(load(&mut Fake, &q), Some(PreviewData::Doc(d)) if d.truncated && d.text.starts_with("<svg>") && d.text.len() == preview::TEXT_CHARS));
     std::fs::write(path, b"\x1f\x8bgarbage").unwrap();
+    assert!(matches!(load(&mut Fake, &q), Some(PreviewData::Basic { note: Some(Note::Message(_)), .. })));
+}
+
+#[test]
+fn source_limits_plain_files_and_rejects_binary_data_within_the_prefix() {
+    let d = temp();
+    let path = d.0.join("report.txt");
+    let mut bytes = vec![b'x'; TEXT_BYTES + 32];
+    bytes[TEXT_BYTES..].fill(0);
+    std::fs::write(&path, &bytes).unwrap();
+    let mut q = req(&d, "report.txt", false);
+    q.kind = Kind::Source;
+    assert!(matches!(load(&mut Fake, &q), Some(PreviewData::Doc(doc)) if doc.truncated && doc.text.len() == preview::TEXT_CHARS));
+    std::fs::write(path, [0, 1, 0, 2, 0, 3]).unwrap();
     assert!(matches!(load(&mut Fake, &q), Some(PreviewData::Basic { note: Some(Note::Message(_)), .. })));
 }
 

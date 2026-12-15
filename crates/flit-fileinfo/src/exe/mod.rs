@@ -1,7 +1,6 @@
 use crate::{Field, Found, Section};
 use std::fs::File;
 use std::io::{BufReader, Cursor, Read, Seek, SeekFrom};
-use std::path::Path;
 
 mod elf;
 mod pe;
@@ -18,19 +17,15 @@ pub(crate) fn compressed_module(name: &[u8]) -> bool {
     [&b".ko.xz"[..], b".ko.zst"].iter().any(|tail| name.len() > tail.len() && name[name.len() - tail.len()..].eq_ignore_ascii_case(tail))
 }
 
-pub(crate) fn sniff(file: &mut File) -> bool {
-    crate::read_head(file, 4).is_some_and(|h| h.starts_with(b"MZ") || h.starts_with(b"\x7fELF"))
-}
-
-pub(crate) fn read(file: &mut File, path: &Path, _ext: &str) -> Option<Found> {
-    let head = crate::read_head(file, 6)?;
+pub(crate) fn read(file: &mut File, ext: &str, known: bool) -> Option<Found> {
+    let head = crate::read_head(file, if known { 6 } else { 4 })?;
     if head.starts_with(b"MZ") {
-        pe::read(file, path)
+        pe::parse(file, ext)
     } else if head.starts_with(b"\x7fELF") {
-        elf::read(file, path)
-    } else if head.starts_with(b"\xfd7zXZ\0") {
+        elf::parse(file, ext)
+    } else if known && head.starts_with(b"\xfd7zXZ\0") {
         xz_module(file)
-    } else if head.starts_with(&flit_archive::zstd::MAGIC) {
+    } else if known && head.starts_with(&flit_archive::zstd::MAGIC) {
         zst_module(file)
     } else {
         None

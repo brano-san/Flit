@@ -340,9 +340,29 @@ const SERIAL_BUFFERS: usize = 64;
 const PARALLEL_BUFFER: usize = 1 << 20;
 const LIST_WORKERS: usize = 6;
 
-fn query_dir(h: HANDLE, buf: &mut [u64], first: bool) -> Result<bool, FsError> {
-    let mut iosb = IO_STATUS_BLOCK::default();
-    let st = unsafe { NtQueryDirectoryFile(h, None, None, None, &mut iosb, buf.as_mut_ptr() as _, (buf.len() * 8) as u32, FileIdBothDirectoryInformation, false, None, first) };
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DirectoryRecord {
+    Full,
+    WithId,
+}
+
+fn query_dir(h: HANDLE, buf: &mut [u64], first: bool, record: &mut DirectoryRecord) -> Result<bool, FsError> {
+    query_records(first, record, |kind| {
+        let mut iosb = IO_STATUS_BLOCK::default();
+        let class = match kind {
+            DirectoryRecord::Full => FileFullDirectoryInformation,
+            DirectoryRecord::WithId => FileIdBothDirectoryInformation,
+        };
+        unsafe { NtQueryDirectoryFile(h, None, None, None, &mut iosb, buf.as_mut_ptr() as _, (buf.len() * 8) as u32, class, false, None, first) }
+    })
+}
+
+fn query_records(first: bool, record: &mut DirectoryRecord, mut query: impl FnMut(DirectoryRecord) -> NTSTATUS) -> Result<bool, FsError> {
+    let mut st = query(*record);
+    if first && *record == DirectoryRecord::Full && matches!(st, STATUS_INVALID_INFO_CLASS | STATUS_NOT_SUPPORTED | STATUS_INVALID_PARAMETER) {
+        *record = DirectoryRecord::WithId;
+        st = query(*record);
+    }
     if st == STATUS_NO_MORE_FILES || (first && st == STATUS_NO_SUCH_FILE) {
         return Ok(false);
     }
@@ -354,16 +374,20 @@ fn query_dir(h: HANDLE, buf: &mut [u64], first: bool) -> Result<bool, FsError> {
 
 type EntryVisit<'a> = dyn FnMut(&[u16], Meta, u64, i64, bool) + 'a;
 
-fn each_entry(buf: &[u64], f: &mut EntryVisit) {
+fn each_entry(buf: &[u64], record: DirectoryRecord, f: &mut EntryVisit) {
     let base = buf.as_ptr() as *const u8;
     let mut off = 0usize;
     loop {
-        let e = unsafe { base.add(off) } as *const FILE_ID_BOTH_DIR_INFORMATION;
+        let e = unsafe { base.add(off) } as *const FILE_FULL_DIR_INFORMATION;
         let (next, name, meta, id, accessed, reparse) = unsafe {
-            let name_at = base.add(off + offset_of!(FILE_ID_BOTH_DIR_INFORMATION, FileName)) as *const u16;
+            let (name_offset, id) = match record {
+                DirectoryRecord::Full => (offset_of!(FILE_FULL_DIR_INFORMATION, FileName), 0),
+                DirectoryRecord::WithId => (offset_of!(FILE_ID_BOTH_DIR_INFORMATION, FileName), (*e.cast::<FILE_ID_BOTH_DIR_INFORMATION>()).FileId as u64),
+            };
+            let name_at = base.add(off + name_offset) as *const u16;
             let name = std::slice::from_raw_parts(name_at, (*e).FileNameLength as usize / 2);
             let attrs = map_attrs((*e).FileAttributes, (*e).EaSize);
-            ((*e).NextEntryOffset, name, Meta { size: (*e).EndOfFile as u64, modified: (*e).LastWriteTime, created: (*e).CreationTime, attrs }, (*e).FileId as u64, (*e).LastAccessTime, (*e).FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0)
+            ((*e).NextEntryOffset, name, Meta { size: (*e).EndOfFile as u64, modified: (*e).LastWriteTime, created: (*e).CreationTime, attrs }, id, (*e).LastAccessTime, (*e).FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0)
         };
         if name != [b'.' as u16] && name != [b'.' as u16, b'.' as u16] {
             f(name, meta, id, accessed, reparse);
@@ -391,10 +415,10 @@ pub(crate) fn operation_entry(name: &[u16], mut meta: Meta) -> Option<Meta> {
     Some(meta)
 }
 
-fn list_part(buf: &[u64], case: flit_core::sort::CaseMode, tagging: &Option<(Arc<flit_core::tags::Tags>, u32)>) -> (flit_core::listing::Listing, flit_core::sort::SortKeys) {
+fn list_part(buf: &[u64], record: DirectoryRecord, case: flit_core::sort::CaseMode, tagging: &Option<(Arc<flit_core::tags::Tags>, u32)>) -> (flit_core::listing::Listing, flit_core::sort::SortKeys) {
     let mut listing = flit_core::listing::Listing::default();
     let mut keys = flit_core::sort::SortKeys::new(case);
-    each_entry(buf, &mut |name, meta, id, accessed, _| {
+    each_entry(buf, record, &mut |name, meta, id, accessed, _| {
         let Some(meta) = operation_entry(name, meta) else { return };
         let i = listing.push_utf16(name, meta);
         listing.set_accessed(i, accessed);
@@ -406,7 +430,7 @@ fn list_part(buf: &[u64], case: flit_core::sort::CaseMode, tagging: &Option<(Arc
     (listing, keys)
 }
 
-fn list_parallel(h: HANDLE, out: &mut ListingBuilder<'_>) -> Result<(), FsError> {
+fn list_parallel(h: HANDLE, mut record: DirectoryRecord, out: &mut ListingBuilder<'_>) -> Result<(), FsError> {
     use std::collections::BTreeMap;
     use std::sync::mpsc;
     let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, LIST_WORKERS);
@@ -420,7 +444,7 @@ fn list_parallel(h: HANDLE, out: &mut ListingBuilder<'_>) -> Result<(), FsError>
             s.spawn(move || loop {
                 let job = job_rx.lock().unwrap_or_else(|e| e.into_inner()).recv();
                 let Ok((seq, buf)) = job else { return };
-                let part = list_part(&buf, case, tagging);
+                let part = list_part(&buf, record, case, tagging);
                 if done_tx.send((seq, buf, part)).is_err() {
                     return;
                 }
@@ -434,7 +458,7 @@ fn list_parallel(h: HANDLE, out: &mut ListingBuilder<'_>) -> Result<(), FsError>
         while reading || next < sent {
             while reading && sent - next < workers * 3 {
                 let mut buf = free.pop().unwrap_or_else(|| vec![0u64; PARALLEL_BUFFER / 8]);
-                match query_dir(h, &mut buf, false) {
+                match query_dir(h, &mut buf, false, &mut record) {
                     Ok(true) => {
                         if job_tx.send((sent, buf)).is_err() {
                             reading = false;
@@ -495,18 +519,19 @@ impl NtFs {
         if buf.len() != BUFFER / 8 {
             buf = vec![0u64; BUFFER / 8];
         }
+        let mut record = if dir.kind() == PathKind::Drive && out.tagging().is_none() { DirectoryRecord::Full } else { DirectoryRecord::WithId };
         let mut reads = 0;
         let result = loop {
             if reads == SERIAL_BUFFERS && !out.wants_streams() {
-                break list_parallel(h, out);
+                break list_parallel(h, record, out);
             }
-            match query_dir(h, &mut buf, reads == 0) {
+            match query_dir(h, &mut buf, reads == 0, &mut record) {
                 Ok(true) => {}
                 Ok(false) => break Ok(()),
                 Err(e) => break Err(e),
             }
             reads += 1;
-            each_entry(&buf, &mut |name, meta, id, accessed, _| {
+            each_entry(&buf, record, &mut |name, meta, id, accessed, _| {
                 let Some(meta) = operation_entry(name, meta) else { return };
                 out.push_utf16_id(name, meta, id);
                 out.set_accessed(accessed);
@@ -634,9 +659,10 @@ fn visit_directory(dir: &FsPath, mut visit: impl FnMut(&[u16], Meta, u64, bool) 
     buf.resize(BUFFER / 8, 0);
     let mut first = true;
     let mut more = true;
-    while more && query_dir(h.0, &mut buf, first)? {
+    let mut record = DirectoryRecord::WithId;
+    while more && query_dir(h.0, &mut buf, first, &mut record)? {
         first = false;
-        each_entry(&buf, &mut |name, meta, id, _, reparse| {
+        each_entry(&buf, record, &mut |name, meta, id, _, reparse| {
             more = more && visit(name, meta, id, reparse);
         });
     }

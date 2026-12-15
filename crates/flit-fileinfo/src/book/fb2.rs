@@ -1,9 +1,9 @@
 use super::zipped::{self, date, encoding_of, picture_of, series, Builder, Element, Zipped};
-use crate::{read_head, Field, Found, Section, MAX_ENTRY_BYTES, MAX_TEXT_BYTES};
+use crate::{Field, Found, Section, MAX_ENTRY_BYTES, MAX_TEXT_BYTES};
 use encoding_rs::{Encoding, UTF_8};
 use quick_xml::events::Event;
 use std::fs::File;
-use std::io::{BufRead, BufReader, Cursor, Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Cursor, Read, Seek};
 use std::path::Path;
 
 const MAX_ZIPPED_FB2: u64 = 1 << 30;
@@ -11,14 +11,12 @@ const MAX_TAG: usize = 4096;
 const MAX_PEOPLE: usize = 64;
 
 pub(super) fn read(file: &mut File, _path: &Path, _ext: &str) -> Option<Found> {
-    let head = read_head(file, 4)?;
-    if head.starts_with(b"PK") {
-        file.seek(SeekFrom::Start(0)).ok()?;
-        let mut zip = Zipped::open(BufReader::new(file))?;
+    let mut src = BufReader::new(file);
+    if src.fill_buf().ok()?.starts_with(b"PK") {
+        let mut zip = Zipped::open(src)?;
         return read_zipped(&mut zip);
     }
-    file.seek(SeekFrom::Start(0)).ok()?;
-    let mut found = read_stream(file)?;
+    let mut found = read_buffered(src)?;
     found.field(Section::Book, Field::Format, "FB2");
     Some(found)
 }
@@ -32,7 +30,10 @@ pub(super) fn read_zipped<R: Read + Seek>(zip: &mut Zipped<R>) -> Option<Found> 
 }
 
 pub(super) fn read_stream(source: impl Read) -> Option<Found> {
-    let mut src = BufReader::with_capacity(1 << 16, source);
+    read_buffered(BufReader::new(source))
+}
+
+fn read_buffered(mut src: impl BufRead) -> Option<Found> {
     let encoding = encoding_of(src.fill_buf().ok()?);
     if encoding == encoding_rs::UTF_16LE || encoding == encoding_rs::UTF_16BE {
         let mut raw = Vec::new();
@@ -48,7 +49,7 @@ fn scan(src: &mut impl BufRead, encoding: &'static Encoding) -> Option<Found> {
     let mut found = Found::default();
     let cover_id = fill(&description, &mut found);
     if let Some(id) = cover_id {
-        found.cover = find_binary(src, &id, encoding).and_then(picture_of);
+        found.cover = find_binary(&mut BufReader::with_capacity(1 << 16, src), &id, encoding).and_then(picture_of);
     }
     Some(found)
 }
@@ -196,23 +197,48 @@ fn skip_to(src: &mut impl BufRead, byte: u8) -> Option<()> {
     }
 }
 
-fn read_until(src: &mut impl BufRead, byte: u8, cap: usize, out: &mut Vec<u8>) -> Option<bool> {
+fn skip_comment(src: &mut impl BufRead) -> Option<()> {
+    let mut previous = [0; 2];
     loop {
         let buf = src.fill_buf().ok()?;
         if buf.is_empty() {
-            return Some(false);
+            return None;
+        }
+        for (i, &b) in buf.iter().enumerate() {
+            if b == b'>' && previous == *b"--" {
+                src.consume(i + 1);
+                return Some(());
+            }
+            previous = [previous[1], b];
+        }
+        let n = buf.len();
+        src.consume(n);
+    }
+}
+
+enum ReadEnd {
+    Delimiter,
+    Limit,
+    Eof,
+}
+
+fn read_until(src: &mut impl BufRead, byte: u8, cap: usize, out: &mut Vec<u8>) -> Option<ReadEnd> {
+    loop {
+        let buf = src.fill_buf().ok()?;
+        if buf.is_empty() {
+            return Some(ReadEnd::Eof);
         }
         let (take, found) = match buf.iter().position(|&b| b == byte) {
             Some(at) => (at, true),
             None => (buf.len(), false),
         };
         if out.len().saturating_add(take) > cap {
-            return None;
+            return Some(ReadEnd::Limit);
         }
         out.extend_from_slice(buf.get(..take).unwrap_or(&[]));
         src.consume(if found { take + 1 } else { take });
         if found {
-            return Some(true);
+            return Some(ReadEnd::Delimiter);
         }
     }
 }
@@ -243,19 +269,34 @@ fn find_binary(src: &mut impl BufRead, id: &str, encoding: &'static Encoding) ->
     loop {
         skip_to(src, b'<')?;
         let ahead = src.fill_buf().ok()?;
+        if ahead.first() == Some(&b'!') {
+            let mut prefix = [0; 3];
+            src.read_exact(&mut prefix).ok()?;
+            if prefix == *b"!--" {
+                skip_comment(src)?;
+            }
+            continue;
+        }
         let probe = ahead.get(..ahead.len().min(24)).unwrap_or(&[]);
         if probe.len() >= 24 && !probe.windows(6).any(|w| w.eq_ignore_ascii_case(b"binary")) {
             continue;
         }
         tag.clear();
-        if !read_until(src, b'>', MAX_TAG, &mut tag)? {
-            return None;
+        match read_until(src, b'>', MAX_TAG, &mut tag)? {
+            ReadEnd::Eof => return None,
+            ReadEnd::Limit => {
+                skip_to(src, b'>')?;
+                continue;
+            }
+            ReadEnd::Delimiter => {}
         }
         if tag.last() == Some(&b'/') || binary_id(&tag, encoding).as_deref() != Some(id) {
             continue;
         }
         let mut data = Vec::new();
-        read_until(src, b'<', cap, &mut data)?;
+        if matches!(read_until(src, b'<', cap, &mut data)?, ReadEnd::Limit) {
+            return None;
+        }
         return base64(&data);
     }
 }

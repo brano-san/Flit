@@ -861,6 +861,9 @@ impl Engine {
         if from >= to {
             return (batch, dirs);
         }
+        let rows = (to - from) as usize;
+        batch.entries.reserve_exact(rows);
+        dirs.reserve_exact(rows);
         let mut chain = Vec::new();
         let mut push = |v: &VolumeIndex, i: u32| {
             let k = i as usize;

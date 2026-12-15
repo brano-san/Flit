@@ -1,6 +1,6 @@
 use crossbeam_channel::{bounded, RecvTimeoutError};
 use flit_platform::Duplex;
-use flit_proto::transport::{read_frame_limited, read_hello, write_frame, Hello, Protocol};
+use flit_proto::transport::{read_frame_limited, read_hello, write_frame, write_frame_buffered, Hello, Protocol};
 use flit_proto::ProtoError;
 use flit_search::proto::{Message, VERSION};
 use flit_search::session::{Session, SharedIndex};
@@ -30,11 +30,12 @@ pub fn serve<C: Duplex>(mut conn: C, shared: Arc<SharedIndex>, utc_offset_min: i
     let worker_facets = facets_open.clone();
     let worker = std::thread::Builder::new().name("flit-indexd-session".into()).spawn(move || {
         let mut session = Session::new(shared, utc_offset_min).with_access(access).with_facets(worker_facets);
+        let mut frame = Vec::new();
         loop {
             let mut result = Ok(());
             let mut write = |m: Message| {
                 if result.is_ok() {
-                    result = write_frame(&mut writer, &m);
+                    result = write_frame_buffered(&mut writer, &m, &mut frame);
                 }
             };
             match rx.recv_timeout(TICK) {

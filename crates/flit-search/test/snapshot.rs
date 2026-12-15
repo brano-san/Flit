@@ -1,6 +1,34 @@
 use super::*;
 use crate::index::Order;
 
+thread_local! {
+    pub(super) static PROBE_BYTES: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+#[test]
+#[ignore]
+fn snapshot_probe_io() {
+    let mut v = sample();
+    for k in 0..300_000 {
+        let name = format!("Report{k:06}.txt");
+        v.upsert(&IndexRecord { id: k + 100, parent: 10, name: name.as_bytes(), size: k, modified: 8, attrs: 0 });
+    }
+    v.commit();
+    let mut bytes = Vec::new();
+    save(&v, Default::default(), &mut bytes);
+    assert_eq!(bytes.len(), 16_200_245);
+    let hash = fnv1a(&bytes);
+    assert_eq!(hash, 16_300_370_399_143_449_842);
+    PROBE_BYTES.set(Some(0));
+    let (loaded, cp) = load(&bytes).unwrap();
+    let initialized = PROBE_BYTES.take().unwrap();
+    let mut saved = Vec::new();
+    save(&loaded, cp, &mut saved);
+    assert!(bytes == saved);
+    assert!(initialized > 0 && initialized < bytes.len());
+    println!("snapshot len={} hash={hash} initialized={initialized}", bytes.len());
+}
+
 fn sample() -> VolumeIndex {
     let mut v = VolumeIndex::new("C:", br"C:\", b'\\');
     v.upsert(&IndexRecord { id: 5, parent: 5, name: b".", size: 0, modified: 0, attrs: attr::DIR });
@@ -89,6 +117,34 @@ fn version_one_snapshots_with_the_old_checksum_still_load() {
 }
 
 #[test]
+fn short_and_interrupted_reads_hash_only_the_bytes_returned() {
+    struct Short(io::Cursor<Vec<u8>>, bool);
+
+    impl Read for Short {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.1 = !self.1;
+            if self.1 {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            buf.fill(0xAA);
+            let n = 7.min(buf.len());
+            self.0.read(&mut buf[..n])
+        }
+    }
+
+    impl Seek for Short {
+        fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+            self.0.seek(to)
+        }
+    }
+
+    let mut buf = Vec::new();
+    save(&sample(), Checkpoint::default(), &mut buf);
+    let (back, _) = load_from(Short(io::Cursor::new(buf), false), true).unwrap();
+    assert_eq!(rows(&back), rows(&sample()));
+}
+
+#[test]
 fn snapshots_larger_than_one_write_chunk_stream_with_the_same_checksum() {
     let mut v = sample();
     for k in 0..60_000u64 {
@@ -101,9 +157,34 @@ fn snapshots_larger_than_one_write_chunk_stream_with_the_same_checksum() {
     assert!(buf.len() > 3 << 20);
     let body = &buf[..buf.len() - 8];
     assert_eq!(buf[buf.len() - 8..], checksum(VERSION, body).to_le_bytes());
+    let mut writer = Writes::default();
+    save_to(&v, Checkpoint { journal: 3, next: 4 }, &mut writer).unwrap();
+    assert_eq!(writer.bytes, buf);
+    assert_eq!(writer.calls, (v.live() + 1).div_ceil(BATCH) + 2);
+    let mut short = Writes { limit: Some(19), ..Default::default() };
+    save_to(&v, Checkpoint { journal: 3, next: 4 }, &mut short).unwrap();
+    assert_eq!(short.bytes, buf);
     let (back, cp) = load(&buf).unwrap();
     assert_eq!((cp.journal, cp.next), (3, 4));
     assert_eq!(rows(&back), rows(&v));
+}
+
+#[derive(Default)]
+struct Writes {
+    bytes: Vec<u8>,
+    calls: usize,
+    limit: Option<usize>,
+}
+
+impl Write for Writes {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.calls += 1;
+        self.bytes.write(&data[..data.len().min(self.limit.unwrap_or(usize::MAX))])
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 fn same_index(a: &VolumeIndex, b: &VolumeIndex) {

@@ -106,7 +106,8 @@ fn folder(req: &PreviewRequest) -> Option<FolderSummary> {
             return None;
         }
         let Ok((e, m)) = e.and_then(|e| e.metadata().map(|m| (e, m))) else { continue };
-        let name = e.file_name().to_string_lossy().into_owned();
+        let file_name = e.file_name();
+        let name = file_name.to_string_lossy();
         s.add(name.as_bytes(), m.is_dir(), hidden(&m, &name), m.len(), ticks(&m));
     }
     Some(s.finish(true))
@@ -241,14 +242,19 @@ pub fn facts<S: Shell>(shell: &mut S, req: &PreviewRequest) -> Option<PreviewDat
 }
 
 fn source(path: &FsPath, ext: &[u8]) -> Option<PreviewData> {
-    let (file, _) = regular_file(&std_path(path))?;
-    let mut reader = BufReader::new(file);
-    let mut bytes = Vec::new();
-    if preview::is_svg(ext) && reader.fill_buf().ok()?.starts_with(&[0x1f, 0x8b]) {
-        flate2::read::MultiGzDecoder::new(reader.take(svg::FILE_LIMIT)).take(TEXT_BYTES as u64).read_to_end(&mut bytes).ok()?;
+    let bytes = if preview::is_svg(ext) {
+        let (file, _) = regular_file(&std_path(path))?;
+        let mut reader = BufReader::new(file);
+        let mut bytes = Vec::new();
+        if reader.fill_buf().ok()?.starts_with(&[0x1f, 0x8b]) {
+            flate2::read::MultiGzDecoder::new(reader.take(svg::FILE_LIMIT)).take(TEXT_BYTES as u64).read_to_end(&mut bytes).ok()?;
+        } else {
+            reader.take(TEXT_BYTES as u64).read_to_end(&mut bytes).ok()?;
+        }
+        bytes
     } else {
-        reader.take(TEXT_BYTES as u64).read_to_end(&mut bytes).ok()?;
-    }
+        head(path, TEXT_BYTES)?
+    };
     let syntax = std::str::from_utf8(ext).ok().and_then(|e| preview::syntax::by_ext(if e.eq_ignore_ascii_case("fb2") { "xml" } else { e }));
     (!preview::looks_binary(&bytes)).then(|| PreviewData::Doc(preview::build(syntax.map_or(Kind::Source, Kind::Code), &bytes)))
 }

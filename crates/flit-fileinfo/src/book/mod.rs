@@ -28,8 +28,11 @@ pub(crate) fn read(file: &mut File, path: &Path, ext: &str) -> Option<Found> {
         "fb3" => fb3::read(file, path),
         "xps" | "oxps" => xps::read(file, path),
         "cbz" | "cbr" | "cb7" | "cbt" => comic::read(file, path, ext),
-        "mobi" | "azw" | "azw3" | "azw4" | "prc" | "pdb" => palm::read(file, path),
-        "kfx" => kfx::read(file, path),
+        "mobi" | "azw" | "azw3" | "azw4" | "prc" | "pdb" => palm::read(file),
+        "kfx" => {
+            let head = crate::read_head(file, 16)?;
+            kfx::read(file, &head)
+        }
         "lrf" => lrf::read(file, path),
         "lit" => lit::read(file, path),
         "chm" => chm::read(file, path),

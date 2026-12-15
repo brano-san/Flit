@@ -51,6 +51,24 @@ fn handshake_errors_are_specific() {
 }
 
 #[test]
+fn repeated_writes_keep_frame_boundaries_and_release_unusually_large_buffers() {
+    let mut wire = Vec::new();
+    let mut buf = vec![2; 48];
+    let first = vec![7u8; 100];
+    let large = vec![5u8; 1 << 19];
+    write_frame_buffered(&mut wire, &first, &mut buf).unwrap();
+    let allocation = buf.as_ptr();
+    assert!(matches!(write_frame_buffered(&mut &mut [0u8; 5][..], &first, &mut buf), Err(ProtoError::Io(_))));
+    assert_eq!(buf.as_ptr(), allocation);
+    write_frame_buffered(&mut wire, &large, &mut buf).unwrap();
+    assert_eq!(buf.capacity(), 0);
+    let mut reader = wire.as_slice();
+    assert_eq!(read_frame::<_, Vec<u8>>(&mut reader, &mut buf).unwrap(), first);
+    assert_eq!(read_frame::<_, Vec<u8>>(&mut reader, &mut buf).unwrap(), large);
+    assert!(reader.is_empty());
+}
+
+#[test]
 fn hostile_frames() {
     let mut buf = Vec::new();
     let r: Result<Hello, _> = read_frame(&mut Cursor::new(u32::MAX.to_le_bytes().to_vec()), &mut buf);

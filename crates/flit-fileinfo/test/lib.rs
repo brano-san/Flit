@@ -1,6 +1,16 @@
 use super::*;
 
 #[test]
+fn ranged_reads_keep_exact_length_and_handle_short_or_missing_data() {
+    let bytes = vec![42; 100_000];
+    let mut src = std::io::Cursor::new(&bytes);
+    assert_eq!(read_at(&mut src, 2, 0), Some(Vec::new()));
+    assert_eq!(read_at(&mut src, 10, 99_990).unwrap(), bytes[10..]);
+    assert!(read_at(&mut src, 10, 99_991).is_none());
+    assert!(read_at(&mut src, 100_000, usize::MAX).is_none());
+}
+
+#[test]
 fn values_are_tidied_and_capped() {
     assert_eq!(tidy("  Terry\n\t Pratchett  "), "Terry Pratchett");
     let long = "word ".repeat(400);

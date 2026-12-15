@@ -24,8 +24,16 @@ fn metadata(c: &mut Criterion) {
     let body = "<p>Example paragraph of text.</p>".repeat(4096);
     let fb2 = format!("<FictionBook><description><title-info><book-title>Example</book-title><lang>en</lang></title-info></description><body><section>{body}</section></body></FictionBook>");
     let fb2 = Fixture::new("book.fb2", fb2.as_bytes()).unwrap_or_else(measure::fail);
+    let header = r##"<FictionBook xmlns:l="urn:link"><description><title-info><book-title>Example</book-title><coverpage><image l:href="#cover"/></coverpage></title-info></description><body><section>"##;
+    let padding = " ".repeat(8167 - header.len());
+    let comment = "c".repeat(5000);
+    let book = format!(r#"{header}{padding}<!--{comment}-->{body}</section></body><binary id="cover" content-type="image/gif">R0lGODlhAQABAIAAAAAAAMDAwCwAAAAAAQABAAACAkQBADs=</binary></FictionBook>"#);
+    let covered = Fixture::new("covered.fb2", book.as_bytes()).unwrap_or_else(measure::fail);
+    let read_cover = || flit_fileinfo::read(black_box(&covered.0), 256).ok_or("fb2 cover").unwrap_or_else(measure::fail);
+    assert!(read_cover().cover.is_some());
+    measure::bench(c, "fileinfo_fb2_cover", read_cover);
     let epub = Fixture::new("book.epub", &epub()).unwrap_or_else(measure::fail);
-    let exe = std::env::current_exe().unwrap_or_else(measure::fail);
+    let exe = std::env::var_os("FLIT_BENCH_EXE").map(std::path::PathBuf::from).unwrap_or_else(|| std::env::current_exe().unwrap_or_else(measure::fail));
     for (name, path) in [("fb2", &fb2.0), ("epub", &epub.0), ("executable", &exe)] {
         let read = || flit_fileinfo::read(black_box(path), 256).ok_or(name).unwrap_or_else(measure::fail);
         assert!(!read().groups.is_empty());

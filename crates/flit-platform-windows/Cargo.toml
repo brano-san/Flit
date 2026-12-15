@@ -108,5 +108,9 @@ harness = false
 name = "watch"
 harness = false
 
+[[bench]]
+name = "listing_reads"
+harness = false
+
 [lints]
 workspace = true
