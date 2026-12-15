@@ -12,9 +12,10 @@ mod window;
 mod wsl;
 mod pace;
 pub mod conflicts;
+pub mod transfer;
 pub mod scheduler;
 
-pub use digest::hash_file;
+pub use digest::{hash_file, hash_open_file, FileDigest};
 pub use flit_core::provider::PlatformErrorKind;
 pub use indexer::{root_of, start_indexer};
 pub use local::{measure, read_deep, via_unc, LocalProvider, CANCELLED};

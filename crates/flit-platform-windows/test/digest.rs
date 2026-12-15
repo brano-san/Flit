@@ -1,4 +1,5 @@
 use super::*;
+use flit_platform::CANCELLED;
 use flit_core::provider::Resolve;
 
 struct TempFile(std::path::PathBuf);

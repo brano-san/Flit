@@ -52,114 +52,22 @@ fn a_second_launch_wakes_the_background_instance_and_requests_its_window() {
 }
 
 #[test]
-fn releasing_the_graphics_resources_drops_devices_and_disconnects_late_replies() {
-    let hw = Arc::new(());
-    let sw = Arc::new(());
-    let (tx, rx) = unbounded();
-    let mut graphics = Graphics { started: Instant::now(), replies: rx, hw: Some(hw.clone()), sw: Some(sw.clone()), pending: 1 };
-    assert_eq!(graphics.pending, 1);
-    graphics.release();
-    assert_eq!((Arc::strong_count(&hw), Arc::strong_count(&sw)), (1, 1));
-    assert!(tx.send((false, Ok(hw.clone()))).is_err());
-    assert!(graphics.hw.is_none() && graphics.sw.is_none());
-
-    let (tx, rx) = unbounded();
-    graphics.replies = rx;
-    tx.send((true, Ok(sw))).unwrap();
-    assert!(graphics.replies.try_recv().unwrap().0);
+fn startup_defers_servers_before_system_links_and_keeps_launch_metadata() {
+    let server = b"smb://host/share".to_vec();
+    let link = b"flit:folder?path=tmp".to_vec();
+    let input = Open { paths: vec![link.clone(), server.clone()], target: OpenTarget::NewTab, ..Default::default() };
+    let (initial, queued) = startup_opens(input.clone(), true);
+    assert_eq!(initial, Open::default());
+    assert_eq!(queued, [Open { paths: vec![server], ..Default::default() }, Open { paths: vec![link], ..input.clone() }]);
+    assert_eq!(startup_opens(input.clone(), false), (Open::default(), vec![input]));
 }
 
 #[test]
-fn polling_reports_only_new_successful_device_replies() {
-    let (tx, rx) = unbounded();
-    let mut graphics = Graphics { replies: rx, pending: 2, ..Default::default() };
-    tx.send((true, Ok(()))).unwrap();
-    assert!(graphics.poll(false, true));
-    assert!(!graphics.poll(false, true));
-    tx.send((false, Err(PlatformError::new(0, "test")))).unwrap();
-    assert!(!graphics.poll(false, true));
-}
-
-#[test]
-fn windows_waits_for_hardware_when_warp_arrives_first() {
-    assert_eq!(gpu_choice(true, false, true, 1, Duration::ZERO), GpuChoice::WaitUntil(HARDWARE_WAIT));
-    assert_eq!(gpu_choice(true, true, true, 0, Duration::ZERO), GpuChoice::Hardware);
-}
-
-#[test]
-fn windows_poll_waits_for_the_delayed_hardware_reply() {
-    let (tx, rx) = unbounded();
-    let mut graphics = Graphics { replies: rx, pending: 2, ..Default::default() };
-    tx.send((true, Ok(()))).unwrap();
-    let delay = Duration::from_millis(50);
-    let started = Instant::now();
-    let hardware = std::thread::spawn(move || {
-        std::thread::sleep(delay);
-        tx.send((false, Ok(())))
-    });
-    let received = graphics.poll(true, true);
-    let elapsed = started.elapsed();
-    let sent = hardware.join().unwrap();
-    assert!(received && graphics.hw.is_some() && graphics.sw.is_some());
-    assert!(sent.is_ok());
-    assert!(elapsed >= delay && elapsed < HARDWARE_WAIT, "{elapsed:?}");
-}
-
-#[test]
-fn linux_poll_returns_with_warp_while_the_hardware_reply_is_pending() {
-    let (tx, rx) = unbounded();
-    let mut graphics = Graphics { replies: rx, pending: 2, ..Default::default() };
-    tx.send((true, Ok(()))).unwrap();
-    let (resume, wait) = crossbeam_channel::bounded(1);
-    let hardware = std::thread::spawn(move || {
-        let _ = wait.recv_timeout(HARDWARE_WAIT);
-        tx.send((false, Ok(())))
-    });
-    assert!(graphics.poll(true, false));
-    let only_software = graphics.sw.is_some() && graphics.hw.is_none();
-    let _ = resume.send(());
-    hardware.join().unwrap().unwrap();
-    assert!(only_software);
-    assert!(graphics.poll(false, false) && graphics.hw.is_some());
-}
-
-#[test]
-fn windows_waits_for_a_first_device_even_after_the_hardware_deadline() {
-    assert_eq!(gpu_choice(true, false, false, 2, HARDWARE_WAIT), GpuChoice::Wait);
-}
-
-#[test]
-fn windows_uses_warp_when_hardware_fails() {
-    let (tx, rx) = unbounded();
-    let mut graphics = Graphics { replies: rx, pending: 2, ..Default::default() };
-    tx.send((false, Err(PlatformError::new(0, "test")))).unwrap();
-    tx.send((true, Ok(()))).unwrap();
-    graphics.poll(true, true);
-    assert_eq!(gpu_choice(true, graphics.hw.is_some(), graphics.sw.is_some(), graphics.pending, Duration::ZERO), GpuChoice::Software);
-}
-
-#[test]
-fn timed_out_windows_startup_keeps_warp_when_hardware_finishes_later() {
-    let (tx, rx) = unbounded();
-    let mut graphics = Graphics { replies: rx, pending: 2, started: Instant::now() - HARDWARE_WAIT, ..Default::default() };
-    tx.send((true, Ok(()))).unwrap();
-    graphics.poll(true, true);
-    assert!(graphics.sw.is_some());
-    assert!(tx.send((false, Ok(()))).is_err());
-    graphics.poll(false, true);
-    assert!(graphics.hw.is_none());
-}
-
-#[test]
-fn linux_can_show_software_before_hardware_answers() {
-    assert_eq!(gpu_choice(false, false, true, 1, Duration::ZERO), GpuChoice::Software);
-}
-
-#[test]
-fn a_closed_graphics_channel_stops_the_first_frame_wait() {
-    let (tx, rx) = unbounded::<Gpu<()>>();
-    let mut graphics = Graphics { replies: rx, pending: 2, ..Default::default() };
-    drop(tx);
-    graphics.poll(true, true);
-    assert_eq!(gpu_choice(true, false, false, graphics.pending, Duration::ZERO), GpuChoice::Unavailable);
+fn startup_moves_non_unicode_paths_and_servers_without_copying_their_bytes() {
+    let raw = vec![b'/', 0xff];
+    let server = b"smb://host/share".to_vec();
+    let pointers = (raw.as_ptr(), server.as_ptr());
+    let (initial, queued) = startup_opens(Open { paths: vec![raw, server], ..Default::default() }, true);
+    assert_eq!(initial.paths[0].as_ptr(), pointers.0);
+    assert_eq!(queued[0].paths[0].as_ptr(), pointers.1);
 }

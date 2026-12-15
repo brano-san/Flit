@@ -59,6 +59,7 @@ struct HashMsg {
 }
 
 struct OpMsg {
+    active: ActiveOp,
     tab: TabId,
     id: OpId,
     op: FileOp,
@@ -194,17 +195,35 @@ impl OperationPaths {
 
 #[derive(Default)]
 struct PathQueue {
+    active: AtomicUsize,
     pending: Mutex<Vec<Arc<OperationPaths>>>,
     freed: Condvar,
 }
 
-struct PathTurn {
+struct ActiveOp {
     queue: Arc<PathQueue>,
+}
+
+struct PathTurn {
+    active: ActiveOp,
     paths: Arc<OperationPaths>,
 }
 
 impl PathQueue {
-    fn reserve(self: &Arc<Self>, op: &FileOp, job: &Job) -> (PathTurn, bool) {
+    fn accept(self: &Arc<Self>) -> ActiveOp {
+        self.active.fetch_add(1, Ordering::AcqRel);
+        ActiveOp { queue: self.clone() }
+    }
+}
+
+impl Drop for ActiveOp {
+    fn drop(&mut self) {
+        self.queue.active.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+impl ActiveOp {
+    fn reserve(self, op: &FileOp, job: &Job) -> (PathTurn, bool) {
         let mut paths = OperationPaths::default();
         if let Some(replay) = job.ctl().replay() {
             for step in &replay.steps {
@@ -215,16 +234,17 @@ impl PathQueue {
             paths.add(op);
         }
         let paths = Arc::new(paths);
-        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        let mut pending = self.queue.pending.lock().unwrap_or_else(|e| e.into_inner());
         let blocked = pending.iter().any(|earlier| paths.conflicts(earlier));
         pending.push(paths.clone());
-        (PathTurn { queue: self.clone(), paths }, blocked)
+        drop(pending);
+        (PathTurn { active: self, paths }, blocked)
     }
 }
 
 impl PathTurn {
     fn wait(&self, job: &Job) -> bool {
-        let mut pending = self.queue.pending.lock().unwrap_or_else(|e| e.into_inner());
+        let mut pending = self.active.queue.pending.lock().unwrap_or_else(|e| e.into_inner());
         loop {
             if job.cancelled() {
                 return false;
@@ -235,9 +255,9 @@ impl PathTurn {
             if job.progress().stage != Stage::Queued {
                 drop(pending);
                 job.update(|p| p.stage = Stage::Queued);
-                pending = self.queue.pending.lock().unwrap_or_else(|e| e.into_inner());
+                pending = self.active.queue.pending.lock().unwrap_or_else(|e| e.into_inner());
             } else {
-                pending = self.queue.freed.wait_timeout(pending, QUEUE_POLL).unwrap_or_else(|e| e.into_inner()).0;
+                pending = self.active.queue.freed.wait_timeout(pending, QUEUE_POLL).unwrap_or_else(|e| e.into_inner()).0;
             }
         }
     }
@@ -245,8 +265,8 @@ impl PathTurn {
 
 impl Drop for PathTurn {
     fn drop(&mut self) {
-        self.queue.pending.lock().unwrap_or_else(|e| e.into_inner()).retain(|paths| !Arc::ptr_eq(paths, &self.paths));
-        self.queue.freed.notify_all();
+        self.active.queue.pending.lock().unwrap_or_else(|e| e.into_inner()).retain(|paths| !Arc::ptr_eq(paths, &self.paths));
+        self.active.queue.freed.notify_all();
     }
 }
 
@@ -265,7 +285,7 @@ pub struct LocalProvider {
     hashes: Sender<HashMsg>,
     watch: Sender<WatchCmd>,
     pending_watch: Mutex<HashMap<TabId, (u64, FsPath)>>,
-    busy: Arc<AtomicUsize>,
+    paths: Arc<PathQueue>,
     tags: TagCell,
     measure_fs: Arc<dyn Fs>,
     measure_events: Sender<ProviderEvent>,
@@ -281,6 +301,246 @@ fn spawn(name: String, body: impl FnOnce() + Send + 'static) -> Result<(), Platf
     std::thread::Builder::new().name(name.clone()).spawn(body).map(drop).map_err(|e| PlatformError::new(-1, format!("cannot start {name}: {e}")))
 }
 
+fn start_watcher<W: Watcher>(events: Sender<ProviderEvent>, wake: Wake) -> Result<Sender<WatchCmd>, PlatformError> {
+    let mut watcher = W::new(events.clone(), wake.clone())?;
+    let (watch, watch_rx) = unbounded::<WatchCmd>();
+    spawn("flit-watch-ctl".into(), move || {
+        let mut deadline = None;
+        let mut generation = 0;
+        loop {
+            let cmd = if let Some(at) = deadline {
+                if Instant::now() >= at {
+                    deadline = None;
+                    generation += 1;
+                    watcher.watch(LocalProvider::BIN_WATCH, generation, Some(&FsPath::recycle_bin()));
+                    let _ = events.send(ProviderEvent::Rescan { tab: LocalProvider::BIN_WATCH, gen: 0 });
+                    wake();
+                    continue;
+                }
+                match watch_rx.recv_deadline(at) {
+                    Ok(cmd) => cmd,
+                    Err(crossbeam_channel::RecvTimeoutError::Timeout) => continue,
+                    Err(_) => break,
+                }
+            } else if let Ok(cmd) = watch_rx.recv() {
+                cmd
+            } else {
+                break;
+            };
+            match cmd {
+                WatchCmd::Bin => {
+                    generation += 1;
+                    watcher.watch(LocalProvider::BIN_WATCH, generation, Some(&FsPath::recycle_bin()));
+                }
+                WatchCmd::BinChanged => {
+                    deadline.get_or_insert_with(|| Instant::now() + Duration::from_millis(180));
+                }
+                WatchCmd::Arm { tab, gen, path, cancel, armed } => {
+                    if cancel.is_current(gen) {
+                        watcher.watch(tab, gen, Some(&path));
+                    }
+                    let _ = armed.send(());
+                }
+                WatchCmd::Stop { tab, gen } => watcher.watch(tab, gen, None),
+            }
+        }
+    })?;
+    Ok(watch)
+}
+
+fn start_lists<F: Fs>(fs: Arc<F>, threads: usize, watch: Sender<WatchCmd>, wake: Wake) -> Result<Sender<ListJob>, PlatformError> {
+    let (jobs, rx) = unbounded::<ListJob>();
+    for k in 0..threads.max(1) {
+        let (rx, fs, wake, watch) = (rx.clone(), fs.clone(), wake.clone(), watch.clone());
+        spawn(format!("flit-fs-{k}"), move || {
+            for job in rx {
+                if !job.cancel.is_current(job.gen) {
+                    continue;
+                }
+                if fs.remote(&job.path) {
+                    let _ = list_remote(fs.clone(), job, watch.clone(), wake.clone(), REMOTE_TIMEOUT);
+                } else {
+                    run_list(&*fs, job, &watch, &wake);
+                }
+            }
+        })?;
+    }
+    Ok(jobs)
+}
+
+fn start_sizes<F: Fs>(fs: Arc<F>, events: Sender<ProviderEvent>, wake: Wake) -> Result<Sender<SizesJob>, PlatformError> {
+    let (sizes, sizes_rx) = unbounded::<SizesJob>();
+    let scheduler = Scheduler::new(3).map_err(|e| PlatformError::new(-1, format!("cannot start the background scheduler: {e}")))?;
+    spawn("flit-sizes".into(), move || {
+        for job in sizes_rx {
+            if !job.cancel.is_current(job.gen) {
+                continue;
+            }
+            let (key, limit) = if let Some(server) = fs.server_key(&job.dir) {
+                (LaneKey::Server(server), 2)
+            } else {
+                let limit = if fs.seek_penalty(&job.dir) == Some(false) { 2 } else { 1 };
+                (LaneKey::Volume(fs.volume_key(&job.dir)), limit)
+            };
+            let (fs, events, wake) = (fs.clone(), events.clone(), wake.clone());
+            scheduler.schedule(Priority::Visible, key, limit, "folder sizes", move |progress| run_sizes(&*fs, job, &events, &wake, &progress));
+        }
+    })?;
+    Ok(sizes)
+}
+
+fn start_shell<S: Shell + FileOps + 'static>(events: Sender<ProviderEvent>, wake: Wake) -> Result<Sender<(TabId, ShellJob)>, PlatformError> {
+    let (shell, shell_rx) = unbounded::<(TabId, ShellJob)>();
+    spawn("flit-shell-open".into(), move || {
+        let mut sh = S::new();
+        for (tab, job) in shell_rx {
+            let connect = match &job {
+                ShellJob::Launch(Launch::ConnectServer(uri) | Launch::ConnectAndSaveServer(uri)) => Some((uri.clone(), None)),
+                ShellJob::Launch(Launch::ConnectNetwork { uri, gen }) => Some((uri.clone(), Some(*gen))),
+                _ => None,
+            };
+            if let Some((uri, gen)) = connect {
+                let save = matches!(job, ShellJob::Launch(Launch::ConnectAndSaveServer(_)));
+                let (connect_events, connect_wake) = (events.clone(), wake.clone());
+                let started = spawn("flit-connect".into(), move || {
+                    let prompt = MountPrompt::new(tab, connect_events.clone(), connect_wake.clone()).at_generation(gen);
+                    let done = S::new().and_then(|mut sh| sh.connect_asking(&uri, &prompt));
+                    if let Err(error) = &done {
+                        let address = flit_core::redact::passwords(&uri);
+                        let message = error.to_string();
+                        let message = flit_core::redact::passwords(&message);
+                        tracing::error!(%address, %message, "cannot connect to server");
+                    }
+                    let event = match gen {
+                        Some(gen) => Some(ProviderEvent::NetworkConnected { tab, gen, result: done.map_err(|e| e.to_string()) }),
+                        None => shell_event(tab, done.map(|p| p.map(|path| if save { ProviderEvent::SavedServerConnected { tab, address: uri, path } } else { ProviderEvent::Navigate { tab, path } }))),
+                    };
+                    if let Some(event) = event {
+                        let _ = connect_events.send(event);
+                        connect_wake();
+                    }
+                });
+                if let Err(e) = started {
+                    let event = match gen {
+                        Some(gen) => ProviderEvent::NetworkConnected { tab, gen, result: Err(e.to_string()) },
+                        None => ProviderEvent::OpDone { tab, id: 0, error: Some(e.operation_error()), report: None },
+                    };
+                    let _ = events.send(event);
+                    wake();
+                }
+                continue;
+            }
+            let Some(event) = shell_event(tab, sh.as_mut().map_err(|e| e.clone()).and_then(|sh| run_shell(sh, tab, job))) else { continue };
+            let _ = events.send(event);
+            wake();
+        }
+    })?;
+    Ok(shell)
+}
+
+fn start_hashes<F: Fs>(fs: Arc<F>, events: Sender<ProviderEvent>, wake: Wake) -> Result<Sender<HashMsg>, PlatformError> {
+    let (hashes, hash_rx) = unbounded::<HashMsg>();
+    spawn("flit-hash".into(), move || {
+        for HashMsg { tab, id, file, kinds, ctl } in hash_rx {
+            let (fs, reply) = (fs.clone(), Reply { tab, id, events: events.clone(), wake: wake.clone() });
+            let failed = reply.clone();
+            let started = spawn(format!("flit-hash-{id}"), move || {
+                let job = reply.job(ctl);
+                let result = fs.hash(&file, &kinds, &job).map_err(|e| if job.cancelled() { CANCELLED.to_owned() } else { e.message });
+                reply.send(ProviderEvent::Hashed { tab, id, result });
+            });
+            if let Err(e) = started {
+                failed.send(ProviderEvent::Hashed { tab, id, result: Err(e.message) });
+            }
+        }
+    })?;
+    Ok(hashes)
+}
+
+fn run_transfer<S: Shell + FileOps>(fs: &dyn Fs, gate: &Gate, path_turn: &PathTurn, op: FileOp, cut: bool, job: &Job) -> Finished {
+    let cancelled = |op| (Some(OpError::new(crate::PlatformErrorKind::Cancelled, CANCELLED)), Some(OpReport::new(op, Vec::new())), Vec::new());
+    if !path_turn.wait(job) {
+        return cancelled(op);
+    }
+    let _turn = match transfer_volume(fs, &op) {
+        Some(key) => match gate.enter(key, job) {
+            Some(turn) => Some(turn),
+            None => return cancelled(op),
+        },
+        None => None,
+    };
+    let mut sh = match S::new() {
+        Ok(sh) => sh,
+        Err(e) => return (Some(e.operation_error()), None, Vec::new()),
+    };
+    let reviewed = !matches!(op, FileOp::Rename { .. });
+    let planned = if job.ctl().includes_companions() { job.prepare_companions(fs, op) } else { Ok(op) };
+    match planned {
+        Ok(op) if !reviewed || S::reviews_transfer_conflicts() || job.preflight_conflicts(|| crate::conflicts::collect(fs, &op, job.ctl())) => perform(&mut sh, op, cut, job),
+        Ok(op) => cancelled(op),
+        Err(_) if job.cancelled() => (Some(OpError::new(crate::PlatformErrorKind::Cancelled, CANCELLED)), None, Vec::new()),
+        Err(e) => (Some(e.into()), None, Vec::new()),
+    }
+}
+
+fn start_operations<F: Fs, S: Shell + FileOps + 'static>(fs: Arc<F>, events: Sender<ProviderEvent>, wake: Wake) -> Result<Sender<OpMsg>, PlatformError> {
+    let gate = Arc::new(Gate::default());
+    let (ops, ops_rx) = unbounded::<OpMsg>();
+    let (quick_ops, quick_rx) = unbounded::<(FileOp, bool, Job, Reply, PathTurn)>();
+    spawn("flit-quick-ops".into(), move || {
+        let mut sh = S::new();
+        for (op, cut, job, reply, turn) in quick_rx {
+            match &mut sh {
+                Ok(_) if job.cancelled() => reply.done((Some(OpError::new(crate::PlatformErrorKind::Cancelled, CANCELLED)), Some(OpReport::new(op, Vec::new())))),
+                Ok(sh) => reply.finish(perform(sh, op, cut, &job)),
+                Err(e) => reply.done((Some(e.operation_error()), None)),
+            }
+            drop(turn);
+        }
+    })?;
+    spawn("flit-shell-ops".into(), move || {
+        let mut sh = S::new();
+        for OpMsg { tab, id, op, ctl, active } in ops_rx {
+            let reply = Reply { tab, id, events: events.clone(), wake: wake.clone() };
+            let sh = match &mut sh {
+                Ok(sh) => sh,
+                Err(e) => {
+                    reply.done((Some(e.operation_error()), None));
+                    continue;
+                }
+            };
+            let (op, cut) = match resolve_paste(sh, op) {
+                Ok(resolved) => resolved,
+                Err(e) => {
+                    reply.done((Some(e), None));
+                    continue;
+                }
+            };
+            let job = reply.job(ctl);
+            let (path_turn, blocked) = active.reserve(&op, &job);
+            if !blocked && job.ctl().replay().is_none() && !job.ctl().includes_companions() && quick(&op) {
+                if quick_ops.send((op, cut, job, reply.clone(), path_turn)).is_err() {
+                    reply.done((Some(flit_core::i18n::S::ErrorsOpsUndoUnavailable.en().into()), None));
+                }
+                continue;
+            }
+            let (gate, failed, fs) = (gate.clone(), reply.clone(), fs.clone());
+            let started = spawn(format!("flit-op-{id}"), move || {
+                let result = run_transfer::<S>(&*fs, &gate, &path_turn, op, cut, &job);
+                reply.finish(result);
+                if let Some(notice) = job.take_notice() {
+                    reply.send(ProviderEvent::OpNotice { tab: reply.tab, text: notice.en().into() });
+                }
+                drop(path_turn);
+            });
+            if let Err(e) = started {
+                failed.done((Some(e.operation_error()), None));
+            }
+        }
+    })?;
+    Ok(ops)
+}
+
 impl LocalProvider {
     pub const BIN_WATCH: TabId = TabId::MAX;
 
@@ -294,231 +554,14 @@ impl LocalProvider {
 
     pub fn new<F: Fs, W: Watcher, S: Shell + FileOps + 'static>(fs: F, threads: usize, events: Sender<ProviderEvent>, wake: Wake) -> Result<Self, PlatformError> {
         let fs = Arc::new(fs);
-        let mut watcher = W::new(events.clone(), wake.clone())?;
-        let (watch, watch_rx) = unbounded::<WatchCmd>();
-        let (bin_events, bin_wake) = (events.clone(), wake.clone());
-        spawn("flit-watch-ctl".into(), move || {
-            let mut deadline = None;
-            let mut generation = 0;
-            loop {
-                let cmd = if let Some(at) = deadline {
-                    if Instant::now() >= at {
-                        deadline = None;
-                        generation += 1;
-                        watcher.watch(Self::BIN_WATCH, generation, Some(&FsPath::recycle_bin()));
-                        let _ = bin_events.send(ProviderEvent::Rescan { tab: Self::BIN_WATCH, gen: 0 });
-                        bin_wake();
-                        continue;
-                    }
-                    match watch_rx.recv_deadline(at) {
-                        Ok(cmd) => cmd,
-                        Err(crossbeam_channel::RecvTimeoutError::Timeout) => continue,
-                        Err(_) => break,
-                    }
-                } else if let Ok(cmd) = watch_rx.recv() {
-                    cmd
-                } else {
-                    break;
-                };
-                match cmd {
-                    WatchCmd::Bin => {
-                        generation += 1;
-                        watcher.watch(Self::BIN_WATCH, generation, Some(&FsPath::recycle_bin()));
-                    }
-                    WatchCmd::BinChanged => {
-                        deadline.get_or_insert_with(|| Instant::now() + Duration::from_millis(180));
-                    }
-                    WatchCmd::Arm { tab, gen, path, cancel, armed } => {
-                        if cancel.is_current(gen) {
-                            watcher.watch(tab, gen, Some(&path));
-                        }
-                        let _ = armed.send(());
-                    }
-                    WatchCmd::Stop { tab, gen } => watcher.watch(tab, gen, None),
-                }
-            }
-        })?;
-        let (jobs, rx) = unbounded::<ListJob>();
-        for k in 0..threads.max(1) {
-            let (rx, fs, wake, watch) = (rx.clone(), fs.clone(), wake.clone(), watch.clone());
-            spawn(format!("flit-fs-{k}"), move || {
-                for job in rx {
-                    if !job.cancel.is_current(job.gen) {
-                        continue;
-                    }
-                    if fs.remote(&job.path) {
-                        let _ = list_remote(fs.clone(), job, watch.clone(), wake.clone(), REMOTE_TIMEOUT);
-                    } else {
-                        run_list(&*fs, job, &watch, &wake);
-                    }
-                }
-            })?;
-        }
-        let (sizes, sizes_rx) = unbounded::<SizesJob>();
-        let (sizes_fs, sizes_events, sizes_wake) = (fs.clone(), events.clone(), wake.clone());
-        let scheduler = Scheduler::new(3).map_err(|e| PlatformError::new(-1, format!("cannot start the background scheduler: {e}")))?;
-        spawn("flit-sizes".into(), move || {
-            for job in sizes_rx {
-                if !job.cancel.is_current(job.gen) {
-                    continue;
-                }
-                let (key, limit) = if let Some(server) = sizes_fs.server_key(&job.dir) {
-                    (LaneKey::Server(server), 2)
-                } else {
-                    let limit = if sizes_fs.seek_penalty(&job.dir) == Some(false) { 2 } else { 1 };
-                    (LaneKey::Volume(sizes_fs.volume_key(&job.dir)), limit)
-                };
-                let (fs, events, wake) = (sizes_fs.clone(), sizes_events.clone(), sizes_wake.clone());
-                scheduler.schedule(Priority::Visible, key, limit, "folder sizes", move |progress| run_sizes(&*fs, job, &events, &wake, &progress));
-            }
-        })?;
-        let (shell, shell_rx) = unbounded::<(TabId, ShellJob)>();
-        let (open_events, open_wake) = (events.clone(), wake.clone());
-        spawn("flit-shell-open".into(), move || {
-            let mut sh = S::new();
-            for (tab, job) in shell_rx {
-                let connect = match &job {
-                    ShellJob::Launch(Launch::ConnectServer(uri) | Launch::ConnectAndSaveServer(uri)) => Some((uri.clone(), None)),
-                    ShellJob::Launch(Launch::ConnectNetwork { uri, gen }) => Some((uri.clone(), Some(*gen))),
-                    _ => None,
-                };
-                if let Some((uri, gen)) = connect {
-                    let save = matches!(job, ShellJob::Launch(Launch::ConnectAndSaveServer(_)));
-                    let (events, wake) = (open_events.clone(), open_wake.clone());
-                    let started = spawn("flit-connect".into(), move || {
-                        let prompt = MountPrompt::new(tab, events.clone(), wake.clone()).at_generation(gen);
-                        let done = S::new().and_then(|mut sh| sh.connect_asking(&uri, &prompt));
-                        if let Err(error) = &done {
-                            let address = flit_core::redact::passwords(&uri);
-                            let message = error.to_string();
-                            let message = flit_core::redact::passwords(&message);
-                            tracing::error!(%address, %message, "cannot connect to server");
-                        }
-                        let event = match gen {
-                            Some(gen) => Some(ProviderEvent::NetworkConnected { tab, gen, result: done.map_err(|e| e.to_string()) }),
-                            None => shell_event(tab, done.map(|p| p.map(|path| if save { ProviderEvent::SavedServerConnected { tab, address: uri, path } } else { ProviderEvent::Navigate { tab, path } }))),
-                        };
-                        if let Some(event) = event {
-                            let _ = events.send(event);
-                            wake();
-                        }
-                    });
-                    if let Err(e) = started {
-                        let event = match gen {
-                            Some(gen) => ProviderEvent::NetworkConnected { tab, gen, result: Err(e.to_string()) },
-                            None => ProviderEvent::OpDone { tab, id: 0, error: Some(e.operation_error()), report: None },
-                        };
-                        let _ = open_events.send(event);
-                        open_wake();
-                    }
-                    continue;
-                }
-                let Some(event) = shell_event(tab, sh.as_mut().map_err(|e| e.clone()).and_then(|sh| run_shell(sh, tab, job))) else { continue };
-                let _ = open_events.send(event);
-                open_wake();
-            }
-        })?;
-        let (hashes, hash_rx) = unbounded::<HashMsg>();
-        let (hash_fs, hash_events, hash_wake) = (fs.clone(), events.clone(), wake.clone());
-        spawn("flit-hash".into(), move || {
-            for HashMsg { tab, id, file, kinds, ctl } in hash_rx {
-                let (fs, reply) = (hash_fs.clone(), Reply { tab, id, events: hash_events.clone(), wake: hash_wake.clone() });
-                let failed = reply.clone();
-                let started = spawn(format!("flit-hash-{id}"), move || {
-                    let job = reply.job(ctl);
-                    let result = fs.hash(&file, &kinds, &job).map_err(|e| if job.cancelled() { CANCELLED.to_owned() } else { e.message });
-                    reply.send(ProviderEvent::Hashed { tab, id, result });
-                });
-                if let Err(e) = started {
-                    failed.send(ProviderEvent::Hashed { tab, id, result: Err(e.message) });
-                }
-            }
-        })?;
-        let measure_fs: Arc<dyn Fs> = fs.clone();
-        let (measure_events, measure_wake) = (events.clone(), wake.clone());
-        let (ops, ops_rx) = unbounded::<OpMsg>();
-        let busy = Arc::new(AtomicUsize::new(0));
-        let (gate, running, ops_fs) = (Arc::new(Gate::default()), busy.clone(), fs.clone());
+        let watch = start_watcher::<W>(events.clone(), wake.clone())?;
+        let jobs = start_lists(fs.clone(), threads, watch.clone(), wake.clone())?;
+        let sizes = start_sizes(fs.clone(), events.clone(), wake.clone())?;
+        let shell = start_shell::<S>(events.clone(), wake.clone())?;
+        let hashes = start_hashes(fs.clone(), events.clone(), wake.clone())?;
         let paths = Arc::new(PathQueue::default());
-        let (quick_ops, quick_rx) = unbounded::<(FileOp, bool, Job, Reply, PathTurn)>();
-        let quick_running = busy.clone();
-        spawn("flit-quick-ops".into(), move || {
-            let mut sh = S::new();
-            for (op, cut, job, reply, turn) in quick_rx {
-                match &mut sh {
-                    Ok(_) if job.cancelled() => reply.done((Some(OpError::new(crate::PlatformErrorKind::Cancelled, CANCELLED)), Some(OpReport::new(op, Vec::new())))),
-                    Ok(sh) => reply.finish(perform(sh, op, cut, &job)),
-                    Err(e) => reply.done((Some(e.operation_error()), None)),
-                }
-                drop(turn);
-                quick_running.fetch_sub(1, Ordering::AcqRel);
-            }
-        })?;
-        spawn("flit-shell-ops".into(), move || {
-            let mut sh = S::new();
-            for OpMsg { tab, id, op, ctl } in ops_rx {
-                let reply = Reply { tab, id, events: events.clone(), wake: wake.clone() };
-                let sh = match &mut sh {
-                    Ok(sh) => sh,
-                    Err(e) => {
-                        reply.done((Some(e.operation_error()), None));
-                        continue;
-                    }
-                };
-                let (op, cut) = match resolve_paste(sh, op) {
-                    Ok(resolved) => resolved,
-                    Err(e) => {
-                        reply.done((Some(e), None));
-                        continue;
-                    }
-                };
-                let job = reply.job(ctl);
-                running.fetch_add(1, Ordering::AcqRel);
-                let (path_turn, blocked) = paths.reserve(&op, &job);
-                if !blocked && job.ctl().replay().is_none() && !job.ctl().includes_companions() && quick(&op) {
-                    if quick_ops.send((op, cut, job, reply.clone(), path_turn)).is_err() {
-                        running.fetch_sub(1, Ordering::AcqRel);
-                        reply.done((Some(flit_core::i18n::S::ErrorsOpsUndoUnavailable.en().into()), None));
-                    }
-                    continue;
-                }
-                let (gate, running, failed, fs) = (gate.clone(), running.clone(), reply.clone(), ops_fs.clone());
-                let worker_running = running.clone();
-                let started = spawn(format!("flit-op-{id}"), move || {
-                    let cancelled = |op| (Some(OpError::new(crate::PlatformErrorKind::Cancelled, CANCELLED)), Some(OpReport::new(op, Vec::new())), Vec::new());
-                    let result = if path_turn.wait(&job) {
-                        let turn = transfer_volume(&*fs, &op).map(|key| gate.enter(key, &job));
-                        match (turn.as_ref().is_some_and(Option::is_none), S::new()) {
-                            (true, _) => cancelled(op),
-                            (false, Ok(mut sh)) => {
-                                let reviewed = !matches!(op, FileOp::Rename { .. });
-                                let planned = if job.ctl().includes_companions() { job.prepare_companions(&*fs, op) } else { Ok(op) };
-                                match planned {
-                                    Ok(op) if !reviewed || S::reviews_transfer_conflicts() || job.preflight_conflicts(|| crate::conflicts::collect(&*fs, &op, job.ctl())) => perform(&mut sh, op, cut, &job),
-                                    Ok(op) => cancelled(op),
-                                    Err(_) if job.cancelled() => (Some(OpError::new(crate::PlatformErrorKind::Cancelled, CANCELLED)), None, Vec::new()),
-                                    Err(e) => (Some(e.into()), None, Vec::new()),
-                                }
-                            }
-                            (false, Err(e)) => (Some(e.operation_error()), None, Vec::new()),
-                        }
-                    } else {
-                        cancelled(op)
-                    };
-                    reply.finish(result);
-                    if let Some(notice) = job.take_notice() {
-                        reply.send(ProviderEvent::OpNotice { tab: reply.tab, text: notice.en().into() });
-                    }
-                    drop(path_turn);
-                    worker_running.fetch_sub(1, Ordering::AcqRel);
-                });
-                if let Err(e) = started {
-                    running.fetch_sub(1, Ordering::AcqRel);
-                    failed.done((Some(e.operation_error()), None));
-                }
-            }
-        })?;
-        Ok(Self { jobs, sizes, ops, shell, hashes, watch, pending_watch: Mutex::default(), busy, tags: TagCell::default(), measure_fs, measure_events, measure_wake, picker_mime: None })
+        let ops = start_operations::<_, S>(fs.clone(), events.clone(), wake.clone())?;
+        Ok(Self { jobs, sizes, ops, shell, hashes, watch, pending_watch: Mutex::default(), paths, tags: TagCell::default(), measure_fs: fs, measure_events: events, measure_wake: wake, picker_mime: None })
     }
 
     pub fn with_picker_mime(mut self, picker_mime: PickerMime) -> Self {
@@ -532,7 +575,7 @@ impl LocalProvider {
 
     pub fn wait_idle(&self, limit: Duration) {
         let end = Instant::now() + limit;
-        while self.busy.load(Ordering::Acquire) > 0 && Instant::now() < end {
+        while self.paths.active.load(Ordering::Acquire) > 0 && Instant::now() < end {
             std::thread::sleep(Duration::from_millis(10));
         }
     }
@@ -639,7 +682,7 @@ impl Provider for LocalProvider {
                 pending().remove(&tab);
                 self.watch.send(WatchCmd::Stop { tab, gen }).map_err(drop)
             }
-            ProviderRequest::Op { tab, id, op, ctl } => self.ops.send(OpMsg { tab, id, op, ctl }).map_err(drop),
+            ProviderRequest::Op { tab, id, op, ctl } => self.ops.send(OpMsg { tab, id, op, ctl, active: self.paths.accept() }).map_err(drop),
             ProviderRequest::Open { tab, path } => self.shell.send((tab, ShellJob::Open(path))).map_err(drop),
             ProviderRequest::Launch { tab, launch } => self.shell.send((tab, ShellJob::Launch(launch))).map_err(drop),
             ProviderRequest::Access { tab, id, items } => self.shell.send((tab, ShellJob::Access(id, items))).map_err(drop),

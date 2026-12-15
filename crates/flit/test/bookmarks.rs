@@ -1,4 +1,5 @@
 use super::*;
+use flit_core::ui::Persisted;
 
 fn location(path: &str) -> Location {
     Location::parse(path).unwrap()

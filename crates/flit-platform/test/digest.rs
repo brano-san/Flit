@@ -59,3 +59,46 @@ fn a_cancelled_job_stops() {
     let job = Job::new(ctl, Box::new(|_| {}), Box::new(|_| {}));
     assert_eq!(hash_file(&f.path(), &[HashKind::Sha256], &job).unwrap_err().message, CANCELLED);
 }
+
+#[test]
+fn a_backend_failure_keeps_its_code_and_never_completes_the_item() {
+    struct Reject;
+
+    impl FileDigest for Reject {
+        fn new(_: HashKind) -> Result<Self, PlatformError> {
+            Ok(Self)
+        }
+
+        fn update(&mut self, _: &[u8]) -> Result<(), PlatformError> {
+            Err(PlatformError::new(73, "update failed"))
+        }
+
+        fn finish(self) -> Result<Vec<u8>, PlatformError> {
+            Err(PlatformError::new(74, "finish failed"))
+        }
+    }
+
+    for (name, data, expected) in [("update", &b"abc"[..], 73), ("finish", &b""[..], 74)] {
+        let file = TempFile::new(name, data);
+        for kinds in [&HashKind::ALL[..1], &HashKind::ALL[..2]] {
+            let job = Job::detached(Resolve::Skip);
+            let error = hash_open_file::<Reject>(File::open(&file.0).unwrap(), kinds, &job, |e| PlatformError::from_io(&e, e.to_string())).unwrap_err();
+            assert_eq!(error.code, expected);
+            assert_eq!(job.progress().items, 0);
+        }
+    }
+}
+
+#[test]
+fn hashing_an_open_file_includes_bytes_already_read_by_the_caller() {
+    let file = TempFile::new("cursor", b"abc");
+    for kinds in [&HashKind::ALL[..1], &HashKind::ALL[..2]] {
+        let mut f = File::open(&file.0).unwrap();
+        f.read_exact(&mut [0]).unwrap();
+        let job = Job::detached(Resolve::Skip);
+        let got = hash_open_file::<Hasher>(f, kinds, &job, |e| PlatformError::from_io(&e, e.to_string())).unwrap();
+        assert_eq!(got[0], "352441c2");
+        let p = job.progress();
+        assert_eq!((p.bytes, p.total_bytes, p.items, p.total_items), (3, 3, 1, 1));
+    }
+}

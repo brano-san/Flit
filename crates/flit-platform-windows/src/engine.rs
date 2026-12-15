@@ -5,6 +5,7 @@ use flit_core::sort::CaseMode;
 use flit_core::{limits, FsPath};
 use flit_core::i18n::S;
 use flit_core::tr_en;
+use flit_platform::transfer::{Children, Mode, Outcome as Res, Pairs};
 use flit_platform::{Fs, Job, PlatformError, PlatformErrorKind};
 use std::ffi::c_void;
 use windows::core::PCWSTR;
@@ -12,7 +13,6 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::UI::Shell::{SHChangeNotify, SHCNE_UPDATEDIR, SHCNF_FLUSHNOWAIT, SHCNF_PATHW};
 
-type Pairs = Vec<(FsPath, FsPath)>;
 type MakeLink<'a> = &'a dyn Fn(LinkKind, &FsPath, &FsPath) -> windows::core::Result<()>;
 type ElevateLinks<'a> = &'a dyn Fn(&[(FsPath, FsPath)]) -> windows::core::Result<()>;
 use crate::fileops::{Recycle, SystemRecycle};
@@ -31,19 +31,6 @@ pub(crate) struct Outcome {
     pub items: Pairs,
     pub error: Option<PlatformError>,
     pub rest: Option<FileOp>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Mode {
-    Copy,
-    Move,
-    Across,
-}
-
-enum Res {
-    Whole(FsPath),
-    Part(Pairs),
-    Nothing,
 }
 
 #[derive(Default)]
@@ -403,6 +390,10 @@ fn quick(job: &Job, files: &[(FsPath, FsPath, u64)], across: bool) -> Vec<bool> 
         }
     });
     done.into_iter().map(AtomicBool::into_inner).collect()
+}
+
+fn copied_from(copied: &[bool], start: usize) -> impl Iterator<Item = usize> + '_ {
+    copied.iter().enumerate().skip(start).filter_map(|(i, &done)| done.then_some(i))
 }
 
 pub(crate) struct Engine<'a> {
@@ -798,33 +789,27 @@ impl<'a> Engine<'a> {
             (_, false) => Res::Whole(dst),
             (_, true) => {
                 self.job.update(|p| p.items += 1);
-                let (parts, complete) = self.children(src, &dst, mode);
-                match mode {
-                    Mode::Copy => Res::Whole(dst),
-                    _ if complete && remove_dir(src).is_ok() => Res::Whole(dst),
-                    _ => Res::Part(parts),
-                }
+                self.children(src, &dst, mode).placed(mode, dst, || remove_dir(src).is_ok())
             }
         }
     }
 
     fn merge(&mut self, src: &FsPath, dst: &FsPath, mode: Mode) -> Res {
-        let (parts, complete) = self.children(src, dst, mode);
-        if mode != Mode::Copy && complete {
+        self.children(src, dst, mode).merged(mode, || {
             let _ = remove_dir(src);
-        }
-        Res::Part(parts)
+        })
     }
 
-    fn children(&mut self, src: &FsPath, dst: &FsPath, mode: Mode) -> (Pairs, bool) {
+    fn children(&mut self, src: &FsPath, dst: &FsPath, mode: Mode) -> Children {
+        let mut out = Children::default();
         let l = match children(src) {
             Ok(l) => l,
             Err(e) => {
                 self.note(tr_en!(S::ErrorsEngineUnreadable, path = src.display(), code = e.code));
-                return (Vec::new(), false);
+                out.skip();
+                return out;
             }
         };
-        let (mut out, mut complete) = (Vec::new(), true);
         let small: Vec<u32> = match mode {
             Mode::Move => Vec::new(),
             _ => (0..l.len() as u32).filter(|&i| !is_dir(&l.entries[i as usize].meta()) && l.entries[i as usize].size <= QUICK_MAX).collect(),
@@ -836,32 +821,23 @@ impl<'a> Engine<'a> {
         }
         for i in 0..l.len() as u32 {
             if self.stopped() {
-                return (out, false);
+                out.skip();
+                for k in copied_from(&copied, i as usize) {
+                    let name = l.name(k as u32);
+                    out.add(src.join(name), Res::Whole(dst.join(name)));
+                }
+                break;
             }
             let name = l.name(i);
             let s = src.join(name);
             if copied[i as usize] {
-                out.push((s, dst.join(name)));
+                out.add(s, Res::Whole(dst.join(name)));
                 continue;
             }
-            match self.transfer(&s, dst.join(name), l.entries[i as usize].meta(), mode, false) {
-                Res::Whole(d) => out.push((s, d)),
-                Res::Part(v) => {
-                    out.extend(v);
-                    complete = false;
-                }
-                Res::Nothing => complete = false,
-            }
+            let result = self.transfer(&s, dst.join(name), l.entries[i as usize].meta(), mode, false);
+            out.add(s, result);
         }
-        (out, complete)
-    }
-
-    fn keep(&mut self, from: &FsPath, r: Res) {
-        match r {
-            Res::Whole(to) => self.done.push((from.clone(), to)),
-            Res::Part(v) => self.done.extend(v),
-            Res::Nothing => {}
-        }
+        out
     }
 
     fn stat_all(&mut self, items: &[FsPath]) -> Vec<Option<Meta>> {
@@ -1029,11 +1005,7 @@ impl<'a> Engine<'a> {
     }
 
     fn keep_group(&mut self, source: &FsPath, result: Res, mode: Mode) {
-        let companions = match &result {
-            Res::Whole(target) => self.job.companion_targets(source, target),
-            _ => Vec::new(),
-        };
-        self.keep(source, result);
+        let companions = result.record_group(source, &mut self.done, self.job);
         if companions.is_empty() {
             return;
         }
@@ -1050,7 +1022,7 @@ impl<'a> Engine<'a> {
             if matches!(result, Res::Nothing) && exists(&to) {
                 engine.note(flit_platform::companion_collision(&to));
             }
-            engine.keep(&from, result);
+            result.record(from, &mut engine.done);
         }
         engine.notify();
         if let Some(error) = engine.error() {
@@ -1085,6 +1057,7 @@ impl<'a> Engine<'a> {
         }
         for (k, item) in items.iter().enumerate() {
             if self.stopped() {
+                self.done.extend(copied_from(&copied, k).map(|i| (items[i].clone(), dest.join(items[i].file_name()))));
                 break;
             }
             let Some(m) = metas[k] else { continue };
@@ -1341,7 +1314,7 @@ impl<'a> Engine<'a> {
                 self.skip(&m);
             } else {
                 let r = self.transfer(&s, root.join(name), m, Mode::Move, false);
-                self.keep(&s, r);
+                r.record(s, &mut self.done);
             }
         }
     }

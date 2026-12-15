@@ -1,25 +1,15 @@
 use crate::fileops::std_path;
-use crossbeam_channel::bounded;
 use flit_core::digest::HashKind;
-use flit_core::provider::Stage;
 use flit_core::FsPath;
-use flit_platform::{Job, PlatformError, CANCELLED};
-use std::fmt::Write as _;
+use flit_platform::{FileDigest, Job, PlatformError};
 use std::fs::File;
-use std::io::Read;
 use std::os::windows::io::AsRawHandle;
-use std::sync::Arc;
 use windows::Win32::Security::Cryptography::*;
-
-const CHUNK: usize = 1 << 20;
-const QUEUE: usize = 8;
 
 enum Digest {
     Crc(crc32fast::Hasher),
     Cng(BCRYPT_HASH_HANDLE, usize),
 }
-
-unsafe impl Send for Digest {}
 
 fn status(st: windows::Win32::Foundation::NTSTATUS) -> Result<(), PlatformError> {
     if st.is_ok() {
@@ -29,7 +19,9 @@ fn status(st: windows::Win32::Foundation::NTSTATUS) -> Result<(), PlatformError>
     }
 }
 
-impl Digest {
+impl FileDigest for Digest {
+    const PARALLEL_READ: bool = true;
+
     fn new(kind: HashKind) -> Result<Self, PlatformError> {
         let (alg, len) = match kind {
             HashKind::Crc32 => return Ok(Digest::Crc(crc32fast::Hasher::new())),
@@ -54,7 +46,7 @@ impl Digest {
         }
     }
 
-    fn finish(self) -> Result<String, PlatformError> {
+    fn finish(self) -> Result<Vec<u8>, PlatformError> {
         let bytes = match &self {
             Digest::Crc(c) => c.clone().finalize().to_be_bytes().to_vec(),
             Digest::Cng(h, len) => {
@@ -63,10 +55,7 @@ impl Digest {
                 out
             }
         };
-        Ok(bytes.iter().fold(String::with_capacity(bytes.len() * 2), |mut s, b| {
-            let _ = write!(s, "{b:02x}");
-            s
-        }))
+        Ok(bytes)
     }
 }
 
@@ -80,77 +69,11 @@ impl Drop for Digest {
     }
 }
 
-fn fill(f: &mut File, buf: &mut [u8]) -> std::io::Result<usize> {
-    let mut n = 0;
-    while n < buf.len() {
-        match f.read(&mut buf[n..]) {
-            Ok(0) => break,
-            Ok(k) => n += k,
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(e) => return Err(e),
-        }
-    }
-    Ok(n)
-}
-
 pub fn hash_file(file: &FsPath, kinds: &[HashKind], job: &Job) -> Result<Vec<String>, PlatformError> {
     let io = |e: std::io::Error| PlatformError::from_io(&e, flit_core::fmt::io_reason(&e));
-    let mut f = File::open(std_path(file)).map_err(io)?;
+    let f = File::open(std_path(file)).map_err(io)?;
     crate::io_priority::idle(windows::Win32::Foundation::HANDLE(f.as_raw_handle()));
-    let total = f.metadata().map_err(io)?.len();
-    job.update(|p| {
-        p.stage = Stage::Running;
-        p.total_bytes = total;
-        p.total_items = 1;
-    });
-    let workers: Vec<_> = kinds
-        .iter()
-        .map(|&k| {
-            let (tx, rx) = bounded::<Arc<Vec<u8>>>(QUEUE);
-            let worker = std::thread::Builder::new().name("flit-digest".into()).spawn(move || -> Result<String, PlatformError> {
-                let mut d = Digest::new(k)?;
-                for chunk in rx {
-                    d.update(&chunk)?;
-                }
-                d.finish()
-            });
-            (tx, worker)
-        })
-        .collect();
-    let mut read = Ok(());
-    loop {
-        if job.cancelled() {
-            read = Err(PlatformError::cancelled(-1, CANCELLED));
-            break;
-        }
-        let mut buf = vec![0u8; CHUNK];
-        let n = match fill(&mut f, &mut buf) {
-            Ok(n) => n,
-            Err(e) => {
-                read = Err(io(e));
-                break;
-            }
-        };
-        if n == 0 {
-            break;
-        }
-        buf.truncate(n);
-        let chunk = Arc::new(buf);
-        if workers.iter().any(|(tx, _)| tx.send(chunk.clone()).is_err()) {
-            break;
-        }
-        job.update(|p| p.bytes += n as u64);
-    }
-    let mut out = Vec::with_capacity(kinds.len());
-    for (tx, worker) in workers {
-        drop(tx);
-        let value = worker.map_err(io)?.join().map_err(|_| PlatformError::new(-1, flit_core::i18n::S::ErrorsEngineHashFailed.en()))?;
-        out.push(value);
-    }
-    read?;
-    let values = out.into_iter().collect::<Result<Vec<_>, _>>()?;
-    job.update(|p| p.items = 1);
-    Ok(values)
+    flit_platform::hash_open_file::<Digest>(f, kinds, job, io)
 }
 
 #[cfg(test)]

@@ -36,6 +36,50 @@ fn missing_displays_do_not_pin_xlib() {
     assert!(!loaded());
 }
 
+const XDND_WAIT: Duration = Duration::from_secs(10);
+
+fn wait_until<T>(deadline: Instant, waiting_for: &str, mut poll: impl FnMut() -> Option<T>) -> T {
+    loop {
+        assert!(Instant::now() < deadline, "timed out waiting for {waiting_for}");
+        if let Some(value) = poll() {
+            return value;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn input_connection() -> &'static XCBConnection {
+    static INPUT: OnceLock<XCBConnection> = OnceLock::new();
+    INPUT.get_or_init(|| wait_until(Instant::now() + XDND_WAIT, "the X server", || XCBConnection::connect(None).ok().map(|(conn, _)| conn)))
+}
+
+fn next_event(conn: &XCBConnection, deadline: Instant) -> Event {
+    wait_until(deadline, "an XDND event", || conn.poll_for_event().unwrap())
+}
+
+fn finish<T>(thread: std::thread::JoinHandle<T>) -> T {
+    wait_until(Instant::now() + XDND_WAIT, "the XDND thread", || thread.is_finished().then_some(()));
+    thread.join().unwrap()
+}
+
+fn start_source(paths: Vec<FsPath>, delay: Duration) -> std::thread::JoinHandle<Outcome> {
+    let (ready, started) = std::sync::mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        std::thread::sleep(delay);
+        let mut ready = Some(ready);
+        let deadline = Instant::now() + XDND_WAIT;
+        drag_with_events(paths, 1.0, |conn| {
+            if let Some(tx) = ready.take() {
+                tx.send(()).unwrap();
+            }
+            Ok(next_event(conn, deadline))
+        })
+        .unwrap()
+    });
+    started.recv_timeout(XDND_WAIT).expect("XDND source did not grab the pointer");
+    thread
+}
+
 struct Dropped {
     data: Vec<u8>,
     entered: bool,
@@ -44,8 +88,9 @@ struct Dropped {
 fn receive(conn: &XCBConnection, atoms: &Atoms, window: Window) -> Dropped {
     let mut out = Dropped { data: Vec::new(), entered: false };
     let mut source = NONE;
+    let deadline = Instant::now() + XDND_WAIT;
     loop {
-        match conn.wait_for_event().unwrap() {
+        match next_event(conn, deadline) {
             Event::ClientMessage(c) if c.type_ == atoms.XdndEnter => {
                 let d = c.data.as_data32();
                 out.entered = d[1] >> 24 == VERSION && d[2] == atoms.UriList;
@@ -61,8 +106,7 @@ fn receive(conn: &XCBConnection, atoms: &Atoms, window: Window) -> Dropped {
             }
             Event::SelectionNotify(n) => {
                 out.data = conn.get_property(true, window, n.property, AtomEnum::ANY, 0, u32::MAX).unwrap().reply().unwrap().value;
-                conn.send_event(false, source, EventMask::NO_EVENT, ClientMessageEvent::new(32, source, atoms.XdndFinished, [window, 1, atoms.XdndActionCopy, 0, 0])).unwrap();
-                conn.flush().unwrap();
+                conn.send_event(false, source, EventMask::NO_EVENT, ClientMessageEvent::new(32, source, atoms.XdndFinished, [window, 1, atoms.XdndActionCopy, 0, 0])).unwrap().check().unwrap();
                 return out;
             }
             _ => {}
@@ -77,6 +121,7 @@ fn files_dragged_out_reach_an_xdnd_target_as_a_uri_list() {
         eprintln!("no X server, skipped");
         return;
     }
+    let input = input_connection();
     let (conn, screen) = XCBConnection::connect(None).unwrap();
     let root = conn.setup().roots[screen].root;
     let atoms = Atoms::new(&conn).unwrap().reply().unwrap();
@@ -85,10 +130,7 @@ fn files_dragged_out_reach_an_xdnd_target_as_a_uri_list() {
     conn.change_property32(PropMode::REPLACE, window, atoms.XdndAware, AtomEnum::ATOM, &[VERSION]).unwrap();
     conn.map_window(window).unwrap();
     conn.flush().unwrap();
-    while conn.get_window_attributes(window).unwrap().reply().unwrap().map_state != MapState::VIEWABLE {
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    let (input, _) = XCBConnection::connect(None).unwrap();
+    wait_until(Instant::now() + XDND_WAIT, "the XDND window", || (conn.get_window_attributes(window).unwrap().reply().unwrap().map_state == MapState::VIEWABLE).then_some(()));
     let fake = |kind, detail, x, y| {
         input.xtest_fake_input(kind, detail, CURRENT_TIME, root, x, y, 0).unwrap();
         input.flush().unwrap();
@@ -99,15 +141,14 @@ fn files_dragged_out_reach_an_xdnd_target_as_a_uri_list() {
     let target = std::thread::spawn(move || receive(&conn, &atoms, window));
     let list = "file:///home/u/a%20b.txt\r\nfile:///home/u/c.txt\r\n";
     let paths = vec![FsPath::parse("/home/u/a b.txt").unwrap(), FsPath::parse("/home/u/c.txt").unwrap()];
-    let dragging = std::thread::spawn(move || drag(paths, 1.0));
-    std::thread::sleep(Duration::from_millis(200));
+    let dragging = start_source(paths, Duration::ZERO);
     fake(MOTION_NOTIFY_EVENT, 0, 150, 150);
     fake(MOTION_NOTIFY_EVENT, 0, 200, 180);
     fake(BUTTON_RELEASE_EVENT, 1, 0, 0);
-    let got = target.join().unwrap();
+    let got = finish(target);
     assert!(got.entered);
     assert_eq!(String::from_utf8(got.data).unwrap(), list);
-    assert_eq!(dragging.join().unwrap().unwrap(), Outcome::Dropped(window));
+    assert_eq!(finish(dragging), Outcome::Dropped(window));
 }
 
 const CTRL: Mods = Mods { ctrl: true, shift: false, alt: false };
@@ -267,8 +308,9 @@ struct Seen {
 fn watch_target(conn: &XCBConnection, atoms: &Atoms, window: Window) -> Seen {
     let mut seen = Seen { actions: Vec::new(), list: Vec::new(), description: Vec::new(), left: false };
     let mut source = NONE;
+    let deadline = Instant::now() + XDND_WAIT;
     loop {
-        match conn.wait_for_event().unwrap() {
+        match next_event(conn, deadline) {
             Event::ClientMessage(c) if c.type_ == atoms.XdndEnter => source = c.data.as_data32()[0],
             Event::ClientMessage(c) if c.type_ == atoms.XdndPosition => {
                 let action = c.data.as_data32()[4];
@@ -283,8 +325,7 @@ fn watch_target(conn: &XCBConnection, atoms: &Atoms, window: Window) -> Seen {
                 return seen;
             }
             Event::ClientMessage(c) if c.type_ == atoms.XdndDrop => {
-                conn.send_event(false, source, EventMask::NO_EVENT, ClientMessageEvent::new(32, source, atoms.XdndFinished, [window, 1, *seen.actions.last().unwrap(), 0, 0])).unwrap();
-                conn.flush().unwrap();
+                conn.send_event(false, source, EventMask::NO_EVENT, ClientMessageEvent::new(32, source, atoms.XdndFinished, [window, 1, *seen.actions.last().unwrap(), 0, 0])).unwrap().check().unwrap();
                 return seen;
             }
             _ => {}
@@ -293,7 +334,12 @@ fn watch_target(conn: &XCBConnection, atoms: &Atoms, window: Window) -> Seen {
 }
 
 fn drag_scene(keys: &[u32], release_with_escape: bool) -> (Seen, Outcome, Atoms) {
+    drag_scene_after(keys, release_with_escape, Duration::ZERO)
+}
+
+fn drag_scene_after(keys: &[u32], release_with_escape: bool, delay: Duration) -> (Seen, Outcome, Atoms) {
     use x11rb::protocol::xproto::{KEY_PRESS_EVENT, KEY_RELEASE_EVENT};
+    let input = input_connection();
     let (conn, screen) = XCBConnection::connect(None).unwrap();
     let root = conn.setup().roots[screen].root;
     let atoms = Atoms::new(&conn).unwrap().reply().unwrap();
@@ -302,10 +348,7 @@ fn drag_scene(keys: &[u32], release_with_escape: bool) -> (Seen, Outcome, Atoms)
     conn.change_property32(PropMode::REPLACE, window, atoms.XdndAware, AtomEnum::ATOM, &[VERSION]).unwrap();
     conn.map_window(window).unwrap();
     conn.flush().unwrap();
-    while conn.get_window_attributes(window).unwrap().reply().unwrap().map_state != MapState::VIEWABLE {
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    let (input, _) = XCBConnection::connect(None).unwrap();
+    wait_until(Instant::now() + XDND_WAIT, "the XDND window", || (conn.get_window_attributes(window).unwrap().reply().unwrap().map_state == MapState::VIEWABLE).then_some(()));
     let setup = input.setup();
     let map = input.get_keyboard_mapping(setup.min_keycode, setup.max_keycode - setup.min_keycode + 1).unwrap().reply().unwrap();
     let code = |sym: u32| codes_with(&map.keysyms, map.keysyms_per_keycode, setup.min_keycode, sym)[0];
@@ -321,8 +364,7 @@ fn drag_scene(keys: &[u32], release_with_escape: bool) -> (Seen, Outcome, Atoms)
         (seen, atoms)
     });
     let paths = vec![FsPath::parse("/home/u/a.txt").unwrap()];
-    let dragging = std::thread::spawn(move || drag(paths, 1.0));
-    std::thread::sleep(Duration::from_millis(200));
+    let dragging = start_source(paths, delay);
     fake(MOTION_NOTIFY_EVENT, 0, 150, 150);
     for &k in keys {
         fake(KEY_PRESS_EVENT, code(k), 0, 0);
@@ -336,8 +378,8 @@ fn drag_scene(keys: &[u32], release_with_escape: bool) -> (Seen, Outcome, Atoms)
     for &k in keys {
         fake(KEY_RELEASE_EVENT, code(k), 0, 0);
     }
-    let (seen, atoms) = target.join().unwrap();
-    (seen, dragging.join().unwrap().unwrap(), atoms)
+    let (seen, atoms) = finish(target);
+    (seen, finish(dragging), atoms)
 }
 
 const SHIFT_L: u32 = 0xffe1;
@@ -402,4 +444,15 @@ fn a_single_action_drag_carries_no_description() {
     for one in [Suggested::Copy, Suggested::Move, Suggested::Link] {
         assert_eq!(action_description(&offered_by_source(one), Lang::En), None);
     }
+}
+
+#[test]
+fn a_slow_drag_source_still_receives_the_button_release() {
+    let _pointer = POINTER_USERS.lock().unwrap_or_else(|e| e.into_inner());
+    if std::env::var_os("DISPLAY").is_none() {
+        return;
+    }
+    let (seen, outcome, atoms) = drag_scene_after(&[], false, Duration::from_millis(650));
+    assert!(matches!(outcome, Outcome::Dropped(_)));
+    assert_eq!(seen.actions.last(), Some(&atoms.XdndActionCopy));
 }

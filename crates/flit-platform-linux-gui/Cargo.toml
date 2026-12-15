@@ -39,5 +39,9 @@ x11rb = { version = "0.14", default-features = false, features = ["allow-unsafe-
 [target.'cfg(target_os = "linux")'.build-dependencies]
 naga = { version = "30", default-features = false, features = ["wgsl-in", "glsl-out"] }
 
+[[bench]]
+name = "drag"
+harness = false
+
 [lints]
 workspace = true
