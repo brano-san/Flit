@@ -376,8 +376,12 @@ impl VolumeIndex {
             }
             cur = p;
         }
+        let root = if lower { &self.root_lower } else { &self.root };
         if whole {
-            out.extend_from_slice(if lower { &self.root_lower } else { &self.root });
+            out.reserve(root.len() + got);
+            out.extend_from_slice(root);
+        } else {
+            out.reserve(got);
         }
         for &c in chain.iter().rev() {
             if out.last() != Some(&self.sep) {
