@@ -177,15 +177,62 @@ fn names_the_file_system_of_a_path() {
 }
 
 #[test]
+fn directory_query_keeps_the_first_io_error_without_retrying() {
+    for failure in [STATUS_IO_DEVICE_ERROR, STATUS_ACCESS_DENIED, STATUS_IO_TIMEOUT] {
+        let mut record = DirectoryRecord::Full;
+        let mut calls = 0;
+        let result = query_records(true, &mut record, |_| {
+            calls += 1;
+            if calls == 1 {
+                failure
+            } else {
+                STATUS_INVALID_PARAMETER
+            }
+        });
+        assert_eq!(calls, 1);
+        assert_eq!(result.unwrap_err(), nt_error(failure));
+        assert_eq!(record, DirectoryRecord::Full);
+    }
+}
+
+#[test]
+fn directory_query_retries_unsupported_records_only_on_the_first_compact_read() {
+    for failure in [STATUS_INVALID_INFO_CLASS, STATUS_NOT_SUPPORTED, STATUS_INVALID_PARAMETER] {
+        let mut record = DirectoryRecord::Full;
+        let mut calls = Vec::new();
+        let result = query_records(true, &mut record, |kind| {
+            calls.push(kind);
+            if kind == DirectoryRecord::Full {
+                failure
+            } else {
+                STATUS_SUCCESS
+            }
+        });
+        assert_eq!(result, Ok(true));
+        assert_eq!(calls, [DirectoryRecord::Full, DirectoryRecord::WithId]);
+        assert_eq!(record, DirectoryRecord::WithId);
+        for (first, mut kind) in [(true, DirectoryRecord::WithId), (false, DirectoryRecord::Full)] {
+            calls.clear();
+            assert!(query_records(first, &mut kind, |current| {
+                calls.push(current);
+                failure
+            })
+            .is_err());
+            assert_eq!(calls, [kind]);
+        }
+    }
+}
+
+#[test]
 fn compact_and_tagged_directory_records_return_the_same_files_and_metadata() {
     let t = Temp::new("directory-records");
     t.dir("каталог");
     t.file("é😀.txt", 183);
     t.file(".hidden", 17);
-    let read = |record| {
+    let read = |mut record| {
         let h = Handle(open_dir(&fs_path(&t.0), FILE_LIST_DIRECTORY.0, false).unwrap());
         let mut buf = vec![0; BUFFER / 8];
-        assert!(query_dir(h.0, &mut buf, true, record).unwrap());
+        assert!(query_dir(h.0, &mut buf, true, &mut record).unwrap());
         let mut files = std::collections::BTreeMap::new();
         each_entry(&buf, record, &mut |name, meta, id, accessed, reparse| {
             assert_eq!(id == 0, record == DirectoryRecord::Full);

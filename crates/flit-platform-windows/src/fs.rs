@@ -340,19 +340,29 @@ const SERIAL_BUFFERS: usize = 64;
 const PARALLEL_BUFFER: usize = 1 << 20;
 const LIST_WORKERS: usize = 6;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DirectoryRecord {
     Full,
     WithId,
 }
 
-fn query_dir(h: HANDLE, buf: &mut [u64], first: bool, record: DirectoryRecord) -> Result<bool, FsError> {
-    let mut iosb = IO_STATUS_BLOCK::default();
-    let class = match record {
-        DirectoryRecord::Full => FileFullDirectoryInformation,
-        DirectoryRecord::WithId => FileIdBothDirectoryInformation,
-    };
-    let st = unsafe { NtQueryDirectoryFile(h, None, None, None, &mut iosb, buf.as_mut_ptr() as _, (buf.len() * 8) as u32, class, false, None, first) };
+fn query_dir(h: HANDLE, buf: &mut [u64], first: bool, record: &mut DirectoryRecord) -> Result<bool, FsError> {
+    query_records(first, record, |kind| {
+        let mut iosb = IO_STATUS_BLOCK::default();
+        let class = match kind {
+            DirectoryRecord::Full => FileFullDirectoryInformation,
+            DirectoryRecord::WithId => FileIdBothDirectoryInformation,
+        };
+        unsafe { NtQueryDirectoryFile(h, None, None, None, &mut iosb, buf.as_mut_ptr() as _, (buf.len() * 8) as u32, class, false, None, first) }
+    })
+}
+
+fn query_records(first: bool, record: &mut DirectoryRecord, mut query: impl FnMut(DirectoryRecord) -> NTSTATUS) -> Result<bool, FsError> {
+    let mut st = query(*record);
+    if first && *record == DirectoryRecord::Full && matches!(st, STATUS_INVALID_INFO_CLASS | STATUS_NOT_SUPPORTED | STATUS_INVALID_PARAMETER) {
+        *record = DirectoryRecord::WithId;
+        st = query(*record);
+    }
     if st == STATUS_NO_MORE_FILES || (first && st == STATUS_NO_SUCH_FILE) {
         return Ok(false);
     }
@@ -420,7 +430,7 @@ fn list_part(buf: &[u64], record: DirectoryRecord, case: flit_core::sort::CaseMo
     (listing, keys)
 }
 
-fn list_parallel(h: HANDLE, record: DirectoryRecord, out: &mut ListingBuilder<'_>) -> Result<(), FsError> {
+fn list_parallel(h: HANDLE, mut record: DirectoryRecord, out: &mut ListingBuilder<'_>) -> Result<(), FsError> {
     use std::collections::BTreeMap;
     use std::sync::mpsc;
     let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, LIST_WORKERS);
@@ -448,7 +458,7 @@ fn list_parallel(h: HANDLE, record: DirectoryRecord, out: &mut ListingBuilder<'_
         while reading || next < sent {
             while reading && sent - next < workers * 3 {
                 let mut buf = free.pop().unwrap_or_else(|| vec![0u64; PARALLEL_BUFFER / 8]);
-                match query_dir(h, &mut buf, false, record) {
+                match query_dir(h, &mut buf, false, &mut record) {
                     Ok(true) => {
                         if job_tx.send((sent, buf)).is_err() {
                             reading = false;
@@ -515,11 +525,7 @@ impl NtFs {
             if reads == SERIAL_BUFFERS && !out.wants_streams() {
                 break list_parallel(h, record, out);
             }
-            match query_dir(h, &mut buf, reads == 0, record) {
-                Err(_) if reads == 0 && record == DirectoryRecord::Full => {
-                    record = DirectoryRecord::WithId;
-                    continue;
-                }
+            match query_dir(h, &mut buf, reads == 0, &mut record) {
                 Ok(true) => {}
                 Ok(false) => break Ok(()),
                 Err(e) => break Err(e),
@@ -653,9 +659,10 @@ fn visit_directory(dir: &FsPath, mut visit: impl FnMut(&[u16], Meta, u64, bool) 
     buf.resize(BUFFER / 8, 0);
     let mut first = true;
     let mut more = true;
-    while more && query_dir(h.0, &mut buf, first, DirectoryRecord::WithId)? {
+    let mut record = DirectoryRecord::WithId;
+    while more && query_dir(h.0, &mut buf, first, &mut record)? {
         first = false;
-        each_entry(&buf, DirectoryRecord::WithId, &mut |name, meta, id, _, reparse| {
+        each_entry(&buf, record, &mut |name, meta, id, _, reparse| {
             more = more && visit(name, meta, id, reparse);
         });
     }
