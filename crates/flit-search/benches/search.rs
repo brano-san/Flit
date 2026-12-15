@@ -49,6 +49,22 @@ fn bench_size(c: &mut Criterion, n: usize, label: &str) {
             });
         }
     }
+    for (name, text) in [("all", ""), ("matches", "report")] {
+        let query = parse(text, clock).unwrap_or_else(|error| failed(&format!("invalid query {text:?}: {error}")));
+        let sort = Sort { key: SortKey::Size, descending: false };
+        let mut result = None;
+        let mut results = || engine.search(&query, sort, &never).unwrap_or_else(|| failed("summary search cancelled"));
+        let folders = format!("folders_{name}");
+        g.bench_function(&folders, |b| {
+            let rs = result.get_or_insert_with(&mut results);
+            measure(b, &folders, || engine.result_folders(black_box(rs), &never).unwrap_or_else(|| failed("folder counts cancelled")));
+        });
+        let facets = format!("facets_{name}");
+        g.bench_function(&facets, |b| {
+            let rs = result.get_or_insert_with(&mut results);
+            measure(b, &facets, || engine.result_facets(black_box(rs), 0, &never).unwrap_or_else(|| failed("facets cancelled")));
+        });
+    }
     g.finish();
 }
 
