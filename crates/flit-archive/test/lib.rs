@@ -105,6 +105,59 @@ fn roundtrip(format: Format, ext: &str) {
 }
 
 #[test]
+fn tar_copy_reports_a_missing_selection_after_truncation_during_a_conflict() {
+    use flit_core::provider::OpCtl;
+    for choice in [Resolve::Replace, Resolve::KeepBoth] {
+        let t = Temp::new("shortened");
+        let path = t.path("sample.tar");
+        let mut tar = tar::Builder::new(fs::File::create(&path).unwrap());
+        for (name, data) in [("first", b"first".to_vec()), ("middle", vec![7; 1 << 20]), ("last", b"lastfile".to_vec())] {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(data.len() as u64);
+            header.set_mode(0o644);
+            tar.append_data(&mut header, name, data.as_slice()).unwrap();
+        }
+        drop(tar.into_inner().unwrap());
+        t.write("out/first", b"old");
+        let first = t.fs("sample.tar/first");
+        let op = FileOp::Copy { items: vec![first.clone(), t.fs("sample.tar/last")], dest: t.fs("out") };
+        let ctl = OpCtl::default();
+        let answer = ctl.clone();
+        let job = Job::new(
+            ctl,
+            Box::new(|_| {}),
+            Box::new(move |conflict| {
+                assert_eq!(conflict.source.file_name(), b"first");
+                fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(16384).unwrap();
+                answer.answer(choice, false);
+            }),
+        );
+        let out = file_op(&op, &job, &env()).unwrap();
+        assert_eq!((job.progress().items, job.progress().total_items), (1, 2));
+        assert!(!t.path("out/last").exists());
+        if choice == Resolve::Replace {
+            assert_eq!(t.read("out/first"), b"first");
+            assert!(out.items.is_empty());
+        } else {
+            assert_eq!(t.read("out/first"), b"old");
+            assert_eq!(t.read("out/first (2)"), b"first");
+            assert_eq!(out.items, [(first, t.fs("out/first (2)"))]);
+        }
+        assert!(out.error.is_some(), "missing final selection was reported as a successful copy");
+    }
+}
+
+#[test]
+fn empty_tar_extraction_succeeds_without_waiting_for_a_first_entry() {
+    let t = Temp::new("empty-tar");
+    t.write("empty.tar", &[0; 1024]);
+    let out = extract(&t.fs("empty.tar"), &t.fs("out"), Place::Here);
+    assert!(out.error.is_none(), "{:?}", out.error);
+    assert!(out.items.is_empty());
+    assert_eq!(fs::read_dir(t.path("out")).unwrap().count(), 0);
+}
+
+#[test]
 fn zip_7z_and_tar_round_trip_through_folders() {
     roundtrip(Format::Zip, "zip");
     roundtrip(Format::SevenZ, "7z");

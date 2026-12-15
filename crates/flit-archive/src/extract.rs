@@ -341,6 +341,9 @@ fn stream(plan: &Plan<'_>, out: &mut Out<'_>, password: Option<&Secret>) -> Resu
             }
         }
         Format::Tar | Format::TarGz | Format::TarZst => {
+            if by_ordinal.is_empty() {
+                return Ok(());
+            }
             let mut visit = |o: usize, e: &mut dyn Read| {
                 if let Some(&(i, rel)) = by_ordinal.get(&o) {
                     put(out, i, rel, e)?;
@@ -383,10 +386,13 @@ fn stream(plan: &Plan<'_>, out: &mut Out<'_>, password: Option<&Secret>) -> Resu
 }
 
 fn extract_tar<R: Read>(entries: io::Result<tar::Entries<'_, R>>, last: usize, mut visit: impl FnMut(usize, &mut dyn Read) -> Result<(), PlatformError>) -> Result<(), PlatformError> {
-    for (ordinal, entry) in entries.map_err(io_error)?.take(last + 1).enumerate() {
+    for (ordinal, entry) in entries.map_err(io_error)?.enumerate() {
         visit(ordinal, &mut entry.map_err(read_error)?)?;
+        if ordinal == last {
+            return Ok(());
+        }
     }
-    Ok(())
+    Err(read_error(io::ErrorKind::UnexpectedEof.into()))
 }
 
 struct Checked<'a>(&'a mut delharc::LhaDecodeReader<File>);
