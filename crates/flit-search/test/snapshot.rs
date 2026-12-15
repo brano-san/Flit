@@ -74,6 +74,33 @@ fn snapshots_round_trip_with_their_checkpoint() {
 }
 
 #[test]
+fn oversized_snapshot_headers_fail_before_writing() {
+    let limit = "x".repeat(u16::MAX as usize);
+    let too_long = format!("{limit}y");
+    for (id, root) in [(&too_long[..], b"/".as_slice()), ("disk", too_long.as_bytes())] {
+        let mut out = Vec::new();
+        let result = save_to(&VolumeIndex::new(id, root, b'/'), Checkpoint::default(), &mut out);
+        assert!(matches!(result, Err(e) if e.kind() == io::ErrorKind::InvalidInput));
+        assert!(out.is_empty());
+    }
+    let saved = save_to(&VolumeIndex::new(&limit, limit.as_bytes(), b'/'), Checkpoint::default(), Vec::new()).unwrap();
+    let (volume, _) = load(&saved).unwrap();
+    assert_eq!(volume.id, limit);
+    assert_eq!(volume.root, limit.as_bytes());
+}
+
+#[test]
+fn impossible_record_counts_are_rejected_before_reserving_columns() {
+    let mut header = vec![0; HEADER_FIXED - 8];
+    header.extend_from_slice(&1u64.to_le_bytes());
+    let mut stream = Stream::new(&header[..], header.len() as u64);
+    stream.take(12).unwrap();
+    let mut cols = FreshColumns { ids: vec![], parents: vec![], sizes: vec![], modified: vec![], attrs: vec![] };
+    assert!(scan_table(&mut stream, header.len() as u64, &mut cols, &mut Vec::new()).is_err());
+    assert_eq!(cols.ids.capacity(), 0);
+}
+
+#[test]
 fn damaged_snapshots_are_refused() {
     let mut buf = Vec::new();
     save(&sample(), Checkpoint::default(), &mut buf);

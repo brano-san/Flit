@@ -70,6 +70,9 @@ pub fn save(v: &VolumeIndex, cp: Checkpoint, out: &mut Vec<u8>) {
 }
 
 pub fn save_to<W: Write>(v: &VolumeIndex, cp: Checkpoint, mut w: W) -> io::Result<W> {
+    if v.id.len() > u16::MAX as usize || v.root.len() > u16::MAX as usize {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "snapshot volume id or root is too long"));
+    }
     let mut header = Vec::with_capacity(HEADER_FIXED + v.id.len() + v.root.len());
     header.extend_from_slice(MAGIC);
     header.extend_from_slice(&VERSION.to_le_bytes());
@@ -425,11 +428,12 @@ fn scan_table<R: Read>(s: &mut Stream<R>, body: u64, cols: &mut FreshColumns, to
     let root = s.bytes()?;
     let [sep] = s.array()?;
     let count = s.u64()?;
-    if count > body / RECORD_FIXED as u64 {
+    let remaining = s.left + (s.end - s.pos) as u64;
+    if count > u32::MAX as u64 || count > remaining / (RECORD_FIXED as u64 + 1) {
         return Err("the snapshot record count is impossible".into());
     }
     let count = count as usize;
-    let table = body - s.left - (s.end - s.pos) as u64;
+    let table = body - remaining;
     *cols = FreshColumns { ids: Vec::with_capacity(count), parents: Vec::with_capacity(count), sizes: Vec::with_capacity(count), modified: Vec::with_capacity(count), attrs: Vec::with_capacity(count) };
     totals.reserve_exact(count.div_ceil(FRESH_CHUNK));
     let block_size = block_size();
