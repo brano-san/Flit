@@ -1087,7 +1087,13 @@ impl<'a> Engine<'a> {
                 if self.job.has_companion_groups() {
                     shell.push(item.clone());
                 } else {
-                    shell.extend(items[k..].iter().cloned());
+                    let mut start = k;
+                    for (completed, from, to) in copied {
+                        self.done.push((from, to));
+                        shell.extend_from_slice(&items[start..completed]);
+                        start = completed + 1;
+                    }
+                    shell.extend_from_slice(&items[start..]);
                     break;
                 }
             }
