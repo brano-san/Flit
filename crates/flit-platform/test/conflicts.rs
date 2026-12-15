@@ -68,6 +68,28 @@ fn duplicating_a_file_or_using_a_previous_policy_does_not_open_review() {
 }
 
 #[test]
+fn move_pairs_keep_their_destinations_and_probe_only_unrelated_paths() {
+    struct Probes(std::sync::Mutex<Vec<FsPath>>);
+    impl Fs for Probes {
+        fn read_dir(&self, _: &FsPath, _: &mut ListingBuilder<'_>) -> Result<(), FsError> {
+            unreachable!()
+        }
+        fn seek_penalty(&self, _: &FsPath) -> Option<bool> {
+            None
+        }
+        fn operation_meta(&self, path: &FsPath) -> Option<Meta> {
+            self.0.lock().unwrap().push(path.clone());
+            (path.file_name() != b"missing").then(Meta::default)
+        }
+    }
+    let pairs = vec![(path("/a"), path("/a")), (path("/a"), path("/a/into")), (path("/a"), path("/missing")), (path("/b"), path("/new-b")), (path("/a"), path("/new-a"))];
+    let fs = Probes(Default::default());
+    let rows = collect(&fs, &FileOp::MoveTo(pairs.clone()), &OpCtl::default());
+    assert_eq!(*fs.0.lock().unwrap(), [path("/missing"), path("/new-b"), path("/b"), path("/new-a"), path("/a")]);
+    assert_eq!(rows.into_iter().map(|r| (r.source, r.target)).collect::<Vec<_>>(), pairs[3..]);
+}
+
+#[test]
 fn a_review_above_the_row_limit_uses_individual_questions_with_apply_to_all() {
     let names: Vec<_> = (0..=5000).map(|n| format!("file-{n}")).collect();
     let source = path("/source");

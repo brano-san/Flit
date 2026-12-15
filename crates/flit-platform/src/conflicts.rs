@@ -3,6 +3,7 @@ use flit_core::listing::attr;
 use flit_core::provider::{Conflict, FileOp, OpCtl};
 use flit_core::sort::CaseMode;
 use flit_core::{FsPath, ListingBuilder};
+use std::borrow::Cow;
 
 const MAX_REVIEW_ROWS: usize = 5000;
 
@@ -10,13 +11,18 @@ pub fn collect(fs: &dyn Fs, op: &FileOp, ctl: &OpCtl) -> Vec<Conflict> {
     if ctl.policy().is_some() || ctl.is_cancelled() {
         return Vec::new();
     }
-    let mut pending: Vec<(FsPath, FsPath)> = match op {
-        FileOp::Copy { items, dest } | FileOp::Move { items, dest } => items.iter().rev().map(|source| (source.clone(), dest.join(source.file_name()))).collect(),
-        FileOp::MoveTo(pairs) => pairs.iter().rev().cloned().collect(),
-        _ => return Vec::new(),
-    };
+    match op {
+        FileOp::Copy { items, dest } | FileOp::Move { items, dest } => review(fs, ctl, items.iter().map(|source| (Cow::Borrowed(source), Cow::Owned(dest.join(source.file_name()))))),
+        FileOp::MoveTo(pairs) => review(fs, ctl, pairs.iter().map(|(from, to)| (Cow::Borrowed(from), Cow::Borrowed(to)))),
+        _ => Vec::new(),
+    }
+}
+
+fn review<'a>(fs: &dyn Fs, ctl: &OpCtl, mut roots: impl ExactSizeIterator<Item = (Cow<'a, FsPath>, Cow<'a, FsPath>)>) -> Vec<Conflict> {
+    let batch = roots.len().min(MAX_REVIEW_ROWS);
+    let mut pending = Vec::new();
     let mut conflicts = Vec::new();
-    while let Some((source, target)) = pending.pop() {
+    while let Some((source, target)) = pending.pop().or_else(|| roots.next()) {
         if ctl.is_cancelled() {
             return Vec::new();
         }
@@ -36,12 +42,15 @@ pub fn collect(fs: &dyn Fs, op: &FileOp, ctl: &OpCtl) -> Vec<Conflict> {
                 for index in (0..listing.listing.len() as u32).rev() {
                     if listing.listing.entries[index as usize].attrs & attr::STREAM == 0 {
                         let name = listing.listing.name(index);
-                        pending.push((source.join(name), target.join(name)));
+                        pending.push((Cow::Owned(source.join(name)), Cow::Owned(target.join(name))));
                     }
                 }
             }
         }
-        conflicts.push(Conflict { source, target, from, to });
+        if conflicts.len() == 64 {
+            conflicts.reserve_exact(batch.saturating_sub(conflicts.len()));
+        }
+        conflicts.push(Conflict { source: source.into_owned(), target: target.into_owned(), from, to });
     }
     conflicts
 }
