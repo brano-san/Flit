@@ -224,6 +224,39 @@ fn directory_query_retries_unsupported_records_only_on_the_first_compact_read() 
 }
 
 #[test]
+fn directory_records_never_deliver_half_a_utf16_unit() {
+    let mut buf = [0u64; 16];
+    let offset = offset_of!(FILE_FULL_DIR_INFORMATION, FileNameLength);
+    buf[offset / 8] = 3 << (8 * (offset % 8));
+    let mut delivered = 0;
+    for record in [DirectoryRecord::Full, DirectoryRecord::WithId] {
+        assert!(each_entry(&buf, size_of_val(&buf), record, &mut |_, _, _, _, _| delivered += 1).is_err());
+    }
+    assert_eq!(delivered, 0);
+}
+
+#[test]
+fn directory_records_stop_at_the_returned_byte_count_and_next_header() {
+    let mut buf = [0u64; 32];
+    let offset = offset_of!(FILE_FULL_DIR_INFORMATION, FileNameLength);
+    buf[offset / 8] = 2 << (8 * (offset % 8));
+    for (record, header) in [(DirectoryRecord::Full, offset_of!(FILE_FULL_DIR_INFORMATION, FileName)), (DirectoryRecord::WithId, offset_of!(FILE_ID_BOTH_DIR_INFORMATION, FileName))] {
+        let mut delivered = 0;
+        let mut visit = |_: &[u16], _: Meta, _: u64, _: i64, _: bool| delivered += 1;
+        for used in [0, header - 1, header + 1, size_of_val(&buf) + 1] {
+            assert!(each_entry(&buf, used, record, &mut visit).is_err());
+        }
+        for next in [8, 113, 512] {
+            buf[0] = next;
+            assert!(each_entry(&buf, size_of_val(&buf), record, &mut visit).is_err());
+        }
+        buf[0] = 0;
+        each_entry(&buf, header + 2, record, &mut visit).unwrap();
+        assert_eq!(delivered, 1);
+    }
+}
+
+#[test]
 fn compact_and_tagged_directory_records_return_the_same_files_and_metadata() {
     let t = Temp::new("directory-records");
     t.dir("каталог");
@@ -232,12 +265,13 @@ fn compact_and_tagged_directory_records_return_the_same_files_and_metadata() {
     let read = |mut record| {
         let h = Handle(open_dir(&fs_path(&t.0), FILE_LIST_DIRECTORY.0, false).unwrap());
         let mut buf = vec![0; BUFFER / 8];
-        assert!(query_dir(h.0, &mut buf, true, &mut record).unwrap());
+        let used = query_dir(h.0, &mut buf, true, &mut record).unwrap().unwrap();
         let mut files = std::collections::BTreeMap::new();
-        each_entry(&buf, record, &mut |name, meta, id, accessed, reparse| {
+        each_entry(&buf, used, record, &mut |name, meta, id, accessed, reparse| {
             assert_eq!(id == 0, record == DirectoryRecord::Full);
             files.insert(String::from_utf16(name).unwrap(), (meta, accessed, reparse));
-        });
+        })
+        .unwrap();
         files
     };
     let compact = read(DirectoryRecord::Full);

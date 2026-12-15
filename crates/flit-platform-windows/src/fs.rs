@@ -252,25 +252,14 @@ fn scan(dir: &Handle, keep_going: &dyn Fn() -> bool, totals: &mut (u64, u64), mu
                 return Err(if st.is_err() { nt_error(st) } else { fs_error(ERROR_INSUFFICIENT_BUFFER) });
             }
             first = false;
-            let base = buf.as_ptr() as *const u8;
-            let mut off = 0usize;
-            loop {
-                let e = unsafe { base.add(off) } as *const FILE_FULL_DIR_INFORMATION;
-                let (next, attrs, tag, size, len) = unsafe { ((*e).NextEntryOffset, (*e).FileAttributes, (*e).EaSize, (*e).EndOfFile as u64, (*e).FileNameLength as usize / 2) };
-                if attrs & FILE_ATTRIBUTE_DIRECTORY.0 == 0 {
-                    totals.0 += size;
+            each_entry(buf, iosb.Information, DirectoryRecord::Full, &mut |name, meta, _, _, _| {
+                if meta.attrs & attr::DIR == 0 {
+                    totals.0 += meta.size;
                     totals.1 += 1;
-                } else if map_attrs(attrs, tag) & attr::LINK == 0 {
-                    let name = unsafe { std::slice::from_raw_parts(base.add(off + offset_of!(FILE_FULL_DIR_INFORMATION, FileName)) as *const u16, len) };
-                    if name != [b'.' as u16] && name != [b'.' as u16, b'.' as u16] {
-                        subdir(name);
-                    }
+                } else if meta.attrs & attr::LINK == 0 {
+                    subdir(name);
                 }
-                if next == 0 {
-                    break;
-                }
-                off += next as usize;
-            }
+            })?;
         }
         Ok(())
     })
@@ -346,15 +335,16 @@ enum DirectoryRecord {
     WithId,
 }
 
-fn query_dir(h: HANDLE, buf: &mut [u64], first: bool, record: &mut DirectoryRecord) -> Result<bool, FsError> {
-    query_records(first, record, |kind| {
-        let mut iosb = IO_STATUS_BLOCK::default();
+fn query_dir(h: HANDLE, buf: &mut [u64], first: bool, record: &mut DirectoryRecord) -> Result<Option<usize>, FsError> {
+    let mut iosb = IO_STATUS_BLOCK::default();
+    let found = query_records(first, record, |kind| {
         let class = match kind {
             DirectoryRecord::Full => FileFullDirectoryInformation,
             DirectoryRecord::WithId => FileIdBothDirectoryInformation,
         };
         unsafe { NtQueryDirectoryFile(h, None, None, None, &mut iosb, buf.as_mut_ptr() as _, (buf.len() * 8) as u32, class, false, None, first) }
-    })
+    })?;
+    Ok(found.then_some(iosb.Information))
 }
 
 fn query_records(first: bool, record: &mut DirectoryRecord, mut query: impl FnMut(DirectoryRecord) -> NTSTATUS) -> Result<bool, FsError> {
@@ -374,28 +364,44 @@ fn query_records(first: bool, record: &mut DirectoryRecord, mut query: impl FnMu
 
 type EntryVisit<'a> = dyn FnMut(&[u16], Meta, u64, i64, bool) + 'a;
 
-fn each_entry(buf: &[u64], record: DirectoryRecord, f: &mut EntryVisit) {
-    let base = buf.as_ptr() as *const u8;
+fn each_entry(buf: &[u64], used: usize, record: DirectoryRecord, f: &mut EntryVisit) -> Result<(), FsError> {
+    let invalid = || fs_error(ERROR_INVALID_DATA);
+    let name_offset = match record {
+        DirectoryRecord::Full => offset_of!(FILE_FULL_DIR_INFORMATION, FileName),
+        DirectoryRecord::WithId => offset_of!(FILE_ID_BOTH_DIR_INFORMATION, FileName),
+    };
+    if used > size_of_val(buf) {
+        return Err(invalid());
+    }
+    let base = buf.as_ptr().cast::<u8>();
     let mut off = 0usize;
     loop {
-        let e = unsafe { base.add(off) } as *const FILE_FULL_DIR_INFORMATION;
-        let (next, name, meta, id, accessed, reparse) = unsafe {
-            let (name_offset, id) = match record {
-                DirectoryRecord::Full => (offset_of!(FILE_FULL_DIR_INFORMATION, FileName), 0),
-                DirectoryRecord::WithId => (offset_of!(FILE_ID_BOTH_DIR_INFORMATION, FileName), (*e.cast::<FILE_ID_BOTH_DIR_INFORMATION>()).FileId as u64),
+        let remaining = used - off;
+        if remaining < name_offset {
+            return Err(invalid());
+        }
+        let e = unsafe { base.add(off).cast::<FILE_FULL_DIR_INFORMATION>() };
+        let (next, len) = unsafe { ((*e).NextEntryOffset as usize, (*e).FileNameLength as usize) };
+        let end = if next == 0 { remaining } else { next };
+        if end > remaining || end < name_offset || len == 0 || !len.is_multiple_of(2) || len > end - name_offset || !next.is_multiple_of(8) {
+            return Err(invalid());
+        }
+        let (name, meta, id, accessed, reparse) = unsafe {
+            let id = match record {
+                DirectoryRecord::Full => 0,
+                DirectoryRecord::WithId => (*e.cast::<FILE_ID_BOTH_DIR_INFORMATION>()).FileId as u64,
             };
-            let name_at = base.add(off + name_offset) as *const u16;
-            let name = std::slice::from_raw_parts(name_at, (*e).FileNameLength as usize / 2);
+            let name = std::slice::from_raw_parts(base.add(off + name_offset).cast::<u16>(), len / 2);
             let attrs = map_attrs((*e).FileAttributes, (*e).EaSize);
-            ((*e).NextEntryOffset, name, Meta { size: (*e).EndOfFile as u64, modified: (*e).LastWriteTime, created: (*e).CreationTime, attrs }, id, (*e).LastAccessTime, (*e).FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0)
+            (name, Meta { size: (*e).EndOfFile as u64, modified: (*e).LastWriteTime, created: (*e).CreationTime, attrs }, id, (*e).LastAccessTime, (*e).FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0)
         };
         if name != [b'.' as u16] && name != [b'.' as u16, b'.' as u16] {
             f(name, meta, id, accessed, reparse);
         }
         if next == 0 {
-            return;
+            return Ok(());
         }
-        off += next as usize;
+        off += next;
     }
 }
 
@@ -415,10 +421,10 @@ pub(crate) fn operation_entry(name: &[u16], mut meta: Meta) -> Option<Meta> {
     Some(meta)
 }
 
-fn list_part(buf: &[u64], record: DirectoryRecord, case: flit_core::sort::CaseMode, tagging: &Option<(Arc<flit_core::tags::Tags>, u32)>) -> (flit_core::listing::Listing, flit_core::sort::SortKeys) {
+fn list_part(buf: &[u64], used: usize, record: DirectoryRecord, case: flit_core::sort::CaseMode, tagging: &Option<(Arc<flit_core::tags::Tags>, u32)>) -> Result<(flit_core::listing::Listing, flit_core::sort::SortKeys), FsError> {
     let mut listing = flit_core::listing::Listing::default();
     let mut keys = flit_core::sort::SortKeys::new(case);
-    each_entry(buf, record, &mut |name, meta, id, accessed, _| {
+    each_entry(buf, used, record, &mut |name, meta, id, accessed, _| {
         let Some(meta) = operation_entry(name, meta) else { return };
         let i = listing.push_utf16(name, meta);
         listing.set_accessed(i, accessed);
@@ -426,8 +432,8 @@ fn list_part(buf: &[u64], record: DirectoryRecord, case: flit_core::sort::CaseMo
         if let Some((tags, volume)) = tagging {
             listing.set_tags(i, tags.mask(flit_core::tags::FileKey { volume: *volume, id }));
         }
-    });
-    (listing, keys)
+    })?;
+    Ok((listing, keys))
 }
 
 fn list_parallel(h: HANDLE, mut record: DirectoryRecord, out: &mut ListingBuilder<'_>) -> Result<(), FsError> {
@@ -435,7 +441,7 @@ fn list_parallel(h: HANDLE, mut record: DirectoryRecord, out: &mut ListingBuilde
     use std::sync::mpsc;
     let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, LIST_WORKERS);
     let (case, tagging) = (out.keys.case(), out.tagging());
-    let (job_tx, job_rx) = mpsc::sync_channel::<(usize, Vec<u64>)>(workers * 2);
+    let (job_tx, job_rx) = mpsc::sync_channel::<(usize, Vec<u64>, usize)>(workers * 2);
     let job_rx = std::sync::Mutex::new(job_rx);
     let (done_tx, done_rx) = mpsc::channel();
     std::thread::scope(|s| {
@@ -443,8 +449,8 @@ fn list_parallel(h: HANDLE, mut record: DirectoryRecord, out: &mut ListingBuilde
             let (job_rx, done_tx, tagging) = (&job_rx, done_tx.clone(), &tagging);
             s.spawn(move || loop {
                 let job = job_rx.lock().unwrap_or_else(|e| e.into_inner()).recv();
-                let Ok((seq, buf)) = job else { return };
-                let part = list_part(&buf, record, case, tagging);
+                let Ok((seq, buf, used)) = job else { return };
+                let part = list_part(&buf, used, record, case, tagging);
                 if done_tx.send((seq, buf, part)).is_err() {
                     return;
                 }
@@ -459,13 +465,13 @@ fn list_parallel(h: HANDLE, mut record: DirectoryRecord, out: &mut ListingBuilde
             while reading && sent - next < workers * 3 {
                 let mut buf = free.pop().unwrap_or_else(|| vec![0u64; PARALLEL_BUFFER / 8]);
                 match query_dir(h, &mut buf, false, &mut record) {
-                    Ok(true) => {
-                        if job_tx.send((sent, buf)).is_err() {
+                    Ok(Some(used)) => {
+                        if job_tx.send((sent, buf, used)).is_err() {
                             reading = false;
                         }
                         sent += 1;
                     }
-                    Ok(false) => reading = false,
+                    Ok(None) => reading = false,
                     Err(e) => {
                         result = Err(e);
                         reading = false;
@@ -477,7 +483,7 @@ fn list_parallel(h: HANDLE, mut record: DirectoryRecord, out: &mut ListingBuilde
             }
             let Ok((seq, buf, part)) = done_rx.recv() else { break };
             free.push(buf);
-            ready.insert(seq, part);
+            ready.insert(seq, part?);
             while let Some((listing, keys)) = ready.remove(&next) {
                 out.append(listing, keys);
                 next += 1;
@@ -505,10 +511,11 @@ impl NtFs {
         if let Some(listed) = flit_archive::read_dir(dir, out, <crate::Windows as flit_platform::SystemPlatform>::utc_offset_minutes()) {
             return listed;
         }
-        let h = match open_dir(dir, FILE_LIST_DIRECTORY.0, false) {
+        let handle = Handle(match open_dir(dir, FILE_LIST_DIRECTORY.0, false) {
             Err(e) if crate::network::needs_logon(dir, &e) && crate::network::logon(dir) => open_dir(dir, FILE_LIST_DIRECTORY.0, false)?,
             opened => opened?,
-        };
+        });
+        let h = handle.0;
         if background {
             crate::io_priority::idle(h);
         }
@@ -525,28 +532,21 @@ impl NtFs {
             if reads == SERIAL_BUFFERS && !out.wants_streams() {
                 break list_parallel(h, record, out);
             }
-            match query_dir(h, &mut buf, reads == 0, &mut record) {
-                Ok(true) => {}
-                Ok(false) => break Ok(()),
-                Err(e) => break Err(e),
-            }
+            let Some(used) = query_dir(h, &mut buf, reads == 0, &mut record)? else { break Ok(()) };
             reads += 1;
-            each_entry(&buf, record, &mut |name, meta, id, accessed, _| {
+            each_entry(&buf, used, record, &mut |name, meta, id, accessed, _| {
                 let Some(meta) = operation_entry(name, meta) else { return };
                 out.push_utf16_id(name, meta, id);
                 out.set_accessed(accessed);
                 if out.wants_streams() && meta.attrs & attr::DIR == 0 {
                     push_streams(dir, name, meta, out);
                 }
-            });
+            })?;
             if !out.batch_done() {
                 break Ok(());
             }
         };
         LIST_BUFFER.set(buf);
-        unsafe {
-            let _ = CloseHandle(h);
-        }
         result
     }
 }
@@ -660,11 +660,12 @@ fn visit_directory(dir: &FsPath, mut visit: impl FnMut(&[u16], Meta, u64, bool) 
     let mut first = true;
     let mut more = true;
     let mut record = DirectoryRecord::WithId;
-    while more && query_dir(h.0, &mut buf, first, &mut record)? {
+    while more {
+        let Some(used) = query_dir(h.0, &mut buf, first, &mut record)? else { break };
         first = false;
-        each_entry(&buf, record, &mut |name, meta, id, _, reparse| {
+        each_entry(&buf, used, record, &mut |name, meta, id, _, reparse| {
             more = more && visit(name, meta, id, reparse);
-        });
+        })?;
     }
     LIST_BUFFER.set(buf);
     Ok(())
