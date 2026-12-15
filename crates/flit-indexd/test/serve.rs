@@ -169,3 +169,23 @@ fn a_client_that_stops_reading_cannot_grow_the_request_queue() {
     drop(c);
     let _ = handle.join().unwrap();
 }
+
+#[test]
+fn a_broken_reply_stream_releases_the_session_without_another_request() {
+    let (mut client, server) = pair();
+    let index = shared();
+    let held = Arc::downgrade(&index);
+    let task = std::thread::spawn(move || serve(server, index, 0));
+    handshake(&mut client, &Hello::new(Protocol::Index, VERSION)).unwrap();
+    client.rx = unbounded().1;
+    write_frame(&mut client, &Message::Query { gen: 1, text: "report".into(), conditions: Vec::new(), sort: SORT, paths: Default::default() }).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while held.strong_count() > 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let references = held.strong_count();
+    drop(client);
+    let result = task.join().unwrap();
+    assert_eq!(references, 0);
+    assert!(matches!(result, Err(ProtoError::Io(e)) if e.kind() == io::ErrorKind::BrokenPipe));
+}

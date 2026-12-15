@@ -126,6 +126,10 @@ impl Duplex for PipeConn {
         self.timeout = timeout;
     }
 
+    fn disconnect_client(&self) -> io::Result<()> {
+        unsafe { DisconnectNamedPipe(self.pipe.0) }.map_err(io_err)
+    }
+
     fn access(&self) -> io::Result<Option<Arc<dyn Visibility>>> {
         if user_sid().as_deref() != Some(SYSTEM_SID) {
             return Ok(None);
