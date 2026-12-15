@@ -5,7 +5,7 @@ use criterion::{criterion_group, criterion_main, Criterion};
 use flit_core::{Listing, Meta};
 use flit_proto::listing::EntryBatch;
 use flit_proto::provider::Event;
-use flit_proto::transport::{decode, encode, read_frame, write_frame};
+use flit_proto::transport::{decode, encode, read_frame, write_frame, write_frame_buffered};
 use measure::bench;
 use std::hint::black_box;
 
@@ -22,6 +22,9 @@ fn packets(c: &mut Criterion) {
         let mut output = Vec::new();
         bench(c, &format!("entries_write_{n}"), || {
             write_frame(&mut std::io::sink(), black_box(&event)).unwrap_or_else(measure::fail);
+        });
+        bench(c, &format!("entries_reused_write_{n}"), || {
+            write_frame_buffered(&mut std::io::sink(), black_box(&event), &mut output).unwrap_or_else(measure::fail);
         });
         bench(c, &format!("entries_encode_{n}"), || {
             output.clear();

@@ -95,10 +95,16 @@ pub fn decode<T: DeserializeOwned>(payload: &[u8]) -> Result<T, ProtoError> {
 }
 
 pub fn write_frame<W: Write, T: Serialize>(w: &mut W, msg: &T) -> Result<(), ProtoError> {
-    let mut buf = Vec::new();
-    encode(msg, &mut buf)?;
-    w.write_all(&buf)?;
-    Ok(())
+    write_frame_buffered(w, msg, &mut Vec::new())
+}
+
+pub fn write_frame_buffered<W: Write, T: Serialize>(w: &mut W, msg: &T, buf: &mut Vec<u8>) -> Result<(), ProtoError> {
+    buf.clear();
+    let result = encode(msg, buf).and_then(|()| w.write_all(buf).map_err(ProtoError::Io));
+    if buf.capacity() > 256 << 10 {
+        *buf = Vec::new();
+    }
+    result
 }
 
 pub fn read_frame<R: Read, T: DeserializeOwned>(r: &mut R, buf: &mut Vec<u8>) -> Result<T, ProtoError> {

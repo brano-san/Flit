@@ -9,7 +9,7 @@ use flit_core::sort::{SortKeys, ViewSpec};
 use flit_core::{FsError, FsErrorKind, FsPath, Location, ProviderEvent, ProviderRequest, TabId};
 use flit_core::undo::{self, Step};
 use flit_proto::provider::{agent_runs, check_conflict, check_conflicts, check_failure, check_performed, check_replacements, check_report, Event, ReqId, Request, Undo, VERSION};
-use flit_proto::transport::{read_frame, read_hello, write_frame, Hello, ProtoError, Protocol};
+use flit_proto::transport::{read_frame, read_hello, write_frame, write_frame_buffered, Hello, ProtoError, Protocol};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, Read, Write};
 use std::sync::Arc;
@@ -99,6 +99,7 @@ enum Msg {
 struct Conn {
     id: u64,
     input: Box<dyn Write + Send>,
+    frame: Vec<u8>,
     stop: Box<dyn FnOnce(Duration) + Send>,
 }
 
@@ -544,7 +545,7 @@ impl Ctl {
         let _ = write_frame(&mut input, &ours).and_then(|()| input.flush().map_err(ProtoError::Io));
         let (id, tx, output) = (self.conns, self.tx.clone(), process.output);
         let reader = std::thread::Builder::new().name(format!("flit-wsl-read-{}", self.distro)).spawn(move || read_events(id, output, ours, tx));
-        let conn = Conn { id, input, stop: process.stop };
+        let conn = Conn { id, input, frame: Vec::new(), stop: process.stop };
         if let Err(e) = reader {
             tracing::warn!("cannot read from the WSL agent for {}: {e}", self.distro);
             conn.end(Duration::ZERO);
@@ -624,7 +625,7 @@ impl Ctl {
 
     fn send(&mut self, req: Request) {
         let State::Ready(conn) = &mut self.state else { return };
-        if let Err(e) = write_frame(&mut conn.input, &req).and_then(|()| conn.input.flush().map_err(ProtoError::Io)) {
+        if let Err(e) = write_frame_buffered(&mut conn.input, &req, &mut conn.frame).and_then(|()| conn.input.flush().map_err(ProtoError::Io)) {
             self.crashed(&e.to_string());
         }
     }
@@ -811,9 +812,12 @@ impl Ctl {
                 if !l.cancel.is_current(l.gen) {
                     return self.cancel(id);
                 }
-                for (name, meta) in batch.entries(false).into_iter().flatten() {
-                    let i = l.listing.push(name, meta);
-                    l.keys.push(l.listing.name(i));
+                let first = l.listing.len();
+                if let Err(e) = batch.append_to(&mut l.listing, false) {
+                    return self.crashed(&e.to_string());
+                }
+                for i in first..l.listing.len() {
+                    l.keys.push(l.listing.name(i as u32));
                 }
                 l.publish(&self.wake);
             }

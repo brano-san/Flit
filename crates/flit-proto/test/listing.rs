@@ -18,6 +18,46 @@ fn linux_names_roundtrip_verbatim() {
 }
 
 #[test]
+fn packed_names_match_the_legacy_byte_sequence_in_both_directions() {
+    #[derive(Serialize, Deserialize)]
+    struct Legacy {
+        names: Vec<u8>,
+        entries: Vec<WireEntry>,
+    }
+
+    let mut batch = EntryBatch::default();
+    for len in [0, 1, 127, 128, 16383, 16384, 65535] {
+        batch.push(&vec![0xff; len], Meta { size: len as u64, ..Meta::default() });
+        let old = Legacy { names: batch.names.clone(), entries: batch.entries.clone() };
+        let encoded = postcard::to_stdvec(&batch).unwrap();
+        assert_eq!(encoded, postcard::to_stdvec(&old).unwrap());
+        assert_eq!(postcard::from_bytes::<EntryBatch>(&encoded).unwrap(), batch);
+        assert_eq!(postcard::from_bytes::<Legacy>(&encoded).unwrap().names, old.names);
+        assert!(postcard::from_bytes::<EntryBatch>(&encoded[..encoded.len() / 2]).is_err());
+    }
+}
+
+#[test]
+fn malformed_batches_do_not_reserve_or_append_partial_entries() {
+    let mut listing = Listing::default();
+    listing.push(b"saved", Meta::default());
+    let capacities = (listing.names.capacity(), listing.entries.capacity());
+    let mut batch = EntryBatch::default();
+    for _ in 0..64 {
+        batch.push(b"report", Meta::default());
+    }
+    batch.names.push(b'x');
+    assert!(batch.append_to(&mut listing, false).is_err());
+    assert_eq!((listing.names.capacity(), listing.entries.capacity()), capacities);
+    assert_eq!(listing.len(), 1);
+    batch.names.pop();
+    batch.append_to(&mut listing, false).unwrap();
+    assert_eq!(listing.len(), 65);
+    assert_eq!(listing.name(0), b"saved");
+    assert_eq!(listing.name(64), b"report");
+}
+
+#[test]
 fn hostile_batches_rejected() {
     for evil in [&b".."[..], b".", b"a/b", b"", b"nul\0"] {
         let mut b = EntryBatch::default();
