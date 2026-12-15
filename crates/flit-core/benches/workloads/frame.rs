@@ -1,7 +1,7 @@
 use super::{bench, entries, measure, snapshot};
 use criterion::Criterion;
 use flit_core::input::Event;
-use flit_core::preview::{json, PreviewData};
+use flit_core::preview::{json, FolderSummary, PreviewData, FOLDER_ROWS};
 use flit_core::text::{FontMetrics, FontStyle, Gfx, GlyphBitmap, GlyphKey, ShapedGlyph, ShapedText, TextBackend};
 use flit_core::ui::{App, Effect, PaneState, Persisted, SearchEvent, SearchRequest, SearchRow};
 use flit_core::{attr, sort, DirChange, DirSnapshot, ListingBuilder, Location, Meta, ProviderEvent, ProviderRequest};
@@ -130,17 +130,14 @@ pub fn search(c: &mut Criterion) {
     });
 }
 
-pub fn inspector_json(c: &mut Criterion) {
+fn inspector(name: &str, meta: Meta, data: PreviewData, now: Instant) -> (App, Gfx<Mono>) {
     let path = Location::parse(r"C:\bench").ok_or("location").unwrap_or_else(measure::fail);
-    let now = Instant::now();
     let mut app = App::new(Persisted { path, ..Default::default() }, Vec::new(), 0, false, 1.0, (1400, 900), now);
     app.animations = false;
     let mut gfx = Gfx::new(Mono, 1024);
-    let text = format!("[{}]", vec![r#"{"key":"report","count":1}"#; 50_000].join(","));
-    let meta = Meta { size: text.len() as u64, ..Default::default() };
     for effect in app.drain_effects() {
         if let Effect::Provider { req: ProviderRequest::List { gen, path, view, out, .. }, .. } = effect {
-            out.publish(snapshot(path, &[("records.json".encode_utf16().collect(), meta)], view, gen));
+            out.publish(snapshot(path, &[(name.encode_utf16().collect(), meta)], view, gen));
         }
     }
     app.poll();
@@ -155,10 +152,39 @@ pub fn inspector_json(c: &mut Criterion) {
         })
         .ok_or("preview request")
         .unwrap_or_else(measure::fail);
-    let tree = json::parse(text.as_bytes(), b"json", || true).unwrap_or_else(measure::fail);
-    app.on_preview(request.gen, PreviewData::Json(tree));
+    app.on_preview(request.gen, data);
     app.frame(&mut gfx, now);
     app.drain_effects().for_each(drop);
+    (app, gfx)
+}
+
+pub fn inspector_folder(c: &mut Criterion) {
+    let mut folder = FolderSummary::default();
+    for i in 0..FOLDER_ROWS {
+        let stem = if i % 2 == 0 { "Документ" } else { "Report" };
+        folder.add(format!("{stem} {i}.txt").as_bytes(), false, false, i as u64, 0);
+    }
+    let now = Instant::now();
+    let (mut app, mut gfx) = inspector("docs", Meta { attrs: attr::DIR, ..Default::default() }, PreviewData::Folder(folder.finish(true)), now);
+    for name in ["frame_folder", "frame_folder_filtered"] {
+        if name == "frame_folder_filtered" {
+            assert!(app.run_action("inspector.filter", now));
+            app.on_event(&Event::Char('д'), now);
+        }
+        bench(c, name, || {
+            app.frame(&mut gfx, now);
+            black_box(&gfx.dl);
+            app.drain_effects().for_each(drop);
+        });
+    }
+}
+
+pub fn inspector_json(c: &mut Criterion) {
+    let now = Instant::now();
+    let text = format!("[{}]", vec![r#"{"key":"report","count":1}"#; 50_000].join(","));
+    let meta = Meta { size: text.len() as u64, ..Default::default() };
+    let tree = json::parse(text.as_bytes(), b"json", || true).unwrap_or_else(measure::fail);
+    let (mut app, mut gfx) = inspector("records.json", meta, PreviewData::Json(tree), now);
     bench(c, "frame_json_50k", || {
         app.frame(&mut gfx, now);
         black_box(&gfx.dl);
@@ -202,9 +228,15 @@ pub fn tree(c: &mut Criterion) {
             out.publish(Arc::new(DirSnapshot { gen, path, listing: builder.listing, keys: builder.keys, order, view, done: true, error: None, elapsed: Default::default() }));
         }
     }
-    app.frame(&mut Gfx::new(Mono, 1024), now);
+    let mut gfx = Gfx::new(Mono, 1024);
+    app.frame(&mut gfx, now);
     app.drain_effects().for_each(drop);
     assert_eq!(app.tab().rows(), 100);
+    bench(c, "frame_tree", || {
+        app.frame(&mut gfx, now);
+        black_box(&gfx.dl);
+        app.drain_effects().for_each(drop);
+    });
     bench(c, "tree_open_close_10k", || {
         assert!(app.run_action("select.all", now));
         assert!(app.run_action("tree.open", now));

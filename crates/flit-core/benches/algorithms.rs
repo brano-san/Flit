@@ -226,8 +226,11 @@ fn updates(c: &mut Criterion) {
 }
 
 fn tags(c: &mut Criterion) {
+    bench(c, "tags_empty_snapshot", || Arc::new(Tags::default()));
     let folder = FsPath::parse(r"C:\photos").ok_or("path").unwrap_or_else(measure::fail);
     let mut store = TagStore::default();
+    store.files.insert(FileKey { volume: 1, id: 0 }, Tagged { mask: 1, path: folder.join(b"photo0") });
+    bench(c, "tags_single_snapshot", || Arc::new(Tags::new(1, &store, &Default::default())));
     for k in 1..MAX_TAGS {
         store.add(&format!("tag{k}"), 0).unwrap_or_else(measure::fail);
     }
