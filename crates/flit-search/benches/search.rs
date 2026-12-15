@@ -202,7 +202,7 @@ fn bench_flat(c: &mut Criterion) {
     for n in [1, 100_000] {
         let engine = Engine { volumes: vec![flat(n)], version: 1 };
         for (text, count) in [(r"regex:^file\d{4}5", n / 10), (r"regex:^img_\d{3}5", 0)] {
-            let query = parse(text, clock).unwrap_or_else(|error| failed(&format!("{error}")));
+            let query = parse(text, clock).unwrap_or_else(|error| failed(&error));
             let label = format!("flat_{n}/{text}");
             c.bench_function(&label, |b| {
                 measure(b, &label, || {
