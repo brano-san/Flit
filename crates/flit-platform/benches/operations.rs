@@ -2,12 +2,12 @@
 mod measure;
 
 use criterion::{criterion_group, criterion_main, Criterion};
-use flit_core::provider::{FileOp, OpCtl};
+use flit_core::provider::{Conflict, FileOp, OpCtl};
 use flit_core::{FsError, FsPath, ListingBuilder, Meta};
 use flit_platform::{conflicts, Fs};
 use std::hint::black_box;
 
-struct Files;
+struct Files(bool);
 
 impl Fs for Files {
     fn read_dir(&self, _: &FsPath, _: &mut ListingBuilder<'_>) -> Result<(), FsError> {
@@ -19,7 +19,7 @@ impl Fs for Files {
     }
 
     fn operation_meta(&self, _: &FsPath) -> Option<Meta> {
-        Some(Meta::default())
+        self.0.then(Meta::default)
     }
 }
 
@@ -29,8 +29,28 @@ fn operations(c: &mut Criterion) {
     let items = (0..4096).map(|i| source.join(format!("report-{i}.txt").as_bytes())).collect();
     let op = FileOp::Copy { items, dest };
     let ctl = OpCtl::default();
-    assert_eq!(conflicts::collect(&Files, &op, &ctl).len(), 4096);
-    measure::bench(c, "copy_conflicts_4096", || conflicts::collect(&Files, black_box(&op), &ctl));
+    let rows = conflicts::collect(&Files(true), &op, &ctl);
+    assert_eq!(rows.len(), 4096);
+    measure::bench(c, "copy_conflicts_4096", || conflicts::collect(&Files(true), black_box(&op), &ctl));
+    measure::bench(c, "copy_missing_4096", || conflicts::collect(&Files(false), black_box(&op), &ctl));
+    let FileOp::Copy { items, dest } = &op else { unreachable!() };
+    let paths = || black_box(items).iter().rev().map(|source| (source.clone(), dest.join(source.file_name()))).collect::<Vec<_>>();
+    measure::bench(c, "copy_paths_4096", paths);
+    let pairs = paths();
+    measure::bench(c, "copy_overlap_4096", || black_box(&pairs).iter().filter(|(source, target)| source.same(target) || target.is_inside(source)).count());
+    c.bench_function("copy_rows_4096", |b| {
+        b.iter_batched(
+            paths,
+            |mut pending| {
+                let mut rows = Vec::new();
+                while let Some((source, target)) = pending.pop() {
+                    rows.push(Conflict { source, target, from: Meta::default(), to: Meta::default() });
+                }
+                rows
+            },
+            criterion::BatchSize::PerIteration,
+        );
+    });
 }
 
 criterion_group!(platform, operations);
