@@ -71,10 +71,10 @@ impl Book {
         tags::bits(mask).filter_map(|k| self.store.tags.get(k)).map(|t| t.name.clone()).collect()
     }
 
-    fn sync_files(&self, files: &[(FsPath, u32)], gone: &[String]) {
+    fn sync_files<'a>(&self, files: impl Iterator<Item = (&'a FsPath, u32)>, gone: &[String]) {
         let drop: Vec<String> = self.store.tags.iter().map(|t| t.name.clone()).chain(gone.iter().cloned()).collect();
         for (path, mask) in files {
-            (self.sync)(path, &drop, &self.names(*mask));
+            (self.sync)(path, &drop, &self.names(mask));
         }
     }
 
@@ -131,10 +131,21 @@ impl Book {
         }
     }
 
+    fn trim_file_tables(&mut self) {
+        fn trim<T>(table: &mut FxHashMap<FileKey, T>) {
+            if table.capacity() >= 4096 && table.len() <= table.capacity() / 4 {
+                table.shrink_to_fit();
+            }
+        }
+        trim(&mut self.store.files);
+        trim(&mut self.seen);
+    }
+
     pub fn recheck(&mut self) -> bool {
         let all: Vec<FileKey> = self.store.files.keys().copied().collect();
         let changed = !all.is_empty() && self.learn(all);
         if changed {
+            self.trim_file_tables();
             self.save();
         }
         changed
@@ -159,6 +170,9 @@ impl Book {
         let on = on.unwrap_or_else(|| resolved.iter().any(|(_, key)| self.store.files.get(key).is_none_or(|f| f.mask & (1 << tag) == 0)));
         for (item, key) in resolved {
             let mask = self.store.update(key, item.clone(), |m| if on { m | 1 << tag } else { m & !(1 << tag) });
+            if mask == 0 {
+                self.seen.remove(&key);
+            }
             out.files.push((item, mask));
             out.changed = true;
         }
@@ -190,8 +204,7 @@ impl Book {
             TagRequest::Rename { tag, .. } | TagRequest::Delete(tag) => self.store.tags.get(*tag).map(|t| (*tag, t.name.clone())),
             _ => None,
         };
-        let holders: Vec<FileKey> = renamed.as_ref().map(|(k, _)| self.store.files.iter().filter(|(_, t)| t.mask & 1 << k != 0).map(|(key, _)| *key).collect()).unwrap_or_default();
-        let holder_paths: Vec<FsPath> = holders.iter().filter_map(|k| self.store.files.get(k).map(|t| t.path.clone())).collect();
+        let holders: Vec<_> = renamed.as_ref().map(|(k, _)| self.store.files.iter().filter(|(_, t)| t.mask & 1 << k != 0).map(|(key, t)| (*key, t.path.clone())).collect()).unwrap_or_default();
         match req {
             TagRequest::Set { items, tag, on } => self.set(items, tag, Some(on), &mut out),
             TagRequest::Toggle { items, name } => {
@@ -203,8 +216,8 @@ impl Book {
             }
             TagRequest::Clear(items) => {
                 for item in items {
-                    if let Some(key) = (self.key_of)(&item).filter(|k| self.store.files.contains_key(k)) {
-                        self.store.update(key, item.clone(), |_| 0);
+                    if let Some(key) = (self.key_of)(&item).filter(|k| self.store.files.remove(k).is_some()) {
+                        self.seen.remove(&key);
                         out.files.push((item, 0));
                         out.changed = true;
                     }
@@ -248,10 +261,12 @@ impl Book {
         }
         if out.changed {
             let gone: Vec<String> = renamed.map(|(_, name)| name).into_iter().collect();
-            let mut synced = out.files.clone();
-            synced.extend(holders.iter().zip(holder_paths).map(|(k, p)| (p, self.store.files.get(k).map_or(0, |t| t.mask))));
-            self.sync_files(&synced, &gone);
+            let edited = out.files.iter().map(|(path, mask)| (path, *mask));
+            let renamed = holders.iter().map(|(key, path)| (path, self.store.files.get(key).map_or(0, |t| t.mask)));
+            self.sync_files(edited.chain(renamed), &gone);
+            drop(holders);
             self.learn_new();
+            self.trim_file_tables();
             self.save();
         }
         out
