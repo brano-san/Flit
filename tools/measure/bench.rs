@@ -1,5 +1,5 @@
 #[path = "allocations.rs"]
-mod allocations;
+pub(super) mod allocations;
 
 use criterion::Criterion;
 use std::hint::black_box;

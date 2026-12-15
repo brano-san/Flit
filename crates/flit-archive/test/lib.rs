@@ -105,6 +105,59 @@ fn roundtrip(format: Format, ext: &str) {
 }
 
 #[test]
+fn tar_copy_reports_a_missing_selection_after_truncation_during_a_conflict() {
+    use flit_core::provider::OpCtl;
+    for choice in [Resolve::Replace, Resolve::KeepBoth] {
+        let t = Temp::new("shortened");
+        let path = t.path("sample.tar");
+        let mut tar = tar::Builder::new(fs::File::create(&path).unwrap());
+        for (name, data) in [("first", b"first".to_vec()), ("middle", vec![7; 1 << 20]), ("last", b"lastfile".to_vec())] {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(data.len() as u64);
+            header.set_mode(0o644);
+            tar.append_data(&mut header, name, data.as_slice()).unwrap();
+        }
+        drop(tar.into_inner().unwrap());
+        t.write("out/first", b"old");
+        let first = t.fs("sample.tar/first");
+        let op = FileOp::Copy { items: vec![first.clone(), t.fs("sample.tar/last")], dest: t.fs("out") };
+        let ctl = OpCtl::default();
+        let answer = ctl.clone();
+        let job = Job::new(
+            ctl,
+            Box::new(|_| {}),
+            Box::new(move |conflict| {
+                assert_eq!(conflict.source.file_name(), b"first");
+                fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(16384).unwrap();
+                answer.answer(choice, false);
+            }),
+        );
+        let out = file_op(&op, &job, &env()).unwrap();
+        assert_eq!((job.progress().items, job.progress().total_items), (1, 2));
+        assert!(!t.path("out/last").exists());
+        if choice == Resolve::Replace {
+            assert_eq!(t.read("out/first"), b"first");
+            assert!(out.items.is_empty());
+        } else {
+            assert_eq!(t.read("out/first"), b"old");
+            assert_eq!(t.read("out/first (2)"), b"first");
+            assert_eq!(out.items, [(first, t.fs("out/first (2)"))]);
+        }
+        assert!(out.error.is_some(), "missing final selection was reported as a successful copy");
+    }
+}
+
+#[test]
+fn empty_tar_extraction_succeeds_without_waiting_for_a_first_entry() {
+    let t = Temp::new("empty-tar");
+    t.write("empty.tar", &[0; 1024]);
+    let out = extract(&t.fs("empty.tar"), &t.fs("out"), Place::Here);
+    assert!(out.error.is_none(), "{:?}", out.error);
+    assert!(out.items.is_empty());
+    assert_eq!(fs::read_dir(t.path("out")).unwrap().count(), 0);
+}
+
+#[test]
 fn zip_7z_and_tar_round_trip_through_folders() {
     roundtrip(Format::Zip, "zip");
     roundtrip(Format::SevenZ, "7z");
@@ -462,32 +515,9 @@ fn volumes_split_the_archive_into_parts() {
     assert_eq!(back, noise);
 }
 
-pub fn raw_rar(entries: &[(&str, &[u8], bool)]) -> Vec<u8> {
-    let block = |body: &[u8]| {
-        let crc = (crc32fast::hash(body) & 0xFFFF) as u16;
-        [&crc.to_le_bytes()[..], body].concat()
-    };
-    let mut out = b"Rar!\x1a\x07\x00".to_vec();
-    out.extend(block(&[0x73, 0, 0, 13, 0, 0, 0, 0, 0, 0, 0]));
-    for &(name, data, dir) in entries {
-        let mut h = vec![0x74];
-        h.extend_from_slice(&(0x8000u16 | if dir { 0xE0 } else { 0 }).to_le_bytes());
-        h.extend_from_slice(&((32 + name.len()) as u16).to_le_bytes());
-        h.extend_from_slice(&(data.len() as u32).to_le_bytes());
-        h.extend_from_slice(&(data.len() as u32).to_le_bytes());
-        h.push(2);
-        h.extend_from_slice(&crc32fast::hash(data).to_le_bytes());
-        h.extend_from_slice(&0x5821_0000u32.to_le_bytes());
-        h.extend_from_slice(&[20, 0x30]);
-        h.extend_from_slice(&(name.len() as u16).to_le_bytes());
-        h.extend_from_slice(&(if dir { 0x10u32 } else { 0x20 }).to_le_bytes());
-        h.extend_from_slice(name.as_bytes());
-        out.extend(block(&h));
-        out.extend_from_slice(data);
-    }
-    out.extend(block(&[0x7B, 0x00, 0x40, 7, 0]));
-    out
-}
+#[path = "rar.rs"]
+mod rar;
+pub use rar::raw_rar;
 
 fn zstd(data: &[u8]) -> Vec<u8> {
     ruzstd::encoding::compress_to_vec(data, ruzstd::encoding::CompressionLevel::Fastest)

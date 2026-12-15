@@ -67,6 +67,68 @@ fn duplicating_a_file_or_using_a_previous_policy_does_not_open_review() {
     assert!(collect(&fs, &op("/other"), &OpCtl::new(Some(Resolve::Replace))).is_empty());
 }
 
+#[derive(Default)]
+struct Probes(std::sync::Mutex<Vec<FsPath>>);
+
+impl Fs for Probes {
+    fn read_dir(&self, _: &FsPath, _: &mut ListingBuilder<'_>) -> Result<(), FsError> {
+        unreachable!()
+    }
+
+    fn seek_penalty(&self, _: &FsPath) -> Option<bool> {
+        None
+    }
+
+    fn operation_meta(&self, path: &FsPath) -> Option<Meta> {
+        self.0.lock().unwrap().push(path.clone());
+        (path.file_name() != b"missing" && !path.as_bytes().starts_with(b"/empty/")).then(Meta::default)
+    }
+}
+
+#[test]
+fn copy_review_probes_each_target_once_and_only_checks_sources_of_conflicts() {
+    let source = path("/src");
+    for (folder, count) in [("/empty", 0), ("/out", 4096)] {
+        let items = (0..4096).map(|i| source.join(format!("report-{i}.txt").as_bytes())).collect();
+        let op = FileOp::Copy { items, dest: path(folder) };
+        let fs = Probes::default();
+        assert_eq!(collect(&fs, &op, &OpCtl::default()).len(), count);
+        let probes = fs.0.into_inner().unwrap();
+        assert_eq!(probes.len(), 4096 + count);
+        assert_eq!(probes.iter().filter(|p| p.is_inside(&source)).count(), count);
+        assert_eq!(probes.iter().collect::<std::collections::HashSet<_>>().len(), probes.len());
+    }
+}
+
+#[test]
+fn sparse_copy_review_does_not_reserve_the_whole_batch_after_a_dense_prefix() {
+    let source = path("/src");
+    let dest = path("/out");
+    let items = (0..4096).map(|i| source.join(i.to_string().as_bytes())).collect::<Vec<_>>();
+    for (count, stride) in [(65, 1), (129, 1), (513, 1), (257, 8)] {
+        let mut fs = Files::default();
+        let matches = || items.iter().step_by(stride).take(count);
+        for item in matches() {
+            fs.items.insert(item.clone(), Meta::default());
+            fs.items.insert(dest.join(item.file_name()), Meta::default());
+        }
+        let op = FileOp::Copy { items: items.clone(), dest: dest.clone() };
+        let rows = collect(&fs, &op, &OpCtl::default());
+        assert_eq!(rows.len(), count);
+        assert!(rows.capacity() <= count * 2, "{count} conflicts kept capacity for {} rows", rows.capacity());
+        assert!(rows.iter().map(|row| &row.source).eq(matches()));
+    }
+}
+
+#[test]
+fn move_pairs_keep_their_destinations_and_probe_only_unrelated_paths() {
+    let pairs = vec![(path("/a"), path("/a")), (path("/a"), path("/a/into")), (path("/a"), path("/missing")), (path("/b"), path("/new-b")), (path("/a"), path("/new-a"))];
+    let fs = Probes::default();
+    let rows = collect(&fs, &FileOp::MoveTo(pairs.clone()), &OpCtl::default());
+    assert_eq!(*fs.0.lock().unwrap(), [path("/missing"), path("/new-b"), path("/b"), path("/new-a"), path("/a")]);
+    assert_eq!(rows.into_iter().map(|r| (r.source, r.target)).collect::<Vec<_>>(), pairs[3..]);
+}
+
 #[test]
 fn a_review_above_the_row_limit_uses_individual_questions_with_apply_to_all() {
     let names: Vec<_> = (0..=5000).map(|n| format!("file-{n}")).collect();

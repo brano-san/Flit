@@ -727,6 +727,7 @@ dependencies = [
 name = "flit"
 version = "0.14.1"
 dependencies = [
+ "criterion",
  "crossbeam-channel",
  "ed25519-compact",
  "flate2",

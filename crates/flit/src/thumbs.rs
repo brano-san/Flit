@@ -155,8 +155,13 @@ impl ThumbCache {
         let f = open_shared(&seg_path(&self.dir, n)).ok()?;
         let total = f.metadata().ok()?.len();
         let mut r = BufReader::new(f);
+        let mut direct = false;
         let (mut at, mut head) = (0u64, [0u8; HEAD as usize]);
-        while at + HEAD <= total && r.read_exact(&mut head).is_ok() {
+        while at + HEAD <= total {
+            let result = if direct { r.get_mut().read_exact(&mut head) } else { r.read_exact(&mut head) };
+            if result.is_err() {
+                break;
+            }
             let Some((key, dimensions)) = head.split_first_chunk() else { break };
             let (Some(w), Some(h)) = (dimensions.first_chunk(), dimensions.last_chunk()) else { break };
             let (key, w, h) = (u64::from_le_bytes(*key), u32::from_le_bytes(*w), u32::from_le_bytes(*h));
@@ -167,6 +172,7 @@ impl ThumbCache {
             if at + HEAD + len > total || r.seek_relative(len as i64).is_err() {
                 break;
             }
+            direct = len >= r.capacity() as u64;
             self.index.insert(key, Rec { seg: n, at, w: w as u16, h: h as u16 });
             at += HEAD + len;
         }

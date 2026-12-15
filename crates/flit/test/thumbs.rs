@@ -24,6 +24,20 @@ fn bitmap(side: u32, seed: u8) -> Bitmap {
 }
 
 #[test]
+fn scanning_alternating_thumbnail_sizes_preserves_every_offset() {
+    let d = temp("mixed-scan");
+    let mut cache = ThumbCache::new(d.0.clone(), 32);
+    let sides = [4, 256, 64, 4, 8, 128, 128, 4];
+    for (key, side) in sides.into_iter().enumerate() {
+        cache.put(key as u64, &bitmap(side, key as u8));
+    }
+    cache.release();
+    for (key, side) in sides.into_iter().enumerate() {
+        assert_eq!(cache.get(key as u64).unwrap().rgba, bitmap(side, key as u8).rgba);
+    }
+}
+
+#[test]
 fn noncanonical_segment_names_do_not_count_the_same_file_twice() {
     let d = temp("aliases");
     let mut c = ThumbCache::new(d.0.clone(), 1);

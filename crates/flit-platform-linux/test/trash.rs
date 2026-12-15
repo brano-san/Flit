@@ -9,6 +9,8 @@ fn home(t: &Temp) -> Trash {
 fn percent_encoding_keeps_only_safe_bytes() {
     assert_eq!(percent_encode(b"/tmp/a b%c.txt"), "/tmp/a%20b%25c.txt");
     assert_eq!(percent_encode(b"/x/\xFF:~_-"), "/x/%FF%3A~_-");
+    let bytes = (0..=255).collect::<Vec<_>>();
+    assert_eq!(percent_decode(percent_encode(&bytes).as_bytes()), bytes);
 }
 
 #[test]

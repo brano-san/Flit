@@ -456,7 +456,7 @@ fn moves_create_missing_parents_and_cross_devices_by_copy_then_delete() {
     let src = fp(&t.path().join("a/d"));
     let top = top(&src).unwrap();
     let dest_dir = open_dir(&t.path().join("new")).unwrap();
-    let r = e.transfer(top.dir.as_raw_fd(), &top.name, &src, dest_dir.as_raw_fd(), fp(&t.path().join("new/d")), &top.node, Mode::Across);
+    let r = e.transfer(top.dir.as_raw_fd(), &top.name, &src, &Parent::new(dest_dir), fp(&t.path().join("new/d")), &top.node, Mode::Across);
     assert!(matches!(r, Res::Whole(ref p) if *p == fp(&t.path().join("new/d"))));
     assert_eq!(read(&t.path().join("new/d/g")), "g");
     assert!(!t.path().join("a/d").exists());
@@ -829,9 +829,9 @@ fn destination_file_systems_are_found_by_device_number() {
     let t = Temp::new("ops-fs");
     let job = quiet(Resolve::Skip);
     let mut e = Engine::new(&job);
-    let dir = open_dir(t.path()).unwrap();
-    let real = e.dest_fs(dir.as_raw_fd());
-    assert_eq!(real, crate::mounts::read().ok().and_then(|m| file_system(&m, node_at(dir.as_raw_fd(), c".", false).unwrap().dev)));
+    let dir = Parent::new(open_dir(t.path()).unwrap());
+    let real = e.dest_fs(&dir);
+    assert_eq!(real, crate::mounts::read().ok().and_then(|m| file_system(&m, node_at(dir.as_raw_fd(), c".", false).unwrap().dev)).as_deref());
 }
 
 #[test]
@@ -845,7 +845,7 @@ fn fat_destinations_get_safe_names_and_refuse_files_over_four_gibibytes_up_front
     write(&src.join("sub/ok"), "k");
     let dst = t.path().join("dst");
     std::fs::create_dir(&dst).unwrap();
-    let dir = open_dir(&dst).unwrap();
+    let dir = Parent::new(open_dir(&dst).unwrap());
     let dev = node_at(dir.as_raw_fd(), c".", false).unwrap().dev;
     let pretend = |fs: &str| Some((dev, Some(fs.to_owned())));
     let job = quiet(Resolve::Skip);
@@ -866,24 +866,43 @@ fn fat_destinations_get_safe_names_and_refuse_files_over_four_gibibytes_up_front
 
     let huge = Node { mode: libc::S_IFREG | 0o644, size: 5 << 30, ..Node::default() };
     let small = Node { mode: libc::S_IFREG | 0o644, size: 4 << 20, ..Node::default() };
-    let (big_src, big_dst) = (fp(&src.join("movie.mkv")), fp(&dst.join("movie.mkv")));
+    let (big_src, mut big_dst) = (fp(&src.join("movie.mkv")), fp(&dst.join("movie.mkv")));
     let mut e = Engine::new(&job);
     e.dest_fs = pretend("vfat");
-    assert!(e.fits(dir.as_raw_fd(), &big_src, &big_dst, &small));
-    assert!(!e.fits(dir.as_raw_fd(), &big_src, &big_dst, &huge));
+    assert!(e.fits(&dir, &big_src, &mut big_dst, &small));
+    assert!(!e.fits(&dir, &big_src, &mut big_dst, &huge));
     assert!(e.first.as_deref().is_some_and(|m| m.contains("movie.mkv: the file is larger than")), "{:?}", e.first);
     let (asking, seen) = answering(Resolve::Skip, false);
     let mut e = Engine::new(&asking);
     e.dest_fs = pretend("msdos");
-    assert!(!e.fits(dir.as_raw_fd(), &big_src, &big_dst, &huge));
+    assert!(!e.fits(&dir, &big_src, &mut big_dst, &huge));
     let asked = seen.lock().unwrap();
     assert!(asked.len() == 1 && flit_core::limits::too_large(&asked[0]) && asked[0].from.size == 5 << 30 && asked[0].to.size == flit_core::limits::FAT_MAX_FILE);
     assert!(e.first.is_none(), "an answered question is not an error");
     for fs in ["exfat", "ext4"] {
         let mut e = Engine::new(&job);
         e.dest_fs = pretend(fs);
-        assert!(e.fits(dir.as_raw_fd(), &big_src, &big_dst, &huge), "{fs}");
+        assert!(e.fits(&dir, &big_src, &mut big_dst, &huge), "{fs}");
     }
+}
+
+#[test]
+fn batch_parents_share_only_consecutive_siblings_and_keep_per_file_metadata() {
+    let t = Temp::new("batch-parents");
+    let a = fp(&t.file("one", 1));
+    let b = fp(&t.file("two", 2));
+    let sub = t.path().join("child");
+    std::fs::create_dir(&sub).unwrap();
+    let other = fp(&sub.join("three"));
+    let mut last = None;
+    let first = batch_top(&a, &mut last).unwrap();
+    let second = batch_top(&b, &mut last).unwrap();
+    assert!(Rc::ptr_eq(&first.dir, &second.dir));
+    assert_eq!((first.node.size, second.node.size), (1, 2));
+    let child = batch_parent(&other, false, &mut last).unwrap();
+    assert!(!Rc::ptr_eq(&first.dir, &child));
+    let reopened = batch_parent(&a, false, &mut last).unwrap();
+    assert!(!Rc::ptr_eq(&first.dir, &reopened));
 }
 
 #[test]

@@ -104,6 +104,7 @@ name = "parser_process"
 path = "test/parser_process.rs"
 
 [dev-dependencies]
+criterion.workspace = true
 png = { version = "0.18", default-features = false }
 
 [[test]]
@@ -112,6 +113,10 @@ path = "test/gui_snapshots.rs"
 
 [[bench]]
 name = "overlays"
+harness = false
+
+[[bench]]
+name = "disk"
 harness = false
 
 [lints]

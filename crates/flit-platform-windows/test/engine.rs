@@ -396,6 +396,40 @@ fn check_cancelled_quick_copy(merge: bool) {
 }
 
 #[test]
+fn declining_elevation_preserves_quick_copies_and_excludes_them_from_the_shell_retry() {
+    use flit_core::undo::Step;
+    let t = LinkTemp::new("quick-denied");
+    std::fs::write(t.0.join("denied"), vec![7u8; 4 << 20]).unwrap();
+    let denied = t.path("denied");
+    let dest = t.path("out");
+    let mut items = vec![denied.clone()];
+    let mut copied = Vec::new();
+    let pending = t.file("pending");
+    t.file("out/pending");
+    for i in 0..QUICK_MIN {
+        if i == QUICK_MIN / 2 {
+            items.push(pending.clone());
+        }
+        let file = t.file(&format!("small-{i}"));
+        items.push(file.clone());
+        copied.push((file.clone(), dest.join(file.file_name())));
+    }
+    let job = Job::detached(Resolve::Skip);
+    let mut engine = Engine { fail_after_chunk: Some(|n| (n > 0).then_some(ERROR_ACCESS_DENIED)), ..Engine::new(&job) };
+    let Some(FileOp::Copy { items: retry, dest: target }) = engine.copy(&items, &dest) else { panic!("expected an elevation request") };
+    assert_eq!(target, dest);
+    assert_eq!(job.progress().items, QUICK_MIN as u64);
+    assert!(copied.iter().all(|(_, target)| exists(target)));
+    assert_eq!(engine.done, copied);
+    assert_eq!(retry, [denied, pending]);
+    job.ctl().cancel();
+    let report = flit_platform::replay::report(FileOp::Copy { items, dest }, engine.done, Some(undo_fs()), &job);
+    let Some(Step::Checked(undo)) = report.undo.checked else { panic!("missing checked undo") };
+    let [FileOp::Trash(undo)] = undo.steps.as_slice() else { panic!("missing undo for completed copies") };
+    assert_eq!(*undo, copied.into_iter().map(|(_, to)| to).collect::<Vec<_>>());
+}
+
+#[test]
 fn cancelled_quick_copy_keeps_undo_for_completed_top_level_files() {
     check_cancelled_quick_copy(false);
 }

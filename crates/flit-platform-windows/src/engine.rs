@@ -359,41 +359,39 @@ fn quick_copy(from: &FsPath, to: &FsPath) -> windows::core::Result<()> {
     unsafe { CopyFile2(PCWSTR(wide(from).as_ptr()), PCWSTR(wide(to).as_ptr()), Some(&params)) }
 }
 
-fn quick(job: &Job, files: &[(FsPath, FsPath, u64)], across: bool) -> Vec<bool> {
+fn quick(job: &Job, mut files: Vec<(usize, FsPath, FsPath, u64)>, across: bool) -> impl Iterator<Item = (usize, FsPath, FsPath)> {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
-    let done: Vec<AtomicBool> = files.iter().map(|_| AtomicBool::new(false)).collect();
     if files.len() < QUICK_MIN {
-        return vec![false; files.len()];
+        files.clear();
     }
+    let done: Vec<AtomicBool> = files.iter().map(|_| AtomicBool::new(false)).collect();
     let next = AtomicUsize::new(0);
-    std::thread::scope(|s| {
-        for _ in 0..QUICK_THREADS {
-            s.spawn(|| loop {
-                let k = next.fetch_add(1, Relaxed);
-                let Some((from, to, size)) = files.get(k) else { break };
-                if !job.pace_copy(*size) {
-                    break;
-                }
-                if quick_copy(from, to).is_err() {
-                    continue;
-                }
-                if across && delete_file(from).is_err() {
-                    let _ = delete_file(to);
-                    continue;
-                }
-                job.update(|p| {
-                    p.items += 1;
-                    p.bytes += size;
+    if !files.is_empty() {
+        std::thread::scope(|s| {
+            for _ in 0..QUICK_THREADS {
+                s.spawn(|| loop {
+                    let k = next.fetch_add(1, Relaxed);
+                    let Some((_, from, to, size)) = files.get(k) else { break };
+                    if !job.pace_copy(*size) {
+                        break;
+                    }
+                    if quick_copy(from, to).is_err() {
+                        continue;
+                    }
+                    if across && delete_file(from).is_err() {
+                        let _ = delete_file(to);
+                        continue;
+                    }
+                    job.update(|p| {
+                        p.items += 1;
+                        p.bytes += size;
+                    });
+                    done[k].store(true, Relaxed);
                 });
-                done[k].store(true, Relaxed);
-            });
-        }
-    });
-    done.into_iter().map(AtomicBool::into_inner).collect()
-}
-
-fn copied_from(copied: &[bool], start: usize) -> impl Iterator<Item = usize> + '_ {
-    copied.iter().enumerate().skip(start).filter_map(|(i, &done)| done.then_some(i))
+            }
+        });
+    }
+    files.into_iter().zip(done).filter_map(|((i, from, to, _), ok)| ok.into_inner().then_some((i, from, to)))
 }
 
 pub(crate) struct Engine<'a> {
@@ -810,39 +808,43 @@ impl<'a> Engine<'a> {
                 return out;
             }
         };
-        let small: Vec<u32> = match mode {
+        let files = match mode {
             Mode::Move => Vec::new(),
-            _ => (0..l.len() as u32).filter(|&i| !is_dir(&l.entries[i as usize].meta()) && l.entries[i as usize].size <= QUICK_MAX).collect(),
+            _ => l
+                .entries
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| !is_dir(&entry.meta()) && entry.size <= QUICK_MAX)
+                .map(|(i, entry)| {
+                    let name = l.name(i as u32);
+                    (i, src.join(name), dst.join(name), entry.size)
+                })
+                .collect(),
         };
-        let files: Vec<(FsPath, FsPath, u64)> = small.iter().map(|&i| (src.join(l.name(i)), dst.join(l.name(i)), l.entries[i as usize].size)).collect();
-        let mut copied = vec![false; l.len()];
-        for (&i, ok) in small.iter().zip(quick(self.job, &files, mode == Mode::Across)) {
-            copied[i as usize] = ok;
-        }
+        let mut copied = quick(self.job, files, mode == Mode::Across).peekable();
         for i in 0..l.len() as u32 {
             if self.stopped() {
                 out.skip();
-                for k in copied_from(&copied, i as usize) {
-                    let name = l.name(k as u32);
-                    out.add(src.join(name), Res::Whole(dst.join(name)));
+                for (_, from, to) in copied {
+                    out.add(from, Res::Whole(to));
                 }
                 break;
             }
-            let name = l.name(i);
-            let s = src.join(name);
-            if copied[i as usize] {
-                out.add(s, Res::Whole(dst.join(name)));
+            if let Some((_, from, to)) = copied.next_if(|(k, ..)| *k == i as usize) {
+                out.add(from, Res::Whole(to));
                 continue;
             }
+            let name = l.name(i);
+            let s = src.join(name);
             let result = self.transfer(&s, dst.join(name), l.entries[i as usize].meta(), mode, false);
             out.add(s, result);
         }
         out
     }
 
-    fn stat_all(&mut self, items: &[FsPath]) -> Vec<Option<Meta>> {
+    fn stat_all<'b>(&mut self, items: impl IntoIterator<Item = &'b FsPath>) -> Vec<Option<Meta>> {
         items
-            .iter()
+            .into_iter()
             .map(|p| {
                 let m = stat(p);
                 if m.is_none() {
@@ -1049,20 +1051,27 @@ impl<'a> Engine<'a> {
         self.running(total);
         self.touch(Some(dest.clone()));
         let mut shell = Vec::new();
-        let small: Vec<usize> = if self.job.has_companion_groups() { Vec::new() } else { (0..items.len()).filter(|&k| native[k] && metas[k].is_some_and(|m| !is_dir(&m) && m.size <= QUICK_MAX) && !items[k].parent().is_some_and(|p| same(&p, dest))).collect() };
-        let files: Vec<(FsPath, FsPath, u64)> = small.iter().map(|&k| (items[k].clone(), dest.join(items[k].file_name()), metas[k].map_or(0, |m| m.size))).collect();
-        let mut copied = vec![false; items.len()];
-        for (&k, ok) in small.iter().zip(quick(self.job, &files, false)) {
-            copied[k] = ok;
-        }
+        let files = if self.job.has_companion_groups() || items.len() < QUICK_MIN {
+            Vec::new()
+        } else {
+            items
+                .iter()
+                .enumerate()
+                .filter_map(|(k, item)| {
+                    let meta = metas[k]?;
+                    (native[k] && !is_dir(&meta) && meta.size <= QUICK_MAX && !item.parent().is_some_and(|p| same(&p, dest))).then(|| (k, item.clone(), dest.join(item.file_name()), meta.size))
+                })
+                .collect()
+        };
+        let mut copied = quick(self.job, files, false).peekable();
         for (k, item) in items.iter().enumerate() {
             if self.stopped() {
-                self.done.extend(copied_from(&copied, k).map(|i| (items[i].clone(), dest.join(items[i].file_name()))));
+                self.done.extend(copied.map(|(_, from, to)| (from, to)));
                 break;
             }
             let Some(m) = metas[k] else { continue };
-            if copied[k] {
-                self.done.push((item.clone(), dest.join(item.file_name())));
+            if let Some((_, from, to)) = copied.next_if(|(i, ..)| *i == k) {
+                self.done.push((from, to));
                 continue;
             }
             if !native[k] {
@@ -1078,7 +1087,13 @@ impl<'a> Engine<'a> {
                 if self.job.has_companion_groups() {
                     shell.push(item.clone());
                 } else {
-                    shell.extend(items[k..].iter().cloned());
+                    let mut start = k;
+                    for (completed, from, to) in copied {
+                        self.done.push((from, to));
+                        shell.extend_from_slice(&items[start..completed]);
+                        start = completed + 1;
+                    }
+                    shell.extend_from_slice(&items[start..]);
                     break;
                 }
             }
@@ -1088,8 +1103,7 @@ impl<'a> Engine<'a> {
 
     fn moves(&mut self, pairs: &[(FsPath, FsPath)]) -> Option<FileOp> {
         self.job.update(|p| p.stage = Stage::Preparing);
-        let froms: Vec<FsPath> = pairs.iter().map(|(f, _)| f.clone()).collect();
-        let metas = self.stat_all(&froms);
+        let metas = self.stat_all(pairs.iter().map(|(from, _)| from));
         let mut total = Tally::default();
         let across = |(f, t): &(FsPath, FsPath)| !f.root_bytes().eq_ignore_ascii_case(t.root_bytes());
         let mut far = Tally::default();

@@ -1,4 +1,4 @@
-use crate::index::{self, entry_text, rar_error, sevenz_error, Raw};
+use crate::index::{self, rar_error, sevenz_error, Raw};
 use crate::{corrupt, io_error};
 use flit_core::archive::Format;
 use flit_platform::PlatformError;
@@ -24,19 +24,33 @@ fn sniffed(path: &Path) -> Result<Format, PlatformError> {
 }
 
 fn named(raws: Vec<Raw>) -> Vec<Member> {
-    raws.into_iter().filter(|r| !r.dir && !r.link).take(MAX_MEMBERS).map(|r| Member { name: entry_text(&r.name, r.utf8, None), size: r.size }).collect()
+    raws.into_iter()
+        .filter(|r| !r.dir && !r.link)
+        .take(MAX_MEMBERS)
+        .map(|r| {
+            let name = String::from_utf8(r.name).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+            Member { name, size: r.size }
+        })
+        .collect()
 }
 
 fn tar_file(path: &Path) -> Result<BufReader<File>, PlatformError> {
     Ok(BufReader::new(File::open(path).map_err(io_error)?))
 }
 
-struct TarReader {
+pub(crate) struct ArchiveReader {
     file: BufReader<File>,
     position: u64,
+    end: u64,
 }
 
-impl Read for TarReader {
+impl ArchiveReader {
+    pub(crate) fn new(file: BufReader<File>) -> Self {
+        Self { file, position: 0, end: u64::MAX }
+    }
+}
+
+impl Read for ArchiveReader {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let n = self.file.read(buf)?;
         self.position += n as u64;
@@ -44,21 +58,32 @@ impl Read for TarReader {
     }
 }
 
-impl Seek for TarReader {
+impl Seek for ArchiveReader {
     fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
-        match from {
-            SeekFrom::Current(n) if n >= 0 && n as u64 <= self.file.buffer().len() as u64 => {
-                self.file.consume(n as usize);
-                self.position += n as u64;
+        let forward = match from {
+            SeekFrom::Current(n) if n >= 0 => Some(n as u64),
+            SeekFrom::Start(at) => at.checked_sub(self.position),
+            _ => None,
+        };
+        if let Some(n) = forward {
+            if n > self.end.saturating_sub(self.position) {
+                return Err(io::ErrorKind::UnexpectedEof.into());
             }
-            _ => self.position = self.file.seek(from)?,
+            if n <= self.file.buffer().len() as u64 {
+                self.file.consume(n as usize);
+                self.position += n;
+                return Ok(self.position);
+            }
         }
+        self.position = self.file.seek(from)?;
         Ok(self.position)
     }
 }
 
-fn seekable_tar(path: &Path) -> Result<tar::Archive<TarReader>, PlatformError> {
-    Ok(tar::Archive::new(TarReader { file: tar_file(path)?, position: 0 }))
+pub(crate) fn seekable_tar(path: &Path) -> Result<tar::Archive<ArchiveReader>, PlatformError> {
+    let file = tar_file(path)?;
+    let end = file.get_ref().metadata().map_err(io_error)?.len();
+    Ok(tar::Archive::new(ArchiveReader { file, position: 0, end }))
 }
 
 fn tar_damaged(e: io::Error) -> PlatformError {
@@ -87,7 +112,11 @@ fn tar_member<R: Read>(entries: tar::Entries<'_, R>, name: &str, max: u64, strea
         let e = e.map_err(tar_damaged)?;
         if tar_regular(&e) && String::from_utf8_lossy(&e.path_bytes()) == name {
             let size = e.size();
-            return capped(e, size, max);
+            let data = capped(e, size, max)?;
+            if data.len() as u64 != size {
+                return Err(tar_damaged(io::ErrorKind::UnexpectedEof.into()));
+            }
+            return Ok(data);
         }
         if streamed {
             skipped = skipped.saturating_add(e.size());
@@ -135,7 +164,7 @@ pub fn read_member(path: &Path, name: &str, max: u64) -> Result<Vec<u8>, Platfor
             let mut f = File::open(path).map_err(io_error)?;
             let len = f.metadata().map_err(io_error)?.len();
             let raws = index::zip_entries(&mut f, len, 0)?;
-            let ordinal = raws.iter().position(|r| !r.dir && entry_text(&r.name, r.utf8, None) == name).ok_or_else(missing)?;
+            let ordinal = raws.iter().position(|r| !r.dir && String::from_utf8_lossy(&r.name) == name).ok_or_else(missing)?;
             let mut zip = zip::ZipArchive::new(BufReader::new(f)).map_err(|e| corrupt(&format!("The ZIP archive cannot be read: {e}")))?;
             let k = if zip.len() == raws.len() { Some(ordinal) } else { zip.index_for_name(name) };
             let entry = zip.by_index(k.ok_or_else(missing)?).map_err(|e| corrupt(&format!("The ZIP entry cannot be read: {e}")))?;
