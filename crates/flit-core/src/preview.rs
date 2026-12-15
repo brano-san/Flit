@@ -32,6 +32,27 @@ pub const MAX_PROPS: usize = 120;
 pub const FOLDER_ROWS: usize = 2_000;
 pub const PRETTY_FILE_LIMIT: u64 = 8 << 20;
 
+pub(crate) fn lowercase_contains(text: &str, query: &str, scratch: &mut String) -> bool {
+    if text.is_ascii() {
+        if query.len() > text.len() || !query.is_ascii() {
+            return false;
+        }
+        scratch.clear();
+        if text.len() >= 64 * 1024 {
+            scratch.reserve_exact(text.len());
+        }
+        scratch.push_str(text);
+        scratch.make_ascii_lowercase();
+    } else if text.len() >= 4096 || text.contains('Σ') {
+        return text.to_lowercase().contains(query);
+    } else {
+        scratch.clear();
+        scratch.reserve(text.len());
+        scratch.extend(text.chars().flat_map(char::to_lowercase));
+    }
+    scratch.contains(query)
+}
+
 pub fn raster_dimensions(width: u32, height: u32, limit: u32) -> (u32, u32) {
     let side = width.max(height).max(1);
     let scale = (limit.clamp(1, COPY_PX) as f64 / side as f64).min(1.0);

@@ -3,6 +3,8 @@ mod measure {
     pub(super) use allocations::sample;
 }
 use criterion::{criterion_group, criterion_main, BatchSize, Criterion};
+use flit_core::hash::FxHashSet;
+use flit_core::input::{Event, Key, Mods};
 use flit_core::listing::{ChangeKind, DirStats, Label};
 use flit_core::tags::{FileKey, TagStore, Tagged, Tags, MAX_TAGS};
 use flit_core::sort::{self, CaseMode, ViewSpec};
@@ -101,7 +103,60 @@ fn poll(app: &mut App) {
     assert_eq!(app.drain_effects().filter(|e| matches!(e, Effect::Provider { req: ProviderRequest::List { .. }, .. })).count(), 256);
 }
 
+fn wide_tree(c: &mut Criterion) {
+    let fill = |builder: &mut ListingBuilder<'_>, n| {
+        builder.push(b"root", DIR);
+        for i in 0..n {
+            builder.push_nested(format!("item{i}").as_bytes(), Meta::default(), 0, b"root");
+        }
+    };
+    let mut app = tree_with(true, 1, |builder| fill(builder, 100_000));
+    let now = Instant::now();
+    assert!(app.run_action("list.first", now));
+    let key = |app: &mut App, key, shift| {
+        app.on_event(&Event::Key { key, mods: Mods { shift, ..Default::default() }, pressed: true }, now);
+        app.drain_effects().for_each(drop);
+    };
+    key(&mut app, Key::Right, false);
+    assert_eq!(app.tab().rows(), 100_001);
+    key(&mut app, Key::Left, true);
+    assert_eq!(app.tab().rows(), 1);
+    bench(c, "repeat_shift_left", || {
+        key(&mut app, Key::Left, true);
+        assert_eq!(app.tab().rows(), 1);
+    });
+    let snap = |n| {
+        let path = FsPath::parse(r"C:\bench").ok_or("path").unwrap_or_else(measure::fail);
+        snapshot(path, 1, ViewSpec { tree: true, deep: true, ..Default::default() }, |builder| fill(builder, n))
+    };
+    let large = snap(100_000);
+    let closed = || {
+        let mut view = DirView::new(large.clone());
+        view.set_shape(Some(FxHashSet::default()), FxHashSet::default());
+        assert_eq!(view.rows().len(), 1);
+        view
+    };
+    let expand = |view: &mut DirView| {
+        view.set_shape(Some(FxHashSet::from_iter([b"root".to_vec()])), FxHashSet::default());
+        assert_eq!(view.rows().len(), 100_001);
+    };
+    c.bench_function("cold_expand", |b| {
+        if std::env::var_os("FLIT_BENCH_ALLOC").is_some() {
+            let mut view = closed();
+            let (_, calls, bytes, _, peak) = measure::sample(|| expand(&mut view));
+            eprintln!("allocations cold_expand {calls} {bytes} peak={peak}");
+            let small = snap(1);
+            view.replace(small.clone());
+            assert_eq!(view.rows().len(), 2);
+            let (_, _, _, live, _) = measure::sample(|| drop(view));
+            eprintln!("tree_after_replace retained={}", -live);
+        }
+        b.iter_batched_ref(closed, expand, BatchSize::PerIteration);
+    });
+}
+
 fn trees(c: &mut Criterion) {
+    wide_tree(c);
     for depth in [256, 512, 1024] {
         let mut app = unrelated_branch(depth);
         let now = Instant::now();
@@ -226,8 +281,11 @@ fn updates(c: &mut Criterion) {
 }
 
 fn tags(c: &mut Criterion) {
+    bench(c, "tags_empty_snapshot", || Arc::new(Tags::default()));
     let folder = FsPath::parse(r"C:\photos").ok_or("path").unwrap_or_else(measure::fail);
     let mut store = TagStore::default();
+    store.files.insert(FileKey { volume: 1, id: 0 }, Tagged { mask: 1, path: folder.join(b"photo0") });
+    bench(c, "tags_single_snapshot", || Arc::new(Tags::new(1, &store, &Default::default())));
     for k in 1..MAX_TAGS {
         store.add(&format!("tag{k}"), 0).unwrap_or_else(measure::fail);
     }

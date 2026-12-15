@@ -59,6 +59,35 @@ fn requests(app: &mut App) -> Vec<PreviewRequest> {
 const NO: Mods = Mods { ctrl: false, shift: false, alt: false };
 
 #[test]
+fn folder_filter_counts_all_matching_rows_including_those_outside_the_viewport() {
+    let mut a = app((1200, 700));
+    a.set_pane_state(PaneState { visible: true, ..Default::default() });
+    select(&mut a, "docs");
+    frame(&mut a);
+    let mut f = FolderSummary::default();
+    for i in 0..100 {
+        f.add(format!("Документ {i}.txt").as_bytes(), false, false, i, 1);
+    }
+    f.add(b"other.txt", false, false, 1, 0);
+    f.add("ΟΣ".as_bytes(), true, false, 0, 0);
+    a.on_preview(a.preview.gen, PreviewData::Folder(f.finish(true)));
+    frame(&mut a);
+    assert_eq!(a.preview.folder_shown, 102);
+    assert!(a.run_action("inspector.filter", Instant::now()));
+    a.on_event(&Event::Char('д'), Instant::now());
+    frame(&mut a);
+    assert_eq!(a.preview.folder_shown, 100);
+    a.on_event(&Event::Char('z'), Instant::now());
+    frame(&mut a);
+    assert_eq!(a.preview.folder_shown, 0);
+    press(&mut a, Key::Backspace, NO);
+    press(&mut a, Key::Backspace, NO);
+    a.on_event(&Event::Char('ς'), Instant::now());
+    frame(&mut a);
+    assert_eq!(a.preview.folder_shown, 1);
+}
+
+#[test]
 fn a_handler_that_stops_responding_gives_way_to_flits_own_preview() {
     let mut a = app((1200, 700));
     a.set_pane_state(PaneState { visible: true, ..Default::default() });

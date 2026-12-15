@@ -1,5 +1,71 @@
 use super::*;
 
+fn reference_rows(data: &Data, query: &str) -> Vec<u32> {
+    let matches = |s: &str| s.contains(query) || s.to_lowercase().contains(query);
+    let mut matched = vec![false; data.nodes.len()];
+    for (i, node) in data.nodes.iter().enumerate().rev() {
+        let id = i as u32;
+        if matched[i] || id != 0 && matches(&data.key(id)) || !matches!(data.raw(id).as_bytes()[0], b'[' | b'{') && matches(&data.value(id)) {
+            matched[i] = true;
+            matched[node.parent as usize] = true;
+        }
+    }
+    matched.iter().enumerate().filter_map(|(i, &keep)| keep.then_some(i as u32)).collect()
+}
+
+#[test]
+fn filtering_preserves_unicode_context_escapes_indices_and_ancestors() {
+    for text in [
+        r#"[{"Документ":"данные","key":"AΣ'B","nested":[true,null,{"İ":"ΑΘΉΝΑΣ"}]},{"д\u043Eм":"\u0414ом","K":"K","K":"É"},0,1.2e+3,"É","ß","𐐀","ΟΣ","AΣ́","Σ","x","last"]"#,
+        r#"{"a":[],"a":{"b":[{},{"C":"\ud83d\ude00"}]},"ABC":"abc","x\ty":"a\nB"}"#,
+        r#""ДОКУМЕНТ""#,
+        "false",
+        "[]",
+    ] {
+        let data = parse(text.as_bytes(), b"json", || true).unwrap().data;
+        for query in ["", "$", "документ", "ДОКУМЕНТ", "дом", "σ", "ς", "ος", "σ'", "ας", "i\u{307}", "i", "k", "e\u{301}", "é", "ss", "𐐨", "😀", "x\ty", "\nb", "0", "1", "10", "true", "null", "+3", "abc", "ABC", "aBc", "missing"] {
+            let filter = Filter { data: data.clone(), gen: 0, cancel: GenToken::default(), query: query.into() };
+            assert_eq!(filter.run().unwrap(), reference_rows(&data, query), "{text} {query:?}");
+        }
+    }
+}
+
+#[test]
+fn long_mixed_fields_bypass_the_scalar_lowercase_buffer() {
+    let mut scratch = String::with_capacity(16);
+    let before = scratch.capacity();
+    for suffix in ["Д", "İ", "Σ", "Σ'B"] {
+        let text = format!("{}{suffix}", "X".repeat(4096));
+        let lower = text.to_lowercase();
+        for query in ["xд", "xi\u{307}", "xς", "xσ'b", "missing"] {
+            assert_eq!(crate::preview::lowercase_contains(&text, query, &mut scratch), lower.contains(query));
+        }
+        assert_eq!(scratch.capacity(), before);
+    }
+}
+
+#[test]
+fn large_ascii_fields_do_not_double_the_buffer_for_one_extra_byte() {
+    let mut scratch = String::new();
+    let text = "X".repeat(3 * 1024 * 1024 + 1);
+    for field in [&text[1..], &text] {
+        assert!(!crate::preview::lowercase_contains(field, "missing", &mut scratch));
+        assert!(scratch.capacity() <= text.len() + 64 * 1024, "{}", scratch.capacity());
+    }
+}
+
+#[test]
+fn cancelled_filter_does_not_publish_partial_rows() {
+    let text = format!("[{}true]", "null,".repeat(4096));
+    let data = parse(text.as_bytes(), b"json", || true).unwrap().data;
+    let filter = Filter { data, gen: 1, cancel: GenToken::default(), query: "null".into() };
+    assert_eq!(filter.run(), None);
+    filter.cancel.set(1);
+    assert_eq!(filter.run().unwrap().len(), 4097);
+    filter.cancel.set(2);
+    assert_eq!(filter.run(), None);
+}
+
 #[test]
 fn large_tree_does_not_keep_thousands_of_spare_node_slots() {
     let text = format!("[{}true]", "null,".repeat(10_000));

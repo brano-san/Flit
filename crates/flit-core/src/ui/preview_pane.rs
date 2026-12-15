@@ -341,6 +341,7 @@ pub(super) struct PreviewPane {
     content: Content,
     scroll: f32,
     extent: f32,
+    folder_shown: usize,
     hscroll: f32,
     hmax: f32,
     card_scroll: f32,

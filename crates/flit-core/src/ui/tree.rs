@@ -1,10 +1,11 @@
 use super::tab::TreeFold;
 use super::{App, Effect, Focus, LayoutMode, Tab};
-use crate::hash::{FxHashMap, FxHashSet};
+use crate::hash::{hash, FxHashMap, FxHashSet};
 use crate::input::{Key, Mods};
 use crate::provider::{GenToken, ProviderRequest, SnapshotSlot};
 use crate::render::Rect;
 use crate::view::{rel_path, Line};
+use hashbrown::HashTable;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -24,7 +25,7 @@ pub(super) struct Probe {
 
 #[derive(Default)]
 pub(super) struct TreeState {
-    pub open: FxHashSet<Vec<u8>>,
+    saved_open: FxHashSet<Vec<u8>>,
     pub loaded: FxHashSet<Vec<u8>>,
     pub probes: Vec<Probe>,
     pub swallow: Option<char>,
@@ -32,7 +33,7 @@ pub(super) struct TreeState {
 
 impl TreeState {
     pub(super) fn reset(&mut self) {
-        self.open.clear();
+        self.saved_open.clear();
         self.loaded.clear();
         self.drop_probes();
     }
@@ -42,31 +43,58 @@ impl TreeState {
             p.cancel.set(u64::MAX);
         }
     }
+}
 
-    fn close(&mut self, rel: &[u8], sep: u8, all: bool) {
+impl Tab {
+    fn open_paths(&self) -> &FxHashSet<Vec<u8>> {
+        self.view.as_ref().and_then(|v| v.tree_open()).unwrap_or(&self.tree.saved_open)
+    }
+
+    fn edit_open_paths(&mut self, edit: impl FnOnce(&mut FxHashSet<Vec<u8>>) -> bool) {
+        if let Some(view) = self.view.as_mut().filter(|v| v.tree_open().is_some()) {
+            view.edit_tree_paths(edit);
+        } else {
+            edit(&mut self.tree.saved_open);
+        }
+    }
+
+    fn open_branch(&mut self, rel: Vec<u8>) {
+        self.edit_open_paths(|paths| paths.insert(rel));
+    }
+
+    pub(super) fn save_tree_paths(&mut self) {
+        if let Some(view) = &mut self.view {
+            view.edit_tree_paths(|paths| {
+                self.tree.saved_open = std::mem::take(paths);
+                !self.tree.saved_open.is_empty()
+            });
+        }
+    }
+
+    fn close_branch(&mut self, rel: &[u8], sep: u8, all: bool) {
         if all {
             self.close_branches(|path| path.starts_with(rel) && (path.len() == rel.len() || path[rel.len()] == sep));
         } else {
-            self.open.remove(rel);
+            self.edit_open_paths(|paths| paths.remove(rel));
         }
     }
 
     fn close_branches(&mut self, mut matches: impl FnMut(&[u8]) -> bool) {
-        self.open.retain(|path| !matches(path));
-        for probe in &mut self.probes {
+        self.edit_open_paths(|paths| {
+            let before = paths.len();
+            paths.retain(|path| !matches(path));
+            paths.len() != before
+        });
+        for probe in &mut self.tree.probes {
             if probe.all && matches(&probe.rel) {
                 probe.all = false;
             }
         }
     }
-}
 
-impl Tab {
     pub(super) fn apply_shape(&mut self) {
-        let tree = (self.mode == LayoutMode::Tree).then(|| self.tree.open.clone());
-        let hidden = self.hidden_types.clone();
         if let Some(v) = &mut self.view {
-            v.set_shape(tree, hidden);
+            v.apply_shape(self.mode == LayoutMode::Tree, &mut self.tree.saved_open, &self.hidden_types);
         }
     }
 
@@ -106,28 +134,39 @@ impl App {
 
     fn rel_of(&self, i: u32) -> Option<Vec<u8>> {
         let v = self.tab().view.as_ref()?;
-        let mut rel = Vec::new();
-        rel_path(v.listing(), i, v.separator(), &mut rel);
+        let l = v.listing();
+        let mut rel = Vec::with_capacity(rel_len(l, i));
+        rel_path(l, i, v.separator(), &mut rel);
         Some(rel)
     }
 
     pub(super) fn is_open_in_tree(&self, i: u32) -> bool {
-        self.rel_of(i).is_some_and(|r| self.tab().tree.open.contains(&r))
+        let Some(v) = &self.tab().view else { return false };
+        let l = v.listing();
+        if l.folder(i).is_empty() {
+            return self.tab().open_paths().contains(l.name(i));
+        }
+        self.rel_of(i).is_some_and(|r| self.tab().open_paths().contains(&r))
     }
 
     fn tree_targets(&self, parents: bool) -> Vec<u32> {
         let t = self.tab();
         let Some(v) = &t.view else { return Vec::new() };
         let l = v.listing();
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(v.selected_count().max(1));
+        out.extend(v.selected());
+        if out.is_empty() {
+            out.extend(v.focus);
+        }
+        let parents = parents && out.len() < l.len();
         let mut wanted = FxHashSet::default();
-        for i in t.selection() {
-            if l.entries[i as usize].is_dir() {
-                out.push(i);
-            } else if parents && !l.folder(i).is_empty() {
+        out.retain(|&i| {
+            let dir = l.entries[i as usize].is_dir();
+            if !dir && parents && !l.folder(i).is_empty() {
                 wanted.insert(parent_parts(l.folder(i), v.separator()));
             }
-        }
+            dir
+        });
         if !wanted.is_empty() {
             for (p, entry) in l.entries.iter().enumerate() {
                 let i = p as u32;
@@ -184,24 +223,39 @@ impl App {
         let (before, targets) = (self.shown_rows(), self.tree_targets(true));
         let sep = self.tab().view.as_ref().map_or(b'\\', |v| v.separator());
         if all && targets.len() > 4 {
-            let paths: FxHashSet<_> = targets.iter().filter_map(|&i| self.rel_of(i)).collect();
+            let Some(snap) = self.tab().view.as_ref().map(|v| v.snap().clone()) else { return };
+            let l = &snap.listing;
+            let mut paths = HashTable::with_capacity(targets.len());
+            let mut scratch = Vec::new();
+            for &i in &targets {
+                rel_path(l, i, sep, &mut scratch);
+                paths.insert_unique(hash(&scratch), i, |&j| hash(&self.rel_of(j).unwrap_or_default()));
+            }
+            let mut contains = |path: &[u8]| {
+                paths
+                    .find(hash(path), |&i| {
+                        rel_path(l, i, sep, &mut scratch);
+                        scratch == path
+                    })
+                    .is_some()
+            };
             let mut lengths = None;
-            self.tab_mut().tree.close_branches(|path| {
-                if paths.contains(path) {
+            self.tab_mut().close_branches(|path| {
+                if contains(path) {
                     return true;
                 }
                 let lengths = lengths.get_or_insert_with(|| {
-                    let mut lengths: Vec<_> = paths.iter().map(Vec::len).collect();
+                    let mut lengths: Vec<_> = targets.iter().map(|&i| rel_len(l, i)).collect();
                     lengths.sort_unstable();
                     lengths.dedup();
                     lengths
                 });
-                lengths.iter().take_while(|&&len| len < path.len()).any(|&len| path[len] == sep && paths.contains(&path[..len]))
+                lengths.iter().take_while(|&&len| len < path.len()).any(|&len| path[len] == sep && contains(&path[..len]))
             });
         } else {
             for &i in &targets {
                 if let Some(rel) = self.rel_of(i) {
-                    self.tab_mut().tree.close(&rel, sep, all);
+                    self.tab_mut().close_branch(&rel, sep, all);
                 }
             }
         }
@@ -214,8 +268,8 @@ impl App {
         let Some(i) = self.tab().view.as_ref().and_then(|v| v.rows().get(row).copied()) else { return };
         let Some(rel) = self.rel_of(i) else { return };
         let (before, sep) = (self.shown_rows(), self.tab().view.as_ref().map_or(b'\\', |v| v.separator()));
-        if self.tab().tree.open.contains(&rel) {
-            self.tab_mut().tree.close(&rel, sep, all);
+        if self.tab().open_paths().contains(&rel) {
+            self.tab_mut().close_branch(&rel, sep, all);
         } else {
             self.expand(vec![rel], if all { Expansion::Recursive } else { Expansion::Open });
         }
@@ -242,7 +296,7 @@ impl App {
                     let rel = self.rel_of(p).filter(|_| all);
                     if let Some(rel) = &rel {
                         let sep = self.tab().view.as_ref().map_or(b'\\', |v| v.separator());
-                        self.tab_mut().tree.close(rel, sep, true);
+                        self.tab_mut().close_branch(rel, sep, true);
                     }
                     if let Some(v) = &mut self.tab_mut().view {
                         v.clear_selection();
@@ -298,17 +352,18 @@ impl App {
         let deep = t.deep_loaded();
         let all = mode != Expansion::Open;
         let single_reply = mode == Expansion::Children && roots.len() == 1;
+        let snap = t.view.as_ref().filter(|_| all).map(|v| (v.snap().clone(), v.separator()));
         let mut children = None;
         let mut requests = Vec::new();
         let mut stack: Vec<_> = roots.into_iter().rev().map(|rel| (rel, mode != Expansion::Children)).collect();
         while let Some((rel, open)) = stack.pop() {
             if open && !deep && !t.tree.loaded.contains(&rel) {
-                t.tree.open.insert(rel.clone());
+                t.open_branch(rel.clone());
                 requests.push(rel);
                 continue;
             }
-            if let Some(v) = t.view.as_ref().filter(|_| all) {
-                let l = v.listing();
+            if let Some((snap, sep)) = &snap {
+                let l = &snap.listing;
                 let dirs = l.entries.iter().enumerate().filter(|(_, entry)| entry.is_dir() && entry.attrs & crate::listing::attr::DELETED == 0).map(|(i, _)| i as u32);
                 let indices = if single_reply && !open {
                     dirs.filter(|&i| l.folder(i) == rel).collect()
@@ -327,12 +382,12 @@ impl App {
                 };
                 for i in indices.into_iter().rev() {
                     let mut child = Vec::with_capacity(rel.len() + 1 + l.name(i).len());
-                    rel_path(l, i, v.separator(), &mut child);
+                    rel_path(l, i, *sep, &mut child);
                     stack.push((child, true));
                 }
             }
             if open {
-                t.tree.open.insert(rel);
+                t.open_branch(rel);
             }
         }
         if requests.is_empty() {
@@ -362,7 +417,7 @@ impl App {
         if k != self.tabs.cur || self.tabs.items[k].mode != LayoutMode::Tree {
             return;
         }
-        let mut open: Vec<Vec<u8>> = self.tabs.items[k].tree.open.iter().cloned().collect();
+        let mut open: Vec<Vec<u8>> = self.tabs.items[k].open_paths().iter().cloned().collect();
         open.sort_unstable_by_key(|r| r.len());
         self.expand(open, Expansion::Open);
     }
@@ -399,10 +454,10 @@ impl App {
             if k == self.tabs.cur {
                 changed = true;
                 if !recursive.is_empty() {
-                    let open = t.tree.open.len();
+                    let open = t.open_paths().len();
                     self.expand(recursive, Expansion::Children);
                     let t = &mut self.tabs.items[k];
-                    if t.tree.open.len() != open {
+                    if t.open_paths().len() != open {
                         t.apply_shape();
                     }
                 }
@@ -440,6 +495,11 @@ impl App {
             }
         });
     }
+}
+
+fn rel_len(l: &crate::Listing, i: u32) -> usize {
+    let folder = l.folder(i);
+    folder.len() + usize::from(!folder.is_empty()) + l.name(i).len()
 }
 
 fn parent_parts(folder: &[u8], sep: u8) -> (&[u8], &[u8]) {

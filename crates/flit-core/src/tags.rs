@@ -3,6 +3,7 @@ use crate::i18n::S;
 use crate::listing::Meta;
 use crate::path::FsPath;
 use serde::{Deserialize, Serialize};
+use smallvec::SmallVec;
 use std::sync::{Arc, RwLock};
 
 pub const MAX_TAGS: usize = 32;
@@ -185,7 +186,7 @@ pub struct Tags {
     pub defs: Vec<Tag>,
     masks: FxHashMap<FileKey, u32>,
     low_ids: Vec<u64>,
-    counts: [usize; MAX_TAGS],
+    counts: SmallVec<[usize; 1]>,
     pub files: Vec<TaggedFile>,
 }
 
@@ -210,7 +211,8 @@ impl Tags {
                 TaggedFile { path: f.path.clone(), mask: f.mask, meta, present: present && !crate::recycle::in_bin(&f.path) }
             })
             .collect();
-        Self { version, defs: store.tags.clone(), masks, low_ids, counts, files }
+        let used = counts.iter().rposition(|&n| n != 0).map_or(0, |k| k + 1);
+        Self { version, defs: store.tags.clone(), masks, low_ids, counts: SmallVec::from_slice(&counts[..used]), files }
     }
 
     #[inline]

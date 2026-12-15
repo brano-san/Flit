@@ -1,5 +1,7 @@
-#[path = "../../../tools/measure/bench.rs"]
-mod measure;
+mod measure {
+    include!("../../../tools/measure/bench.rs");
+    pub(super) use allocations::sample;
+}
 #[path = "workloads/frame.rs"]
 mod frame;
 
@@ -238,17 +240,47 @@ fn distinct_prefixes(c: &mut Criterion) {
     });
 }
 
+fn long_json_fields(c: &mut Criterion) {
+    let mib = 1 << 20;
+    for name in ["long_tail", "mixed_chunks", "long_ascii", "growing"] {
+        let mut job = None;
+        c.bench_function(name, |b| {
+            let filter = job.get_or_insert_with(|| {
+                let text = match name {
+                    "long_tail" => format!(r#""{}Д""#, "X".repeat(4 * mib)),
+                    "mixed_chunks" => format!("[{}]", vec![format!(r#""{}Д""#, "X".repeat(4096)); 1024].join(",")),
+                    "long_ascii" => format!(r#""{}""#, "X".repeat(4 * mib)),
+                    _ => format!(r#"["{}X","{}"]"#, "X".repeat(3 * mib), "X".repeat(3 * mib)),
+                };
+                let tree = json::parse(text.as_bytes(), b"json", || true).unwrap_or_else(measure::fail);
+                let filter = json::Filter { gen: 0, cancel: Default::default(), data: tree.data, query: "missing".into() };
+                assert!(filter.run().is_some_and(|rows| rows.is_empty()));
+                filter
+            });
+            let run = || black_box(&*filter).run().ok_or("cancelled JSON filter").unwrap_or_else(measure::fail);
+            if std::env::var_os("FLIT_BENCH_ALLOC").is_some() {
+                let (_, calls, bytes, _, peak) = measure::sample(run);
+                eprintln!("allocations {name} {calls} {bytes} peak={peak}");
+            }
+            b.iter(run);
+        });
+    }
+}
+
 fn inspector(c: &mut Criterion) {
+    long_json_fields(c);
     let record = r#"{"name":"Документ","id":123,"tags":["photo","work"],"meta":{"pending":false,"size":128}}"#;
     let data = format!("[{}]", vec![record; 10_000].join(","));
     let parse = || json::parse(black_box(data.as_bytes()), b"json", || true).unwrap_or_else(measure::fail);
     let tree = parse();
     assert_eq!(tree.data.nodes.len(), 90_001);
     bench(c, "json_tree_10k", parse);
-    let filter = json::Filter { gen: 0, cancel: Default::default(), data: tree.data, query: "документ".into() };
-    let search = || black_box(&filter).run().ok_or("cancelled JSON filter").unwrap_or_else(measure::fail);
-    assert_eq!(search().len(), 20_001);
-    bench(c, "json_filter_10k", search);
+    for (name, query, expected) in [("json_filter_10k", "документ", 20_001), ("json_filter_miss_10k", "missing", 0), ("json_filter_index_10k", "9999", 2)] {
+        let filter = json::Filter { gen: 0, cancel: Default::default(), data: tree.data.clone(), query: query.into() };
+        let search = || black_box(&filter).run().ok_or("cancelled JSON filter").unwrap_or_else(measure::fail);
+        assert_eq!(search().len(), expected);
+        bench(c, name, search);
+    }
 
     let page = r#"<article><h2>News</h2><p>Text &amp; <strong>more</strong> <a href="/news">читать</a></p></article>"#.repeat(300);
     let render = || html::build(black_box(page.as_bytes()), false, || true).ok_or("html").unwrap_or_else(measure::fail);
@@ -282,5 +314,5 @@ fn tags(c: &mut Criterion) {
     bench(c, "tag_store_encode_10k", || postcard::to_stdvec(black_box(&store)).unwrap_or_else(measure::fail));
 }
 
-criterion_group!(workloads, inspector, frame::list, frame::operations, frame::search, frame::inspector_json, tags, recycle_bin, directories, typing, shared_initials, distinct_prefixes, frame::tree, frame::changes);
+criterion_group!(workloads, inspector, frame::list, frame::operations, frame::search, frame::inspector_json, frame::inspector_folder, tags, recycle_bin, directories, typing, shared_initials, distinct_prefixes, frame::tree, frame::changes);
 criterion_main!(workloads);

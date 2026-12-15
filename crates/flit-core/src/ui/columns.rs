@@ -92,6 +92,7 @@ impl App {
 
     pub(super) fn keep_as_pane(&mut self, k: usize) {
         let t = &mut self.tabs.items[k];
+        t.save_tree_paths();
         if let Some(v) = t.view.take() {
             t.panes.push(Pane::shown(t.view_loc.clone(), v));
         }

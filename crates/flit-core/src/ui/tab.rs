@@ -212,6 +212,7 @@ impl Tab {
             if !self.retain_filter {
                 self.reset_filter();
             }
+            self.save_tree_paths();
             self.tree.reset();
             self.hidden_types.clear();
         }
@@ -323,6 +324,7 @@ impl Tab {
         match &mut self.view {
             Some(v) if v.snap().gen == snap.gen => v.replace(snap),
             _ => {
+                self.save_tree_paths();
                 self.view = Some(DirView::new(snap));
                 if self.view_loc != *self.location() {
                     (self.scroll_x, self.panes_back) = (0.0, 0.0);
