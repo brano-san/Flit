@@ -796,6 +796,7 @@ dependencies = [
  "serde_json",
  "smallvec",
  "tracing",
+ "unicode-ident",
 ]
 
 [[package]]

@@ -24,7 +24,7 @@ fn used<'a>(src: &'a str, prefix: &str) -> HashSet<&'a str> {
     src.match_indices(prefix)
         .map(|(at, _)| {
             let rest = &src[at + prefix.len()..];
-            &rest[..rest.find(|c: char| !c.is_ascii_alphanumeric() && c != '_').unwrap_or(rest.len())]
+            &rest[..rest.find(|c| !unicode_ident::is_xid_continue(c)).unwrap_or(rest.len())]
         })
         .collect()
 }
@@ -34,6 +34,13 @@ fn usage_keeps_whole_keys_and_separates_plural_forms() {
     let src = "S::TitleLong.t() S::Title_1, P::Title.pick(1) S::Last";
     assert_eq!(used(src, "S::"), HashSet::from(["TitleLong", "Title_1", "Last"]));
     assert_eq!(used(src, "P::"), HashSet::from(["Title"]));
+}
+
+#[test]
+fn usage_preserves_unicode_section_names() {
+    let src = "S::GroupCaféTitle.t() P::Group東京Count.pick(2) S::GroupCafe\u{301}Title";
+    assert_eq!(used(src, "S::"), HashSet::from(["GroupCaféTitle", "GroupCafe\u{301}Title"]));
+    assert_eq!(used(src, "P::"), HashSet::from(["Group東京Count"]));
 }
 
 #[test]
