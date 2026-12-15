@@ -1,8 +1,9 @@
 use super::{bench, entries, measure, snapshot};
 use criterion::Criterion;
 use flit_core::input::Event;
+use flit_core::preview::{json, PreviewData};
 use flit_core::text::{FontMetrics, FontStyle, Gfx, GlyphBitmap, GlyphKey, ShapedGlyph, ShapedText, TextBackend};
-use flit_core::ui::{App, Effect, Persisted};
+use flit_core::ui::{App, Effect, PaneState, Persisted};
 use flit_core::{attr, sort, DirChange, DirSnapshot, ListingBuilder, Location, Meta, ProviderEvent, ProviderRequest};
 use flit_core::listing::{ChangeKind, Label};
 use std::sync::Arc;
@@ -69,6 +70,55 @@ pub fn list(c: &mut Criterion) {
         black_box(&gfx.dl);
         app.drain_effects().for_each(drop);
     });
+}
+
+pub fn inspector_json(c: &mut Criterion) {
+    let path = Location::parse(r"C:\bench").ok_or("location").unwrap_or_else(measure::fail);
+    let now = Instant::now();
+    let mut app = App::new(Persisted { path, ..Default::default() }, Vec::new(), 0, false, 1.0, (1400, 900), now);
+    app.animations = false;
+    let mut gfx = Gfx::new(Mono, 1024);
+    let text = format!("[{}]", vec![r#"{"key":"report","count":1}"#; 50_000].join(","));
+    let meta = Meta { size: text.len() as u64, ..Default::default() };
+    for effect in app.drain_effects() {
+        if let Effect::Provider { req: ProviderRequest::List { gen, path, view, out, .. }, .. } = effect {
+            out.publish(snapshot(path, &[("records.json".encode_utf16().collect(), meta)], view, gen));
+        }
+    }
+    app.poll();
+    app.set_pane_state(PaneState { visible: true, ..Default::default() });
+    assert!(app.run_action("select.all", now));
+    app.frame(&mut gfx, now);
+    let request = app
+        .drain_effects()
+        .find_map(|e| match e {
+            Effect::Preview(r) if !r.details => Some(r),
+            _ => None,
+        })
+        .ok_or("preview request")
+        .unwrap_or_else(measure::fail);
+    let tree = json::parse(text.as_bytes(), b"json", || true).unwrap_or_else(measure::fail);
+    app.on_preview(request.gen, PreviewData::Json(tree));
+    app.frame(&mut gfx, now);
+    app.drain_effects().for_each(drop);
+    bench(c, "frame_json_50k", || {
+        app.frame(&mut gfx, now);
+        black_box(&gfx.dl);
+        app.drain_effects().for_each(drop);
+    });
+    assert!(app.run_action("inspector.filter", now));
+    app.on_event(&Event::Char('r'), now);
+    let job = app
+        .drain_effects()
+        .find_map(|e| match e {
+            Effect::FilterJson(job) => Some(job),
+            _ => None,
+        })
+        .ok_or("filter request")
+        .unwrap_or_else(measure::fail);
+    let rows = job.run().ok_or("filter cancelled").unwrap_or_else(measure::fail);
+    assert_eq!(rows.len(), 100_001);
+    bench(c, "json_rows_50k", || app.on_json_rows(job.gen, black_box(rows.clone())));
 }
 
 pub fn tree(c: &mut Criterion) {

@@ -37,7 +37,7 @@ fn the_bottom_bar_holds_the_filter_counters_order_layout_and_zoom() {
     let order: Vec<f32> = [BottomHit::Folders, BottomHit::Files, BottomHit::Order, BottomHit::Layout, BottomHit::Zoom].iter().map(|&b| bar(&app, b).unwrap().x).collect();
     assert!(order.windows(2).all(|w| w[0] < w[1]), "counters, order, layout and zoom run left to right");
     assert!(app.nav.filter.field.right() < bar(&app, BottomHit::Subfolders).unwrap().x);
-    assert_eq!(app.filter_placeholder(), "Filter 3 files...");
+    assert_eq!(app.filter_placeholder(&Bump::new()), "Filter 3 files...");
     assert_eq!(app.hit(app.nav.filter.field.x + 30.0, app.nav.filter.field.y + 4.0), Hit::FilterField);
 }
 

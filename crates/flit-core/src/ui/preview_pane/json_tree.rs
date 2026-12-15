@@ -23,10 +23,16 @@ impl Rows {
     }
 }
 
+#[derive(Default)]
+struct Filtered {
+    matched: Option<Vec<u32>>,
+    visible: Rows,
+}
+
 pub(super) struct View {
     data: std::sync::Arc<json::Data>,
     normal: Rows,
-    filtered: Option<(Vec<u32>, Rows)>,
+    filtered: Option<Filtered>,
     pub selected: Option<u32>,
     clipped: Vec<u32>,
     top: f32,
@@ -41,18 +47,19 @@ impl View {
     }
 
     pub fn retained_bytes(&self) -> usize {
-        self.data.retained_bytes() + self.normal.retained_bytes() + self.filtered.as_ref().map_or(0, |(matched, rows)| matched.capacity() * size_of::<u32>() + rows.retained_bytes())
+        self.data.retained_bytes() + self.normal.retained_bytes() + self.filtered.as_ref().map_or(0, |f| f.matched.as_ref().map_or(0, Vec::capacity) * size_of::<u32>() + f.visible.retained_bytes())
     }
 
     pub fn rows(&self) -> &[u32] {
-        self.filtered.as_ref().map_or(&self.normal, |(_, rows)| rows).ids.as_slice()
+        self.filtered.as_ref().map_or(&self.normal, |f| &f.visible).ids.as_slice()
     }
 
     fn branch(&self, id: u32) -> bool {
         if self.data.nodes[id as usize].count == 0 {
             return false;
         }
-        self.filtered.as_ref().is_none_or(|(all, _)| {
+        self.filtered.as_ref().is_none_or(|f| {
+            let all = f.matched.as_ref().unwrap_or(&f.visible.ids);
             let at = all.partition_point(|&child| child <= id);
             all.get(at).is_some_and(|&child| self.data.nodes[child as usize].parent == id)
         })
@@ -60,7 +67,7 @@ impl View {
 
     fn expanded(&self, id: u32) -> bool {
         match &self.filtered {
-            Some((_, rows)) => !rows.toggled.contains(&id),
+            Some(f) => !f.visible.toggled.contains(&id),
             None => (self.data.nodes[id as usize].depth < 2) != self.normal.toggled.contains(&id),
         }
     }
@@ -72,7 +79,7 @@ impl View {
         }
         let was_open = self.expanded(id);
         let (all, rows) = match &mut self.filtered {
-            Some((all, rows)) => (Some(all), rows),
+            Some(f) => (Some(f.matched.get_or_insert_with(|| f.visible.ids.clone())), &mut f.visible),
             None => (None, &mut self.normal),
         };
         if !rows.toggled.remove(&id) {
@@ -165,7 +172,7 @@ impl App {
         }
         if let Content::Json(v) = &mut p.content {
             v.selected = None;
-            v.filtered = Some((rows.clone(), Rows { ids: rows, ..Default::default() }));
+            v.filtered = Some(Filtered { visible: Rows { ids: rows, ..Default::default() }, ..Default::default() });
             p.scroll = 0.0;
             self.dirty = true;
         }
@@ -316,6 +323,8 @@ impl App {
         }
         let first = ((p.scroll - v.top) / h).floor() as usize;
         let end = (((p.scroll + b.h - v.top) / h).ceil() as usize).min(v.rows().len());
+        let mut label = String::new();
+        let mut scratch = String::new();
         for at in first..end {
             let id = v.rows()[at];
             let y = body.y + v.top + at as f32 * h;
@@ -336,15 +345,18 @@ impl App {
             }
             let x = x + indent;
             let base = (y + (h + m.ascent - m.descent) * 0.5).round();
-            let key = v.data.label(id);
-            let label = format!("{}: ", clipped(&key, 1024).replace(['\n', '\r', '\t'], " "));
+            let key = v.data.label_in(id, Some(&mut scratch));
+            let long_key = key.len() > 1024;
+            label.clear();
+            label.extend(clipped(&key, 1024).chars().map(|c| if matches!(c, '\n' | '\r' | '\t') { ' ' } else { c }));
+            label.push_str(": ");
             let room = (b.right() - x).max(0.0);
             let kw = g.measure(&label, font);
             let w = kw.min(room * 0.6);
             g.text(x, base, &label, font, t.text, w);
-            let (value, tone) = v.data.display(id);
+            let (value, tone) = v.data.display_in(id, Some(&mut scratch));
             let text = clipped(&value, 2048);
-            if kw > w || g.measure(text, font) > room - w || text.len() < value.len() || key.len() > 1024 {
+            if kw > w || g.measure(text, font) > room - w || text.len() < value.len() || long_key {
                 v.clipped.push(id);
             }
             g.text(x + w, base, text, font, tone_color(t, self.dark, tone), room - w);

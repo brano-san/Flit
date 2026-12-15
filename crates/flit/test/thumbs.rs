@@ -72,6 +72,29 @@ fn two_empty_caches_can_start_writing_without_replacing_each_other() {
 }
 
 #[test]
+#[ignore]
+fn thumbnail_index_memory() {
+    let _guard = crate::IO_PROBE.lock().unwrap();
+    let d = temp("index-memory");
+    fs::create_dir_all(&d.0).unwrap();
+    let mut records = Vec::new();
+    for key in 0..100_000 {
+        records.extend_from_slice(&header(key, 1, 1));
+        records.extend_from_slice(&(key as u32).to_le_bytes());
+    }
+    fs::write(seg_path(&d.0, 1), &records).unwrap();
+    let mut c = ThumbCache::new(d.0.clone(), 32);
+    let (used, _, _, live, peak) = crate::allocations::sample(|| c.used());
+    assert_eq!(used, records.len() as u64);
+    assert_eq!(c.index.len(), 100_000);
+    assert_eq!(c.get(99_999).unwrap().rgba, 99_999u32.to_le_bytes());
+    println!("thumb index record={} live={live} peak={peak}", size_of::<Rec>());
+    c.clear();
+    let (_, _, _, live, _) = crate::allocations::sample(|| drop(c));
+    println!("drop cleared cache live={live}");
+}
+
+#[test]
 fn failed_rotation_never_appends_new_records_to_the_old_segment() {
     let d = temp("rotation");
     let mut c = ThumbCache::new(d.0.clone(), 8);
@@ -187,6 +210,7 @@ fn the_oldest_thumbnails_go_first_when_the_cache_outgrows_its_limit_and_clear_re
     assert!(bytes(&c) <= 1 << 20);
     assert_eq!(fs::read_dir(&d.0).unwrap().count(), 1);
     c.clear();
+    assert_eq!(c.index.capacity(), 0);
     assert_eq!(bytes(&c), 0);
     assert!(c.get(5).is_none());
     assert_eq!(fs::read_dir(&d.0).unwrap().count(), 0);

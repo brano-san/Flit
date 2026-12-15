@@ -4,10 +4,12 @@ pub mod allocations;
 mod synthetic;
 
 use flit_core::git::{self, LogParser};
-use flit_core::hash::FxHashMap;
+use flit_core::hash::{FxHashMap, FxHashSet};
 use flit_core::listing::{ChangeKind, Label};
-use flit_core::preview::json;
+use flit_core::open::{OpenTarget, Route};
+use flit_core::preview::{json, FolderSummary};
 use flit_core::provider::OpCtl;
+use flit_core::query_attrs::{finish_folder_counts, FacetCounts};
 use flit_core::sort::{self, CaseMode, ViewSpec};
 use flit_core::tags::{FileKey, TagStore, Tagged, Tags};
 use flit_core::thumbs::ThumbAtlas;
@@ -15,7 +17,7 @@ use flit_core::ui::space_map::Report;
 use flit_core::ui::{App, Effect, Persisted};
 use flit_core::view::DirView;
 use flit_core::{DirChange, DirSnapshot, Entry, FsPath, ListingBuilder, Location, Meta, ProviderRequest};
-use flit_search::index::IndexSink;
+use flit_search::index::{IndexRecord, IndexSink, VolumeIndex};
 use flit_search::snapshot;
 use std::fmt::Write;
 use std::sync::Arc;
@@ -75,6 +77,51 @@ fn directory(n: usize) {
     assert!(weak.upgrade().is_none());
 }
 
+fn close_tab() {
+    let now = Instant::now();
+    let Some(folder) = Location::parse(r"C:\bench") else { std::process::exit(1) };
+    let mut app = App::new(Persisted::default(), Vec::new(), 0, false, 1.0, (1400, 900), now);
+    app.drain_effects().for_each(drop);
+    app.dispatch(vec![Route { folder, select: None }], OpenTarget::NewTab, now);
+    let mut weak = None;
+    for effect in app.drain_effects() {
+        if let Effect::Provider { req: ProviderRequest::List { gen, path, view, out, .. }, .. } = effect {
+            let mut accept = |_: &ListingBuilder<'_>| true;
+            let mut b = ListingBuilder::new(CaseMode::Insensitive, &mut accept);
+            for i in 0..100_000 {
+                b.push(format!("photo-{i}.jpg").as_bytes(), Meta::default());
+            }
+            b.listing.shrink();
+            b.keys.shrink();
+            let snap = Arc::new(DirSnapshot { gen, path, listing: b.listing, keys: b.keys, order: (0..100_000).collect(), view, done: true, error: None, elapsed: Duration::ZERO });
+            weak = Some(Arc::downgrade(&snap));
+            out.publish(snap);
+        }
+    }
+    app.poll();
+    assert_eq!(app.tab().rows(), 100_000);
+    assert!(app.run_action("select.all", now));
+    assert!(stage("close_tab", || app.run_action("tab.close", now)));
+    assert!(weak.is_some_and(|s| s.upgrade().is_none()));
+    assert_ne!(app.tab().rows(), 100_000);
+}
+
+fn remove_tree() {
+    let mut v = VolumeIndex::new("C:", b"C:\\", b'\\');
+    let root = IndexRecord { id: 5, parent: 5, name: b".", size: 0, modified: 0, attrs: flit_core::attr::DIR };
+    v.upsert(&root);
+    v.upsert(&IndexRecord { id: 6, name: b"photos", ..root });
+    for id in 10..100_010 {
+        v.upsert(&IndexRecord { id, parent: 6, name: format!("photo-{id}.jpg").as_bytes(), attrs: 0, ..root });
+    }
+    v.commit();
+    v.shrink();
+    v.remove(6);
+    stage("cascade", || v.commit());
+    assert_eq!(v.live(), 0);
+    stage("unload_tree", || drop(v));
+}
+
 fn index(n: usize) {
     let mut volume = synthetic::synthetic(n);
     volume.shrink();
@@ -84,9 +131,11 @@ fn index(n: usize) {
     drop(volume);
     let Ok((mut loaded, _)) = stage("load", || snapshot::load(&bytes)) else { std::process::exit(1) };
     assert_eq!(loaded.live(), n);
-    for id in n / 2..n {
-        loaded.remove(100 + id as u64);
-    }
+    stage("delete_half", || {
+        for id in n / 2..n {
+            loaded.remove(100 + id as u64);
+        }
+    });
     stage("compact", || loaded.commit());
     assert_eq!(loaded.live(), n / 2);
     stage("unload", || drop(loaded));
@@ -106,6 +155,98 @@ fn thumbnails() {
             }
         });
         assert_eq!(atlas.len(), 4096);
+    }
+}
+
+fn view_buffers() {
+    let Some(path) = FsPath::parse(r"C:\bench") else { std::process::exit(1) };
+    let mut accept = |_: &ListingBuilder<'_>| true;
+    let mut b = ListingBuilder::new(CaseMode::Insensitive, &mut accept);
+    for id in 0..100_000 {
+        b.push(format!("file.ext{id:05}").as_bytes(), Meta::default());
+    }
+    let mut view = ViewSpec::default();
+    view.group.field = sort::GroupField::Type;
+    let mut order = Vec::new();
+    sort::sort(&b.listing, &b.keys, view, &mut order);
+    let flat = order.clone();
+    let mut v = DirView::new(Arc::new(DirSnapshot { gen: 1, path, listing: b.listing, keys: b.keys, order, view, done: true, error: None, elapsed: Duration::ZERO }));
+    assert_eq!(v.groups().len(), 100_000);
+    let hidden = |i| FxHashSet::from_iter([flit_core::view::type_key(v.listing(), i)]);
+    let (a, b) = (hidden(1), hidden(2));
+    v.set_shape(None, a);
+    stage("switch_type", || v.set_shape(None, b));
+    assert_eq!(v.row_of(2), None);
+    assert_eq!(v.rows().len(), 99_999);
+    stage("show_types", || v.set_shape(None, FxHashSet::default()));
+    assert_eq!(v.rows().len(), 100_000);
+    assert!(sort::is_sorted(v.listing(), &v.snap().keys, &ViewSpec::default(), &flat));
+    stage("ungroup", || v.merge_order(flat, ViewSpec::default(), 100_000));
+    assert!(v.groups().is_empty());
+}
+
+fn summary_buffers() {
+    let mut preview = FolderSummary::default();
+    let mut facets = FacetCounts::default();
+    let mut folders = Vec::with_capacity(20_000);
+    for id in 0..20_000 {
+        let name = format!("report.ext{id:05}");
+        preview.add(name.as_bytes(), false, false, 1, 0);
+        facets.add(name.as_bytes(), Meta::default(), 0);
+        folders.push((name.into_bytes(), 1));
+    }
+    let types = preview.finish(true).types;
+    let extensions = facets.finish().extensions;
+    let counts = finish_folder_counts(folders);
+    assert_eq!((types.len(), extensions.len(), counts.len()), (5, 128, 256));
+    stage("drop_types", || drop(types));
+    stage("drop_extensions", || drop(extensions));
+    stage("drop_folders", || drop(counts));
+}
+
+fn long_extensions() {
+    for len in [24, 25, 32] {
+        let prefix = "A".repeat(len - 5);
+        let names: Vec<_> = (0..20_000).map(|id| format!("n.{prefix}{id:05}")).collect();
+        println!("extension_bytes={len}");
+        let facets = stage("unique_facets", || {
+            let mut facets = FacetCounts::default();
+            for name in &names {
+                facets.add(name.as_bytes(), Meta::default(), 0);
+            }
+            facets
+        });
+        let folder = stage("unique_preview", || {
+            let mut folder = FolderSummary::default();
+            for name in &names {
+                folder.add(name.as_bytes(), false, false, 1, 0);
+            }
+            folder
+        });
+        assert_eq!(facets.finish().extensions[..5], folder.finish(true).types);
+    }
+}
+
+fn repeated_modifications() {
+    let root = IndexRecord { id: 1, parent: 1, name: b".", size: 0, modified: 0, attrs: flit_core::attr::DIR };
+    for n in [32_768, 32_769, 65_536, 65_537] {
+        let mut volume = VolumeIndex::new("C:", b"C:\\", b'\\');
+        volume.upsert(&root);
+        let mut update = |modified| {
+            for id in 2..n + 2 {
+                volume.upsert(&IndexRecord { id, name: b"a.txt", attrs: 0, modified, ..root });
+            }
+            assert!(volume.commit());
+            if modified == 0 {
+                volume.shrink();
+            }
+        };
+        update(0);
+        println!("modified_files={n}");
+        for modified in 1..=3 {
+            stage("modify_batch", || update(modified));
+        }
+        assert!(volume.modified[1..].iter().all(|&m| m == 3));
     }
 }
 
@@ -145,7 +286,19 @@ fn metadata() {
     let tags = stage("tags", || Tags::new(1, &store, &Default::default()));
     assert_eq!(tags.files.len(), names.len());
     assert!(tags.has_volume(1));
-    drop((tags, store));
+    drop(tags);
+    let mut store = store;
+    stage("delete_tag", || assert!(store.delete(0)));
+    assert!(store.files.is_empty());
+    stage("drop_empty_store", || drop(store));
+    let summary = stage("preview_folder", || {
+        let mut folder = FolderSummary::default();
+        for name in names.iter().take(20_000) {
+            folder.add(name.as_bytes(), false, false, 1, 0);
+        }
+        folder.finish(true)
+    });
+    assert_eq!(summary.types, [("jpg".to_owned(), 20_000)]);
     let mut batch = |_: &ListingBuilder<'_>| true;
     let mut b = ListingBuilder::new(CaseMode::Insensitive, &mut batch);
     for name in &names {
@@ -176,6 +329,8 @@ fn main() {
         directory(n);
         index(n);
     }
+    close_tab();
+    remove_tree();
     thumbnails();
     let record = r#"{"name":"Документ","id":123,"tags":["photo","work"],"meta":{"pending":false,"size":128}}"#;
     let data = format!("[{}]", vec![record; 10_000].join(","));
@@ -183,4 +338,8 @@ fn main() {
     assert_eq!(tree.as_ref().map(|t| t.data.nodes.len()), Ok(90_001));
     metadata();
     git_folders();
+    view_buffers();
+    summary_buffers();
+    long_extensions();
+    repeated_modifications();
 }

@@ -157,7 +157,7 @@ impl App {
         }
     }
 
-    pub(super) fn filter_placeholder(&self) -> String {
+    pub(super) fn filter_placeholder<'a>(&self, arena: &'a Bump) -> &'a str {
         let n = self.tab().view.as_ref().map_or(0, |v| {
             let c = v.all_counts();
             if self.tab().subfolders {
@@ -166,7 +166,9 @@ impl App {
                 v.snap().order.len()
             }
         });
-        crate::trn!(P::FilterFiles, n)
+        let mut label = bumpalo::collections::String::new_in(arena);
+        crate::trn_into!(&mut label, P::FilterFiles, n);
+        label.into_bump_str()
     }
 
     fn bar_button<B: TextBackend>(&mut self, g: &mut Gfx<B>, t: &Theme, r: Rect, b: BottomHit, glyph: &str, on: bool) {
@@ -239,9 +241,9 @@ impl App {
             if fill.w > 0.0 {
                 g.dl.round_rect(fill, t.accent.alpha(0x60), self.s(3.0));
             }
-            let label = arena.alloc_str(&format!("{zoom}%"));
-            let w = g.measure(label, font);
-            g.text(zr.x + (zr.w - w) / 2.0, baseline, label, font, t.text, f32::INFINITY);
+            let label = bumpalo::format!(in arena, "{}%", zoom);
+            let w = g.measure(&label, font);
+            g.text(zr.x + (zr.w - w) / 2.0, baseline, &label, font, t.text, f32::INFINITY);
             self.layout.bar.push((BottomHit::Zoom, zr));
             right = zr.x - self.s(4.0);
         }
@@ -273,16 +275,16 @@ impl App {
         if let Some(v) = current {
             let (spec, all, shown) = (v.snap().view, v.all_counts(), v.shown_counts());
             let label = |n: usize, total: usize, hidden: bool| match hidden {
-                true => format!("0/{total}"),
-                false if n == total => total.to_string(),
-                false => format!("{n}/{total}"),
+                true => bumpalo::format!(in arena, "0/{}", total),
+                false if n == total => bumpalo::format!(in arena, "{}", total),
+                false => bumpalo::format!(in arena, "{}/{}", n, total),
             };
             let (files, dirs) = (label(shown.files, all.files, spec.hide_files), label(shown.dirs, all.dirs, spec.hide_dirs));
             let settled = v.snap().done && tab.loading.is_none();
-            right = self.counter(g, t, right, BottomHit::Files, arena.alloc_str(&files), settled);
-            right = self.counter(g, t, right, BottomHit::Folders, arena.alloc_str(&dirs), settled);
+            right = self.counter(g, t, right, BottomHit::Files, &files, settled);
+            right = self.counter(g, t, right, BottomHit::Folders, &dirs, settled);
         }
-        let mut arrived: Vec<(u8, usize, usize)> = Vec::new();
+        let mut arrived = bumpalo::collections::Vec::new_in(arena);
         let stats = self.tab().stats;
         let at = g.dl.instances.len();
         if let Some(done) = stats.op.or(stats.done).filter(|d| d.as_millis() > ELAPSED_MIN_MS) {
@@ -357,7 +359,7 @@ impl App {
 
         self.fit_filter(right - 2.0 * bw - pad - self.s(6.0));
         let left_from = g.dl.instances.len();
-        self.draw_filter(g, t);
+        self.draw_filter(g, t, arena);
         let mut x = self.nav.filter.field.right() + self.s(4.0);
         let (subfolders, retain) = (self.tab().subfolders, self.prefs.retain_filter);
         self.bar_button(g, t, br(x), BottomHit::Subfolders, G_SUBFOLDERS, subfolders);
@@ -431,8 +433,8 @@ impl App {
             arrived.push((ARRIVE_UNDO, at, g.dl.instances.len()));
         }
         let now = self.last_frame.unwrap_or_else(std::time::Instant::now);
-        let keys: Vec<u8> = arrived.iter().map(|a| a.0).collect();
-        if self.bar_arrivals.settle(self.tab().id, &keys, self.animations, now) {
+        let keys = arena.alloc_slice_fill_iter(arrived.iter().map(|a| a.0));
+        if self.bar_arrivals.settle(self.tab().id, keys, self.animations, now) {
             self.motion = true;
         }
         for &(key, from, to) in &arrived {

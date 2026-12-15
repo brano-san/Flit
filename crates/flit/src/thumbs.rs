@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 const HEAD: u64 = 16;
 const MAX_SIDE: u32 = 512;
+const _: () = assert!(MAX_SIDE <= u16::MAX as u32);
 const SEGMENTS: u64 = 8;
 const MIN_SEGMENT: u64 = 1 << 20;
 
@@ -15,8 +16,8 @@ const MIN_SEGMENT: u64 = 1 << 20;
 struct Rec {
     seg: u32,
     at: u64,
-    w: u32,
-    h: u32,
+    w: u16,
+    h: u16,
 }
 
 #[derive(Clone, Copy)]
@@ -166,7 +167,7 @@ impl ThumbCache {
             if at + HEAD + len > total || r.seek_relative(len as i64).is_err() {
                 break;
             }
-            self.index.insert(key, Rec { seg: n, at, w, h });
+            self.index.insert(key, Rec { seg: n, at, w: w as u16, h: h as u16 });
             at += HEAD + len;
         }
         Some(Segment { n, len: total, complete: at == total })
@@ -175,6 +176,7 @@ impl ThumbCache {
     pub fn get(&mut self, key: u64) -> Option<Bitmap> {
         self.load();
         let rec = *self.index.get(&key)?;
+        let (width, height) = (u32::from(rec.w), u32::from(rec.h));
         let read = |readers: &mut FxHashMap<u32, File>| -> std::io::Result<Vec<u8>> {
             if readers.len() >= SEGMENTS as usize && !readers.contains_key(&rec.seg) {
                 if let Some(oldest) = readers.keys().min().copied() {
@@ -188,15 +190,15 @@ impl ThumbCache {
             f.seek(SeekFrom::Start(rec.at))?;
             let mut head = [0u8; HEAD as usize];
             f.read_exact(&mut head)?;
-            if head != header(key, rec.w, rec.h) {
+            if head != header(key, width, height) {
                 return Err(std::io::ErrorKind::InvalidData.into());
             }
-            let mut rgba = vec![0; (rec.w * rec.h * 4) as usize];
+            let mut rgba = vec![0; (width * height * 4) as usize];
             f.read_exact(&mut rgba)?;
             Ok(rgba)
         };
         match read(&mut self.readers) {
-            Ok(rgba) => Some(Bitmap { width: rec.w, height: rec.h, rgba }),
+            Ok(rgba) => Some(Bitmap { width, height, rgba }),
             Err(_) => {
                 self.readers.remove(&rec.seg);
                 self.index.remove(&key);
@@ -288,7 +290,7 @@ impl ThumbCache {
             self.out = None;
             return;
         }
-        self.index.insert(key, Rec { seg: n, at, w: b.width, h: b.height });
+        self.index.insert(key, Rec { seg: n, at, w: b.width as u16, h: b.height as u16 });
         if let Some(s) = self.segs.back_mut() {
             s.len += HEAD + b.rgba.len() as u64;
         }
@@ -351,7 +353,7 @@ impl ThumbCache {
         for Segment { n, .. } in self.segs.drain(..) {
             let _ = fs::remove_file(seg_path(&self.dir, n));
         }
-        self.index.clear();
+        self.index = FxHashMap::default();
     }
 }
 

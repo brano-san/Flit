@@ -11,6 +11,27 @@ fn volume() -> VolumeIndex {
 }
 
 #[test]
+fn first_commit_reuses_pending_indices_and_accepts_changes_afterwards() {
+    let mut v = volume();
+    v.upsert(&rec(10, 5, "old", true));
+    v.upsert(&rec(11, 10, "gone", false));
+    v.upsert(&rec(12, 5, "z", false));
+    v.upsert(&rec(13, 5, "a", false));
+    v.remove(10);
+    let buffer = v.changed.as_ptr();
+    assert!(v.commit());
+    assert_eq!(v.perms[0].as_ptr(), buffer);
+    assert_eq!(v.perms[0], brute(&v, Order::Name));
+    assert_eq!(v.ranks[0], [NONE, NONE, NONE, 1, 0]);
+    assert!(!v.commit());
+    v.upsert(&rec(10, 5, "new", false));
+    v.upsert(&rec(12, 5, "b", false));
+    assert!(v.commit());
+    assert_eq!(v.perms[0], brute(&v, Order::Name));
+    assert_eq!(v.ranks[0], [NONE, NONE, NONE, 1, 0, 2]);
+}
+
+#[test]
 fn large_name_sort_resolves_prefix_boundaries_case_and_duplicate_ties() {
     let mut v = volume();
     for (i, name) in ["abcdefgh1234z", "ABCDEFGHIJKL", "abc", "abcdefgh1234a", "abcdefgh123", "abcdefgh1234", "Abcdefgh", "abcdefgh", "abcdefgh0", "abcdefgh12", "abcdefgh2", "abcdefgh1234a", "отчёт 1", "отчёт 2", "ABCDEFGH00", "abcdefgh00"].iter().enumerate()
@@ -90,6 +111,75 @@ fn orphans_resolve_when_the_parent_arrives_later() {
     v.upsert(&rec(20, 5, "dir", true));
     v.commit();
     assert_eq!(path(&v, 21), r"C:\dir\late.txt");
+}
+
+#[test]
+fn repeated_metadata_batches_keep_a_bounded_buffer_until_bulk_removal() {
+    let mut v = volume();
+    let update = |v: &mut VolumeIndex, n: u64, modified| {
+        for id in 10..10 + n {
+            v.upsert(&IndexRecord { modified, ..rec(id, 5, "a.txt", false) });
+        }
+        assert!(v.commit());
+    };
+    update(&mut v, 65_537, 0);
+    v.shrink();
+    for (modified, n) in [(1, 32_769), (2, 65_536), (3, 65_537)] {
+        update(&mut v, n, modified);
+        assert!(v.changed.is_empty());
+        assert_eq!(v.changed.capacity(), 65_536);
+    }
+    for id in 10..10 + 32_769 {
+        v.remove(id);
+    }
+    assert!(v.commit());
+    assert_eq!(v.changed.capacity(), 0);
+    assert_eq!(v.live(), 32_768);
+}
+
+#[test]
+fn removing_one_parent_releases_the_batch_for_all_its_descendants() {
+    let mut v = volume();
+    v.upsert(&rec(6, 5, "dir", true));
+    for id in 10..16_394 {
+        v.upsert(&rec(id, 6, "a.txt", false));
+    }
+    v.commit();
+    v.shrink();
+    v.remove(6);
+    assert!(v.commit());
+    assert_eq!(v.live(), 0);
+    assert_eq!(v.changed.capacity(), 0);
+}
+
+#[test]
+fn a_large_batch_releases_removal_buffers_after_the_last_chance_to_revive_ids() {
+    let mut v = volume();
+    for id in 10..40_010 {
+        v.upsert(&rec(id, 5, "a", false));
+    }
+    v.commit();
+    v.build_order(Order::Size);
+    v.build_order(Order::Modified);
+    v.shrink();
+    let old = v.lookup(10);
+    for id in 10..40_010 {
+        v.remove(id);
+    }
+    v.upsert(&rec(10, 5, "revived", false));
+    assert_eq!(v.lookup(10), old);
+    assert!(v.commit());
+    assert_eq!(v.live(), 1);
+    assert_eq!(v.removed_now.capacity(), 0);
+    assert!(v.by_id.capacity() < 16);
+    assert!(v.perms.iter().all(|p| p.capacity() <= 2));
+    assert_eq!(v.lookup(10), old);
+    assert_eq!(v.perms[0], [old.unwrap()]);
+    v.upsert(&rec(11, 5, "new", false));
+    assert!(v.commit());
+    for order in [Order::Name, Order::Size, Order::Modified] {
+        assert_eq!(v.perms[order as usize], brute(&v, order));
+    }
 }
 
 #[test]

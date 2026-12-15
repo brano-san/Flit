@@ -26,6 +26,29 @@ fn change(kind: ChangeKind, name: &str, size: u64) -> DirChange {
 }
 
 #[test]
+fn type_filters_reuse_positions_then_release_them_along_with_disabled_groups() {
+    let mut snapshot = snap(&["a.md", "b.txt", "c.txt"]);
+    Arc::make_mut(&mut snapshot).view.group.field = GroupField::Type;
+    let mut v = DirView::new(snapshot);
+    let md = type_key(v.listing(), 0);
+    let txt = type_key(v.listing(), 1);
+    v.set_shape(None, FxHashSet::from_iter([md]));
+    let positions = v.pos.as_ptr();
+    assert_eq!(v.row_of(1), Some(0));
+    v.set_shape(None, FxHashSet::from_iter([txt]));
+    assert_eq!(v.pos.as_ptr(), positions);
+    assert_eq!(v.row_of(0), Some(0));
+    assert_eq!(v.row_of(1), None);
+    v.set_shape(None, FxHashSet::default());
+    assert_eq!(v.pos.capacity(), 0);
+    assert_eq!(v.groups.len(), 2);
+    v.merge_order(vec![0, 1, 2], ViewSpec::default(), 3);
+    assert_eq!(v.groups.capacity(), 0);
+    v.set_shape(None, FxHashSet::from_iter([md]));
+    assert_eq!(v.rows(), [1, 2]);
+}
+
+#[test]
 fn repeated_recycle_names_share_one_candidate_and_promote_in_listing_order() {
     let mut snapshot = snap(&vec!["README.md"; 10_000]);
     Arc::make_mut(&mut snapshot).path = FsPath::recycle_bin();

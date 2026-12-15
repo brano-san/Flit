@@ -557,6 +557,19 @@ impl VolumeIndex {
         Some(i)
     }
 
+    fn remove_entry(&mut self, id: u64) -> Option<u32> {
+        let i = self.unindex_id(id)?;
+        self.orphan_parents.remove(&i);
+        let k = i as usize;
+        self.attrs[k].set_deleted(true);
+        self.dead_bytes += self.lower_len[k] as usize + 1;
+        self.removed_dirs += self.is_dir(i) as usize;
+        self.live -= (self.attrs[k].bits() & ROOT == 0) as usize;
+        self.hierarchy_changed = true;
+        self.touch(i);
+        Some(i)
+    }
+
     fn resolve_orphans(&mut self) {
         let orphans = std::mem::take(&mut self.orphans);
         for i in orphans {
@@ -607,7 +620,7 @@ impl VolumeIndex {
         for i in 0..n as u32 {
             if state[i as usize] == DEAD && self.attrs[i as usize].bits() & attr::DELETED == 0 {
                 let id = self.ids[i as usize];
-                self.remove(id);
+                self.remove_entry(id);
             }
         }
     }
@@ -649,6 +662,9 @@ impl VolumeIndex {
 
     fn sort_by_name(&self, fresh: &mut Vec<u32>) {
         const KEYED: usize = if cfg!(test) { 16 } else { 1 << 20 };
+        if fresh.par_windows(2).all(|w| self.cmp_name(w[0], w[1]) == Ordering::Less) {
+            return;
+        }
         if fresh.len() < KEYED {
             return fresh.par_sort_unstable_by(|&a, &b| self.cmp_name(a, b));
         }
@@ -865,10 +881,33 @@ impl VolumeIndex {
         out
     }
 
+    fn trim_sparse_orders(&mut self) {
+        let n = self.by_id.len();
+        if n <= self.by_id.capacity() / 3 {
+            let ids = &self.ids;
+            self.by_id.shrink_to(n + n / 16, |&j| hash::hash(&ids[j as usize]));
+        }
+        for perm in &mut self.perms {
+            if perm.len() <= perm.capacity() / 2 {
+                perm.shrink_to(perm.len() + perm.len() / 16);
+            }
+        }
+    }
+
     pub fn commit(&mut self) -> bool {
+        const BULK: usize = 16_384;
+        const RETAINED_CHANGES: usize = 65_536;
         self.resolve_orphans();
+        let mut removed = self.removed_now.len();
+        if self.removed_now.capacity() >= BULK {
+            self.removed_now = FxHashMap::default();
+        } else {
+            self.removed_now.clear();
+        }
         if self.removed_dirs > 0 {
+            let before = self.live;
             self.cascade();
+            removed += before - self.live;
             self.removed_dirs = 0;
         }
         if self.changed.is_empty() {
@@ -879,8 +918,16 @@ impl VolumeIndex {
             self.child_counts = Default::default();
         }
         if self.dead_bytes > (self.lower.len() / 4).max(1 << 20) {
-            self.removed_now = FxHashMap::default();
             self.compact();
+        }
+        if self.built == 0 && self.ranks[Order::Name as usize].is_empty() {
+            let mut names = std::mem::take(&mut self.changed);
+            self.changed_bits.fill(0);
+            names.retain(|&i| self.listed(i));
+            self.sort_by_name(&mut names);
+            self.perms[Order::Name as usize] = names;
+            self.rank_of(Order::Name);
+            return true;
         }
         let mut fresh = None;
         for order in [Order::Name, Order::Size, Order::Modified] {
@@ -907,8 +954,13 @@ impl VolumeIndex {
         for &i in &self.changed {
             self.changed_bits[i as usize / 64] = 0;
         }
+        if self.settled && self.changed.len() >= BULK {
+            self.trim_sparse_orders();
+        }
         self.changed.clear();
-        self.removed_now.clear();
+        if self.settled {
+            self.changed.shrink_to(if removed >= BULK { 0 } else { RETAINED_CHANGES });
+        }
         true
     }
 }
@@ -972,16 +1024,9 @@ impl IndexSink for VolumeIndex {
     }
 
     fn remove(&mut self, id: u64) {
-        let Some(i) = self.unindex_id(id) else { return };
-        self.orphan_parents.remove(&i);
-        let k = i as usize;
-        self.attrs[k].set_deleted(true);
-        self.dead_bytes += self.lower_len[k] as usize + 1;
-        self.removed_dirs += (self.attrs[k].bits() & attr::DIR != 0) as usize;
-        self.live -= (self.attrs[k].bits() & ROOT == 0) as usize;
-        self.hierarchy_changed = true;
-        self.removed_now.insert(id, i);
-        self.touch(i);
+        if let Some(i) = self.remove_entry(id) {
+            self.removed_now.insert(id, i);
+        }
     }
 }
 

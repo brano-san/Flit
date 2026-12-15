@@ -226,6 +226,13 @@ fn unquote(s: &str) -> Cow<'_, str> {
     Cow::Borrowed(inner)
 }
 
+fn formatted<'a>(scratch: Option<&'a mut String>, args: std::fmt::Arguments<'_>) -> Cow<'a, str> {
+    let Some(out) = scratch else { return Cow::Owned(std::fmt::format(args)) };
+    out.clear();
+    let _ = out.write_fmt(args);
+    Cow::Borrowed(out)
+}
+
 impl Data {
     pub fn retained_bytes(&self) -> usize {
         self.text.capacity() + self.nodes.capacity() * size_of::<Node>()
@@ -252,9 +259,13 @@ impl Data {
     }
 
     pub fn label(&self, id: u32) -> Cow<'_, str> {
+        self.label_in(id, None)
+    }
+
+    pub(crate) fn label_in<'a>(&'a self, id: u32, scratch: Option<&'a mut String>) -> Cow<'a, str> {
         let n = &self.nodes[id as usize];
         if id != 0 && n.key_end == 0 {
-            Cow::Owned(format!("[{}]", n.key))
+            formatted(scratch, format_args!("[{}]", n.key))
         } else {
             self.key(id)
         }
@@ -270,11 +281,15 @@ impl Data {
     }
 
     pub fn display(&self, id: u32) -> (Cow<'_, str>, Tone) {
+        self.display_in(id, None)
+    }
+
+    pub(crate) fn display_in<'a>(&'a self, id: u32, scratch: Option<&'a mut String>) -> (Cow<'a, str>, Tone) {
         let n = &self.nodes[id as usize];
         let raw = self.raw(id);
         match raw.as_bytes()[0] {
-            b'{' => (Cow::Owned(format!("{{{}}}", n.count)), Tone::Dim),
-            b'[' => (Cow::Owned(format!("[{}]", n.count)), Tone::Dim),
+            b'{' => (formatted(scratch, format_args!("{{{}}}", n.count)), Tone::Dim),
+            b'[' => (formatted(scratch, format_args!("[{}]", n.count)), Tone::Dim),
             b'"' => (Cow::Borrowed(raw), Tone::String),
             b't' | b'f' => (Cow::Borrowed(raw), Tone::Keyword),
             b'n' => (Cow::Borrowed(raw), Tone::Comment),

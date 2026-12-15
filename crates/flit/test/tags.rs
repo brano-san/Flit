@@ -95,6 +95,48 @@ fn masks(b: &Book) -> Vec<(String, u32)> {
 }
 
 #[test]
+fn removing_the_last_tag_forgets_metadata_before_the_next_assignment() {
+    let mut b = book(None);
+    let first = r"c:\t\a";
+    let next = r"c:\t\renamed";
+    create(first);
+    for (from, to, clear) in [(first, next, true), (next, first, false)] {
+        b.apply(TagRequest::Set { items: vec![path(from)], tag: 0, on: true });
+        if clear {
+            b.apply(TagRequest::Clear(vec![path(from)]));
+        } else {
+            b.apply(TagRequest::Set { items: vec![path(from)], tag: 0, on: false });
+        }
+        assert!(b.store.files.is_empty());
+        assert!(b.seen.is_empty());
+        rename(from, to);
+        b.apply(TagRequest::Set { items: vec![path(to)], tag: 0, on: true });
+        assert_eq!(b.publish().files[0].meta.size, to.len() as u64);
+    }
+}
+
+#[test]
+#[ignore]
+fn bulk_tag_memory() {
+    let _guard = crate::IO_PROBE.lock().unwrap();
+    let items = (0..10_000).map(|id| path(&format!(r"c:\photos\{id}"))).collect::<Vec<_>>();
+    for clear in [true, false] {
+        let mut b = Book::load(None, |p| Some(FileKey { volume: 1, id: std::str::from_utf8(p.file_name()).ok()?.parse().ok()? }), |keys| keys.iter().map(|_| Resolved::Unavailable).collect());
+        let set = TagRequest::Set { items: items.clone(), tag: 0, on: true };
+        let (out, calls, bytes, live, peak) = crate::allocations::sample(|| b.apply(set));
+        assert_eq!(out.files.len(), items.len());
+        println!("assign calls={calls} bytes={bytes} live={live} peak={peak}");
+        drop(out);
+        let request = if clear { TagRequest::Clear(items.clone()) } else { TagRequest::Delete(0) };
+        let (out, calls, bytes, live, peak) = crate::allocations::sample(|| b.apply(request));
+        assert!(out.changed && b.store.files.is_empty());
+        println!("clear={clear} calls={calls} bytes={bytes} live={live} peak={peak} seen={}", b.seen.len());
+        let (_, _, _, live, _) = crate::allocations::sample(|| drop(b));
+        println!("drop empty book live={live}");
+    }
+}
+
+#[test]
 fn tags_are_assigned_cleared_deleted_and_survive_a_restart() {
     let f = TempFile::new("roundtrip");
     for p in [r"c:\t\a.txt", r"c:\t\b.txt"] {

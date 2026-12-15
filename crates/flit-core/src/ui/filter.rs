@@ -248,7 +248,7 @@ impl App {
         r.field.contains(x, y).then_some(Hit::FilterField)
     }
 
-    pub(super) fn draw_filter<B: TextBackend>(&mut self, g: &mut Gfx<B>, t: &Theme) {
+    pub(super) fn draw_filter<B: TextBackend>(&mut self, g: &mut Gfx<B>, t: &Theme, arena: &bumpalo::Bump) {
         let r = &self.nav.filter;
         if r.field.w <= 0.0 {
             return;
@@ -273,7 +273,6 @@ impl App {
             }
             centered(g, close, G_CLOSE, self.icon_font(8.0), t.text_dim);
         }
-        let placeholder = self.filter_placeholder();
         if let Some(f) = self.tab().filter.as_ref().filter(|_| focused && self.nav.palette.is_none()) {
             let (_, suggestions) = filter_completions(f.text(), f.edit.caret, self.tag_defs());
             if !suggestions.is_empty() {
@@ -288,12 +287,13 @@ impl App {
                 g.text(r.x + self.s(8.0), y, &text, font, t.text, (r.w - self.s(16.0)).max(0.0));
             }
         }
+        let placeholder = self.filter_placeholder(arena);
         match self.tabs.items[self.tabs.cur].filter.as_mut() {
-            Some(f) => f.draw(g, t, inner, font, focused, &placeholder, scale, Some(&self.preedit)),
+            Some(f) => f.draw(g, t, inner, font, focused, placeholder, scale, Some(&self.preedit)),
             None => {
                 let m = g.metrics(font);
                 let y = (inner.y + (inner.h + m.ascent - m.descent) / 2.0).round();
-                g.text(inner.x, y, &placeholder, font, t.text_dim.alpha(0xA0), inner.w);
+                g.text(inner.x, y, placeholder, font, t.text_dim.alpha(0xA0), inner.w);
             }
         }
     }

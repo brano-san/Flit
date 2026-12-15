@@ -37,5 +37,9 @@ harness = false
 name = "algorithms"
 harness = false
 
+[[test]]
+name = "core_allocations"
+path = "test/allocations.rs"
+
 [lints]
 workspace = true

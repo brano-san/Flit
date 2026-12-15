@@ -722,13 +722,17 @@ impl FolderSummary {
         self.files += 1;
         self.bytes += size;
         let ext = &name[name.len() - name::ext_len(name)..];
-        *self.counts.entry(name::display(ext).to_ascii_lowercase()).or_default() += 1;
+        let mut scratch = Default::default();
+        let key = name::lowercase_ascii_ext(name::display(ext), &mut scratch);
+        if let Some(count) = self.counts.get_mut(key.as_ref()) {
+            *count += 1;
+        } else {
+            self.counts.insert(key.into_owned(), 1);
+        }
     }
 
     pub fn finish(mut self, complete: bool) -> Self {
-        let mut types: Vec<(String, u64)> = std::mem::take(&mut self.counts).into_iter().collect();
-        types.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        types.truncate(5);
+        let types = crate::query_attrs::top_counts(std::mem::take(&mut self.counts).into_iter().collect(), 5);
         let mut entries = std::mem::take(&mut self.entries);
         entries.sort_by_cached_key(|e| (!e.dir, e.name.to_lowercase()));
         Self { types, complete, entries, ..self }

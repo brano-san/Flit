@@ -176,10 +176,17 @@ impl SearchPaths {
 
 pub type FolderCounts = Vec<(Vec<u8>, u64)>;
 
-pub fn finish_folder_counts(mut counts: FolderCounts) -> FolderCounts {
+pub(crate) fn top_counts<K: Ord>(mut counts: Vec<(K, u64)>, limit: usize) -> Vec<(K, u64)> {
     counts.sort_unstable_by(|(a, x), (b, y)| y.cmp(x).then_with(|| a.cmp(b)));
-    counts.truncate(256);
+    counts.truncate(limit);
+    if counts.capacity() - counts.len() >= 1024 {
+        counts.shrink_to_fit();
+    }
     counts
+}
+
+pub fn finish_folder_counts(counts: FolderCounts) -> FolderCounts {
+    top_counts(counts, 256)
 }
 
 pub const SIZE_STARTS: [u64; 5] = [0, 1 << 10, 1 << 20, 100 << 20, 1 << 30];
@@ -207,14 +214,22 @@ pub struct FacetCounts {
 }
 
 impl FacetCounts {
+    fn add_extension(&mut self, ext: std::borrow::Cow<'_, str>) {
+        if let Some(count) = self.ext.get_mut(ext.as_ref()) {
+            *count += 1;
+        } else {
+            self.ext.insert(ext.into_owned(), 1);
+        }
+    }
+
     pub fn add(&mut self, name: &[u8], meta: crate::Meta, offset: i32) {
         if meta.attrs & crate::attr::DIR != 0 {
-            *self.ext.entry("/".into()).or_default() += 1;
+            self.add_extension("/".into());
         } else {
             let ext = &name[name.len() - crate::name::ext_len(name)..];
             let ext = String::from_utf8_lossy(ext);
             if ext.len() <= 32 && !ext.contains(['"', ';']) {
-                *self.ext.entry(ext.to_lowercase()).or_default() += 1;
+                self.add_extension(crate::name::lowercase_ext(&ext, &mut Default::default()));
             }
             let bucket = SIZE_STARTS.partition_point(|&v| v <= meta.size) - 1;
             self.sizes[bucket] += 1;
@@ -226,9 +241,7 @@ impl FacetCounts {
     }
 
     pub fn finish(self) -> Facets {
-        let mut extensions: Vec<_> = self.ext.into_iter().collect();
-        extensions.sort_unstable_by(|(a, x), (b, y)| y.cmp(x).then_with(|| a.cmp(b)));
-        extensions.truncate(128);
+        let extensions = top_counts(self.ext.into_iter().collect(), 128);
         let mut dates = Vec::new();
         let mut years = std::collections::BTreeMap::<i64, u64>::new();
         if let Some(((&first, _), (&last, _))) = self.days.first_key_value().zip(self.days.last_key_value()) {
