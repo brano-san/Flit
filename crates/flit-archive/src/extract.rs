@@ -69,6 +69,8 @@ fn existing_ancestor(p: &Path) -> Option<&Path> {
 }
 
 fn directory_exists(path: &Path) -> io::Result<bool> {
+    #[cfg(test)]
+    crate::tests::DIRECTORY_CHECKS.with(|count| count.set(count.get() + 1));
     let meta = match fs::symlink_metadata(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
         result => result?,
@@ -134,15 +136,22 @@ impl Out<'_> {
         if dir == self.target || self.made.contains(dir) {
             return Ok(());
         }
-        let mut path = self.target.clone();
-        for component in dir.strip_prefix(&self.target).map_err(|_| io_error(io::ErrorKind::InvalidInput.into()))?.components() {
-            let std::path::Component::Normal(name) = component else { return Err(io_error(io::ErrorKind::InvalidInput.into())) };
-            path.push(name);
-            if !directory_exists(&path).map_err(io_error)? {
-                fs::create_dir(&path).map_err(io_error)?;
+        let mut parents = Vec::new();
+        let mut path = dir;
+        loop {
+            let Some(parent) = path.parent().filter(|_| path.file_name().is_some()) else { return Err(io_error(io::ErrorKind::InvalidInput.into())) };
+            if parent == self.target || self.made.contains(parent) {
+                break;
             }
+            parents.push(parent);
+            path = parent;
         }
-        self.made.insert(path);
+        for path in parents.into_iter().rev().chain([dir]) {
+            if !directory_exists(path).map_err(io_error)? {
+                fs::create_dir(path).map_err(io_error)?;
+            }
+            self.made.insert(path.to_owned());
+        }
         Ok(())
     }
 

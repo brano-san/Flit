@@ -9,6 +9,10 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
+thread_local! {
+    pub(super) static DIRECTORY_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 struct Temp(PathBuf);
 
 impl Temp {
@@ -280,6 +284,27 @@ fn extraction_keeps_preexisting_staging_files_on_a_name_collision() {
         assert_eq!(t.read(&path), b"busy");
     }
     assert_eq!(t.read("out/note"), if zip.error.is_some() && rar.error.is_some() { b"old" } else { b"new" });
+}
+
+#[test]
+fn nested_extraction_checks_each_directory_once() {
+    let t = Temp::new("prefix");
+    let mut checks = Vec::new();
+    for (depth, step) in [(8, 1), (32, 1), (64, 1), (16, 4)] {
+        let paths: Vec<_> = (step..=depth).step_by(step).map(|i| "d/".repeat(i)).collect();
+        let entries: Vec<_> = paths.iter().map(|name| (name.as_bytes(), b"".as_slice(), 0)).collect();
+        let name = format!("nested-{depth}.zip");
+        let dest = format!("out-{depth}");
+        t.write(&name, &raw_zip(&entries));
+        fs::create_dir(t.path(&dest)).unwrap();
+        let (archive, dir) = (t.fs(&name), t.fs(&dest));
+        DIRECTORY_CHECKS.set(0);
+        let result = extract(&archive, &dir, Place::Here);
+        assert!(result.error.is_none(), "{:?}", result.error);
+        checks.push(DIRECTORY_CHECKS.get());
+        assert!(t.path(&dest).join("d/".repeat(depth)).is_dir());
+    }
+    assert_eq!(checks, [8, 32, 64, 16]);
 }
 
 #[test]
