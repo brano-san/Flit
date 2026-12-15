@@ -838,3 +838,24 @@ fn items_written_by_root_into_a_folder_of_the_user_stay_with_root() {
     assert!(changed.is_empty(), "the agent never changes owners after it writes: {changed:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn silent_agent_reads_are_cancelled_without_waiting_for_a_first_result() {
+    let s = setup(Fake::new(|_| Some(Vec::new())), Timing { idle: Duration::from_millis(100), ..Timing::default() });
+    let listing = list(&s.wsl, 1, 1, "/");
+    s.wsl.submit(ProviderRequest::DirSizes { tab: 1, gen: 1, dir: unix("/"), items: vec![(3, b"usr".to_vec())], cancel: listing.token.clone(), allowed: [true; 3] });
+    until("both reads", || s.fake.seen().iter().any(|r| matches!(r, Request::DirSizes { id: 3, .. })));
+    let started = Instant::now();
+    listing.token.set(2);
+    s.wsl.submit(ProviderRequest::Watch { tab: 1, gen: 1, path: None });
+    until("cancellation during other messages", || {
+        s.wsl.tx.send(Msg::Answer(0, None, None)).unwrap();
+        s.fake.seen().iter().filter(|r| matches!(r, Request::Cancel { .. })).count() == 3
+    });
+    eprintln!("three cancellations observed in {:?}", started.elapsed());
+    until("idle shutdown", || s.fake.seen().contains(&Request::Shutdown));
+    let mut cancelled: Vec<_> = s.fake.seen().into_iter().filter_map(|r| if let Request::Cancel { id } = r { Some(id) } else { None }).collect();
+    cancelled.sort_unstable();
+    assert_eq!(cancelled, [1, 2, 3]);
+    assert!(listing.slot.take().is_none());
+}
