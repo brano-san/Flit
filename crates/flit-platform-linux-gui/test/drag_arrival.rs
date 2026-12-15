@@ -33,3 +33,22 @@ fn outgoing_files_offer_encoded_uri_list_data_to_the_drag_target() {
     assert_eq!(data.data_for_type(&TypeHint::UriList), Some(SendData::String("file:///tmp/a%20b\r\nfile:///tmp/b%25\r\n".into())));
     assert!(data.data_for_type(&TypeHint::Plaintext).is_none());
 }
+
+#[test]
+fn releasing_before_the_last_invalid_reply_rejects_an_xds_only_drop() {
+    for action in [None, Some(DndAction::Ask), Some(DndAction::Copy)] {
+        let mut payload = Payload::Fetching { kinds: vec![TypeHint::UriList].into_iter(), released: None };
+        assert!(payload.defer_drop(action));
+        let Payload::Fetching { kinds, .. } = &mut payload else { panic!() };
+        assert!(crate::dropped::interpret(kinds.next(), b"").is_none());
+        assert_eq!(kinds.len(), 0);
+        assert!(payload.fallback(true).is_none());
+    }
+}
+
+#[test]
+fn direct_save_is_available_while_the_source_is_still_dragging() {
+    let payload = Payload::Fetching { kinds: Vec::new().into_iter(), released: None };
+    assert!(matches!(payload.fallback(true), Some(Payload::Content(None))));
+    assert!(payload.fallback(false).is_none());
+}

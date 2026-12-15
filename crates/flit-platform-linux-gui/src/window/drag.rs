@@ -71,6 +71,18 @@ enum Payload {
     Content(Option<crate::dropped::Content>),
 }
 
+impl Payload {
+    fn defer_drop(&mut self, action: Option<DndAction>) -> bool {
+        let Self::Fetching { released, .. } = self else { return false };
+        *released = Some(Release { action });
+        true
+    }
+
+    fn fallback(&self, xds: bool) -> Option<Self> {
+        (xds && matches!(self, Self::Fetching { released: None, kinds } if kinds.len() == 0)).then_some(Self::Content(None))
+    }
+}
+
 pub(super) struct Incoming {
     id: DataTransferId,
     at: (f32, f32),
@@ -95,14 +107,14 @@ impl<H: WindowHandler<LinuxWindows>> Loop<H> {
         let keys = self.drop_keys(el);
         let (handler, w) = (&mut self.handler, &self.nodes[i].window);
         let Some(d) = self.incoming.as_mut() else { return };
-        let (paths, content) = match &d.payload {
+        let (paths, external) = match &d.payload {
             Payload::Fetching { .. } => return,
             Payload::Files(paths) => (paths.as_slice(), false),
             Payload::Content(_) => (&[][..], true),
         };
-        let (mods, ask) = crate::xdnd::incoming_choice(content, keys, proposed, d.preferred);
+        let (mods, ask) = crate::xdnd::incoming_choice(external, keys, proposed, d.preferred);
         let (x, y) = (d.at.0, d.at.1);
-        let allowed = if content { drop_effect::COPY } else { OFFERED_TO_FLIT };
+        let allowed = if external { drop_effect::COPY } else { OFFERED_TO_FLIT };
         let enter = arrival.enter(paths, d.at, mods, allowed, ask, d.ask);
         d.ask = ask;
         let dropping = matches!(arrival, Arrival::Drop | Arrival::LateDrop);
@@ -125,7 +137,6 @@ impl<H: WindowHandler<LinuxWindows>> Loop<H> {
                             return;
                         }
                     }
-                    let repository_only = matches!(content, Some(crate::dropped::Content::Repository(_)));
                     let fallback = content.and_then(|content| content.file(S::UiDroppedText.t(), S::UiDroppedImage.t()));
                     let offer = d.xds.take().filter(|_| matches!(arrival, Arrival::Drop));
                     saving = offer.and_then(|(offer, kind)| match crate::xds::prepare(&offer, fallback.clone(), &std::env::temp_dir()) {
@@ -138,7 +149,7 @@ impl<H: WindowHandler<LinuxWindows>> Loop<H> {
                     match (&saving, fallback) {
                         (Some((pending, _)), _) => DragEvent::DropData { x, y, data: pending.data.clone() },
                         (None, Some(file)) => DragEvent::DropData { x, y, data: Arc::new(file) },
-                        (None, None) if repository_only => DragEvent::Leave,
+                        (None, None) if external => DragEvent::Leave,
                         (None, None) => DragEvent::Drop { x, y, mods, allowed },
                     }
                 } else {
@@ -155,7 +166,7 @@ impl<H: WindowHandler<LinuxWindows>> Loop<H> {
         if dropping {
             self.incoming = None;
         } else {
-            let _ = el.set_valid_dnd_actions(id, &crate::xdnd::incoming_actions(content, effect, d.preferred));
+            let _ = el.set_valid_dnd_actions(id, &crate::xdnd::incoming_actions(external, effect, d.preferred));
         }
         if let Some((pending, kind)) = saving {
             self.direct_save(el, id, pending, &kind);
@@ -192,8 +203,8 @@ impl<H: WindowHandler<LinuxWindows>> Loop<H> {
             }
             kinds.next();
         }
-        if d.xds.is_some() {
-            self.begin_drag(el, i, Payload::Content(None));
+        if let Some(payload) = d.payload.fallback(d.xds.is_some()) {
+            self.begin_drag(el, i, payload);
         } else {
             self.incoming = None;
             let _ = el.set_valid_dnd_actions(id, &[]);
@@ -259,8 +270,7 @@ impl<H: WindowHandler<LinuxWindows>> Loop<H> {
                 if proposed_action == Some(DndAction::Ask) {
                     let _ = el.set_valid_dnd_actions(id, &[DndAction::Copy]);
                 }
-                if let Payload::Fetching { released, .. } = &mut d.payload {
-                    *released = Some(Release { action: proposed_action });
+                if d.payload.defer_drop(proposed_action) {
                     return None;
                 }
                 self.arrive(el, i, Arrival::Drop, proposed_action);
