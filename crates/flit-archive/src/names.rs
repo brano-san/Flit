@@ -105,7 +105,8 @@ fn reserved(c: &str) -> bool {
 }
 
 pub fn safe_component(c: &str, windows: bool) -> bool {
-    let plain = !c.is_empty() && c != "." && c != ".." && c.len() <= 255 && !c.chars().any(|ch| (ch as u32) < 0x20 || matches!(ch, '/' | '\\'));
+    let fits = c.len() <= 255 || windows && c.encode_utf16().nth(255).is_none();
+    let plain = !c.is_empty() && c != "." && c != ".." && fits && !c.chars().any(|ch| (ch as u32) < 0x20 || matches!(ch, '/' | '\\'));
     plain && (!windows || (!c.ends_with(['.', ' ']) && !c.contains(['<', '>', ':', '"', '|', '?', '*']) && !reserved(c)))
 }
 

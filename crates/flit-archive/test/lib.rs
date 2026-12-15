@@ -307,6 +307,24 @@ fn extraction_keeps_directory_links_intact_and_skips_their_contents() {
 }
 
 #[test]
+#[cfg(windows)]
+fn automatic_folders_accept_long_windows_unicode_stems() {
+    let t = Temp::new("unicode-stem");
+    let data = raw_zip(&[(b"a", b"one", 0), (b"b", b"two", 0)]);
+    for len in [127, 128] {
+        let stem = "я".repeat(len);
+        let name = format!("{stem}.zip");
+        t.write(&name, &data);
+        for (dir, place) in [("own", Place::OwnFolder), ("smart", Place::Smart)] {
+            let result = extract(&t.fs(&name), &t.fs(dir), place);
+            assert!(result.error.is_none(), "{dir} {len}: {:?}", result.error);
+            assert_eq!(t.read(&format!("{dir}/{stem}/a")), b"one");
+            assert_eq!(t.read(&format!("{dir}/{stem}/b")), b"two");
+        }
+    }
+}
+
+#[test]
 fn an_automatic_extraction_folder_must_be_a_child_of_the_destination() {
     let t = Temp::new("automatic");
     t.write("...zip", &raw_zip(&[(b"note", b"new", 0)]));
