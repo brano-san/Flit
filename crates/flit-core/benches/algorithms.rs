@@ -1,11 +1,12 @@
 #[path = "../../../tools/measure/bench.rs"]
 mod measure;
 use criterion::{criterion_group, criterion_main, BatchSize, Criterion};
-use flit_core::listing::DirStats;
+use flit_core::listing::{ChangeKind, DirStats, Label};
+use flit_core::tags::{FileKey, TagStore, Tagged, Tags, MAX_TAGS};
 use flit_core::sort::{self, CaseMode, ViewSpec};
 use flit_core::ui::{App, Effect, Persisted};
 use flit_core::view::DirView;
-use flit_core::{attr, DirSnapshot, FsPath, ListingBuilder, Location, Meta, ProviderRequest};
+use flit_core::{attr, DirChange, DirSnapshot, FsPath, ListingBuilder, Location, Meta, ProviderRequest};
 use measure::bench;
 use std::sync::Arc;
 use std::time::Instant;
@@ -133,5 +134,46 @@ fn stats(c: &mut Criterion) {
     });
 }
 
-criterion_group!(algorithms, trees, stats);
+fn updates(c: &mut Criterion) {
+    let path = FsPath::parse(r"C:\bench").ok_or("path").unwrap_or_else(measure::fail);
+    let mut view = DirView::new(snapshot(path, 1, ViewSpec::default(), |builder| {
+        for i in 0..1_000_000 {
+            builder.push(format!("file{i}.txt").as_bytes(), Meta::default());
+        }
+    }));
+    let mut change = DirChange { kind: ChangeKind::Modified, name: b"file1.txt".to_vec(), label: Label::Keep, meta: Some(Meta::default()) };
+    for (name, filter) in [("selected", ""), ("filtered", "file1")] {
+        view.set_filter(filter);
+        view.select_all();
+        let count = view.selected_count();
+        assert!(count > 100_000);
+        bench(c, &format!("watch_{name}_1m"), || {
+            if let Some(meta) = &mut change.meta {
+                meta.size += 1;
+            }
+            view.apply(&change);
+            assert_eq!(view.selected_count(), count);
+        });
+    }
+}
+
+fn tags(c: &mut Criterion) {
+    let folder = FsPath::parse(r"C:\photos").ok_or("path").unwrap_or_else(measure::fail);
+    let mut store = TagStore::default();
+    for k in 1..MAX_TAGS {
+        store.add(&format!("tag{k}"), 0).unwrap_or_else(measure::fail);
+    }
+    for id in 0..10_000 {
+        let path = folder.join(format!("photo{id}").as_bytes());
+        store.files.insert(FileKey { volume: 1, id }, Tagged { mask: 1 | (1 << (id % 32)), path });
+    }
+    let publish = || Tags::new(1, &store, &Default::default());
+    let tags = publish();
+    assert_eq!(tags.count(0), 10_000);
+    eprintln!("Tags size {}", size_of::<Tags>());
+    bench(c, "tags_publish_10k", publish);
+    bench(c, "tags_counts_32x10k", || (0..MAX_TAGS).map(|k| std::hint::black_box(&tags).count(k)).sum::<usize>());
+}
+
+criterion_group!(algorithms, trees, stats, updates, tags);
 criterion_main!(algorithms);
