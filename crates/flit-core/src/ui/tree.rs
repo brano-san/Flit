@@ -1,10 +1,11 @@
 use super::tab::TreeFold;
 use super::{App, Effect, Focus, LayoutMode, Tab};
-use crate::hash::{FxHashMap, FxHashSet};
+use crate::hash::{hash, FxHashMap, FxHashSet};
 use crate::input::{Key, Mods};
 use crate::provider::{GenToken, ProviderRequest, SnapshotSlot};
 use crate::render::Rect;
 use crate::view::{rel_path, Line};
+use hashbrown::HashTable;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -119,8 +120,7 @@ impl App {
     fn rel_of(&self, i: u32) -> Option<Vec<u8>> {
         let v = self.tab().view.as_ref()?;
         let l = v.listing();
-        let folder = l.folder(i);
-        let mut rel = Vec::with_capacity(folder.len() + usize::from(!folder.is_empty()) + l.name(i).len());
+        let mut rel = Vec::with_capacity(rel_len(l, i));
         rel_path(l, i, v.separator(), &mut rel);
         Some(rel)
     }
@@ -138,17 +138,20 @@ impl App {
         let t = self.tab();
         let Some(v) = &t.view else { return Vec::new() };
         let l = v.listing();
-        let mut out = Vec::with_capacity(v.selected_count());
+        let mut out = Vec::with_capacity(v.selected_count().max(1));
+        out.extend(v.selected());
+        if out.is_empty() {
+            out.extend(v.focus);
+        }
+        let parents = parents && out.len() < l.len();
         let mut wanted = FxHashSet::default();
-        let mut selected = v.selected().peekable();
-        let fallback = v.focus.filter(|_| selected.peek().is_none());
-        for i in selected.chain(fallback) {
-            if l.entries[i as usize].is_dir() {
-                out.push(i);
-            } else if parents && !l.folder(i).is_empty() {
+        out.retain(|&i| {
+            let dir = l.entries[i as usize].is_dir();
+            if !dir && parents && !l.folder(i).is_empty() {
                 wanted.insert(parent_parts(l.folder(i), v.separator()));
             }
-        }
+            dir
+        });
         if !wanted.is_empty() {
             for (p, entry) in l.entries.iter().enumerate() {
                 let i = p as u32;
@@ -205,20 +208,34 @@ impl App {
         let (before, targets) = (self.shown_rows(), self.tree_targets(true));
         let sep = self.tab().view.as_ref().map_or(b'\\', |v| v.separator());
         if all && targets.len() > 4 {
-            let mut paths = FxHashSet::with_capacity_and_hasher(targets.len(), Default::default());
-            paths.extend(targets.iter().filter_map(|&i| self.rel_of(i)));
+            let Some(snap) = self.tab().view.as_ref().map(|v| v.snap().clone()) else { return };
+            let l = &snap.listing;
+            let mut paths = HashTable::with_capacity(targets.len());
+            let mut scratch = Vec::new();
+            for &i in &targets {
+                rel_path(l, i, sep, &mut scratch);
+                paths.insert_unique(hash(&scratch), i, |&j| hash(&self.rel_of(j).unwrap_or_default()));
+            }
+            let mut contains = |path: &[u8]| {
+                paths
+                    .find(hash(path), |&i| {
+                        rel_path(l, i, sep, &mut scratch);
+                        scratch == path
+                    })
+                    .is_some()
+            };
             let mut lengths = None;
             self.tab_mut().close_branches(|path| {
-                if paths.contains(path) {
+                if contains(path) {
                     return true;
                 }
                 let lengths = lengths.get_or_insert_with(|| {
-                    let mut lengths: Vec<_> = paths.iter().map(Vec::len).collect();
+                    let mut lengths: Vec<_> = targets.iter().map(|&i| rel_len(l, i)).collect();
                     lengths.sort_unstable();
                     lengths.dedup();
                     lengths
                 });
-                lengths.iter().take_while(|&&len| len < path.len()).any(|&len| path[len] == sep && paths.contains(&path[..len]))
+                lengths.iter().take_while(|&&len| len < path.len()).any(|&len| path[len] == sep && contains(&path[..len]))
             });
         } else {
             for &i in &targets {
@@ -463,6 +480,11 @@ impl App {
             }
         });
     }
+}
+
+fn rel_len(l: &crate::Listing, i: u32) -> usize {
+    let folder = l.folder(i);
+    folder.len() + usize::from(!folder.is_empty()) + l.name(i).len()
 }
 
 fn parent_parts(folder: &[u8], sep: u8) -> (&[u8], &[u8]) {

@@ -482,6 +482,22 @@ fn late_recursive_replies_keep_closed_roots_closed_and_ignore_stale_generations(
 }
 
 #[test]
+fn closing_many_roots_compares_full_paths_on_hash_collisions() {
+    let (a, b) = ("Report 168_txt", "Report 300_txt");
+    assert_eq!(hash(a.as_bytes()), hash(b.as_bytes()));
+    let mut app = tree_app();
+    deliver(&mut app, &[a, "a", "b", "c", "d"], &[]);
+    let open = app.tab_mut().open_paths_mut();
+    for path in [a, b] {
+        open.insert(path.as_bytes().to_vec());
+        open.insert(format!(r"{path}\sub").into_bytes());
+    }
+    app.run_action("select.all", Instant::now());
+    app.tree_close(true);
+    assert_eq!(app.tab().open_paths(), &FxHashSet::from_iter([b.as_bytes().to_vec(), format!(r"{b}\sub").into_bytes()]));
+}
+
+#[test]
 fn recursive_close_of_multiple_paths_respects_component_boundaries() {
     let mut app = tree_app();
     for path in ["alpha", "alpha\\same", "alphabet", "alphabet\\same", "beta", "beta\\other", "beta\\other\\deep"] {
