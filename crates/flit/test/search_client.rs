@@ -4,6 +4,10 @@ use flit_core::Meta;
 use flit_proto::listing::EntryBatch;
 use flit_core::tags::TagCell;
 
+fn window_search(gen: u64) -> Arc<WindowSearch> {
+    Arc::new(WindowSearch { generation: AtomicU64::new(gen), ..WindowSearch::default() })
+}
+
 #[test]
 fn requests_map_to_protocol_messages() {
     let q = SearchRequest::Query { gen: 3, text: "a b".into(), conditions: Vec::new(), sort: SearchSort { key: SearchKey::Folder, descending: true }, scope: SearchScope::All, paths: Default::default() };
@@ -73,7 +77,7 @@ fn disabled_tags_block_direct_and_portable_queries() {
     let mut w = Worker::<crate::P>::new(rx, me, out, Arc::new(|| {}), 0, tag_cell(&[r"C:\a.txt"]));
     w.tags_enabled = false;
     for text in ["tag:important", "portable-tag:travel", "ext:txt OR tag:important"] {
-        w.request(7, Arc::new(AtomicU64::new(1)), SearchRequest::Query { gen: 1, text: text.into(), conditions: Vec::new(), sort: SearchSort::default(), scope: SearchScope::All, paths: Default::default() });
+        w.request(7, window_search(1), SearchRequest::Query { gen: 1, text: text.into(), conditions: Vec::new(), sort: SearchSort::default(), scope: SearchScope::All, paths: Default::default() });
         let result: Vec<_> = events.try_iter().map(|(_, ev)| ev).collect();
         assert_eq!(result, [SearchEvent::Done { gen: 1, total: 0, version: 0 }, SearchEvent::QueryError { gen: 1, message: S::ErrorsTagsDisabled.t().into() }]);
         assert!(w.links.is_empty());
@@ -86,7 +90,7 @@ fn tag_queries_are_answered_from_the_tag_store_and_follow_its_changes() {
     let (out, events) = unbounded();
     let cell = tag_cell(&[r"C:\a.txt"]);
     let mut w = Worker::<crate::P>::new(rx, me, out, Arc::new(|| {}), 0, cell.clone());
-    let latest = Arc::new(AtomicU64::new(1));
+    let latest = window_search(1);
     let got = |events: &Receiver<(WindowId, SearchEvent)>| events.try_iter().map(|(_, e)| e).collect::<Vec<_>>();
     w.request(7, latest.clone(), SearchRequest::Query { gen: 1, text: "tag:important".into(), conditions: Vec::new(), sort: SearchSort::default(), scope: SearchScope::All, paths: Default::default() });
     let row = SearchRow { name: b"a.txt".to_vec(), dir: br"C:\".to_vec(), meta: Meta::default() };
@@ -97,7 +101,7 @@ fn tag_queries_are_answered_from_the_tag_store_and_follow_its_changes() {
     cell.set(tag_cell(&[r"C:\a.txt", r"C:\b.txt"]).get());
     w.tick();
     assert_eq!(got(&events)[0], SearchEvent::Done { gen: 1, total: 2, version: 2 });
-    latest.store(2, Ordering::Release);
+    latest.generation.store(2, Ordering::Release);
     w.request(7, latest.clone(), SearchRequest::Query { gen: 2, text: "tag:Nope".into(), conditions: Vec::new(), sort: SearchSort::default(), scope: SearchScope::All, paths: Default::default() });
     assert_eq!(got(&events), [SearchEvent::Error { message: "No tag named \"Nope\"".into() }, SearchEvent::Done { gen: 2, total: 0, version: 0 }]);
     w.request(7, latest, SearchRequest::Close);
@@ -112,7 +116,7 @@ fn tag_queries_in_a_folder_keep_only_its_files() {
     let mut w = Worker::<crate::P>::new(rx, me, out, Arc::new(|| {}), 0, cell);
     let docs = flit_core::Location::parse(r"C:\Docs").unwrap();
     let by_folder = SearchSort { key: SearchKey::Folder, descending: false };
-    w.request(1, Arc::new(AtomicU64::new(1)), SearchRequest::Query { gen: 1, text: "tag:".into(), conditions: Vec::new(), sort: by_folder, scope: SearchScope::Indexed(docs), paths: Default::default() });
+    w.request(1, window_search(1), SearchRequest::Query { gen: 1, text: "tag:".into(), conditions: Vec::new(), sort: by_folder, scope: SearchScope::Indexed(docs), paths: Default::default() });
     let got: Vec<SearchEvent> = events.try_iter().map(|(_, e)| e).collect();
     assert_eq!(got[0], SearchEvent::Done { gen: 1, total: 2, version: 3 });
     assert_eq!(got[1], SearchEvent::Groups { gen: 1, starts: vec![0, 1] });
@@ -124,7 +128,7 @@ fn indexing_off_answers_without_an_index() {
     let (me, rx) = unbounded();
     let (out, events) = unbounded();
     let mut w = Worker::<crate::P>::new(rx, me, out, Arc::new(|| {}), 0, TagCell::default());
-    let latest = Arc::new(AtomicU64::new(1));
+    let latest = window_search(1);
     w.request(2, latest.clone(), SearchRequest::Indexing(false));
     assert_eq!(events.try_iter().map(|(_, e)| e).collect::<Vec<_>>(), [SearchEvent::Status { backend: SearchBackend::Off, volumes: Vec::new(), note: None }]);
     w.request(2, latest.clone(), SearchRequest::Query { gen: 1, text: "report".into(), conditions: Vec::new(), sort: SearchSort::default(), scope: SearchScope::All, paths: Default::default() });
@@ -141,7 +145,7 @@ fn walk_scopes_stream_found_events_and_serve_rows() {
     let (out, events) = unbounded();
     let mut w = Worker::<crate::P>::new(rx, me, out, Arc::new(|| {}), 0, TagCell::default());
     let folder = flit_core::Location::from_local(dir.path());
-    let latest = Arc::new(AtomicU64::new(1));
+    let latest = window_search(1);
     w.request(3, latest.clone(), SearchRequest::Query { gen: 1, text: "ext:txt".into(), conditions: Vec::new(), sort: SearchSort::default(), scope: SearchScope::Walk(folder), paths: Default::default() });
     assert!(w.links.is_empty(), "walks never reach the index");
     let Ok(Cmd::Finished(3, 1)) = w.rx.recv_timeout(Duration::from_secs(10)) else { panic!("the walk did not finish") };
@@ -256,7 +260,7 @@ mod service {
         (w, events)
     }
 
-    fn query(w: &mut Worker<crate::P>, latest: &Arc<AtomicU64>) {
+    fn query(w: &mut Worker<crate::P>, latest: &Arc<WindowSearch>) {
         w.request(1, latest.clone(), SearchRequest::Query { gen: 1, text: "report".into(), conditions: Vec::new(), sort: SearchSort::default(), scope: SearchScope::All, paths: Default::default() });
     }
 
@@ -285,7 +289,7 @@ mod service {
         let dir = Dir::new("answer");
         fake_service(&dir.socket(), Mode::Answer);
         let (mut w, events) = worker(&dir);
-        let latest = Arc::new(AtomicU64::new(1));
+        let latest = window_search(1);
         query(&mut w, &latest);
         let mut got: Vec<SearchEvent> = Vec::new();
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -304,7 +308,7 @@ mod service {
         let dir = Dir::new("crash");
         fake_service(&dir.socket(), Mode::CrashAfterQuery);
         let (mut w, events) = worker(&dir);
-        let latest = Arc::new(AtomicU64::new(1));
+        let latest = window_search(1);
         query(&mut w, &latest);
         assert_eq!(status(&events.try_iter().map(|(_, e)| e).collect::<Vec<_>>()), Some((SearchBackend::Service, None)));
         let Ok(Cmd::Lost(window, why)) = w.rx.recv_timeout(Duration::from_secs(10)) else { panic!("the dead service was not noticed") };
@@ -320,7 +324,7 @@ mod service {
     fn without_a_service_search_works_as_before() {
         let dir = Dir::new("absent");
         let (mut w, events) = worker(&dir);
-        let latest = Arc::new(AtomicU64::new(1));
+        let latest = window_search(1);
         let started = Instant::now();
         query(&mut w, &latest);
         assert!(started.elapsed() < Duration::from_secs(1), "a missing service costs no waiting");
@@ -337,7 +341,7 @@ mod service {
         fake_service(&dir.socket(), Mode::Answer);
         std::fs::set_permissions(dir.socket().parent().unwrap(), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         let (mut w, events) = worker(&dir);
-        let latest = Arc::new(AtomicU64::new(1));
+        let latest = window_search(1);
         query(&mut w, &latest);
         let mut got: Vec<SearchEvent> = events.try_iter().map(|(_, e)| e).collect();
         assert_eq!(status(&got).map(|s| s.0), Some(SearchBackend::Fallback));
@@ -349,7 +353,7 @@ mod service {
         let dir = Dir::new("mute");
         let _listener = sock::bind_at(&dir.socket(), sock::uid()).unwrap();
         let (mut w, events) = worker(&dir);
-        let latest = Arc::new(AtomicU64::new(1));
+        let latest = window_search(1);
         let started = Instant::now();
         query(&mut w, &latest);
         let waited = started.elapsed();
@@ -359,8 +363,8 @@ mod service {
         assert!(local_answer(&mut w, &events, &mut got), "{got:?}");
     }
 
-    fn query_gen(w: &mut Worker<crate::P>, latest: &Arc<AtomicU64>, gen: u64) {
-        latest.store(gen, Ordering::Release);
+    fn query_gen(w: &mut Worker<crate::P>, latest: &Arc<WindowSearch>, gen: u64) {
+        latest.generation.store(gen, Ordering::Release);
         w.request(1, latest.clone(), SearchRequest::Query { gen, text: "report".into(), conditions: Vec::new(), sort: SearchSort::default(), scope: SearchScope::All, paths: Default::default() });
     }
 
@@ -379,7 +383,7 @@ mod service {
         let dir = Dir::new("later");
         let (mut w, events) = worker(&dir);
         w.retry = Duration::ZERO;
-        let latest = Arc::new(AtomicU64::new(1));
+        let latest = window_search(1);
         query_gen(&mut w, &latest, 1);
         assert_eq!(status(&events.try_iter().map(|(_, e)| e).collect::<Vec<_>>()).map(|s| s.0), Some(SearchBackend::Fallback));
         fake_service(&dir.socket(), Mode::Answer);
@@ -401,7 +405,7 @@ mod service {
         let dir = Dir::new("pause");
         let (mut w, events) = worker(&dir);
         let tries = counted(&mut w, &dir);
-        let latest = Arc::new(AtomicU64::new(1));
+        let latest = window_search(1);
         for gen in 1..=3 {
             query_gen(&mut w, &latest, gen);
         }
@@ -431,13 +435,38 @@ fn dropping_the_client_releases_the_worker_while_idle() {
 }
 
 #[test]
+fn queued_facets_cannot_recreate_forgotten_windows_or_replace_a_reused_id() {
+    let (tx, rx) = unbounded();
+    let (out, events) = unbounded();
+    let mut worker = Worker::<crate::P>::new(rx, tx.clone(), out, Arc::new(|| {}), 0, TagCell::default());
+    let mut client = SearchClient { tx, latest: HashMap::new(), events, portable: false, tags_enabled: true };
+    let mut forgotten = Vec::new();
+    for window in 1..=100 {
+        client.submit(window, SearchRequest::Facets { gen: 1, open: true });
+        forgotten.push(Arc::downgrade(&client.latest[&window].facets));
+        client.forget(window);
+    }
+    assert!(client.latest.is_empty());
+    client.submit(1, SearchRequest::Indexing(false));
+    client.submit(1, SearchRequest::Query { gen: 2, text: "report".into(), conditions: Vec::new(), sort: SearchSort::default(), scope: SearchScope::All, paths: Default::default() });
+    client.submit(1, SearchRequest::Facets { gen: 2, open: true });
+    let current = client.latest[&1].facets.clone();
+    client.tx.send(Cmd::Shutdown).unwrap();
+    worker.run();
+    assert!(forgotten.iter().all(|flag| flag.strong_count() == 0));
+    assert_eq!(worker.latests.len(), 1);
+    assert!(Arc::ptr_eq(&current, &worker.latests[&1].facets));
+    assert_eq!(current.load(Ordering::Acquire), 2);
+}
+
+#[test]
 fn forgetting_a_window_cancels_the_search_before_the_worker_receives_the_command() {
     let (tx, rx) = unbounded();
-    let mut client = SearchClient { tx, latest: HashMap::new(), facets: Default::default(), events: unbounded().1, portable: false, tags_enabled: true };
+    let mut client = SearchClient { tx, latest: HashMap::new(), events: unbounded().1, portable: false, tags_enabled: true };
     client.submit(5, SearchRequest::Query { gen: 23, text: "aaa".into(), conditions: Vec::new(), sort: SearchSort::default(), scope: SearchScope::All, paths: Default::default() });
     let Cmd::Req(_, token, _) = rx.recv().unwrap() else { panic!("missing request") };
     client.forget(5);
-    assert_ne!(token.load(Ordering::Acquire), 23);
+    assert_ne!(token.generation.load(Ordering::Acquire), 23);
 }
 
 #[test]
@@ -448,7 +477,7 @@ fn superseded_walks_do_not_start_or_wake_the_window() {
     let (out, _events) = unbounded();
     let (wake, wakes) = unbounded();
     let mut worker = Worker::<crate::P>::new(rx, me, out, Arc::new(move || wake.send(()).unwrap()), 0, TagCell::default());
-    let latest = Arc::new(AtomicU64::new(101));
+    let latest = window_search(101);
     let mut started = 0;
     for gen in 1..=101 {
         worker.request(3, latest.clone(), SearchRequest::Query { gen, text: "ext:txt".into(), conditions: Vec::new(), sort: SearchSort::default(), scope: SearchScope::Walk(folder.clone()), paths: Default::default() });
@@ -469,7 +498,7 @@ fn superseded_walks_do_not_start_or_wake_the_window() {
 fn only_active_searches_and_local_subscriptions_need_a_timer() {
     let (me, rx) = unbounded();
     let mut w = Worker::<crate::P>::new(rx, me, unbounded().0, Arc::new(|| {}), 0, tag_cell(&[r"C:\a.txt"]));
-    let latest = Arc::new(AtomicU64::new(1));
+    let latest = window_search(1);
     assert_eq!(w.tick_interval(), None);
     w.request(7, latest.clone(), SearchRequest::Query { gen: 1, text: "tag:important".into(), conditions: Vec::new(), sort: SearchSort::default(), scope: SearchScope::All, paths: Default::default() });
     assert_eq!(w.tick_interval(), Some(TICK));
