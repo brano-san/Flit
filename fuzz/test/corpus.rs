@@ -39,6 +39,8 @@ const TARGETS: &[Target] = &[
     ("preview_json", preview_json),
     ("preview_html", preview_html),
     ("preview_text", preview_text),
+    ("snapshot", snapshot),
+    ("desktop_ini", desktop_ini),
 ];
 
 #[test]
@@ -61,6 +63,14 @@ fn every_target_replays_its_corpus() {
 
 #[test]
 fn seeds_reach_the_parsers_past_their_headers() {
+    let (volume, cp) = flit_search::snapshot::load(include_bytes!("../corpus/snapshot/legacy")).unwrap();
+    assert_eq!(cp.journal, 42);
+    assert_eq!(volume.name(volume.lookup(2).unwrap()), b"report.txt");
+    let ini = flit_core::desktop_ini::parse(include_bytes!("../corpus/desktop_ini/localized"));
+    assert_eq!(ini.name.as_deref(), Some("Reports"));
+    assert_eq!(ini.kind, flit_core::desktop_ini::FolderKind::Documents);
+    assert!(ini.icon);
+
     let mut mft_bytes = *include_bytes!("../corpus/ntfs/file_record");
     assert!(mft::fixup(&mut mft_bytes));
     assert_eq!(mft::parse_record(&mft_bytes).unwrap().size, Some(4096));
