@@ -717,8 +717,8 @@ impl VolumeIndex {
         let (perm, r) = (&self.perms[order as usize], &mut self.ranks[order as usize]);
         room(self.settled, r, n.saturating_sub(r.len()));
         r.resize(n, NONE);
-        for pos in range {
-            r[perm[pos] as usize] = pos as u32;
+        for (pos, &i) in perm.iter().enumerate().take(range.end).skip(range.start) {
+            r[i as usize] = pos as u32;
         }
     }
 
