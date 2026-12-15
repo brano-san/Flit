@@ -44,6 +44,22 @@ fn repeated_recycle_names_share_one_candidate_and_promote_in_listing_order() {
 }
 
 #[test]
+fn duplicate_runs_skip_deleted_and_nested_names_before_resuming() {
+    let mut s = snap(&["same", "same", "same", "same", "same", "same", "same"]);
+    let snap = Arc::make_mut(&mut s);
+    snap.listing.mark_deleted(3);
+    snap.listing.entries[5].attrs |= attr::NESTED;
+    snap.listing.nested = 1;
+    snap.order.retain(|&i| i != 3 && i != 5);
+    let mut view = DirView::new(s);
+    for i in [0, 1, 2, 4, 6] {
+        assert_eq!(view.find(b"same"), Some(i));
+        view.apply(&change(ChangeKind::Removed, "same", 0));
+    }
+    assert_eq!(view.find(b"same"), None);
+}
+
+#[test]
 fn colliding_duplicate_names_advance_independently_and_reset_on_replace() {
     let a = "Report 168.txt";
     let b = "Report 300.txt";

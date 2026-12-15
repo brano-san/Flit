@@ -97,15 +97,19 @@ impl NameIndex {
     fn new(listing: &Listing) -> Self {
         let mut first = HashTable::with_capacity(listing.len().saturating_sub(listing.nested as usize));
         let mut duplicates = FxHashMap::<u32, VecDeque<u32>>::default();
-        for (i, entry) in listing.entries.iter().enumerate() {
-            if entry.attrs & (attr::DELETED | attr::NESTED) != 0 {
+        let live_root = |i: u32| listing.entries[i as usize].attrs & (attr::DELETED | attr::NESTED) == 0;
+        let mut rows = 0..listing.len() as u32;
+        while let Some(i) = rows.next() {
+            if !live_root(i) {
                 continue;
             }
-            let i = i as u32;
             let name = listing.name(i);
             let row = *first.entry(hash::hash(name), |&j| listing.name(j) == name, |&j| hash::hash(listing.name(j))).or_insert(i).get();
             if row != i {
-                duplicates.entry(row).or_default().push_back(i);
+                while !rows.is_empty() && live_root(rows.start) && listing.name(rows.start) == name {
+                    rows.start += 1;
+                }
+                duplicates.entry(row).or_default().extend(i..rows.start);
             }
         }
         Self { first, duplicates }
