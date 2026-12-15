@@ -292,8 +292,18 @@ pub fn dents(fd: libc::c_int, mut each: impl FnMut(&CStr, u8) -> bool) -> io::Re
     dents_ino(fd, |name, d_type, _| each(name, d_type))
 }
 
-pub fn dents_ino(fd: libc::c_int, mut each: impl FnMut(&CStr, u8, u64) -> bool) -> io::Result<()> {
-    let mut buf = vec![0u8; DENTS_BUFFER];
+pub fn dents_ino(fd: libc::c_int, each: impl FnMut(&CStr, u8, u64) -> bool) -> io::Result<()> {
+    thread_local! {
+        static BUFFER: std::cell::Cell<Vec<u8>> = const { std::cell::Cell::new(Vec::new()) };
+    }
+    let mut buf = BUFFER.take();
+    buf.resize(DENTS_BUFFER, 0);
+    let result = read_dents(fd, &mut buf, each);
+    BUFFER.set(buf);
+    result
+}
+
+fn read_dents(fd: libc::c_int, buf: &mut [u8], mut each: impl FnMut(&CStr, u8, u64) -> bool) -> io::Result<()> {
     loop {
         let n = unsafe { libc::syscall(libc::SYS_getdents64, fd, buf.as_mut_ptr(), buf.len()) };
         if n < 0 {
@@ -347,23 +357,25 @@ pub fn mark_listed_hidden(meta: &mut Meta, name: &[u8], hidden: &HashSet<Vec<u8>
 }
 
 pub fn scan(dir: &Path, each: impl FnMut(&[u8], Meta) -> bool) -> io::Result<()> {
-    scan_with_mounts(dir, &crate::mounts::read_remote_points(), each)
+    scan_with_mounts(dir, &crate::mounts::read_remote_points(), true, each)
 }
 
 fn mount_meta(name: &[u8]) -> Meta {
     Meta { attrs: attr::DIR | if name.starts_with(b".") { attr::HIDDEN } else { 0 }, ..Default::default() }
 }
 
-fn scan_with_mounts(dir: &Path, points: &[PathBuf], mut each: impl FnMut(&[u8], Meta) -> bool) -> io::Result<()> {
+fn scan_with_mounts(dir: &Path, points: &[PathBuf], mark_hidden: bool, mut each: impl FnMut(&[u8], Meta) -> bool) -> io::Result<()> {
     let children = crate::mounts::remote_children(dir, points);
     let fd = open_dir(dir)?;
-    let hidden = hidden_list(fd.as_raw_fd());
+    let hidden = mark_hidden.then(|| hidden_list(fd.as_raw_fd()));
     dents(fd.as_raw_fd(), |name, d_type| {
         if flit_platform::pending::is_stage_name(name.to_bytes()) {
             return true;
         }
         let mut meta = if children.contains(&name.to_bytes()) { mount_meta(name.to_bytes()) } else { entry_meta(fd.as_raw_fd(), name, d_type) };
-        mark_listed_hidden(&mut meta, name.to_bytes(), &hidden);
+        if let Some(hidden) = &hidden {
+            mark_listed_hidden(&mut meta, name.to_bytes(), hidden);
+        }
         each(name.to_bytes(), meta)
     })
 }
@@ -380,7 +392,7 @@ fn tree_size(root: &Path, points: &[PathBuf], keep_going: &dyn Fn() -> bool) -> 
             s.partial = true;
             continue;
         }
-        let read = scan_with_mounts(&dir, points, |name, m| {
+        let read = scan_with_mounts(&dir, points, false, |name, m| {
             if m.attrs & attr::DIR != 0 {
                 s.folders += 1;
                 if m.attrs & attr::LINK == 0 {

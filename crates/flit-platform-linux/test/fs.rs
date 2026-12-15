@@ -106,6 +106,31 @@ fn folder_sizes_finish_when_worker_threads_are_unavailable() {
 }
 
 #[test]
+fn nested_directory_reads_keep_the_outer_buffer_and_count_hidden_files() {
+    let t = Temp::new("nested-dents");
+    std::fs::create_dir(t.path().join("child")).unwrap();
+    t.file("first", 11);
+    t.file("second", 17);
+    t.file("child/third", 23);
+    std::fs::write(t.path().join(".hidden"), b"first\n").unwrap();
+    let mut names = Vec::new();
+    scan(t.path(), |name, meta| {
+        let inner = scanned(&t.path().join("child"));
+        assert_eq!(inner[&b"third"[..]].size, 23);
+        if name == b"first" {
+            assert_ne!(meta.attrs & attr::HIDDEN, 0);
+        }
+        names.push(name.to_vec());
+        true
+    })
+    .unwrap();
+    names.sort();
+    assert_eq!(names, [b".hidden".as_slice(), b"child", b"first", b"second"]);
+    let stats = tree_size(t.path(), &[], &|| true);
+    assert_eq!((stats.size, stats.files, stats.folders, stats.partial), (57, 4, 1, false));
+}
+
+#[test]
 fn folder_sizes_skip_links_and_honour_cancellation() {
     let t = Temp::new("sizes");
     let outside = Temp::new("sizes-outside");
