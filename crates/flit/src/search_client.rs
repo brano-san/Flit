@@ -38,6 +38,7 @@ fn facet_token(tokens: &FacetTokens, window: WindowId) -> Arc<AtomicU64> {
 }
 
 enum Cmd {
+    Shutdown,
     Req(WindowId, Arc<AtomicU64>, SearchRequest),
     Lost(WindowId, String),
     Forget(WindowId),
@@ -84,11 +85,22 @@ impl SearchClient {
     }
 
     pub fn forget(&mut self, window: WindowId) {
-        self.latest.remove(&window);
+        if let Some(latest) = self.latest.remove(&window) {
+            latest.store(0, Ordering::Release);
+        }
         if let Some(flag) = self.facets.lock().unwrap_or_else(|e| e.into_inner()).remove(&window) {
             flag.store(0, Ordering::Release);
         }
         let _ = self.tx.send(Cmd::Forget(window));
+    }
+}
+
+impl Drop for SearchClient {
+    fn drop(&mut self) {
+        for latest in self.latest.values() {
+            latest.store(0, Ordering::Release);
+        }
+        let _ = self.tx.send(Cmd::Shutdown);
     }
 }
 
@@ -214,6 +226,14 @@ enum Link<C> {
     Local { session: Session, latest: Arc<AtomicU64> },
 }
 
+impl<C> Drop for Link<C> {
+    fn drop(&mut self) {
+        if let Link::Remote { alive, .. } = self {
+            alive.store(false, Ordering::Release);
+        }
+    }
+}
+
 struct Worker<P: SearchPlatform> {
     rx: Receiver<Cmd>,
     me: Sender<Cmd>,
@@ -257,17 +277,17 @@ fn reader<C: Duplex>(mut conn: C, window: WindowId, alive: Arc<AtomicBool>, out:
             let _ = me.send(Cmd::Lost(window, why));
         }
     };
-    loop {
+    while alive.load(Ordering::Acquire) {
         conn.set_read_timeout(Some(IDLE_POLL));
         let mut first = [0u8; 1];
         match conn.read(&mut first) {
             Ok(1) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::TimedOut && alive.load(Ordering::Acquire) => continue,
-            Err(e) if e.kind() == std::io::ErrorKind::TimedOut => return,
+            Err(e) if e.kind() == std::io::ErrorKind::TimedOut => continue,
             _ => return lost("the index service closed the connection".into()),
         }
         conn.set_read_timeout(Some(FRAME_TIMEOUT));
         match read_frame_limited::<_, Message>(&mut (&first[..]).chain(&mut conn), &mut buf, MAX_FRAME) {
+            Ok(_) if !alive.load(Ordering::Acquire) => return,
             Ok(msg) => {
                 if let Some(ev) = to_event(msg, SearchBackend::Service, &None) {
                     if out.send((window, ev)).is_err() {
@@ -307,10 +327,23 @@ impl<P: SearchPlatform + FilePlatform + ProfilePlatform + 'static> Worker<P> {
         }
     }
 
+    fn tick_interval(&self) -> Option<Duration> {
+        if self.hits.values().any(Hits::running) {
+            Some(LIVE_TICK)
+        } else if self.links.values().any(|link| matches!(link, Link::Local { .. })) || (self.tags_enabled && self.hits.values().any(|hit| matches!(hit.kind, Kind::Tags { .. }))) {
+            Some(TICK)
+        } else {
+            None
+        }
+    }
+
     fn run(mut self) {
         loop {
-            let wait = if self.hits.values().any(Hits::running) { LIVE_TICK } else { TICK };
-            match self.rx.recv_timeout(wait) {
+            let message = match self.tick_interval() {
+                Some(interval) => self.rx.recv_timeout(interval),
+                None => self.rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            };
+            match message {
                 Ok(Cmd::Req(window, latest, req)) => self.request(window, latest, req),
                 Ok(Cmd::Lost(window, why)) => self.lost(window, why),
                 Ok(Cmd::Finished(window, gen)) => self.publish(window, gen),
@@ -319,13 +352,13 @@ impl<P: SearchPlatform + FilePlatform + ProfilePlatform + 'static> Worker<P> {
                     self.tags_enabled = tags;
                 }
                 Ok(Cmd::Forget(window)) => {
-                    self.drop_link(window);
+                    self.links.remove(&window);
                     self.hits.remove(&window);
                     self.last_query.remove(&window);
                     self.latests.remove(&window);
                 }
                 Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => return,
+                Ok(Cmd::Shutdown) | Err(RecvTimeoutError::Disconnected) => return,
             }
             self.tick();
         }
@@ -338,18 +371,15 @@ impl<P: SearchPlatform + FilePlatform + ProfilePlatform + 'static> Worker<P> {
     }
 
     fn publish(&mut self, window: WindowId, gen: u64) {
+        if self.latests.get(&window).is_some_and(|latest| latest.load(Ordering::Acquire) != gen) {
+            return;
+        }
         let out = self.out.clone();
         let Some(h) = self.hits.get_mut(&window).filter(|h| h.gen == gen) else { return };
         let mut sent = false;
         h.publish(&mut |ev| sent |= out.send((window, ev)).is_ok());
         if sent {
             (self.wake)();
-        }
-    }
-
-    fn drop_link(&mut self, window: WindowId) {
-        if let Some(Link::Remote { alive, .. }) = self.links.remove(&window) {
-            alive.store(false, Ordering::Release);
         }
     }
 
@@ -374,7 +404,7 @@ impl<P: SearchPlatform + FilePlatform + ProfilePlatform + 'static> Worker<P> {
         self.indexing = on;
         let windows: Vec<(WindowId, Arc<AtomicU64>)> = self.latests.iter().map(|(w, l)| (*w, l.clone())).collect();
         for (window, latest) in windows {
-            self.drop_link(window);
+            self.links.remove(&window);
             self.open(window, latest);
         }
         if !on {
@@ -421,7 +451,6 @@ impl<P: SearchPlatform + FilePlatform + ProfilePlatform + 'static> Worker<P> {
                             tracing::info!("flit-indexd is reachable again; search uses the service");
                         }
                         self.failed_at = None;
-                        self.drop_link(window);
                         self.links.insert(window, Link::Remote { conn, alive });
                         self.send(window, SearchEvent::Status { backend: SearchBackend::Service, volumes: Vec::new(), note: None });
                         return true;
@@ -438,6 +467,11 @@ impl<P: SearchPlatform + FilePlatform + ProfilePlatform + 'static> Worker<P> {
     }
 
     fn request(&mut self, window: WindowId, latest: Arc<AtomicU64>, req: SearchRequest) {
+        if let SearchRequest::Query { gen, .. } | SearchRequest::Rows { gen, .. } | SearchRequest::Folders { gen } = &req {
+            if latest.load(Ordering::Acquire) != *gen {
+                return;
+            }
+        }
         self.latests.insert(window, latest.clone());
         if let SearchRequest::Indexing(on) = req {
             return self.set_indexing(on);
@@ -449,6 +483,7 @@ impl<P: SearchPlatform + FilePlatform + ProfilePlatform + 'static> Worker<P> {
             return;
         }
         if req == SearchRequest::Close {
+            self.last_query.remove(&window);
             if let Some(Link::Local { session, .. }) = self.links.get_mut(&window) {
                 *session = Session::new(self.local.clone().unwrap_or_default(), self.utc_offset_min).with_facets(facet_token(&self.facets, window));
             }
@@ -472,12 +507,15 @@ impl<P: SearchPlatform + FilePlatform + ProfilePlatform + 'static> Worker<P> {
                 }
             }
             Some(Link::Local { session, latest }) => {
+                let mut sent = false;
                 session.handle(msg, latest, &mut |m| {
                     if let Some(ev) = to_event(m, SearchBackend::Fallback, &note) {
-                        let _ = out.send((window, ev));
+                        sent |= out.send((window, ev)).is_ok();
                     }
                 });
-                wake();
+                if sent {
+                    wake();
+                }
             }
             None => {}
         }
@@ -684,7 +722,7 @@ impl<P: SearchPlatform + FilePlatform + ProfilePlatform + 'static> Worker<P> {
             return;
         }
         tracing::warn!("{why}; switching to the in-process index");
-        self.drop_link(window);
+        self.links.remove(&window);
         self.fail_service(why);
         let latest = self.latests.get(&window).cloned().unwrap_or_default();
         self.open(window, latest.clone());

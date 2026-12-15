@@ -414,3 +414,67 @@ mod service {
         assert_eq!(tries.load(Ordering::Acquire), 2, "a new search after the pause asks again");
     }
 }
+
+#[test]
+fn dropping_the_client_releases_the_worker_while_idle() {
+    let (held, freed) = unbounded::<()>();
+    let client = SearchClient::start::<crate::P>(
+        Arc::new(move || {
+            let _ = &held;
+        }),
+        0,
+        TagCell::default(),
+    )
+    .unwrap();
+    drop(client);
+    assert_eq!(freed.recv_timeout(Duration::from_secs(3)), Err(RecvTimeoutError::Disconnected));
+}
+
+#[test]
+fn forgetting_a_window_cancels_the_search_before_the_worker_receives_the_command() {
+    let (tx, rx) = unbounded();
+    let mut client = SearchClient { tx, latest: HashMap::new(), facets: Default::default(), events: unbounded().1, portable: false, tags_enabled: true };
+    client.submit(5, SearchRequest::Query { gen: 23, text: "aaa".into(), conditions: Vec::new(), sort: SearchSort::default(), scope: SearchScope::All, paths: Default::default() });
+    let Cmd::Req(_, token, _) = rx.recv().unwrap() else { panic!("missing request") };
+    client.forget(5);
+    assert_ne!(token.load(Ordering::Acquire), 23);
+}
+
+#[test]
+fn superseded_walks_do_not_start_or_wake_the_window() {
+    let dir = crate::find::tests::Scratch::new("superseded", &["one.txt"]);
+    let folder = flit_core::Location::from_local(dir.path());
+    let (me, rx) = unbounded();
+    let (out, _events) = unbounded();
+    let (wake, wakes) = unbounded();
+    let mut worker = Worker::<crate::P>::new(rx, me, out, Arc::new(move || wake.send(()).unwrap()), 0, TagCell::default());
+    let latest = Arc::new(AtomicU64::new(101));
+    let mut started = 0;
+    for gen in 1..=101 {
+        worker.request(3, latest.clone(), SearchRequest::Query { gen, text: "ext:txt".into(), conditions: Vec::new(), sort: SearchSort::default(), scope: SearchScope::Walk(folder.clone()), paths: Default::default() });
+        if worker.hits.contains_key(&3) {
+            assert_eq!(worker.tick_interval(), Some(LIVE_TICK));
+            assert!(matches!(worker.rx.recv_timeout(Duration::from_secs(5)), Ok(Cmd::Finished(3, n)) if n == gen));
+            worker.publish(3, gen);
+            started += 1;
+        }
+    }
+    assert_eq!(worker.hits[&3].gen, 101);
+    assert_eq!(started, 1);
+    assert_eq!(wakes.len(), 1);
+    assert_eq!(worker.tick_interval(), None);
+}
+
+#[test]
+fn only_active_searches_and_local_subscriptions_need_a_timer() {
+    let (me, rx) = unbounded();
+    let mut w = Worker::<crate::P>::new(rx, me, unbounded().0, Arc::new(|| {}), 0, tag_cell(&[r"C:\a.txt"]));
+    let latest = Arc::new(AtomicU64::new(1));
+    assert_eq!(w.tick_interval(), None);
+    w.request(7, latest.clone(), SearchRequest::Query { gen: 1, text: "tag:important".into(), conditions: Vec::new(), sort: SearchSort::default(), scope: SearchScope::All, paths: Default::default() });
+    assert_eq!(w.tick_interval(), Some(TICK));
+    w.request(7, latest.clone(), SearchRequest::Close);
+    assert_eq!(w.tick_interval(), None);
+    w.links.insert(7, Link::Local { session: Session::new(SharedIndex::new(), 0), latest });
+    assert_eq!(w.tick_interval(), Some(TICK));
+}
