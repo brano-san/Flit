@@ -265,6 +265,9 @@ impl NameFilter {
         }
         self.rows = prev.rows;
         self.rows.retain(|&i| self.matched[i as usize]);
+        if self.rows.is_empty() {
+            self.rows = Vec::new();
+        }
     }
 
     fn match_range(&self, listing: &Listing, from: usize, to: usize, keep: &(dyn Fn(usize) -> bool + Sync)) -> Vec<bool> {

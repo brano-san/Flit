@@ -32,6 +32,25 @@ fn added(name: &str) -> DirChange {
 }
 
 #[test]
+fn empty_refinement_releases_the_large_row_buffer_and_allows_retyping() {
+    let mut listing = Listing::default();
+    for i in 0..PARALLEL_FROM {
+        listing.push(format!("r{i:06}").as_bytes(), Meta::default());
+    }
+    let order: Vec<_> = (0..listing.len() as u32).collect();
+    let mut broad = NameFilter::new("r").unwrap();
+    broad.sync(&listing, &order);
+    assert_eq!(broad.rows(), order);
+    let mut empty = NameFilter::new("rx").unwrap();
+    empty.refine(broad, &listing, &order);
+    assert!(empty.rows().is_empty());
+    assert_eq!(empty.rows.capacity(), 0);
+    let mut again = NameFilter::new("r").unwrap();
+    again.sync(&listing, &order);
+    assert_eq!(again.rows(), order);
+}
+
+#[test]
 fn w3_folder_masks_include_either_extension_and_hide_drafts() {
     let mut v = DirView::new(snap(&["final.JPG", "draft.png", "cover.png", "notes.txt", "candidate.jpg.tmp"]));
     v.set_filter("*.jpg;*.png;!*draft*");
