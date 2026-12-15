@@ -83,6 +83,12 @@ fn bench_size(c: &mut Criterion, n: usize, label: &str) {
             if !ready {
                 let query = Message::Query { gen: 1, text: String::new(), sort: Sort { key: SortKey::Name, descending: false }, conditions: Vec::new(), paths: Default::default() };
                 session.handle(query, &latest, &mut drop);
+                if refresh && std::env::var_os("FLIT_BENCH_ALLOC").is_some() {
+                    let (_, _, _, retained, _) = allocations::sample(|| session.handle(Message::GetFacets { gen: 1, open: true }, &latest, &mut drop));
+                    shared.write().version += 1;
+                    let (_, calls, bytes, delta, _) = allocations::sample(|| session.handle(Message::GetRows { gen: 1, from: 0, to: 0 }, &latest, &mut drop));
+                    eprintln!("facet cache {label} retained={retained} refresh_calls={calls} refresh_bytes={bytes} refresh_delta={delta}");
+                }
             }
             let mut request = |changed| {
                 if changed {
@@ -115,7 +121,7 @@ fn bench_moves(c: &mut Criterion, v: &VolumeIndex, label: &str) {
             let working = volume.get_or_insert_with(|| v.clone());
             let start = v.lookup((v.live() / 5) as u64).unwrap_or_else(|| failed("missing file")) as usize;
             let stride = if block { 1 } else { v.live() / 150 };
-            let mut rename = |last| {
+            let mut rename = |last, trace| {
                 for k in 0..100 {
                     let i = start + k * stride;
                     let (prefix, size, modified) = if !block {
@@ -129,11 +135,22 @@ fn bench_moves(c: &mut Criterion, v: &VolumeIndex, label: &str) {
                     working.upsert(&IndexRecord { id: v.ids[i], parent: if block { 101 } else { v.parent_id(i as u32) }, name: name.as_bytes(), size, modified, attrs: 0 });
                 }
                 assert!(working.commit());
+                if trace {
+                    for order in [Order::Name, Order::Size, Order::Modified] {
+                        let ranks = &working.ranks[order as usize];
+                        let positions = (0..100).map(|k| ranks[start + k * stride]);
+                        eprintln!("ranks {label} {order:?} last={last} {:?}..={:?}", positions.clone().min(), positions.max());
+                    }
+                }
             };
-            rename(false);
+            let trace = std::env::var_os("FLIT_BENCH_ALLOC").is_some();
+            if trace {
+                rename(true, true);
+            }
+            rename(false, trace);
             measure(b, &label, || {
-                rename(true);
-                rename(false);
+                rename(true, false);
+                rename(false, false);
             });
         });
     }
