@@ -228,6 +228,14 @@ impl SortKeys {
         self.prefix.push(u64::from_be_bytes(p));
     }
 
+    pub(crate) fn push_change(&mut self, name: &[u8]) {
+        use crate::listing::reserve_change;
+        reserve_change(&mut self.blob, name.len().saturating_mul(3));
+        reserve_change(&mut self.offs, 1);
+        reserve_change(&mut self.prefix, 1);
+        self.push(name);
+    }
+
     pub fn relabel_last(&mut self, name: &[u8]) {
         if self.prefix.pop().is_some() {
             self.offs.pop();
@@ -244,18 +252,20 @@ impl SortKeys {
     }
 
     pub fn rebuild(&mut self, l: &Listing) {
-        let mut keys = SortKeys::new(self.case);
-        (0..l.len() as u32).for_each(|i| keys.push(l.label(i)));
-        *self = keys;
+        self.blob.clear();
+        self.offs.truncate(1);
+        self.prefix.clear();
+        self.offs.reserve_exact(l.len());
+        self.prefix.reserve_exact(l.len());
+        for i in 0..l.len() as u32 {
+            self.push_change(l.label(i));
+        }
     }
 
     pub fn relabel(&mut self, l: &Listing) {
-        if l.labels.is_empty() {
-            return;
+        if !l.labels.is_empty() {
+            self.rebuild(l);
         }
-        let mut keys = SortKeys::new(self.case);
-        (0..l.len() as u32).for_each(|i| keys.push(l.label(i)));
-        *self = keys;
     }
 
     pub fn shrink(&mut self) {

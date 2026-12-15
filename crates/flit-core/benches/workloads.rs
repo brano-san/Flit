@@ -3,7 +3,7 @@ mod measure;
 #[path = "workloads/frame.rs"]
 mod frame;
 
-use criterion::{criterion_group, criterion_main, Criterion};
+use criterion::{criterion_group, criterion_main, BatchSize, Criterion};
 use flit_core::listing::{ChangeKind, Label};
 use flit_core::preview::{self, html, json, pdf, syntax};
 use flit_core::sort::{self, CaseMode, ViewSpec};
@@ -47,6 +47,19 @@ fn snapshot(path: FsPath, input: &[(Vec<u16>, Meta)], view: ViewSpec, gen: u64) 
     Arc::new(DirSnapshot { gen, path, listing: builder.listing, keys: builder.keys, order, view, done: true, error: None, elapsed: Duration::ZERO })
 }
 
+fn recycle_bin(c: &mut Criterion) {
+    let input = vec![("README.md".encode_utf16().collect(), Meta::default()); 10_000];
+    let snap = snapshot(FsPath::recycle_bin(), &input, ViewSpec::default(), 1);
+    bench(c, "recycle_first_lookup_10k", || DirView::new(snap.clone()).find(black_box(b"README.md")));
+    let mut view = DirView::new(snap);
+    assert_eq!(view.find(b"README.md"), Some(0));
+    bench(c, "recycle_restore_1k_of_10k", || {
+        for _ in 0..1000 {
+            black_box(view.find(black_box(b"README.md")));
+        }
+    });
+}
+
 fn directories(c: &mut Criterion) {
     let path = FsPath::parse(r"C:\bench").ok_or("directory path").unwrap_or_else(measure::fail);
     for (label, n) in [("10k", 10_000), ("100k", 100_000), ("1m", 1_000_000)] {
@@ -55,6 +68,26 @@ fn directories(c: &mut Criterion) {
         bench(c, &format!("snapshot_utf16_{label}"), build);
         let snap = build();
         assert_eq!(snap.order.len(), n);
+        if n == 100_000 {
+            c.bench_function("watch_first_lookup_100k", |b| {
+                b.iter(|| {
+                    let mut view = DirView::new(snap.clone());
+                    black_box(view.find(b"Report 4.txt"))
+                });
+            });
+            let added = DirChange { kind: ChangeKind::Added, name: b"new file 123.txt".to_vec(), meta: Some(Meta::default()), label: Label::Keep };
+            c.bench_function("watch_add_100k", |b| {
+                b.iter_batched_ref(
+                    || {
+                        let mut view = DirView::new(Arc::new((*snap).clone()));
+                        assert!(view.find(b"Report 4.txt").is_some());
+                        view
+                    },
+                    |view| view.apply(black_box(&added)),
+                    BatchSize::PerIteration,
+                );
+            });
+        }
         bench(c, &format!("snapshot_sort_{label}"), || {
             let mut order = Vec::new();
             sort::sort(black_box(&snap.listing), &snap.keys, snap.view, &mut order);
@@ -123,5 +156,5 @@ fn tags(c: &mut Criterion) {
     bench(c, "tag_store_encode_10k", || postcard::to_stdvec(black_box(&store)).unwrap_or_else(measure::fail));
 }
 
-criterion_group!(workloads, inspector, frame::list, tags, directories);
+criterion_group!(workloads, inspector, frame::list, tags, recycle_bin, directories);
 criterion_main!(workloads);

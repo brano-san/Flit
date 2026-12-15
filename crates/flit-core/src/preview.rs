@@ -402,10 +402,10 @@ impl Doc {
         &self.text[r.start as usize..r.end as usize]
     }
 
-    fn highlighted(&mut self, line: &str, syn: &Syntax, state: &mut Option<u8>) {
-        let mut spans = Vec::new();
-        syntax::highlight(syn, line, state, &mut spans);
-        for (a, b, tone) in spans {
+    fn highlighted(&mut self, line: &str, syn: &Syntax, state: &mut Option<u8>, spans: &mut Vec<(u32, u32, Tone)>) {
+        spans.clear();
+        syntax::highlight(syn, line, state, spans);
+        for &(a, b, tone) in spans.iter() {
             self.run(&line[a as usize..b as usize], tone, false, true);
         }
     }
@@ -480,16 +480,22 @@ pub fn looks_binary(b: &[u8]) -> bool {
     head.contains(&0) || control * 20 > head.len()
 }
 
+fn text_prefix(src: &str) -> (&str, bool) {
+    match src.char_indices().nth(TEXT_CHARS) {
+        Some((end, _)) => (&src[..end], true),
+        None => (src, false),
+    }
+}
+
 pub fn text_doc(src: &str, code: Option<u8>) -> Doc {
-    let mut text = src.to_owned();
-    let truncated = limit_chars(&mut text, TEXT_CHARS);
+    let (text, truncated) = text_prefix(src);
     let mut d = Doc { mono: true, wrap: code.is_none(), truncated, ..Default::default() };
-    let (mut line, mut state) = (String::new(), None);
+    let (mut line, mut state, mut spans) = (String::new(), None, Vec::new());
     for raw in text.split('\n') {
         line.clear();
         expand_tabs(raw, &mut line);
         match code {
-            Some(k) => d.highlighted(&line, &SYNTAXES[k as usize], &mut state),
+            Some(k) => d.highlighted(&line, &SYNTAXES[k as usize], &mut state, &mut spans),
             None => d.run(&line, Tone::Plain, false, true),
         }
         d.para(if code.is_some() { Block::Code } else { Block::Body });
@@ -498,9 +504,8 @@ pub fn text_doc(src: &str, code: Option<u8>) -> Doc {
 }
 
 pub fn markdown_doc(src: &str) -> Doc {
-    let mut text = src.to_owned();
-    let truncated = limit_chars(&mut text, TEXT_CHARS);
-    Doc { truncated, ..markdown::markdown(&text) }
+    let (text, truncated) = text_prefix(src);
+    Doc { truncated, ..markdown::markdown(text) }
 }
 
 pub fn encoding_of(b: &[u8]) -> &'static str {

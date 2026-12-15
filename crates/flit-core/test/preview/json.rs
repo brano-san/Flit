@@ -1,6 +1,16 @@
 use super::*;
 
 #[test]
+fn large_tree_does_not_keep_thousands_of_spare_node_slots() {
+    let text = format!("[{}true]", "null,".repeat(10_000));
+    let tree = parse(text.as_bytes(), b"json", || true).unwrap();
+    assert_eq!(tree.data.nodes.len(), 10_002);
+    assert!(tree.data.nodes.capacity() - tree.data.nodes.len() < 4096);
+    assert_eq!(tree.data.path(10_001), "$[10000]");
+    assert_eq!(tree.data.value(10_001), "true");
+}
+
+#[test]
 fn preserves_keys_numbers_strings_and_paths() {
     let tree = parse(br#"{"items":[0,true,null,{"name":"a\tb"}],"x.y":1234567890123456789012,"x.y":false}"#, b"json", || true).unwrap();
     let data = tree.data;

@@ -189,7 +189,7 @@ impl PathScope {
 }
 
 fn at_root(v: &VolumeIndex, i: u32) -> bool {
-    i == NONE || v.attrs[i as usize] & ROOT != 0
+    i == NONE || v.attrs[i as usize].bits() & ROOT != 0
 }
 
 impl Ancestors {
@@ -274,9 +274,9 @@ impl<'q> Prepared<'q> {
         let needle = finder.needle();
         let last_sep = memchr::memrchr(v.sep, needle);
         let parent = match v.parents[i as usize] {
-            _ if v.attrs[i as usize] & ROOT != 0 => UNKNOWN,
+            _ if v.attrs[i as usize].bits() & ROOT != 0 => UNKNOWN,
             NONE => UNKNOWN,
-            p if v.attrs[p as usize] & ROOT != 0 => UNKNOWN,
+            p if v.attrs[p as usize].bits() & ROOT != 0 => UNKNOWN,
             p => dirs.get(p as usize).map_or(UNKNOWN, |s| s.load(Relaxed)),
         };
         let name = v.lower_name(i);
@@ -314,7 +314,7 @@ impl<'q> Prepared<'q> {
                     loop {
                         stack.push(cur);
                         let p = v.parents[cur as usize];
-                        if p == NONE || v.attrs[cur as usize] & ROOT != 0 || !v.is_dir(p) || known(p) || stack.len() > MAX_DEPTH {
+                        if p == NONE || v.attrs[cur as usize].bits() & ROOT != 0 || !v.is_dir(p) || known(p) || stack.len() > MAX_DEPTH {
                             break;
                         }
                         cur = p;
@@ -343,12 +343,12 @@ impl<'q> Prepared<'q> {
     fn filter_range(&self, v: &VolumeIndex, a: usize, b: usize, memo: &FilterMemo<'_>, sc: &mut Scratch) -> Vec<u32> {
         let attrs = &v.attrs[a..b];
         sc.keep.clear();
-        sc.keep.extend(attrs.iter().map(|&x| x & (attr::DELETED | ROOT) == 0));
+        sc.keep.extend(attrs.iter().map(|&x| x.bits() & (attr::DELETED | ROOT) == 0));
         for t in &self.query.terms {
             match t.filter {
                 Filter::Size(lo, hi) => {
                     for ((k, &s), &x) in sc.keep.iter_mut().zip(&v.sizes[a..b]).zip(attrs) {
-                        *k &= (x & attr::DIR == 0 && lo <= s && s < hi) != t.negate;
+                        *k &= (x.bits() & attr::DIR == 0 && lo <= s && s < hi) != t.negate;
                     }
                 }
                 Filter::Modified(lo, hi) => {
@@ -416,7 +416,7 @@ impl<'q> Prepared<'q> {
                 Filter::Modified(lo, hi) => (*lo..*hi).contains(&v.modified[k_]),
                 Filter::Tag(_) | Filter::Rating(..) | Filter::Comment(_) | Filter::PortableTag(_) => false,
                 Filter::Directory(dir) => v.is_dir(i) == *dir,
-                Filter::Attributes(mask) => v.attrs[k_] & mask == *mask,
+                Filter::Attributes(mask) => v.attrs[k_].bits() & mask == *mask,
                 Filter::Children(lo, hi) => v.is_dir(i) && memo.children.get(k_).is_some_and(|&n| (*lo..*hi).contains(&u64::from(n))),
                 Filter::Depth(lo, hi) => (*lo..*hi).contains(&u64::from(depth(v, i))),
                 Filter::Created(..) | Filter::Accessed(..) => false,
@@ -434,7 +434,7 @@ impl<'q> Prepared<'q> {
                         }
                     }
                     let plain = crate::query::Plain { name: v.name(i), lower_name: v.lower_name(i), path: &sc.path, lower_path: &sc.lower_path, size: v.sizes[k_], modified: v.modified[k_], dir: v.is_dir(i) };
-                    let facts = crate::query::Facts { attrs: v.attrs[k_], children: memo.children.get(k_).copied(), depth: memo.depth.then(|| depth(v, i)), ..Default::default() };
+                    let facts = crate::query::Facts { attrs: v.attrs[k_].bits(), children: memo.children.get(k_).copied(), depth: memo.depth.then(|| depth(v, i)), ..Default::default() };
                     queries.iter().any(|q| q.matches_with(&plain, facts, &|_| false, &|_| false))
                 }
             };
@@ -464,7 +464,7 @@ fn chunks(n: usize, tasks: usize) -> Vec<(usize, usize)> {
 
 fn depth(v: &VolumeIndex, mut i: u32) -> u32 {
     let mut n = 0;
-    while i != NONE && v.attrs[i as usize] & ROOT == 0 && n < MAX_DEPTH as u32 {
+    while i != NONE && v.attrs[i as usize].bits() & ROOT == 0 && n < MAX_DEPTH as u32 {
         i = v.parents[i as usize];
         n += 1;
     }
@@ -739,7 +739,7 @@ impl Engine {
         let mut chain = Vec::new();
         let mut push = |v: &VolumeIndex, i: u32| {
             let k = i as usize;
-            batch.push(v.name(i), Meta { size: v.sizes[k], modified: v.modified[k], created: 0, attrs: v.attrs[k] & KEPT_ATTRS });
+            batch.push(v.name(i), Meta { size: v.sizes[k], modified: v.modified[k], created: 0, attrs: v.attrs[k].bits() & KEPT_ATTRS });
             let mut dir = Vec::new();
             v.dir_into(i, &mut chain, &mut dir);
             dirs.push(dir);
@@ -830,7 +830,7 @@ impl Engine {
             let v = &self.volumes[stream.vol];
             let mut add = |i: u32| {
                 let k = i as usize;
-                facets.add(v.name(i), Meta { size: v.sizes[k], modified: v.modified[k], attrs: v.attrs[k], created: 0 }, offset);
+                facets.add(v.name(i), Meta { size: v.sizes[k], modified: v.modified[k], attrs: v.attrs[k].bits(), created: 0 }, offset);
             };
             match &stream.kind {
                 Kind::List(ids) => {

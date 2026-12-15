@@ -26,6 +26,121 @@ fn change(kind: ChangeKind, name: &str, size: u64) -> DirChange {
 }
 
 #[test]
+fn repeated_recycle_names_share_one_candidate_and_promote_in_listing_order() {
+    let mut snapshot = snap(&vec!["README.md"; 10_000]);
+    Arc::make_mut(&mut snapshot).path = FsPath::recycle_bin();
+    let mut view = DirView::new(snapshot);
+    assert_eq!(view.find(b"README.md"), Some(0));
+    assert_eq!(view.names.as_ref().unwrap().first.len(), 1);
+    for _ in 0..1000 {
+        assert_eq!(view.find(b"README.md"), Some(0));
+    }
+    let remove = change(ChangeKind::Removed, "README.md", 0);
+    view.apply_all(std::iter::repeat_n(&remove, 9999));
+    assert_eq!(view.find(b"README.md"), Some(9999));
+    view.apply(&remove);
+    assert_eq!(view.find(b"README.md"), None);
+    assert!(view.rows().is_empty());
+}
+
+#[test]
+fn colliding_duplicate_names_advance_independently_and_reset_on_replace() {
+    let a = "Report 168.txt";
+    let b = "Report 300.txt";
+    assert_eq!(hash::hash(a.as_bytes()), hash::hash(b.as_bytes()));
+    let mut view = DirView::new(snap(&[a, b, b, a, a, b]));
+    view.apply(&change(ChangeKind::Removed, a, 0));
+    view.apply(&change(ChangeKind::Removed, b, 0));
+    assert_eq!(view.find(a.as_bytes()), Some(3));
+    assert_eq!(view.find(b.as_bytes()), Some(2));
+    view.apply(&change(ChangeKind::Removed, a, 0));
+    assert_eq!(view.find(a.as_bytes()), Some(4));
+    view.replace(snap(&["x", "y", b]));
+    view.apply(&change(ChangeKind::Removed, b, 0));
+    assert_eq!(view.find(b.as_bytes()), None);
+}
+
+#[test]
+fn oversized_changes_never_alias_the_longest_storable_name_after_growth() {
+    let prefix = "a".repeat(u16::MAX as usize);
+    let oversized = format!("{prefix}a");
+    let mut view = DirView::new(snap(&[]));
+    view.apply(&change(ChangeKind::Added, &oversized, 1));
+    assert_eq!(view.find(prefix.as_bytes()), None);
+    for i in 0..31 {
+        view.apply(&change(ChangeKind::Added, &format!("file-{i}"), 1));
+    }
+    assert_eq!(view.find(prefix.as_bytes()), None);
+    view.apply(&change(ChangeKind::Removed, &prefix, 0));
+    assert_eq!(view.rows().len(), 31);
+    assert_eq!(view.listing().len(), 31);
+    view.apply(&change(ChangeKind::Added, &prefix, 2));
+    let index = view.find(prefix.as_bytes()).unwrap();
+    view.apply(&change(ChangeKind::Modified, &oversized, 3));
+    view.apply(&change(ChangeKind::Removed, &oversized, 0));
+    assert_eq!(view.find(oversized.as_bytes()), None);
+    assert_eq!(view.find(prefix.as_bytes()), Some(index));
+    assert_eq!(view.listing().entries[index as usize].size, 2);
+    assert_eq!(view.listing().len(), 32);
+    view.apply(&change(ChangeKind::Removed, &prefix, 0));
+    assert_eq!(view.rows().len(), 31);
+}
+
+#[test]
+fn live_updates_disambiguate_different_names_with_the_same_full_hash() {
+    let a = "Report 168.txt";
+    let b = "Report 300.txt";
+    assert_eq!(hash::hash(a.as_bytes()), hash::hash(b.as_bytes()));
+    let mut view = DirView::new(snap(&[a, b]));
+    assert_eq!(view.find(b.as_bytes()), Some(1));
+    view.apply(&change(ChangeKind::Removed, a, 0));
+    assert_eq!(view.find(a.as_bytes()), None);
+    assert_eq!(view.find(b.as_bytes()), Some(1));
+    view.apply(&change(ChangeKind::Added, a, 1));
+    assert_eq!(view.find(a.as_bytes()), Some(2));
+    assert_eq!(view.find(b.as_bytes()), Some(1));
+}
+
+#[test]
+fn name_lookup_keeps_the_first_live_top_level_duplicate_across_removals() {
+    let mut s = snap(&["same", "x", "same"]);
+    let snapshot = Arc::make_mut(&mut s);
+    snapshot.listing.push_nested(b"same", Meta::default(), 0, b"folder");
+    snapshot.keys.push(b"same");
+    let mut view = DirView::new(s);
+    for i in [0, 2] {
+        assert_eq!(view.find(b"same"), Some(i));
+        view.apply(&change(ChangeKind::Removed, "same", 0));
+    }
+    assert_eq!(view.find(b"same"), None);
+    view.apply(&change(ChangeKind::Added, "same", 12));
+    assert_eq!(view.find(b"same"), Some(4));
+    assert_eq!(view.find(b"x"), Some(1));
+    view.replace(snap(&["x"]));
+    assert_eq!(view.find(b"same"), None);
+    assert_eq!(view.find(b"x"), Some(0));
+}
+
+#[test]
+fn first_addition_to_a_packed_snapshot_keeps_capacity_bounded() {
+    let names: Vec<_> = (0..10_000).map(|i| format!("file-{i}")).collect();
+    let mut s = snap(&names.iter().map(String::as_str).collect::<Vec<_>>());
+    let packed = Arc::make_mut(&mut s);
+    packed.listing.shrink();
+    packed.keys.shrink();
+    packed.order.shrink_to_fit();
+    let mut view = DirView::new(s);
+    view.apply(&change(ChangeKind::Added, "next", 2));
+    assert_eq!(view.find(b"next"), Some(10_000));
+    let listing = view.listing();
+    assert!(listing.entries.capacity() < 12_000);
+    assert!(listing.names.capacity() < listing.names.len() * 12 / 10);
+    assert!(view.snap().order.capacity() < 12_000);
+    assert_eq!(view.snap().keys.len(), listing.len());
+    assert_eq!(listing.name(*view.rows().last().unwrap()), b"next");
+}
+
+#[test]
 fn diffs_keep_order_and_indices() {
     let mut v = DirView::new(snap(&["b", "d", "f"]));
     v.set_selected(1, true);

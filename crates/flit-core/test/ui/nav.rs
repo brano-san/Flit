@@ -49,6 +49,24 @@ fn files(app: &mut App, names: &[&str]) {
     deliver(app, &items);
 }
 
+#[test]
+fn history_limits_selected_names_without_losing_focus_beyond_the_limit() {
+    let mut app = app_at(r"C:\work");
+    let limit = crate::nav::MAX_RESTORED_NAMES;
+    let names = (0..limit * 4).map(|k| format!("item-{k}")).collect::<Vec<_>>();
+    files(&mut app, &names.iter().map(String::as_str).collect::<Vec<_>>());
+    let view = app.tab_mut().view.as_mut().unwrap();
+    view.select_all();
+    view.set_selected(0, false);
+    view.focus = Some((names.len() - 1) as u32);
+    let saved = app.tab().capture().unwrap();
+    assert_eq!(saved.select.len(), limit);
+    assert!(saved.select.capacity() < 2 * limit);
+    assert_eq!(saved.select.first().unwrap(), names[1].as_bytes());
+    assert_eq!(saved.select.last().unwrap(), names[limit].as_bytes());
+    assert_eq!(saved.focus.as_deref(), Some(names.last().unwrap().as_bytes()));
+}
+
 fn listing_error(app: &mut App, error: FsError) {
     let t = app.tab();
     let snap = DirSnapshot { gen: t.gen, path: t.location().path().clone(), listing: Listing::default(), keys: SortKeys::new(CaseMode::Insensitive), order: Vec::new(), view: t.view_spec, done: true, error: Some(error), elapsed: Duration::from_millis(1) };

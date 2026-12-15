@@ -455,7 +455,7 @@ impl Tab {
         if self.view_loc != *self.location() || !v.snap().done {
             return None;
         }
-        let select = v.selected().map(|i| v.listing().name(i).to_vec()).collect();
+        let select = v.selected().take(crate::nav::MAX_RESTORED_NAMES).map(|i| v.listing().name(i).to_vec()).collect();
         let focus = self.focused_name();
         Some(crate::nav::Restore::capped(select, focus, self.scroll, self.scroll_target))
     }

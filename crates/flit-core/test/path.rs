@@ -5,6 +5,39 @@ fn p(s: &str) -> FsPath {
 }
 
 #[test]
+fn compact_paths_keep_the_byte_sequence_in_profiles_and_on_the_wire() {
+    for path in [p("/tmp/ж"), p(r"C:\work\folder"), p(r"\\server\share\file"), p(r"C:\").join(&[0xed, 0xa0, 0x80]), p("/tmp").join(&[0xff])] {
+        let legacy = postcard::to_stdvec(&path.as_bytes().to_vec()).unwrap();
+        assert_eq!(postcard::to_stdvec(&path).unwrap(), legacy);
+        assert_eq!(postcard::from_bytes::<FsPath>(&legacy).unwrap(), path);
+        assert_eq!(serde_json::to_string(&path).unwrap(), serde_json::to_string(path.as_bytes()).unwrap());
+        assert_eq!(path.parent().unwrap().join(path.file_name()), path);
+    }
+}
+
+#[test]
+fn percent_encoded_parent_components_cannot_escape_the_ftp_root() {
+    let path = FsPath::parse_on(b"ftp://example.org/a/%2e%2e/%2E%2E/b/file", false).unwrap();
+    assert_eq!(path.ftp_uri().as_deref(), Some("ftp://example.org/b/file"));
+    assert!(FsPath::parse_on(b"ftp://example.org/a/b%2Fc", false).is_none());
+}
+
+#[test]
+fn localized_places_are_distinct_from_rooted_file_names() {
+    for lang in Lang::ALL {
+        let computer = S::PathComputer.in_lang(lang);
+        let bin = S::PathRecycleBin.in_lang(lang);
+        let network = S::PathNetwork.in_lang(lang);
+        assert_eq!(FsPath::parse_on(computer.as_bytes(), false), Some(FsPath::computer()));
+        assert_eq!(FsPath::parse_on(bin.as_bytes(), true), Some(FsPath::recycle_bin()));
+        assert_eq!(FsPath::parse_on(network.as_bytes(), false), Some(FsPath::network()));
+        assert_eq!(p(&format!(r"D:\{computer}")).file_name(), computer.as_bytes());
+        assert_eq!(p(&format!("/{bin}")).file_name(), bin.as_bytes());
+        assert_eq!(FsPath::parse_on(format!(r"\\{network}\share").as_bytes(), false).unwrap().kind(), PathKind::Unc);
+    }
+}
+
+#[test]
 fn drives() {
     let a = p("c:/Users//user/./x/..");
     assert_eq!(a.as_bytes(), br"C:\Users\user");

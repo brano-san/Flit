@@ -17,6 +17,22 @@ fn path(v: &VolumeIndex, id: u64) -> String {
 }
 
 #[test]
+fn attributes_keep_only_indexed_bits_and_separate_internal_markers() {
+    assert_eq!(size_of::<IndexAttrs>(), 1);
+    for root in [false, true] {
+        for mask in 0..=u8::MAX {
+            let mut attrs = IndexAttrs::new(u32::from(mask) | ROOT | attr::DELETED, root);
+            let expected = u32::from(mask) & KEPT_ATTRS | if root { ROOT } else { 0 };
+            assert_eq!(attrs.bits(), expected);
+            attrs.set_deleted(true);
+            assert_eq!(attrs.bits(), expected | attr::DELETED);
+            attrs.set_deleted(false);
+            assert_eq!(attrs.bits(), expected);
+        }
+    }
+}
+
+#[test]
 fn lowercase_folds_unicode_and_keeps_invalid_bytes() {
     assert_eq!(lowercase("ÄÖ Straße ДОК".as_bytes()), "äö straße док".as_bytes());
     assert_eq!(lowercase(b"A\xFFB"), b"a\xFFb");
@@ -168,6 +184,32 @@ fn incremental_permutations_match_a_full_sort() {
             }
         }
     }
+}
+
+#[test]
+fn compaction_reuses_offsets_after_deleting_and_renaming_mixed_case_files() {
+    let mut v = volume();
+    for (i, name) in ["Gone", "İ.txt", "keep.txt", "old"].iter().enumerate() {
+        v.upsert(&rec(10 + i as u64, 5, name, false));
+    }
+    v.commit();
+    let removed = v.lookup(10).unwrap();
+    v.remove(10);
+    v.upsert(&rec(13, 5, "New", false));
+    let offsets = (v.name_off.as_ptr(), v.lower_off.as_ptr());
+    v.compact();
+    assert_eq!((v.name_off.as_ptr(), v.lower_off.as_ptr()), offsets);
+    assert_eq!(v.name(removed), b"");
+    assert_eq!(v.lower_name(removed), b"");
+    assert_eq!(v.name(v.lookup(11).unwrap()), "İ.txt".as_bytes());
+    assert_eq!(v.lower_name(v.lookup(11).unwrap()), "i\u{307}.txt".as_bytes());
+    assert_eq!(v.name(v.lookup(12).unwrap()), b"keep.txt");
+    assert_eq!(v.name(v.lookup(13).unwrap()), b"New");
+    assert_eq!(v.dead_bytes, 0);
+    v.commit();
+    v.upsert(&rec(14, 5, "After", false));
+    v.commit();
+    assert_eq!(path(&v, 14), r"C:\After");
 }
 
 #[test]

@@ -84,14 +84,14 @@ impl ThumbAtlas {
 
     fn alloc(&mut self, class: usize) -> Option<(usize, usize)> {
         let frame = self.frame;
-        let ours: Vec<usize> = (0..self.pages.len()).filter(|&p| self.pages[p].class == Some(class)).collect();
-        if let Some(free) = ours.iter().find_map(|&p| self.pages[p].cells.iter().position(|c| c.key == 0).map(|c| (p, c))) {
+        let ours = self.pages.iter().enumerate().filter(|(_, page)| page.class == Some(class));
+        if let Some(free) = ours.clone().find_map(|(p, page)| page.cells.iter().position(|c| c.key == 0).map(|c| (p, c))) {
             return Some(free);
         }
         if let Some(p) = self.pages.iter().position(|pg| pg.class.is_none()) {
             return Some(self.reset_page(p, class));
         }
-        let lru = ours.iter().flat_map(|&p| self.pages[p].cells.iter().enumerate().map(move |(c, cell)| (cell.used, p, c))).filter(|e| e.0 < frame).min();
+        let lru = ours.flat_map(|(p, page)| page.cells.iter().enumerate().map(move |(c, cell)| (cell.used, p, c))).filter(|e| e.0 < frame).min();
         if let Some((_, p, c)) = lru {
             self.map.remove(&self.pages[p].cells[c].key);
             return Some((p, c));
