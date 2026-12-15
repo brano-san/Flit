@@ -173,9 +173,21 @@ impl App {
     pub(super) fn tree_close(&mut self, all: bool) {
         let (before, targets) = (self.shown_rows(), self.tree_targets(true));
         let sep = self.tab().view.as_ref().map_or(b'\\', |v| v.separator());
-        if all && targets.len() > 1 {
+        if all && targets.len() > 4 {
             let paths: FxHashSet<_> = targets.iter().filter_map(|&i| self.rel_of(i)).collect();
-            self.tab_mut().tree.open.retain(|path| !paths.contains(path) && !path.iter().enumerate().rev().any(|(i, &b)| b == sep && paths.contains(&path[..i])));
+            let mut lengths = None;
+            self.tab_mut().tree.open.retain(|path| {
+                if paths.contains(path) {
+                    return false;
+                }
+                let lengths = lengths.get_or_insert_with(|| {
+                    let mut lengths: Vec<_> = paths.iter().map(Vec::len).collect();
+                    lengths.sort_unstable();
+                    lengths.dedup();
+                    lengths
+                });
+                !lengths.iter().take_while(|&&len| len < path.len()).any(|&len| path[len] == sep && paths.contains(&path[..len]))
+            });
         } else {
             for &i in &targets {
                 if let Some(rel) = self.rel_of(i) {

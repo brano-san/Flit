@@ -6,6 +6,11 @@ pub struct FxHasher(u64);
 
 const K: u64 = 0x517c_c1b7_2722_0a95;
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static HASHED_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl FxHasher {
     #[inline]
     fn add(&mut self, w: u64) {
@@ -16,6 +21,8 @@ impl FxHasher {
 impl Hasher for FxHasher {
     #[inline]
     fn write(&mut self, mut bytes: &[u8]) {
+        #[cfg(test)]
+        HASHED_BYTES.set(HASHED_BYTES.get().wrapping_add(bytes.len()));
         while let Some((chunk, rest)) = bytes.split_first_chunk::<8>() {
             self.add(u64::from_le_bytes(*chunk));
             bytes = rest;

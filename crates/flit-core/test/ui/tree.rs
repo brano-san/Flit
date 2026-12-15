@@ -330,6 +330,36 @@ fn recursive_open_upgrades_pending_lists_and_waits_for_each_final_reply() {
 }
 
 #[test]
+fn recursive_close_does_not_hash_every_prefix_of_an_unrelated_branch() {
+    for selected in [2, 10] {
+        let mut app = tree_app();
+        let names = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"];
+        deliver(&mut app, &names[..selected], &[]);
+        let tree = &mut app.tab_mut().tree;
+        let mut path = b"z".to_vec();
+        for _ in 0..256 {
+            tree.open.insert(path.clone());
+            path.extend_from_slice(br"\z");
+        }
+        let bytes = tree.open.iter().map(Vec::len).sum::<usize>();
+        for name in &names[..selected] {
+            tree.open.insert(name.as_bytes().to_vec());
+            tree.open.insert(format!(r"{name}\sub").into_bytes());
+        }
+        tree.open.insert(b"alphabet".to_vec());
+        app.shape_view();
+        app.run_action("select.all", Instant::now());
+        assert_eq!(app.tree_targets(true).len(), selected);
+        crate::hash::HASHED_BYTES.set(0);
+        app.tree_close(true);
+        let hashed = crate::hash::HASHED_BYTES.get();
+        assert!(hashed < 8 * bytes, "{selected} targets, {hashed} bytes hashed for {bytes} path bytes");
+        assert_eq!(app.tab().tree.open.len(), 257);
+        assert!(app.tab().tree.open.contains(b"alphabet".as_slice()));
+    }
+}
+
+#[test]
 fn late_recursive_replies_keep_closed_roots_closed_and_ignore_stale_generations() {
     let mut app = tree_app();
     app.run_action("select.all", Instant::now());
