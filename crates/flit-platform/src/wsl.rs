@@ -319,6 +319,9 @@ impl Ctl {
     fn run(mut self, rx: Receiver<Msg>) {
         let mut next_poll = Instant::now();
         loop {
+            if matches!(&self.state, State::Starting { deadline, .. } if Instant::now() >= *deadline) {
+                self.timer();
+            }
             if Instant::now() >= next_poll && self.needs_poll() {
                 self.poll_cancels();
                 next_poll = Instant::now() + CANCEL_POLL;
