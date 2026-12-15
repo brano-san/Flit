@@ -33,6 +33,15 @@ fn full_rewrite_needs_no_insertion_points() {
     let (_, bytes) = allocations::count(|| v.commit());
     assert!(v.perms[Order::Name as usize].iter().copied().eq((1..=N as u32).rev()));
     assert!(bytes < N as usize * (2 * size_of::<u32>() + 2 * size_of::<usize>() + size_of::<usize>() / 2), "{bytes}");
+    v.shrink();
+    for i in 0..=N {
+        let name = format!("file{i:05}.txt");
+        v.upsert(&IndexRecord { id: i + 2, parent: 1, name: name.as_bytes(), size: i, modified: 0, attrs: 0 });
+    }
+    v.commit();
+    let perm = &v.perms[Order::Name as usize];
+    assert!(perm.iter().copied().eq(1..=N as u32 + 1));
+    assert!(perm.capacity() <= N as usize * 17 / 16 + 1, "{}", perm.capacity());
 }
 
 #[test]

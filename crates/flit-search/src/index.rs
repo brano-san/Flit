@@ -681,6 +681,7 @@ impl VolumeIndex {
             }
         }
         if dropped.len() == perm.len() {
+            room(self.settled, &mut perm, fresh.len().saturating_sub(dropped.len()));
             perm.clear();
             perm.extend_from_slice(fresh);
             self.perms[o] = perm;
