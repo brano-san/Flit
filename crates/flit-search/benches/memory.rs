@@ -278,8 +278,6 @@ fn metadata() {
 fn main() {
     println!("Entry={} FsPath={} Location={} DirSnapshot={} DirView={}", size_of::<Entry>(), size_of::<FsPath>(), size_of::<Location>(), size_of::<DirSnapshot>(), size_of::<DirView>());
     rayon::broadcast(|_| ());
-    view_buffers();
-    summary_buffers();
     for n in [100_000, 1_000_000] {
         println!("entries={n}");
         directory(n);
@@ -294,4 +292,6 @@ fn main() {
     assert_eq!(tree.as_ref().map(|t| t.data.nodes.len()), Ok(90_001));
     metadata();
     git_folders();
+    view_buffers();
+    summary_buffers();
 }
