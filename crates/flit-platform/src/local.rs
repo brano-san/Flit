@@ -339,7 +339,14 @@ impl LocalProvider {
             let (rx, fs, wake, watch) = (rx.clone(), fs.clone(), wake.clone(), watch.clone());
             spawn(format!("flit-fs-{k}"), move || {
                 for job in rx {
-                    run_list(&*fs, job, &watch, &wake);
+                    if !job.cancel.is_current(job.gen) {
+                        continue;
+                    }
+                    if fs.remote(&job.path) {
+                        let _ = list_remote(fs.clone(), job, watch.clone(), wake.clone(), REMOTE_TIMEOUT);
+                    } else {
+                        run_list(&*fs, job, &watch, &wake);
+                    }
                 }
             })?;
         }
@@ -605,23 +612,27 @@ fn run_shell<S: Shell>(sh: &mut S, tab: TabId, job: ShellJob) -> Result<Option<P
 
 impl Provider for LocalProvider {
     fn submit(&self, req: ProviderRequest) {
-        let mut pending = self.pending_watch.lock().unwrap_or_else(|e| e.into_inner());
+        let pending = || self.pending_watch.lock().unwrap_or_else(|e| e.into_inner());
         let _ = match req {
             ProviderRequest::List { tab, gen, path, view, case, out, cancel } => {
-                let watch = pending.remove(&tab).filter(|(g, _)| *g == gen).map(|(_, p)| p);
+                let watch = pending().remove(&tab).filter(|(g, _)| *g == gen).map(|(_, p)| p);
                 let job = ListJob { tab, gen, path, view, case, out, cancel, watch, tags: self.tags.get(), picker_mime: self.picker_mime };
-                match self.measure_fs.remote(&job.path) {
-                    true => list_remote(self.measure_fs.clone(), job, self.watch.clone(), self.measure_wake.clone(), REMOTE_TIMEOUT),
-                    false => self.jobs.send(job).map_err(drop),
+                if matches!(job.path.kind(), PathKind::Unc | PathKind::Shell) {
+                    if !job.cancel.is_current(job.gen) {
+                        return;
+                    }
+                    list_remote(self.measure_fs.clone(), job, self.watch.clone(), self.measure_wake.clone(), REMOTE_TIMEOUT)
+                } else {
+                    self.jobs.send(job).map_err(drop)
                 }
             }
             ProviderRequest::DirSizes { tab, gen, dir, items, cancel, allowed } => self.sizes.send(SizesJob { tab, gen, dir, items, cancel, allowed }).map_err(drop),
             ProviderRequest::Watch { tab, gen, path: Some(path) } => {
-                pending.insert(tab, (gen, path));
+                pending().insert(tab, (gen, path));
                 Ok(())
             }
             ProviderRequest::Watch { tab, gen, path: None } => {
-                pending.remove(&tab);
+                pending().remove(&tab);
                 self.watch.send(WatchCmd::Stop { tab, gen }).map_err(drop)
             }
             ProviderRequest::Op { tab, id, op, ctl } => self.ops.send(OpMsg { tab, id, op, ctl }).map_err(drop),
@@ -762,15 +773,23 @@ fn run_sizes<F: Fs>(fs: &F, job: SizesJob, events: &Sender<ProviderEvent>, wake:
         }
     };
     let mut dir_kind = None;
-    items.retain(|(i, name)| {
-        progress.record();
-        let path = dir.join(name);
-        let kind = if fs.same_volume(&dir, &path) { *dir_kind.get_or_insert_with(|| classify(&dir)) } else { classify(&path) };
-        if !allowed[kind] {
-            skipped.push(*i);
+    if allowed != [true; 3] {
+        items.retain(|(i, name)| {
+            if !cancel.is_current(gen) {
+                return false;
+            }
+            progress.record();
+            let path = dir.join(name);
+            let kind = if fs.same_volume(&dir, &path) { *dir_kind.get_or_insert_with(|| classify(&dir)) } else { classify(&path) };
+            if !allowed[kind] {
+                skipped.push(*i);
+            }
+            allowed[kind]
+        });
+        if !cancel.is_current(gen) {
+            return;
         }
-        allowed[kind]
-    });
+    }
     if !skipped.is_empty() {
         let _ = events.send(ProviderEvent::SizesSkipped { tab, gen, items: skipped });
         wake();
@@ -815,12 +834,15 @@ pub(crate) fn snapshot(gen: u64, path: &FsPath, listing: Listing, keys: SortKeys
 
 pub(crate) const LABEL_CANDIDATES: usize = 64;
 
-pub(crate) fn localize<F: Fs + ?Sized>(fs: &F, path: &FsPath, listing: &mut Listing, keys: &mut SortKeys) {
+fn localize<F: Fs + ?Sized>(fs: &F, path: &FsPath, listing: &mut Listing, keys: &mut SortKeys, current: impl Fn() -> bool) {
     if path.kind() != PathKind::Drive || fs.remote(path) {
         return;
     }
     let ancestors = std::iter::successors(Some(path.clone()), FsPath::parent).take_while(|d| d.kind() == PathKind::Drive && !d.is_root());
     for dir in ancestors.filter(|d| !desktop_ini::known(d)) {
+        if !current() {
+            return;
+        }
         desktop_ini::remember(&dir, fs.localized_name(&dir).as_deref());
     }
     let special = |i: u32| {
@@ -832,6 +854,9 @@ pub(crate) fn localize<F: Fs + ?Sized>(fs: &F, path: &FsPath, listing: &mut List
         return;
     }
     for i in candidates {
+        if !current() {
+            return;
+        }
         let dir = path.join(listing.name(i));
         let label = fs.localized_name(&dir);
         desktop_ini::remember(&dir, label.as_deref());
@@ -892,6 +917,9 @@ fn list<F: Fs + ?Sized>(fs: &F, gen: u64, path: &FsPath, view: ViewSpec, case: C
     let mut b = ListingBuilder::new(case, &mut on_batch).with_tags(tags).with_streams(view.show_streams).with_labels(true);
     b.listing.volume = fs.volume_size(path);
     let result = fs.read_dir(path, &mut b);
+    if !cancel.is_current(gen) {
+        return;
+    }
     if let Err(e) = &result {
         tracing::warn!("cannot list {}: {e}", path.display());
     }
@@ -903,7 +931,10 @@ fn list<F: Fs + ?Sized>(fs: &F, gen: u64, path: &FsPath, view: ViewSpec, case: C
     drop(b);
     fill_mime(&mut listing);
     if result.is_ok() && cancel.is_current(gen) {
-        localize(fs, path, &mut listing, &mut keys);
+        localize(fs, path, &mut listing, &mut keys, || cancel.is_current(gen));
+    }
+    if !cancel.is_current(gen) {
+        return;
     }
     listing.shrink();
     keys.shrink();

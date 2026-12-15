@@ -107,5 +107,9 @@ png = { version = "0.18", default-features = false }
 name = "gui_snapshots"
 path = "test/gui_snapshots.rs"
 
+[[bench]]
+name = "overlays"
+harness = false
+
 [lints]
 workspace = true

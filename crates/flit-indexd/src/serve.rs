@@ -30,16 +30,23 @@ pub fn serve<C: Duplex>(mut conn: C, shared: Arc<SharedIndex>, utc_offset_min: i
     let worker_facets = facets_open.clone();
     let worker = std::thread::Builder::new().name("flit-indexd-session".into()).spawn(move || {
         let mut session = Session::new(shared, utc_offset_min).with_access(access).with_facets(worker_facets);
-        let mut write = |m: Message| {
-            let _ = write_frame(&mut writer, &m);
-        };
         loop {
+            let mut result = Ok(());
+            let mut write = |m: Message| {
+                if result.is_ok() {
+                    result = write_frame(&mut writer, &m);
+                }
+            };
             match rx.recv_timeout(TICK) {
                 Ok(msg) => session.handle(msg, &worker_latest, &mut write),
                 Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => return,
+                Err(RecvTimeoutError::Disconnected) => return Ok(()),
             }
             session.tick(&worker_latest, &mut write);
+            if result.is_err() {
+                let _ = writer.disconnect_client();
+                return result;
+            }
         }
     })?;
     let mut buf = Vec::new();
@@ -69,8 +76,8 @@ pub fn serve<C: Duplex>(mut conn: C, shared: Arc<SharedIndex>, utc_offset_min: i
     latest.store(0, Ordering::Release);
     facets_open.store(0, Ordering::Release);
     drop(tx);
-    let _ = worker.join();
-    result
+    let written = worker.join().map_err(|_| std::io::Error::other("index session panicked"))?;
+    result.and(written)
 }
 
 #[cfg(test)]

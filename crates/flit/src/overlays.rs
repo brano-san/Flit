@@ -1,5 +1,5 @@
 use crossbeam_channel::{unbounded, Receiver, Sender};
-use flit_core::ui::{OverlayBatch, OverlayReply};
+use flit_core::ui::{OverlayBatch, OverlayItem, OverlayReply};
 use flit_platform::{Shell, WindowId};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -23,11 +23,18 @@ struct Busy {
     since: Instant,
     window: WindowId,
     reply: OverlayReply,
-    left: Vec<u64>,
+    current: u64,
+    left: std::vec::IntoIter<OverlayItem>,
+}
+
+#[derive(Default)]
+struct State {
+    busy: Option<Busy>,
+    closed: bool,
 }
 
 struct Gate {
-    busy: Mutex<Option<Busy>>,
+    state: Mutex<State>,
     seen: Condvar,
     ids: AtomicU64,
     hangs: AtomicU32,
@@ -37,6 +44,7 @@ struct Gate {
 
 pub(crate) struct Overlays {
     tx: Sender<Job>,
+    gate: Option<Arc<Gate>>,
 }
 
 fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -46,25 +54,34 @@ fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 impl Overlays {
     pub(crate) fn start<S: Shell + 'static>(deliver: Deliver) -> Overlays {
         if !S::ICON_OVERLAYS {
-            return Overlays { tx: unbounded().0 };
+            return Overlays { tx: unbounded().0, gate: None };
         }
         Self::with_limits::<S>(deliver, HUNG, BUDGET)
     }
 
     pub(crate) fn with_limits<S: Shell + 'static>(deliver: Deliver, hung: Duration, budget: Duration) -> Overlays {
         let (tx, rx) = unbounded::<Job>();
-        let gate = Arc::new(Gate { busy: Mutex::new(None), seen: Condvar::new(), ids: AtomicU64::new(1), hangs: AtomicU32::new(0), hung, budget });
+        let gate = Arc::new(Gate { state: Mutex::default(), seen: Condvar::new(), ids: AtomicU64::new(1), hangs: AtomicU32::new(0), hung, budget });
         spawn_worker::<S>(1, rx.clone(), gate.clone(), deliver.clone());
         let watched = gate.clone();
         let spawned = std::thread::Builder::new().name("flit-overlay-watch".into()).spawn(move || watch::<S>(&watched, &rx, &deliver));
         if let Err(e) = spawned {
             tracing::warn!("icon overlay watchdog: {e}");
         }
-        Overlays { tx }
+        Overlays { tx, gate: Some(gate) }
     }
 
     pub(crate) fn send(&self, job: Job) {
         let _ = self.tx.send(job);
+    }
+}
+
+impl Drop for Overlays {
+    fn drop(&mut self) {
+        if let Some(gate) = &self.gate {
+            locked(&gate.state).closed = true;
+            gate.seen.notify_one();
+        }
     }
 }
 
@@ -86,25 +103,36 @@ fn serve<S: Shell>(shell: &mut Option<S>, me: u64, gate: &Gate, deliver: &Delive
     let Job { window, batch, shown } = job;
     let started = Instant::now();
     let mut reply = OverlayReply { id: batch.id, size: batch.size, ..OverlayReply::default() };
-    let keys: Vec<u64> = batch.items.iter().map(|i| i.key).collect();
-    for (k, item) in batch.items.iter().enumerate() {
+    let mut items = batch.items.into_iter();
+    while let Some(item) = items.next() {
         if !locked(&shown).contains(&item.key) || started.elapsed() >= gate.budget {
             reply.skipped.push(item.key);
             continue;
+        }
+        if reply.found.is_empty() {
+            reply.found.reserve_exact(1 + items.len());
         }
         let Some(sh) = shell.as_mut() else {
             reply.found.push((item.key, None));
             continue;
         };
-        *locked(&gate.busy) = Some(Busy { worker: me, since: Instant::now(), window, reply: reply.clone(), left: keys[k..].to_vec() });
-        gate.seen.notify_all();
-        let slot = sh.overlay_slot(&item.path);
-        let mut busy = locked(&gate.busy);
-        if busy.as_ref().is_none_or(|b| b.worker != me) {
+        let busy = Busy { worker: me, since: Instant::now(), window, reply, current: item.key, left: items };
+        let mut state = locked(&gate.state);
+        if state.closed {
             return false;
         }
-        *busy = None;
-        drop(busy);
+        state.busy = Some(busy);
+        drop(state);
+        gate.seen.notify_one();
+        let slot = sh.overlay_slot(&item.path);
+        let mut state = locked(&gate.state);
+        if state.closed {
+            return false;
+        }
+        let Some(done) = state.busy.take_if(|b| b.worker == me) else { return false };
+        drop(state);
+        reply = done.reply;
+        items = done.left;
         reply.found.push((item.key, slot.filter(|s| flit_core::ui::OVERLAY_SLOTS.contains(s))));
     }
     if let Some(sh) = shell.as_mut() {
@@ -119,28 +147,28 @@ fn serve<S: Shell>(shell: &mut Option<S>, me: u64, gate: &Gate, deliver: &Delive
 
 fn watch<S: Shell + 'static>(gate: &Arc<Gate>, rx: &Receiver<Job>, deliver: &Deliver) {
     loop {
-        let mut busy = locked(&gate.busy);
-        let Some(since) = busy.as_ref().map(|b| b.since) else {
-            drop(gate.seen.wait(busy).unwrap_or_else(|e| e.into_inner()));
+        let mut state = locked(&gate.state);
+        if state.closed {
+            return;
+        }
+        let Some(since) = state.busy.as_ref().map(|b| b.since) else {
+            drop(gate.seen.wait(state).unwrap_or_else(|e| e.into_inner()));
             continue;
         };
         let left = gate.hung.saturating_sub(since.elapsed());
         if !left.is_zero() {
-            drop(gate.seen.wait_timeout(busy, left).unwrap_or_else(|e| e.into_inner()));
+            drop(gate.seen.wait_timeout(state, left).unwrap_or_else(|e| e.into_inner()));
             continue;
         }
-        let Some(stuck) = busy.take() else { continue };
-        drop(busy);
+        let Some(stuck) = state.busy.take() else { continue };
+        drop(state);
         let hangs = gate.hangs.fetch_add(1, Ordering::SeqCst) + 1;
         tracing::warn!("a shell icon overlay handler stopped answering for {} ms ({hangs} so far), so overlays move to a new thread", stuck.since.elapsed().as_millis());
         let mut reply = stuck.reply;
-        reply.found.extend(stuck.left.into_iter().map(|key| (key, None)));
+        reply.found.push((stuck.current, None));
+        reply.found.extend(stuck.left.map(|item| (item.key, None)));
         deliver(stuck.window, reply);
         let id = gate.ids.fetch_add(1, Ordering::SeqCst) + 1;
         spawn_worker::<S>(id, rx.clone(), gate.clone(), deliver.clone());
     }
 }
-
-#[cfg(test)]
-#[path = "../test/overlays.rs"]
-mod tests;

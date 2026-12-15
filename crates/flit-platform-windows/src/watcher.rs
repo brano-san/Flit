@@ -341,6 +341,7 @@ fn run(port: &Handle, state: &Mutex<State>, events: Sender<ProviderEvent>, wake:
         }
         drop(st);
         let ev = match found.and_then(|(list, dir)| changes(&dir, list, extended)) {
+            Some(changes) if changes.is_empty() => continue,
             Some(changes) => ProviderEvent::Changes { tab, gen, changes },
             None => ProviderEvent::Rescan { tab, gen },
         };

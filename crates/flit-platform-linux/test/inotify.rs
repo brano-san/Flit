@@ -128,6 +128,16 @@ fn event(wd: i32, mask: u32, name: &[u8]) -> Vec<u8> {
 }
 
 #[test]
+fn directory_permissions_rescan_the_watch_while_named_attributes_stay_incremental() {
+    let (mut pending, mut overflow) = (HashMap::new(), false);
+    parse(&event(1, libc::IN_ATTRIB | libc::IN_ISDIR, b"docs"), &mut pending, &mut overflow);
+    parse(&event(2, libc::IN_ATTRIB | libc::IN_ISDIR, b""), &mut pending, &mut overflow);
+    assert!(!overflow);
+    assert!(!pending[&1].rescan && pending[&1].names == [b"docs".to_vec()]);
+    assert!(pending[&2].rescan);
+}
+
+#[test]
 fn queue_overflow_and_truncated_events_ask_for_a_full_rescan() {
     let whole = event(1, libc::IN_CREATE, b"a.txt");
     let (mut pending, mut overflow) = (HashMap::new(), false);
@@ -184,4 +194,36 @@ fn launcher_names_follow_renames_new_launchers_and_trust_changes() {
     std::fs::set_permissions(t.path().join("web.desktop"), std::fs::Permissions::from_mode(0o600)).unwrap();
     let (last, _) = settle(&rx, 1);
     assert_eq!(last[&b"web.desktop"[..]].label, Label::Clear, "a launcher that is no longer trusted loses its name");
+}
+
+#[test]
+fn staged_writes_do_not_wake_subscribers_and_one_subscriber_takes_the_original_names() {
+    let dir = Temp::new("notify-batch");
+    let keys = vec![1, 2];
+    let watches = Mutex::new(Watches { dirs: HashMap::from([(1, (dir.path().to_owned(), keys))]), keys: HashMap::new() });
+    let (mut pending, mut overflow) = (HashMap::new(), false);
+    let (tx, rx) = unbounded();
+    let emit = |key, notice| tx.send((key, notice)).unwrap();
+    for _ in 0..100 {
+        parse(&event(1, libc::IN_MODIFY, b".flit-stage-data.flit-partial"), &mut pending, &mut overflow);
+        flush(&watches, std::mem::take(&mut pending), overflow, &emit);
+    }
+    let empty = rx.try_iter().count();
+    for i in 0..256 {
+        let bytes = event(1, libc::IN_DELETE, format!("name{i}").as_bytes());
+        parse(&bytes, &mut pending, &mut overflow);
+        parse(&bytes, &mut pending, &mut overflow);
+    }
+    let names: Vec<_> = pending[&1].names.iter().map(|name| name.as_ptr()).collect();
+    flush(&watches, pending, overflow, &emit);
+    let mut reused = 0;
+    for key in [1, 2] {
+        let (actual, Notice::Changes(changes)) = rx.try_recv().unwrap() else { panic!("unexpected rescan") };
+        assert_eq!((actual, changes.len()), (key, 256));
+        for (i, change) in changes.iter().enumerate() {
+            assert_eq!(change.name, format!("name{i}").as_bytes());
+            reused += usize::from(change.name.as_ptr() == names[i]);
+        }
+    }
+    assert_eq!((empty, reused), (0, 256));
 }

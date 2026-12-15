@@ -275,15 +275,15 @@ pub fn serve_with_companions(mut input: impl Read, output: impl Write + Send + '
     .map_err(|e| eprintln!("flit-wsl-agent: inotify: {e}"))
     .ok();
     let mut buf = Vec::new();
-    loop {
+    let result = loop {
         let req: Request = match read_frame(&mut input, &mut buf) {
             Ok(r) => r,
-            Err(ProtoError::Io(e)) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
-            Err(e) => return Err(e),
+            Err(ProtoError::Io(e)) if e.kind() == io::ErrorKind::UnexpectedEof => break Ok(()),
+            Err(e) => break Err(e),
         };
         let c = ctx.clone();
         match req {
-            Request::Shutdown => return Ok(()),
+            Request::Shutdown => break Ok(()),
             Request::Cancel { id } => match ctx.ops().get(&id) {
                 Some(ctl) => ctl.cancel(),
                 None if notify.as_ref().is_some_and(|n| n.unwatch(&id)) => {}
@@ -359,7 +359,15 @@ pub fn serve_with_companions(mut input: impl Read, output: impl Write + Send + '
                 start_op(&ctx, id, plan.steps[0].clone(), OpCtl::checked(plan));
             }
         }
+    };
+    for (_, cancelled) in ctx.reads.lock().unwrap_or_else(|e| e.into_inner()).drain() {
+        cancelled.store(true, Ordering::Relaxed);
     }
+    let operations = std::mem::take(&mut *ctx.ops());
+    for ctl in operations.into_values() {
+        ctl.cancel();
+    }
+    result
 }
 
 fn start_op(ctx: &Ctx, id: ReqId, request: FileOp, ctl: OpCtl) {

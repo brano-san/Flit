@@ -131,7 +131,7 @@ struct ListState {
 impl ListState {
     fn publish(&mut self, wake: &Wake) {
         let began = Instant::now();
-        if began < self.next_partial {
+        if began < self.next_partial || !self.cancel.is_current(self.gen) {
             return;
         }
         let snap = snapshot(self.gen, &self.path, self.listing.clone(), self.keys.clone(), self.view, false, None, self.start.elapsed());
@@ -145,8 +145,11 @@ impl ListState {
 
     fn finish(self, error: Option<FsError>, wake: &Wake) {
         if self.cancel.is_current(self.gen) {
-            self.out.publish(snapshot(self.gen, &self.path, self.listing, self.keys, self.view, true, error, self.start.elapsed()));
-            wake();
+            let snap = snapshot(self.gen, &self.path, self.listing, self.keys, self.view, true, error, self.start.elapsed());
+            if self.cancel.is_current(self.gen) {
+                self.out.publish(snap);
+                wake();
+            }
         }
     }
 }
@@ -312,8 +315,13 @@ fn read_events(id: u64, mut output: Box<dyn Read + Send>, ours: Hello, tx: Sende
 
 impl Ctl {
     fn run(mut self, rx: Receiver<Msg>) {
+        let mut next_poll = Instant::now();
         loop {
-            let msg = match self.deadline() {
+            if Instant::now() >= next_poll && self.needs_poll() {
+                self.poll_cancels();
+                next_poll = Instant::now() + CANCEL_POLL;
+            }
+            let msg = match self.deadline(next_poll) {
                 Some(at) => rx.recv_timeout(at.saturating_duration_since(Instant::now())),
                 None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
             };
@@ -353,6 +361,11 @@ impl Ctl {
     }
 
     fn quit(self) {
+        for pending in self.pending.values() {
+            if let Pending::Op(op) = pending {
+                op.ctl.cancel();
+            }
+        }
         if let State::Starting { conn, .. } | State::Ready(conn) = self.state {
             conn.end(Duration::ZERO);
         }
@@ -362,34 +375,38 @@ impl Ctl {
         self.watches.is_empty() && self.pending.is_empty()
     }
 
-    fn watching_ops(&self) -> bool {
-        self.pending.values().any(|p| matches!(p, Pending::Op(o) if !o.cancelled))
+    fn needs_poll(&self) -> bool {
+        self.pending.values().any(|p| !matches!(p, Pending::Op(o) if o.cancelled))
     }
 
-    fn deadline(&self) -> Option<Instant> {
-        let poll = self.watching_ops().then(|| Instant::now() + CANCEL_POLL);
-        let state = match &self.state {
+    fn deadline(&self, next_poll: Instant) -> Option<Instant> {
+        match &self.state {
             State::Starting { deadline, .. } => Some(*deadline),
             State::Ready(_) if self.idle() => Some(self.busy_at + self.timing.idle),
+            State::Ready(_) if self.needs_poll() => Some(next_poll),
             _ => None,
-        };
-        match (poll, state) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
         }
     }
 
     fn poll_cancels(&mut self) {
         let mut newly = Vec::new();
-        for (&id, pending) in &mut self.pending {
-            let Pending::Op(op) = pending else { continue };
+        self.pending.retain(|&id, pending| {
+            let op = match pending {
+                Pending::List(list) if list.cancel.is_current(list.gen) => return true,
+                Pending::Sizes { gen, cancel, .. } if cancel.is_current(*gen) => return true,
+                Pending::List(_) | Pending::Sizes { .. } => {
+                    newly.push(Request::Cancel { id });
+                    return false;
+                }
+                Pending::Op(op) => op,
+            };
             if op.cancelled {
-                continue;
+                return true;
             }
             if op.ctl.is_cancelled() {
                 op.cancelled = true;
                 newly.push(Request::Cancel { id });
-                continue;
+                return true;
             }
             let paused = op.ctl.is_paused();
             if op.paused != paused {
@@ -401,14 +418,14 @@ impl Ctl {
                 op.copy_limit = megabytes_per_second;
                 newly.push(Request::CopyLimit { id, megabytes_per_second });
             }
-        }
+            true
+        });
         for req in newly {
             self.send(req);
         }
     }
 
     fn timer(&mut self) {
-        self.poll_cancels();
         let now = Instant::now();
         match std::mem::replace(&mut self.state, State::Idle) {
             State::Starting { conn, deadline, .. } if now >= deadline => {
@@ -660,11 +677,11 @@ impl Ctl {
                 }
             }
             ProviderRequest::DirSizes { tab, gen, dir, items, cancel, allowed } => {
-                if !allowed[0] {
-                    self.emit(ProviderEvent::SizesSkipped { tab, gen, items: items.iter().map(|(i, _)| *i).collect() });
+                if !cancel.is_current(gen) || items.is_empty() {
                     return;
                 }
-                if !cancel.is_current(gen) || items.is_empty() {
+                if !allowed[0] {
+                    self.emit(ProviderEvent::SizesSkipped { tab, gen, items: items.iter().map(|(i, _)| *i).collect() });
                     return;
                 }
                 let id = self.id();

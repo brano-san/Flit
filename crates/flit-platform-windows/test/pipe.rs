@@ -77,3 +77,19 @@ fn client_cap_and_missing_service() {
     }
     assert!(connect_to(&test_pipe("nobody")).is_err());
 }
+
+#[test]
+fn the_writer_can_interrupt_an_idle_index_connection() {
+    let name = test_pipe("disconnect");
+    let handle = unsafe { CreateNamedPipeW(PCWSTR(wide(&name).as_ptr()), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_REJECT_REMOTE_CLIENTS, 1, PIPE_BUFFER, PIPE_BUFFER, 0, None) };
+    assert!(!handle.is_invalid());
+    let mut conn = PipeConn::new(handle, None).unwrap();
+    let _client = connect_to(&name).unwrap();
+    assert!(accept(handle));
+    let writer = conn.try_clone().unwrap();
+    conn.set_read_timeout(Some(Duration::from_secs(5)));
+    let reader = std::thread::spawn(move || conn.read(&mut [0]));
+    writer.disconnect_client().unwrap();
+    let result = reader.join().unwrap();
+    assert!(matches!(result, Ok(0)) || result.is_err_and(|e| e.kind() != io::ErrorKind::TimedOut));
+}

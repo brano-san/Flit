@@ -107,7 +107,7 @@ fn parse(buf: &[u8], pending: &mut HashMap<i32, Pending>, overflow: &mut bool) {
             continue;
         }
         let p = pending.entry(wd).or_default();
-        if mask & RESCAN != 0 {
+        if mask & RESCAN != 0 || (name.is_empty() && mask & libc::IN_ATTRIB != 0) {
             p.rescan = true;
         } else if !name.is_empty() && p.seen.insert(name.to_vec()) {
             p.names.push(name.to_vec());
@@ -142,12 +142,15 @@ fn flush<K: Clone>(watches: &Mutex<Watches<K>>, pending: HashMap<i32, Pending>, 
             keys.into_iter().for_each(|k| emit(k, Notice::Rescan));
             continue;
         }
+        let mut names = p.names;
+        names.retain(|name| !flit_platform::pending::is_stage_name(name));
+        if names.is_empty() {
+            continue;
+        }
         let hidden = hidden_list_in(&dir);
-        let launchers = p.names.iter().any(|name| name.ends_with(b".desktop")).then(|| (crate::desktop::data_dirs(), flit_core::i18n::lang().code(), std::env::var("LANG").unwrap_or_default()));
-        let changes: Vec<DirChange> = p
-            .names
+        let launchers = names.iter().any(|name| name.ends_with(b".desktop")).then(|| (crate::desktop::data_dirs(), flit_core::i18n::lang().code(), std::env::var("LANG").unwrap_or_default()));
+        let changes: Vec<DirChange> = names
             .into_iter()
-            .filter(|name| !flit_platform::pending::is_stage_name(name))
             .map(|name| match stat_path(&dir.join(OsStr::from_bytes(&name))) {
                 Ok(mut meta) => {
                     mark_listed_hidden(&mut meta, &name, &hidden);
@@ -157,7 +160,13 @@ fn flush<K: Clone>(watches: &Mutex<Watches<K>>, pending: HashMap<i32, Pending>, 
                 Err(_) => DirChange { label: Label::Keep, kind: ChangeKind::Removed, name, meta: None },
             })
             .collect();
-        keys.into_iter().for_each(|k| emit(k, Notice::Changes(changes.clone())));
+        let mut keys = keys.into_iter();
+        if let Some(last) = keys.next_back() {
+            for key in keys {
+                emit(key, Notice::Changes(changes.clone()));
+            }
+            emit(last, Notice::Changes(changes));
+        }
     }
 }
 

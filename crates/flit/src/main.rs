@@ -12,6 +12,9 @@ mod disk_changes;
 mod space_map;
 mod metrics;
 mod overlays;
+#[cfg(test)]
+#[path = "../test/overlays.rs"]
+mod overlay_tests;
 mod parser;
 mod places;
 mod quick_sync;

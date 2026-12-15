@@ -392,3 +392,26 @@ fn a_batch_over_the_frame_limit_falls_back_to_the_first_individual_question() {
     }));
     assert_eq!(ctl.planned_conflict(&conflicts[0]), Some(Resolve::KeepBoth));
 }
+
+#[test]
+fn disconnecting_while_a_conflict_is_open_unblocks_the_operation() {
+    for shutdown in [true, false] {
+        let dir = Temp::new("agent-hangup");
+        dir.file("a", 1);
+        std::fs::create_dir(dir.path().join("dst")).unwrap();
+        dir.file("dst/a", 2);
+        let mut client = Client::start(None);
+        client.op(1, FileOp::Copy { items: vec![fs_path(&dir.path().join("a"))], dest: fs_path(&dir.path().join("dst")) });
+        while !matches!(client.next(), Event::OpConflicts { id: 1, .. }) {}
+        if shutdown {
+            client.send(Request::Shutdown);
+        }
+        drop(client.to);
+        client.agent.join().unwrap().unwrap();
+        let limit = Instant::now() + Duration::from_secs(3);
+        while client.from.recv_deadline(limit).is_ok() {}
+        assert!(matches!(client.from.try_recv(), Err(crossbeam_channel::TryRecvError::Disconnected)));
+        client.reader.join().unwrap();
+        assert_eq!(std::fs::metadata(dir.path().join("dst/a")).unwrap().len(), 2);
+    }
+}

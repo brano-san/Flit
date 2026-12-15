@@ -1,8 +1,10 @@
-use super::*;
-use flit_core::ui::{Bitmap, IconRequest, OverlayItem};
+use crate::overlays::{Job, Overlays, Shown, BUDGET, HUNG};
+use flit_core::ui::{Bitmap, IconRequest, OverlayBatch, OverlayItem, OverlayReply};
 use flit_core::FsPath;
-use flit_platform::PlatformError;
-use std::sync::atomic::AtomicBool;
+use flit_platform::{PlatformError, Shell, WindowId};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 struct Probe {
     made: AtomicU32,
@@ -17,7 +19,7 @@ impl Probe {
     }
 }
 
-static PROBES: [Probe; 5] = [Probe::new(), Probe::new(), Probe::new(), Probe::new(), Probe::new()];
+static PROBES: [Probe; 7] = [const { Probe::new() }; 7];
 
 struct Handlers<const N: usize>;
 
@@ -97,6 +99,16 @@ fn marked_files_get_their_slot_and_each_slot_image_comes_once() {
 }
 
 #[test]
+fn a_batch_scrolled_entirely_out_of_view_reserves_no_result_slots() {
+    let (o, rx) = started::<Handlers<6>>(HUNG, BUDGET);
+    o.send(job(1, (0..64).map(|key| item(key, "mark")).collect(), Vec::new(), &shown(&[])));
+    let (_, reply) = rx.recv_timeout(WAIT).unwrap();
+    assert_eq!(reply.skipped.len(), 64);
+    assert_eq!(reply.found.capacity(), 0);
+    assert_eq!(PROBES[6].asked.load(Ordering::SeqCst), 0);
+}
+
+#[test]
 fn rows_scrolled_away_and_rows_past_the_batch_budget_are_skipped_without_asking_the_shell() {
     let (o, rx) = started::<Handlers<1>>(HUNG, Duration::from_millis(50));
     o.send(job(1, vec![item(1, "mark"), item(2, "mark"), item(3, "slow"), item(4, "mark"), item(5, "mark")], Vec::new(), &shown(&[1, 3, 4])));
@@ -146,4 +158,13 @@ fn platforms_without_overlays_start_no_thread() {
     o.send(job(1, vec![item(1, "mark")], Vec::new(), &shown(&[1])));
     assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
     assert_eq!(PROBES[4].made.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn dropping_overlays_releases_the_sleeping_watchdog() {
+    for _ in 0..32 {
+        let (overlays, replies) = started::<Handlers<5>>(HUNG, BUDGET);
+        drop(overlays);
+        assert!(matches!(replies.recv_timeout(WAIT), Err(crossbeam_channel::RecvTimeoutError::Disconnected)));
+    }
 }

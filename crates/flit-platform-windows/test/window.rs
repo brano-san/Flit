@@ -127,3 +127,26 @@ fn the_windowless_hub_saves_on_confirmed_end_session_before_returning() {
 fn test_hub() -> Shared<HubHandler> {
     Shared { handler: RefCell::default(), nodes: RefCell::default(), dead: RefCell::default(), woken: Cell::new(false), quit_requested: Cell::new(false), next_id: Cell::new(1), hinst: HINSTANCE::default(), hub: HWND::default(), wake_pending: Arc::default(), tray: None }
 }
+
+#[test]
+fn a_failed_wake_post_allows_a_retry_and_subsequent_wakes_coalesce() {
+    unsafe {
+        let create = || CreateWindowExW(WS_EX_TOOLWINDOW, windows::core::w!("STATIC"), PCWSTR::null(), WS_POPUP, 0, 0, 0, 0, None, None, None, None).unwrap();
+        let current = create();
+        let stale = create();
+        DestroyWindow(stale).unwrap();
+        let mut waker = Win32Waker { hwnd: stale.0 as isize, pending: Arc::default() };
+        waker.wake();
+        waker.hwnd = current.0 as isize;
+        for _ in 0..1000 {
+            waker.wake();
+        }
+        let mut msg = MSG::default();
+        let mut received = 0;
+        while PeekMessageW(&mut msg, Some(current), WM_WAKE, WM_WAKE, PM_REMOVE).as_bool() {
+            received += 1;
+        }
+        DestroyWindow(current).unwrap();
+        assert_eq!(received, 1);
+    }
+}

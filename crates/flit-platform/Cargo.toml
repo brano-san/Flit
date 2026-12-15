@@ -25,5 +25,9 @@ criterion.workspace = true
 name = "operations"
 harness = false
 
+[[bench]]
+name = "sizes"
+harness = false
+
 [lints]
 workspace = true

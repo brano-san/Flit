@@ -115,6 +115,10 @@ impl Duplex for UnixConn {
     fn set_read_timeout(&mut self, timeout: Option<Duration>) {
         self.timeout = timeout;
     }
+
+    fn disconnect_client(&self) -> io::Result<()> {
+        self.stream.shutdown(std::net::Shutdown::Both)
+    }
 }
 
 fn private_dir(dir: &Path, owner: u32) -> Result<(), PlatformError> {

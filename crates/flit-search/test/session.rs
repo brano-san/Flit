@@ -176,3 +176,35 @@ fn a_removed_volume_leaves_open_results_and_the_status() {
     assert_eq!(entries.len(), 50);
     assert!(dirs.iter().all(|d| d == br"D:\"));
 }
+
+#[test]
+fn sending_any_search_reply_leaves_the_index_writable() {
+    let index = shared();
+    let mut session = Session::new(index.clone(), 0).with_facets(Arc::new(AtomicU64::new(1)));
+    let latest = AtomicU64::new(1);
+    let mut replies = 0;
+    let mut blocked = 0;
+    let mut send = |_| {
+        replies += 1;
+        blocked += usize::from(index.engine.try_write().is_err());
+    };
+    for _ in 0..100 {
+        session.handle(query(1, "file"), &latest, &mut send);
+        session.handle(Message::GetRows { gen: 1, from: 70, to: 80 }, &latest, &mut send);
+        session.handle(Message::GetFacets { gen: 1, open: true }, &latest, &mut send);
+        session.handle(Message::GetFolders { gen: 1 }, &latest, &mut send);
+        index.write().version += 1;
+        session.refreshed = Instant::now() - REFRESH_EVERY;
+        session.tick(&latest, &mut send);
+    }
+    assert_eq!((replies, blocked), (700, 0));
+}
+
+#[test]
+fn superseded_pages_are_not_materialized() {
+    let mut session = Session::new(shared(), 0);
+    let latest = AtomicU64::new(1);
+    run(&mut session, &latest, query(1, "file"));
+    latest.store(2, Ordering::Release);
+    assert!(run(&mut session, &latest, Message::GetRows { gen: 1, from: 70, to: 80 }).is_empty());
+}

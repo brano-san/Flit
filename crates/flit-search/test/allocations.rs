@@ -65,3 +65,26 @@ fn warm_regex_search_reuses_its_cache_on_short_volumes() -> Result<(), String> {
         Ok(())
     })
 }
+
+#[test]
+fn unchanged_index_status_needs_no_volume_copies() {
+    use flit_search::proto::{VolumeInfo, VolumeState};
+    use flit_search::session::{Session, SharedIndex};
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let index = SharedIndex::new();
+    for letter in 'C'..='J' {
+        index.set_volume(VolumeInfo { id: format!("{letter}:"), label: "Data".into(), file_system: "NTFS".into(), files: 1, state: VolumeState::Ready });
+    }
+    let mut session = Session::new(index, 0);
+    let latest = std::sync::atomic::AtomicU64::new(1);
+    let mut sent = 0;
+    session.tick(&latest, &mut |_| sent += 1);
+    let (calls, bytes) = allocations::count(|| {
+        for _ in 0..1000 {
+            session.tick(&latest, &mut |_| sent += 1);
+        }
+    });
+    eprintln!("unchanged status calls={calls} bytes={bytes}");
+    assert_eq!(sent, 1);
+    assert!(calls < 10);
+}

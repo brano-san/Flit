@@ -12,19 +12,23 @@ struct MemPipe {
     tx: Sender<Vec<u8>>,
     pending: Vec<u8>,
     timeout: Option<Duration>,
+    interrupt: (Sender<()>, Receiver<()>),
+}
+
+impl MemPipe {
+    fn new(rx: Receiver<Vec<u8>>, tx: Sender<Vec<u8>>) -> Self {
+        Self { rx, tx, pending: Vec::new(), timeout: None, interrupt: bounded(1) }
+    }
 }
 
 impl Read for MemPipe {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if self.pending.is_empty() {
-            let got = match self.timeout {
-                Some(t) => self.rx.recv_timeout(t).map_err(|e| e.is_timeout()),
-                None => self.rx.recv().map_err(|_| false),
-            };
-            match got {
-                Ok(b) => self.pending = b,
-                Err(true) => return Err(io::ErrorKind::TimedOut.into()),
-                Err(false) => return Ok(0),
+            let timeout = self.timeout.map_or_else(crossbeam_channel::never, crossbeam_channel::after);
+            crossbeam_channel::select_biased! {
+                recv(self.interrupt.1) -> _ => return Ok(0),
+                recv(self.rx) -> result => self.pending = result.unwrap_or_default(),
+                recv(timeout) -> _ => return Err(io::ErrorKind::TimedOut.into()),
             }
         }
         let n = buf.len().min(self.pending.len());
@@ -46,7 +50,11 @@ impl Write for MemPipe {
 
 impl Duplex for MemPipe {
     fn try_clone(&self) -> io::Result<Self> {
-        Ok(Self { rx: self.rx.clone(), tx: self.tx.clone(), pending: Vec::new(), timeout: self.timeout })
+        Ok(Self { rx: self.rx.clone(), tx: self.tx.clone(), pending: Vec::new(), timeout: self.timeout, interrupt: self.interrupt.clone() })
+    }
+    fn disconnect_client(&self) -> io::Result<()> {
+        let _ = self.interrupt.0.try_send(());
+        Ok(())
     }
     fn set_read_timeout(&mut self, timeout: Option<Duration>) {
         self.timeout = timeout;
@@ -56,7 +64,7 @@ impl Duplex for MemPipe {
 fn pair() -> (MemPipe, MemPipe) {
     let (a_tx, a_rx) = unbounded();
     let (b_tx, b_rx) = unbounded();
-    (MemPipe { rx: a_rx, tx: b_tx, pending: Vec::new(), timeout: None }, MemPipe { rx: b_rx, tx: a_tx, pending: Vec::new(), timeout: None })
+    (MemPipe::new(a_rx, b_tx), MemPipe::new(b_rx, a_tx))
 }
 
 fn shared() -> Arc<SharedIndex> {
@@ -153,8 +161,8 @@ fn silent_and_foreign_clients_are_rejected() {
 fn a_client_that_stops_reading_cannot_grow_the_request_queue() {
     let (to_server, server_rx) = unbounded();
     let (server_tx, client_rx) = crossbeam_channel::bounded(1);
-    let mut c = MemPipe { rx: client_rx, tx: to_server, pending: Vec::new(), timeout: None };
-    let server = MemPipe { rx: server_rx, tx: server_tx, pending: Vec::new(), timeout: None };
+    let mut c = MemPipe::new(client_rx, to_server);
+    let server = MemPipe::new(server_rx, server_tx);
     let sh = shared();
     let handle = std::thread::spawn(move || serve(server, sh, 0));
     handshake(&mut c, &Hello::new(Protocol::Index, VERSION)).unwrap();
@@ -168,4 +176,24 @@ fn a_client_that_stops_reading_cannot_grow_the_request_queue() {
     assert!(unread >= FLOOD - MAX_QUEUED - 2, "the server consumed {} requests it cannot answer", FLOOD - unread);
     drop(c);
     let _ = handle.join().unwrap();
+}
+
+#[test]
+fn a_broken_reply_stream_releases_the_session_without_another_request() {
+    let (mut client, server) = pair();
+    let index = shared();
+    let held = Arc::downgrade(&index);
+    let task = std::thread::spawn(move || serve(server, index, 0));
+    handshake(&mut client, &Hello::new(Protocol::Index, VERSION)).unwrap();
+    client.rx = unbounded().1;
+    write_frame(&mut client, &Message::Query { gen: 1, text: "report".into(), conditions: Vec::new(), sort: SORT, paths: Default::default() }).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !task.is_finished() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(task.is_finished(), "serve must stop while the request stream is still open");
+    let result = task.join().unwrap();
+    assert_eq!(held.strong_count(), 0);
+    drop(client);
+    assert!(matches!(result, Err(ProtoError::Io(e)) if e.kind() == io::ErrorKind::BrokenPipe));
 }

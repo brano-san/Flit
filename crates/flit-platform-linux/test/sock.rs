@@ -219,3 +219,14 @@ fn of_two_services_started_together_exactly_one_serves() {
         assert!(connect_at(&path, uid(), CONNECT_TIMEOUT).is_ok(), "the socket on disk is the winner's");
     }
 }
+
+#[test]
+fn the_writer_can_interrupt_an_idle_index_connection() {
+    let (server, _client) = UnixStream::pair().unwrap();
+    let mut conn = UnixConn::new(server).unwrap();
+    let writer = conn.try_clone().unwrap();
+    conn.set_read_timeout(Some(Duration::from_secs(5)));
+    let reader = std::thread::spawn(move || conn.read(&mut [0]));
+    writer.disconnect_client().unwrap();
+    assert_eq!(reader.join().unwrap().unwrap(), 0);
+}

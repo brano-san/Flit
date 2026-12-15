@@ -243,10 +243,8 @@ pub struct Win32Waker {
 
 impl Waker for Win32Waker {
     fn wake(&self) {
-        if !self.pending.swap(true, Ordering::AcqRel) {
-            unsafe {
-                let _ = PostMessageW(Some(HWND(self.hwnd as _)), WM_WAKE, WPARAM(0), LPARAM(0));
-            }
+        if !self.pending.swap(true, Ordering::AcqRel) && unsafe { PostMessageW(Some(HWND(self.hwnd as _)), WM_WAKE, WPARAM(0), LPARAM(0)).is_err() } {
+            self.pending.store(false, Ordering::Release);
         }
     }
 }

@@ -469,6 +469,20 @@ fn a_wsl_replacement_without_a_backup_reports_the_specific_refusal() {
 }
 
 #[test]
+fn dropping_the_provider_cancels_the_client_waiting_on_a_conflict() {
+    let s = setup(Fake::new(op_events), Timing::default());
+    let ctl = OpCtl::default();
+    s.wsl.submit(ProviderRequest::Op { tab: 1, id: 4, op: copy(), ctl: ctl.clone() });
+    event(&s.events, |e| matches!(e, ProviderEvent::OpConflict { id: 4, .. }).then_some(()));
+    drop(s.wsl);
+    until("stop", || s.fake.stops.load(Ordering::SeqCst) == 1);
+    let closed = matches!(s.events.recv_timeout(Duration::from_secs(2)), Err(crossbeam_channel::RecvTimeoutError::Disconnected));
+    let cancelled = ctl.is_cancelled();
+    ctl.cancel();
+    assert_eq!((cancelled, closed), (true, true));
+}
+
+#[test]
 fn operations_run_on_the_agent_with_progress_and_conflicts() {
     let s = setup(Fake::new(op_events), Timing::default());
     let ctl = OpCtl::default();
@@ -837,4 +851,25 @@ fn items_written_by_root_into_a_folder_of_the_user_stay_with_root() {
     let changed: Vec<Request> = s.fake.seen().into_iter().filter(|r| matches!(r, Request::Op { op: FileOp::SetAccess { .. } | FileOp::Access(_), .. })).collect();
     assert!(changed.is_empty(), "the agent never changes owners after it writes: {changed:?}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn silent_agent_reads_are_cancelled_without_waiting_for_a_first_result() {
+    let s = setup(Fake::new(|_| Some(Vec::new())), Timing { idle: Duration::from_millis(100), ..Timing::default() });
+    let listing = list(&s.wsl, 1, 1, "/");
+    s.wsl.submit(ProviderRequest::DirSizes { tab: 1, gen: 1, dir: unix("/"), items: vec![(3, b"usr".to_vec())], cancel: listing.token.clone(), allowed: [true; 3] });
+    until("both reads", || s.fake.seen().iter().any(|r| matches!(r, Request::DirSizes { id: 3, .. })));
+    let started = Instant::now();
+    listing.token.set(2);
+    s.wsl.submit(ProviderRequest::Watch { tab: 1, gen: 1, path: None });
+    until("cancellation during other messages", || {
+        s.wsl.tx.send(Msg::Answer(0, None, None)).unwrap();
+        s.fake.seen().iter().filter(|r| matches!(r, Request::Cancel { .. })).count() == 3
+    });
+    eprintln!("three cancellations observed in {:?}", started.elapsed());
+    until("idle shutdown", || s.fake.seen().contains(&Request::Shutdown));
+    let mut cancelled: Vec<_> = s.fake.seen().into_iter().filter_map(|r| if let Request::Cancel { id } = r { Some(id) } else { None }).collect();
+    cancelled.sort_unstable();
+    assert_eq!(cancelled, [1, 2, 3]);
+    assert!(listing.slot.take().is_none());
 }

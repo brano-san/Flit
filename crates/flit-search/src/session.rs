@@ -66,6 +66,11 @@ impl SharedIndex {
     pub fn status(&self) -> (u64, Vec<VolumeInfo>) {
         self.status.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
+
+    fn status_since(&self, seen: u64) -> Option<(u64, Vec<VolumeInfo>)> {
+        let status = self.status.lock().unwrap_or_else(|e| e.into_inner());
+        (status.0 != seen).then(|| status.clone())
+    }
 }
 
 struct Current {
@@ -121,9 +126,7 @@ impl Session {
                 self.current = Some(Box::new(Current { gen, query, sort, version: 0, set: None, facets: None, folders: None }));
                 let shared = self.shared.clone();
                 let engine = shared.read_sorted(sort);
-                if self.run(&engine, latest, out) {
-                    self.send_rows(&engine, gen, 0, FIRST_PAGE, out);
-                }
+                self.send_page(engine, latest, 0, FIRST_PAGE, out);
             }
             Message::GetFacets { gen, open: true } => {
                 let facets_open = &self.facets_open;
@@ -137,6 +140,7 @@ impl Session {
                     if c.facets.is_none() {
                         c.facets = c.set.as_ref().and_then(|set| engine.result_facets(set, self.utc_offset_min, &cancel));
                     }
+                    drop(engine);
                     if let Some(counts) = c.facets.as_ref().filter(|_| !cancel()) {
                         out(Message::Facets { gen, counts: counts.clone() });
                     }
@@ -153,27 +157,27 @@ impl Session {
                     if c.folders.is_none() {
                         c.folders = c.set.as_ref().and_then(|set| engine.result_folders(set, &cancel));
                     }
+                    drop(engine);
                     if let Some(counts) = c.folders.as_ref().filter(|_| !cancel()) {
                         out(Message::Folders { gen, counts: counts.clone() });
                     }
                 }
             }
             Message::GetRows { gen, from, to } => {
+                if latest.load(Ordering::Acquire) != gen {
+                    return;
+                }
                 let Some(sort) = self.current.as_ref().filter(|c| c.gen == gen).map(|c| c.sort) else { return };
                 let shared = self.shared.clone();
                 let engine = shared.read_sorted(sort);
-                let stale = self.current.as_ref().is_some_and(|c| c.version != engine.version || c.set.is_none());
-                if !stale || self.run(&engine, latest, out) {
-                    self.send_rows(&engine, gen, from, to, out);
-                }
+                self.send_page(engine, latest, from, to, out);
             }
             _ => {}
         }
     }
 
     pub fn tick(&mut self, latest: &AtomicU64, out: &mut dyn FnMut(Message)) {
-        let (version, volumes) = self.shared.status();
-        if version != self.status_seen {
+        if let Some((version, volumes)) = self.shared.status_since(self.status_seen) {
             self.status_seen = version;
             out(Message::IndexStatus { volumes });
         }
@@ -183,42 +187,45 @@ impl Session {
         }
         let shared = self.shared.clone();
         let engine = shared.read_sorted(sort);
-        if version != engine.version && self.run(&engine, latest, out) {
-            self.send_rows(&engine, gen, 0, FIRST_PAGE, out);
+        if version != engine.version {
+            self.send_page(engine, latest, 0, FIRST_PAGE, out);
         }
     }
 
-    fn run(&mut self, engine: &Engine, latest: &AtomicU64, out: &mut dyn FnMut(Message)) -> bool {
-        let Some(c) = &mut self.current else { return false };
+    fn send_page(&mut self, engine: RwLockReadGuard<'_, Engine>, latest: &AtomicU64, from: u64, to: u64, out: &mut dyn FnMut(Message)) {
+        let Some(c) = &mut self.current else { return };
         let gen = c.gen;
-        self.refreshed = Instant::now();
         let cancel = || latest.load(Ordering::Acquire) != gen;
-        let set = match &c.query {
-            Ok(q) => engine.search_as(q, c.sort, self.access.as_deref(), &cancel),
-            Err(_) => None,
-        };
-        if c.version != engine.version || c.set.as_ref().map(|s| s.total) != set.as_ref().map(|s| s.total) {
+        if cancel() {
+            return;
+        }
+        let refresh = c.version != engine.version || c.set.is_none();
+        if refresh {
+            self.refreshed = Instant::now();
+            c.set = c.query.as_ref().ok().and_then(|q| engine.search_as(q, c.sort, self.access.as_deref(), &cancel));
+            c.version = engine.version;
             c.facets = None;
             c.folders = None;
         }
-        c.version = engine.version;
-        c.set = set;
-        match &mut c.set {
-            Some(set) => {
-                out(Message::QueryDone { gen, total: set.total, version: engine.version });
-                if let Some(starts) = engine.groups(set) {
-                    out(Message::Groups { gen, starts });
-                }
+        let Some(set) = &mut c.set else {
+            drop(engine);
+            if c.query.is_err() && !cancel() {
+                out(Message::QueryDone { gen, total: 0, version: c.version });
             }
-            None if c.query.is_err() => out(Message::QueryDone { gen, total: 0, version: engine.version }),
-            None => return false,
-        }
-        c.set.is_some()
-    }
-
-    fn send_rows(&mut self, engine: &Engine, gen: u64, from: u64, to: u64, out: &mut dyn FnMut(Message)) {
-        let Some(set) = self.current.as_mut().and_then(|c| c.set.as_mut()) else { return };
+            return;
+        };
+        let groups = if refresh { engine.groups(set) } else { None };
         let (entries, dirs) = engine.rows(set, from, to);
+        drop(engine);
+        if cancel() {
+            return;
+        }
+        if refresh {
+            out(Message::QueryDone { gen, total: set.total, version: c.version });
+            if let Some(starts) = groups {
+                out(Message::Groups { gen, starts });
+            }
+        }
         if !entries.is_empty() {
             out(Message::Rows { gen, from, entries, dirs });
         }

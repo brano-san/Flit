@@ -1,6 +1,7 @@
 use crossbeam_channel::{unbounded, Receiver, Sender};
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const PER_SERVER: usize = 2;
@@ -21,16 +22,30 @@ pub(crate) enum LaneKey {
     Volume(Vec<u8>),
 }
 
-#[derive(Clone, Default)]
-pub(crate) struct Progress(Arc<Mutex<Option<Instant>>>);
+struct Heartbeat {
+    origin: Instant,
+    millis: AtomicU64,
+}
+
+#[derive(Clone)]
+pub(crate) struct Progress(Arc<Heartbeat>);
+
+impl Default for Progress {
+    fn default() -> Self {
+        Self(Arc::new(Heartbeat { origin: Instant::now(), millis: AtomicU64::new(0) }))
+    }
+}
 
 impl Progress {
     pub fn record(&self) {
-        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+        let now = self.0.origin.elapsed().as_millis() as u64;
+        if now > self.0.millis.load(Ordering::Relaxed) {
+            self.0.millis.fetch_max(now, Ordering::Relaxed);
+        }
     }
 
     fn latest(&self, since: Instant) -> Instant {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).unwrap_or(since)
+        since.max(self.0.origin + Duration::from_millis(self.0.millis.load(Ordering::Relaxed)))
     }
 }
 
