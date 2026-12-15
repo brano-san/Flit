@@ -143,13 +143,11 @@ fn bench_moves(c: &mut Criterion, v: &VolumeIndex, label: &str) {
                     }
                 }
             };
-            let trace = std::env::var_os("FLIT_BENCH_ALLOC").is_some();
-            if trace {
-                rename(true, true);
-            }
+            let mut trace = std::env::var_os("FLIT_BENCH_ALLOC").is_some();
             rename(false, trace);
             measure(b, &label, || {
-                rename(true, false);
+                rename(true, trace);
+                trace = false;
                 rename(false, false);
             });
         });
