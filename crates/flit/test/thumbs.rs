@@ -161,6 +161,7 @@ fn the_oldest_thumbnails_go_first_when_the_cache_outgrows_its_limit_and_clear_re
     assert!(bytes(&c) <= 1 << 20);
     assert_eq!(fs::read_dir(&d.0).unwrap().count(), 1);
     c.clear();
+    assert_eq!(c.index.capacity(), 0);
     assert_eq!(bytes(&c), 0);
     assert!(c.get(5).is_none());
     assert_eq!(fs::read_dir(&d.0).unwrap().count(), 0);
