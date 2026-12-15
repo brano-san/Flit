@@ -39,6 +39,7 @@ struct HubHandler {
     idle_waker: Option<Win32Waker>,
     wakes: usize,
     frames: usize,
+    on_redraw: Option<Box<dyn FnMut(WindowId)>>,
 }
 
 impl WindowHandler<Win32> for HubHandler {
@@ -47,8 +48,11 @@ impl WindowHandler<Win32> for HubHandler {
     fn hit_test(&mut self, _: &Win32Window, _: f32, _: f32) -> HitArea {
         HitArea::Client
     }
-    fn redraw(&mut self, _: &Win32Window) {
+    fn redraw(&mut self, window: &Win32Window) {
         self.frames += 1;
+        if let Some(on_redraw) = &mut self.on_redraw {
+            on_redraw(window.id());
+        }
     }
     fn woken(&mut self, _: &Win32Window) {
         self.wakes += 1;
@@ -158,6 +162,48 @@ fn nested_window_changes_leave_the_dispatch_snapshot_intact() {
     let ids = |nodes: &WindowNodes<HubHandler>| nodes.iter().map(|n| n.window.id()).collect::<Vec<_>>();
     assert_eq!(ids(&before), [1, 2]);
     assert_eq!(ids(&hub.nodes()), [2, 3]);
+}
+
+#[test]
+fn frame_waits_follow_the_window_across_an_unpaced_gap_and_close() {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows::Win32::System::Threading::{CreateEventW, SetEvent};
+
+    let event = |signaled: bool| unsafe { OwnedHandle::from_raw_handle(CreateEventW(None, false, signaled, PCWSTR::null()).unwrap().0) };
+    let first = event(false);
+    let last = event(true);
+    let hub = Rc::new(test_hub());
+    for id in 1..=3 {
+        add_window(&hub, id);
+    }
+    hub.nodes.borrow()[0].window.sync.waitable.set(HANDLE(first.as_raw_handle()));
+    hub.nodes.borrow()[2].window.sync.waitable.set(HANDLE(last.as_raw_handle()));
+
+    let weak = Rc::downgrade(&hub);
+    let mut expected = [(3, 2), (3, 3), (2, 2), (2, 3)].into_iter();
+    hub.handler.borrow_mut().on_redraw = Some(Box::new(move |id| {
+        let hub = weak.upgrade().unwrap();
+        let nodes = hub.nodes();
+        assert_eq!(expected.next(), Some((nodes.len(), id)));
+        for node in nodes.iter() {
+            assert_eq!(node.window.sync.waited.get(), node.window.id() == 3);
+        }
+        if id == 3 {
+            let window = &nodes.last().unwrap().window;
+            window.sync.waited.set(false);
+            hub.destroyed(HWND::default());
+            if nodes.len() == 3 {
+                for node in hub.nodes().iter() {
+                    node.window.request_redraw();
+                }
+                unsafe { SetEvent(window.sync.waitable.get()).unwrap() };
+            } else {
+                hub.destroyed(HWND::default());
+            }
+        }
+    }));
+    unsafe { message_loop(&hub) }.unwrap();
+    assert_eq!(hub.handler.borrow().frames, 4);
 }
 
 #[test]
