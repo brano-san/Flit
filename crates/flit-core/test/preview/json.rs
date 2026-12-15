@@ -45,6 +45,16 @@ fn long_mixed_fields_bypass_the_scalar_lowercase_buffer() {
 }
 
 #[test]
+fn large_ascii_fields_do_not_double_the_buffer_for_one_extra_byte() {
+    let mut scratch = String::new();
+    let text = "X".repeat(3 * 1024 * 1024 + 1);
+    for field in [&text[1..], &text] {
+        assert!(!crate::preview::lowercase_contains(field, "missing", &mut scratch));
+        assert!(scratch.capacity() <= text.len() + 64 * 1024, "{}", scratch.capacity());
+    }
+}
+
+#[test]
 fn cancelled_filter_does_not_publish_partial_rows() {
     let text = format!("[{}true]", "null,".repeat(4096));
     let data = parse(text.as_bytes(), b"json", || true).unwrap().data;

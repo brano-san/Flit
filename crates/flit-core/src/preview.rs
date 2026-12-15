@@ -38,6 +38,9 @@ pub(crate) fn lowercase_contains(text: &str, query: &str, scratch: &mut String) 
             return false;
         }
         scratch.clear();
+        if text.len() >= 64 * 1024 {
+            scratch.reserve_exact(text.len());
+        }
         scratch.push_str(text);
         scratch.make_ascii_lowercase();
     } else if text.len() >= 4096 || text.contains('Σ') {
