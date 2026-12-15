@@ -906,25 +906,46 @@ impl DirView {
         Arc::make_mut(&mut self.snap).listing.git = git;
     }
 
-    pub fn merge_order(&mut self, mut order: Vec<u32>, view: ViewSpec, base_len: usize) {
+    pub fn merge_order(&mut self, order: Vec<u32>, view: ViewSpec, base_len: usize) {
+        if let Err(order) = self.try_merge_order(order, view, base_len) {
+            self.install_order(order, view, None);
+        }
+    }
+
+    pub(crate) fn try_merge_order(&mut self, mut order: Vec<u32>, view: ViewSpec, base_len: usize) -> Result<(), Vec<u32>> {
+        let snap = &self.snap;
+        let l = &snap.listing;
+        if base_len > l.len() {
+            return Err(order);
+        }
+        let mergeable = sort::incremental(&view) && {
+            let omitted = order.len() < base_len;
+            order.retain(|&i| sort::visible(l, i, &view));
+            if omitted {
+                let reordered = ViewSpec { sort: view.sort, group: view.group, ..snap.view };
+                let expected = if base_len == l.len() && view == reordered { snap.order.len() } else { (0..base_len as u32).filter(|&i| sort::visible(l, i, &view)).count() };
+                if order.len() != expected {
+                    return Err(order);
+                }
+            }
+            sort::is_sorted(l, &snap.keys, &view, &order)
+        };
+        self.install_order(order, view, mergeable.then_some(base_len));
+        Ok(())
+    }
+
+    fn install_order(&mut self, order: Vec<u32>, view: ViewSpec, base_len: Option<usize>) {
         if view.group != self.snap.view.group {
             self.collapsed = FxHashSet::default();
         }
         let snap = Arc::make_mut(&mut self.snap);
-        let l = &snap.listing;
-        let len = l.len();
-        let mergeable = sort::incremental(&view) && {
-            order.retain(|&i| sort::visible(l, i, &view));
-            sort::is_sorted(l, &snap.keys, &view, &order)
-        };
+        let len = snap.listing.len();
         snap.order = order;
         snap.view = view;
-        if !mergeable {
-            let mut o = std::mem::take(&mut snap.order);
-            sort::sort_apart(&snap.listing, &snap.keys, view, &mut o);
-            snap.order = o;
-        } else if base_len < len {
-            self.reorder((base_len as u32..len as u32).collect());
+        match base_len {
+            None => self.full_sort(),
+            Some(start) if start < len => self.reorder((start as u32..len as u32).collect()),
+            Some(_) => {}
         }
         self.rows_changed();
         self.prune();

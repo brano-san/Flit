@@ -199,6 +199,17 @@ fn merge_after_concurrent_changes() {
 }
 
 #[test]
+fn merging_an_order_keeps_rows_that_traded_visibility_and_new_entries() {
+    let mut v = DirView::new(snap(&["alpha", "beta"]));
+    let hidden = |name: &str| DirChange { meta: Some(Meta { attrs: attr::HIDDEN, ..Default::default() }), ..change(ChangeKind::Modified, name, 0) };
+    v.apply(&hidden("beta"));
+    let order = v.snap.order.clone();
+    v.apply_all([hidden("alpha"), change(ChangeKind::Modified, "beta", 1), change(ChangeKind::Added, "gamma", 2)]);
+    v.merge_order(order, ViewSpec::default(), 2);
+    assert_eq!(rows(&v), ["beta", "gamma"]);
+}
+
+#[test]
 fn merge_keeps_the_worker_order_buffer_when_no_rows_were_added() {
     let mut v = DirView::new(snap(&["a", "c", "b"]));
     v.focus = Some(1);
