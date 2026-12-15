@@ -807,6 +807,9 @@ pub(crate) fn dir_sizes<F: Fs + ?Sized>(fs: &F, dir: &FsPath, items: &[(u32, Vec
 pub(crate) fn snapshot(gen: u64, path: &FsPath, listing: Listing, keys: SortKeys, view: ViewSpec, done: bool, error: Option<FsError>, elapsed: Duration) -> Arc<DirSnapshot> {
     let mut order = Vec::new();
     sort::sort(&listing, &keys, view, &mut order);
+    if done && order.capacity() - order.len() >= 4096.max(order.len() / 4) {
+        order.shrink_to_fit();
+    }
     Arc::new(DirSnapshot { gen, path: path.clone(), listing, keys, order, view, done, error, elapsed })
 }
 
