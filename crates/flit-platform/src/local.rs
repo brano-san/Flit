@@ -12,7 +12,7 @@ use flit_core::tags::{TagCell, Tags};
 use flit_core::{FsError, FsErrorKind, FsPath, Location, ProviderEvent, ProviderRequest, TabId};
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -720,19 +720,32 @@ pub(crate) const REMOTE_TIMEOUT: Duration = Duration::from_secs(15);
 fn list_remote(fs: Arc<dyn Fs>, mut job: ListJob, watch: Sender<WatchCmd>, wake: Wake, timeout: Duration) -> Result<(), ()> {
     let (tab, gen, cancel, out, path, view, case) = (job.tab, job.gen, job.cancel.clone(), job.out.clone(), job.path.clone(), job.view, job.case);
     let arm = job.watch.take();
-    let heard = Arc::new(AtomicBool::new(false));
+    let heard = Arc::new(Mutex::new(false));
     let (finished, done) = bounded::<()>(1);
-    let (seen, inner) = (heard.clone(), wake.clone());
-    let traced: Wake = Arc::new(move || {
-        seen.store(true, Ordering::Release);
-        inner()
-    });
+    let response = heard.clone();
+    let worker_wake = wake.clone();
     let arm_cancel = cancel.clone();
+    #[cfg(test)]
+    let delay = tests::DELAY_TIMEOUT.take();
     let report = move |error, elapsed| {
-        if !heard.swap(true, Ordering::AcqRel) && cancel.is_current(gen) {
-            out.publish(snapshot(gen, &path, Listing::default(), SortKeys::new(case), view, true, Some(error), elapsed));
-            wake();
+        if !cancel.is_current(gen) {
+            return;
         }
+        let failure = snapshot(gen, &path, Listing::default(), SortKeys::new(case), view, true, Some(error), elapsed);
+        #[cfg(test)]
+        if let Some((started, paused)) = &delay {
+            started.send(()).unwrap();
+            paused.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+        {
+            let mut heard = heard.lock().unwrap_or_else(|e| e.into_inner());
+            if *heard || !cancel.is_current(gen) {
+                return;
+            }
+            *heard = true;
+            out.publish(failure);
+        }
+        wake();
     };
     let failed = |e: PlatformError| {
         tracing::warn!("cannot start network listing: {e}");
@@ -746,7 +759,18 @@ fn list_remote(fs: Arc<dyn Fs>, mut job: ListJob, watch: Sender<WatchCmd>, wake:
     })
     .map_err(failed)?;
     spawn("flit-fs-remote".into(), move || {
-        run_list(&*fs, job, &watch, &traced);
+        let publish = |snap| {
+            {
+                let mut heard = response.lock().unwrap_or_else(|e| e.into_inner());
+                if !job.cancel.is_current(gen) {
+                    return;
+                }
+                *heard = true;
+                job.out.publish(snap);
+            }
+            worker_wake();
+        };
+        list_with_publish(&*fs, gen, &job.path, view, case, job.tags, &job.out, &job.cancel, publish, job.picker_mime);
         if let Some(dir) = arm.filter(|_| arm_cancel.is_current(gen)) {
             let (armed, _) = bounded(1);
             let _ = watch.send(WatchCmd::Arm { tab, gen, path: dir, cancel: arm_cancel, armed });
@@ -882,6 +906,15 @@ fn localize<F: Fs + ?Sized>(fs: &F, path: &FsPath, listing: &mut Listing, keys: 
 
 #[allow(clippy::too_many_arguments)]
 fn list<F: Fs + ?Sized>(fs: &F, gen: u64, path: &FsPath, view: ViewSpec, case: CaseMode, tags: Arc<Tags>, out: &SnapshotSlot, cancel: &GenToken, wake: &Wake, picker_mime: Option<PickerMime>) {
+    let publish = |snap| {
+        out.publish(snap);
+        wake();
+    };
+    list_with_publish(fs, gen, path, view, case, tags, out, cancel, publish, picker_mime);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn list_with_publish<F: Fs + ?Sized>(fs: &F, gen: u64, path: &FsPath, view: ViewSpec, case: CaseMode, tags: Arc<Tags>, out: &SnapshotSlot, cancel: &GenToken, mut publish: impl FnMut(Arc<DirSnapshot>), picker_mime: Option<PickerMime>) {
     if !cancel.is_current(gen) {
         return;
     }
@@ -919,8 +952,7 @@ fn list<F: Fs + ?Sized>(fs: &F, gen: u64, path: &FsPath, view: ViewSpec, case: C
             fill_mime(&mut listing);
             let snap = snapshot(gen, path, listing, b.keys.clone(), view, false, None, start.elapsed());
             if cancel.is_current(gen) {
-                out.publish(snap);
-                wake();
+                publish(snap);
             }
             let done = Instant::now();
             next_partial = done + PARTIAL_EVERY.max((done - began) * PARTIAL_COST_FACTOR);
@@ -954,8 +986,7 @@ fn list<F: Fs + ?Sized>(fs: &F, gen: u64, path: &FsPath, view: ViewSpec, case: C
     if cancel.is_current(gen) {
         let snap = snapshot(gen, path, listing, keys, view, true, result.err(), start.elapsed());
         if cancel.is_current(gen) {
-            out.publish(snap);
-            wake();
+            publish(snap);
         }
     }
 }

@@ -1433,3 +1433,36 @@ fn leaving_a_folder_stops_localized_name_lookups() {
     assert!(slot.take().is_none());
     assert_eq!(fs.1.load(Ordering::Relaxed), 1);
 }
+
+thread_local! {
+    pub(super) static DELAY_TIMEOUT: std::cell::Cell<Option<(Sender<()>, crossbeam_channel::Receiver<()>)>> = const { std::cell::Cell::new(None) };
+}
+
+fn remote_test_job() -> ListJob {
+    let cancel = GenToken::default();
+    cancel.set(1);
+    ListJob { tab: 1, gen: 1, path: p(r"\\srv\share"), view: ViewSpec::default(), case: CaseMode::Insensitive, out: Arc::default(), cancel, watch: None, tags: Arc::default(), picker_mime: None }
+}
+
+#[test]
+fn timeout_cannot_replace_a_completed_remote_listing() {
+    let (release, gate) = bounded(1);
+    let fs = Arc::new(HangFs(Mutex::new(Some(gate))));
+    let (started, waiting) = bounded(1);
+    let (resume, paused) = bounded(1);
+    DELAY_TIMEOUT.set(Some((started, paused)));
+    let (watch, _) = unbounded();
+    let (wake, woke) = unbounded();
+    let job = remote_test_job();
+    let slot = job.out.clone();
+    list_remote(fs, job, watch, Arc::new(move || wake.send(()).unwrap()), Duration::from_millis(10)).unwrap();
+    let limit = Duration::from_secs(5);
+    waiting.recv_timeout(limit).unwrap();
+    release.send(()).unwrap();
+    woke.recv_timeout(limit).unwrap();
+    resume.send(()).unwrap();
+    assert_eq!(woke.recv_timeout(limit), Err(crossbeam_channel::RecvTimeoutError::Disconnected));
+    let snap = slot.take().unwrap();
+    assert!(snap.done && snap.error.is_none());
+    assert_eq!(snap.listing.name(0), b"x");
+}
