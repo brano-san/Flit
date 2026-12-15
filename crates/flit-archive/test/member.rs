@@ -79,6 +79,50 @@ fn members_are_listed_and_read_from_zip_tar_7z_and_rar() {
 }
 
 #[test]
+fn tar_skips_reuse_buffered_blocks_and_keep_the_logical_position() {
+    let s = Scratch::new("skip");
+    let path = s.0.join("blocks");
+    let data: Vec<u8> = (0..64).collect();
+    fs::write(&path, data).unwrap();
+    let mut reader = TarReader { file: BufReader::with_capacity(16, File::open(path).unwrap()), position: 0 };
+    let mut buf = [0; 4];
+    reader.read_exact(&mut buf).unwrap();
+    assert_eq!(reader.seek(SeekFrom::Current(4)).unwrap(), 8);
+    assert_eq!(reader.file.buffer().len(), 8);
+    reader.read_exact(&mut buf).unwrap();
+    assert_eq!(buf, [8, 9, 10, 11]);
+    assert_eq!(reader.seek(SeekFrom::Current(4)).unwrap(), 16);
+    reader.read_exact(&mut buf).unwrap();
+    assert_eq!(reader.seek(SeekFrom::Current(25)).unwrap(), 45);
+    reader.read_exact(&mut buf).unwrap();
+    assert_eq!(buf, [45, 46, 47, 48]);
+    assert_eq!(reader.seek(SeekFrom::Current(-9)).unwrap(), 40);
+    assert_eq!(reader.seek(SeekFrom::End(-2)).unwrap(), 62);
+    assert_eq!(reader.read(&mut buf).unwrap(), 2);
+    assert_eq!(reader.stream_position().unwrap(), 64);
+}
+
+#[test]
+fn tar_members_after_empty_large_and_extended_entries_remain_readable() {
+    let s = Scratch::new("tar-sizes");
+    let path = s.0.join("sizes.tar");
+    let long = format!("{}tail.txt", "folder/".repeat(24));
+    let mut tar = tar::Builder::new(File::create(&path).unwrap());
+    for (name, size) in [("empty", 0), ("small", 7), ("large", 65537), (&long, 12), ("last", 3)] {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(size);
+        header.set_mode(0o644);
+        tar.append_data(&mut header, name, io::repeat(size as u8).take(size)).unwrap();
+    }
+    drop(tar.into_inner().unwrap());
+    let items = members(&path).unwrap();
+    assert_eq!(items.iter().map(|m| m.size).collect::<Vec<_>>(), [0, 7, 65537, 12, 3]);
+    assert_eq!(read_member(&path, &long, 12).unwrap(), [12; 12]);
+    assert_eq!(read_member(&path, "last", 3).unwrap(), [3; 3]);
+    assert!(read_member(&path, "large", 65536).is_err());
+}
+
+#[test]
 fn solid_data_before_the_member_counts_against_the_cap() {
     let s = Scratch::new("solid");
     let path = s.0.join("solid.7z");

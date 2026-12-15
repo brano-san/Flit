@@ -135,7 +135,8 @@ fn lit(s: &str) -> String {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("lang");
+    let manifest = std::env::var_os("CARGO_MANIFEST_DIR").ok_or("missing CARGO_MANIFEST_DIR")?;
+    let root = Path::new(&manifest).join("lang");
     println!("cargo:rerun-if-changed={}", root.display());
     let langs: Vec<_> = LANGS
         .iter()

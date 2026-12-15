@@ -118,15 +118,14 @@ fn build_agent(root: &Path, target: &str) -> Option<PathBuf> {
     }
 }
 
-fn embed_agents(out: &Path) -> std::io::Result<()> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+fn embed_agents(root: &Path, out: &Path) -> std::io::Result<()> {
     let windows = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows");
     let mut code = String::from("pub const AGENTS: flit_platform::AgentImages = flit_platform::AgentImages {\n");
     for (arch, var, target) in AGENTS {
         println!("cargo:rerun-if-env-changed={var}");
         let given = std::env::var_os(var).map(PathBuf::from);
         given.iter().for_each(|p| println!("cargo:rerun-if-changed={}", p.display()));
-        let path = given.or_else(|| (windows && arch == "x64").then(|| build_agent(&root, target)).flatten());
+        let path = given.or_else(|| (windows && arch == "x64").then(|| build_agent(root, target)).flatten());
         match path.and_then(|p| Some((std::fs::read(&p).ok()?, p))) {
             Some((bytes, p)) => code += &format!("    {arch}: Some(flit_platform::AgentImage {{ bytes: include_bytes!({:?}), build: {:?} }}),\n", p.display().to_string(), build_id::build_id(&bytes)),
             None => code += &format!("    {arch}: None,\n"),
@@ -137,16 +136,18 @@ fn embed_agents(out: &Path) -> std::io::Result<()> {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let manifest = std::env::var_os("CARGO_MANIFEST_DIR").ok_or("missing CARGO_MANIFEST_DIR")?;
+    let root = Path::new(&manifest).join("../..");
     let out = std::env::var("OUT_DIR")?;
     let out = Path::new(&out);
-    embed_agents(out)?;
+    embed_agents(&root, out)?;
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         for dll in ["d3d11", "dcomp", "dwrite", "dwmapi", "imm32", "ole32", "oleaut32", "shell32", "combase"] {
             println!("cargo:rustc-link-arg-bins=/DELAYLOAD:{dll}.dll");
         }
         println!("cargo:rustc-link-arg-bins=delayimp.lib");
         println!("cargo:rustc-link-arg-bins=/IGNORE:4199");
-        let ico = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/icon/flit.ico");
+        let ico = root.join("assets/icon/flit.ico");
         println!("cargo:rerun-if-changed={}", ico.display());
         let res = out.join("flit.res");
         let mut resources = icon_res(&std::fs::read(&ico)?);

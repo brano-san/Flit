@@ -422,6 +422,7 @@ dependencies = [
  "arc-swap",
  "bumpalo",
  "encoding_rs",
+ "hashbrown",
  "pulldown-cmark",
  "quick-xml",
  "rayon",

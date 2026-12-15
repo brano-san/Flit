@@ -59,8 +59,8 @@ function Get-Median($values) {
 }
 
 function Get-MetricSummary($samples) {
-    $indexed = @($samples | Where-Object { $null -ne $_.index_ready_ms })
-    $searched = @($samples | Where-Object { $_.search_totals.Count -gt 0 })
+    $indexed = @($samples | Where-Object { $_.search_backend -ne 'Off' -and $null -ne $_.index_ready_ms })
+    $searched = @($indexed | Where-Object { $_.search_totals.Count -gt 0 })
     $folderSearched = @($samples | Where-Object { $_.folder_search_totals.Count -gt 0 })
     $median = @{ runs = $samples.Count; index_runs = $indexed.Count; search_runs = $searched.Count; folder_search_runs = $folderSearched.Count }
     foreach ($k in $keys) {
@@ -105,7 +105,7 @@ foreach ($folder in $folders) {
     }
     $results[$folder] = Get-MetricSummary $samples
     if ($results[$folder].index_runs -lt $samples.Count) {
-        Write-Warning "$folder index readiness timed out. Missing index and search measurements were excluded."
+        Write-Warning "$folder indexing was disabled or timed out. Missing index and global search measurements were excluded."
     }
 }
 

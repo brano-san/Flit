@@ -15,20 +15,20 @@ thread_local! {
 struct Client {
     to: PipeWriter,
     from: Receiver<Event>,
-    done: Receiver<Result<(), ProtoError>>,
+    agent: std::thread::JoinHandle<Result<(), ProtoError>>,
+    reader: std::thread::JoinHandle<()>,
 }
 
 impl Client {
     fn start(trash: Option<Trash>) -> Self {
         let (req_r, mut req_w) = std::io::pipe().unwrap();
         let (mut ev_r, ev_w) = std::io::pipe().unwrap();
-        let (done_tx, done) = unbounded();
-        std::thread::spawn(move || done_tx.send(serve(req_r, ev_w, "test-build".into(), trash)).unwrap());
+        let agent = std::thread::spawn(move || serve(req_r, ev_w, "test-build".into(), trash));
         let theirs = read_hello(&mut ev_r, &hello(String::new())).unwrap();
         assert_eq!(theirs.build, "test-build");
         write_frame(&mut req_w, &hello("client".into())).unwrap();
         let (tx, from) = unbounded();
-        std::thread::spawn(move || {
+        let reader = std::thread::spawn(move || {
             let mut buf = Vec::new();
             while let Ok(ev) = read_frame::<_, Event>(&mut ev_r, &mut buf) {
                 ev.validate(false).unwrap();
@@ -37,7 +37,14 @@ impl Client {
                 }
             }
         });
-        Self { to: req_w, from, done }
+        Self { to: req_w, from, agent, reader }
+    }
+
+    fn shutdown(mut self) {
+        self.send(Request::Shutdown);
+        assert!(matches!(self.from.recv_timeout(Duration::from_secs(5)), Err(crossbeam_channel::RecvTimeoutError::Disconnected)));
+        self.agent.join().unwrap().unwrap();
+        self.reader.join().unwrap();
     }
 
     fn send(&mut self, r: Request) {
@@ -95,6 +102,7 @@ fn late_cancellations_do_not_accumulate_or_cancel_new_requests() {
     }
     t.file("second", 2);
     assert_eq!(client.list(1, t.path()).0[b"second".as_slice()].size, 2);
+    client.shutdown();
 }
 
 #[test]
@@ -116,6 +124,7 @@ fn lists_exact_linux_names_with_metadata() {
     assert_eq!(error.unwrap().kind, FsErrorKind::NotFound);
     c.send(Request::List { id: 3, path: FsPath::parse(r"C:\Windows").unwrap() });
     assert_eq!(c.next(), Event::ListDone { id: 3, error: Some(UNAVAILABLE) });
+    c.shutdown();
 }
 
 #[test]
@@ -128,6 +137,7 @@ fn large_folders_stream_in_batches() {
     let (names, batches, error) = c.list(7, t.path());
     assert_eq!((names.len(), error), (10_000, None));
     assert!(batches >= 3, "{batches}");
+    c.shutdown();
 }
 
 #[test]
@@ -152,6 +162,7 @@ fn stat_watch_and_cancel() {
     assert!(matches!(c.next(), Event::Stat { id: 5, .. }));
     t.file("later", 1);
     assert!(c.from.recv_timeout(Duration::from_millis(300)).is_err());
+    c.shutdown();
 }
 
 #[test]
@@ -227,6 +238,7 @@ fn folder_sizes_refuse_forged_names() {
         .collect();
     got.sort();
     assert_eq!(got, [(3, 1024), (4, 0), (5, 0)]);
+    c.shutdown();
 }
 
 impl Client {
@@ -263,6 +275,7 @@ fn trash_operation_moves_to_the_freedesktop_trash_and_back() {
     c.op(4, FileOp::Delete(vec![fs_path(&t.path().join("data"))]));
     assert_eq!(c.done(4).0, None);
     assert!(!t.path().join("data").exists());
+    c.shutdown();
 }
 
 #[test]
@@ -289,6 +302,7 @@ fn the_agent_checks_a_rename_before_undoing_it_on_the_same_filesystem() {
     client.send(Request::Replay { id: 3, plan });
     assert_eq!(client.done(3), (None, vec![(fs_path(&new), fs_path(&old))]));
     assert!(old.exists() && !new.exists());
+    client.shutdown();
 }
 
 #[test]
@@ -321,6 +335,7 @@ fn conflicts_are_reviewed_before_writes_and_cancel_stops_the_operation() {
     assert_eq!((error.as_deref(), items), (Some(flit_platform::CANCELLED), Vec::new()));
     c.send(Request::Op { id: 3, op: FileOp::Copy { items: vec![fs_path(&t.path().join("a"))], dest: fs_path(&t.path().join("dst")) }, policy: Some(flit_core::provider::Resolve::Skip) });
     assert_eq!(c.done(3), (None, Vec::new()), "a policy answers without asking");
+    c.shutdown();
 }
 
 #[test]
@@ -340,17 +355,18 @@ fn copies_and_links_are_named_in_the_language_flit_speaks() {
     let mut other = Client::start(None);
     other.op(1, FileOp::Copy { items: vec![fs_path(&a)], dest: here.clone() });
     assert_eq!(other.done(1).1, [(fs_path(&a), here.join(b"a - Copy (2).txt"))], "a session that was told nothing speaks English");
+    other.shutdown();
+    c.shutdown();
 }
 
 #[test]
 fn shutdown_eof_and_garbage_end_the_session() {
-    let mut c = Client::start(None);
-    c.send(Request::Shutdown);
-    assert!(c.done.recv_timeout(Duration::from_secs(5)).unwrap().is_ok());
-    assert!(matches!(c.from.recv_timeout(Duration::from_secs(5)), Err(crossbeam_channel::RecvTimeoutError::Disconnected)));
+    Client::start(None).shutdown();
     let c = Client::start(None);
     drop(c.to);
-    assert!(c.done.recv_timeout(Duration::from_secs(5)).unwrap().is_ok());
+    assert!(matches!(c.from.recv_timeout(Duration::from_secs(5)), Err(crossbeam_channel::RecvTimeoutError::Disconnected)));
+    c.agent.join().unwrap().unwrap();
+    c.reader.join().unwrap();
     let (req_r, mut req_w) = std::io::pipe().unwrap();
     let (_ev_r, ev_w) = std::io::pipe().unwrap();
     req_w.write_all("w\0s\0l\0:\0 \0".as_bytes()).unwrap();
