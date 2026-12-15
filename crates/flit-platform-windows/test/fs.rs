@@ -281,7 +281,7 @@ fn compact_and_tagged_directory_records_return_the_same_files_and_metadata() {
 }
 
 #[test]
-fn large_folders_listed_in_parallel_chunks_keep_every_entry_once() {
+fn directory_read_ahead_keeps_every_entry_once_and_stops_at_the_cancelled_batch() {
     let t = Temp::new("parallel-list");
     let names: Vec<String> = (0..12_000).map(|k| format!("{k} {}.txt", "Длинное имя файла для проверки параллельного чтения ".repeat(3))).collect();
     for (k, n) in names.iter().enumerate() {
@@ -306,17 +306,32 @@ fn large_folders_listed_in_parallel_chunks_keep_every_entry_once() {
         flit_core::sort::encode_key(l.name(i), flit_core::sort::CaseMode::Insensitive, &mut key);
         assert_eq!(b.keys.key(i), key.as_slice());
     }
-    drop(b);
-    assert!(calls > SERIAL_BUFFERS, "{calls} batches");
+    let full = b.listing;
+    assert!(calls > SERIAL_BUFFERS + READ_AHEAD, "{calls} batches");
 
-    let mut seen = 0;
-    let mut stop = |b: &ListingBuilder<'_>| {
-        seen = b.listing.len();
-        seen < 10_000
+    let mut batches = 0;
+    let mut stop = |_: &ListingBuilder<'_>| {
+        batches += 1;
+        batches <= SERIAL_BUFFERS
     };
     let mut b = ListingBuilder::new(flit_core::sort::CaseMode::Insensitive, &mut stop);
     NtFs.read_dir(&dir, &mut b).unwrap();
-    assert!(b.listing.len() < names.len(), "a stopped listing ends early");
+    assert!(!b.listing.is_empty() && b.listing.len() < full.len());
+    assert_eq!(b.listing.names, full.names[..full.entries[b.listing.len()].name_off as usize]);
+    drop(b);
+    assert_eq!(batches, SERIAL_BUFFERS + 1);
+}
+
+#[test]
+fn directory_read_ahead_propagates_query_errors() {
+    let t = Temp::new("read-ahead-error");
+    t.file("plain.txt", 3);
+    let file = fs_path(&t.0.join("plain.txt"));
+    let handle = Handle(open_dir(&file, FILE_LIST_DIRECTORY.0, false).unwrap());
+    let mut go = |_: &ListingBuilder<'_>| true;
+    let mut b = ListingBuilder::new(flit_core::sort::CaseMode::Insensitive, &mut go);
+    assert!(list_ahead(&handle, &file, DirectoryRecord::Full, &mut b).is_err());
+    assert!(b.listing.is_empty());
 }
 
 #[test]
