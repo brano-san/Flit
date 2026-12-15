@@ -624,3 +624,17 @@ fn name_scans_agree_with_the_plain_matcher_through_renames_removals_and_compacti
     assert!(v.seg_start.is_empty(), "a new entry keeps the implicit layout");
     check(&v, "appended");
 }
+
+#[test]
+fn child_counts_include_uncommitted_moves_and_do_not_leak_into_clones() {
+    let mut e = sample();
+    let original = e.clone();
+    assert!(names(&e, "empty:true", SortKey::Name, false).is_empty());
+    put(&mut e.volumes[0], 12, 10, "main.rs", 1200, 0, false);
+    assert_eq!(names(&e, "child-count:3", SortKey::Name, false), [r"C:\Projects"]);
+    e.volumes[0].remove(13);
+    assert_eq!(names(&e, "empty:true", SortKey::Name, false), [r"C:\Projects\src"]);
+    assert!(names(&original, "empty:true", SortKey::Name, false).is_empty());
+    e.volumes[0].commit();
+    assert_eq!(names(&e, "empty:true", SortKey::Name, false), [r"C:\Projects\src"]);
+}

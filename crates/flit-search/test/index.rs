@@ -404,3 +404,64 @@ fn operation_staging_names_never_enter_the_index() {
     assert!(v.lookup(11).is_none());
     assert_eq!(path(&v, 12), r"C:\.flit-deleting-notes");
 }
+
+#[test]
+fn path_order_survives_metadata_changes_but_tracks_moves_and_name_order() {
+    let mut v = volume();
+    for row in [rec(10, 5, "a", true), rec(11, 5, "b", true), rec(12, 10, "x", false), rec(13, 11, "y", false)] {
+        v.upsert(&row);
+    }
+    v.build_order(Order::Path);
+    let counts = v.child_counts(&|| false).unwrap();
+    let expected = v.perms[Order::Path as usize].clone();
+    v.upsert(&IndexRecord { size: 999, modified: 8, attrs: attr::HIDDEN, ..rec(12, 10, "x", false) });
+    v.commit();
+    assert!(v.has_order(Order::Path));
+    assert_eq!(v.perms[Order::Path as usize], expected);
+    assert!(Arc::ptr_eq(&counts, &v.child_counts(&|| false).unwrap()));
+    v.upsert(&rec(10, 5, "c", true));
+    v.commit();
+    assert!(!v.has_order(Order::Path));
+    assert!(Arc::ptr_eq(&counts, &v.child_counts(&|| false).unwrap()));
+    v.build_order(Order::Path);
+    assert_ne!(v.perms[Order::Path as usize], expected);
+    v.upsert(&rec(12, 11, "x", false));
+    v.commit();
+    assert!(!v.has_order(Order::Path));
+    assert!(!Arc::ptr_eq(&counts, &v.child_counts(&|| false).unwrap()));
+    v.build_order(Order::Path);
+    for id in [14, 15] {
+        v.upsert(&rec(id, 12, "child", false));
+        v.commit();
+        assert!(!v.has_order(Order::Path));
+        v.build_order(Order::Path);
+        v.remove(id);
+        v.commit();
+        assert!(!v.has_order(Order::Path));
+        v.build_order(Order::Path);
+    }
+}
+
+#[test]
+fn root_transitions_and_late_parents_refresh_path_order_and_live_counts() {
+    let mut v = volume();
+    v.upsert(&rec(10, 5, "a", true));
+    v.upsert(&rec(11, 10, "x", false));
+    v.upsert(&rec(12, 20, "orphan", false));
+    v.build_order(Order::Path);
+    v.upsert(&rec(10, 10, ".", true));
+    v.commit();
+    assert_eq!(v.live(), 2);
+    assert_eq!(v.parents[v.lookup(10).unwrap() as usize], NONE);
+    assert!(!v.has_order(Order::Path));
+    v.build_order(Order::Path);
+    v.upsert(&rec(10, 5, "a", true));
+    v.commit();
+    assert_eq!(v.live(), 3);
+    assert!(!v.has_order(Order::Path));
+    v.build_order(Order::Path);
+    v.upsert(&rec(20, 5, "late", true));
+    v.commit();
+    assert!(!v.has_order(Order::Path));
+    assert_eq!(v.child_counts(&|| false).unwrap()[v.lookup(20).unwrap() as usize], 1);
+}

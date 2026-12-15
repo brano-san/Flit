@@ -190,6 +190,7 @@ pub struct VolumeIndex {
     removed_dirs: usize,
     live: usize,
     settled: bool,
+    hierarchy_changed: bool,
     child_counts: Arc<ChildCounts>,
 }
 
@@ -403,10 +404,17 @@ impl VolumeIndex {
     }
 
     pub(crate) fn child_counts(&self, cancel: crate::engine::Cancel<'_>) -> Option<Arc<Vec<u32>>> {
+        if self.hierarchy_changed {
+            return self.count_children(cancel);
+        }
         let mut cache = self.child_counts.values.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(counts) = cache.as_ref() {
             return Some(counts.clone());
         }
+        Some(cache.insert(self.count_children(cancel)?).clone())
+    }
+
+    fn count_children(&self, cancel: crate::engine::Cancel<'_>) -> Option<Arc<Vec<u32>>> {
         if cancel() {
             return None;
         }
@@ -421,7 +429,7 @@ impl VolumeIndex {
                 }
             }
         }
-        Some(cache.insert(Arc::new(counts)).clone())
+        Some(Arc::new(counts))
     }
 
     fn touch(&mut self, i: u32) {
@@ -510,6 +518,7 @@ impl VolumeIndex {
         self.modified = modified;
         self.by_id = by_id;
         self.live = self.attrs.iter().filter(|a| a.bits() & ROOT == 0).count();
+        self.hierarchy_changed = n != 0;
         self.changed = (0..n as u32).collect();
         self.changed_bits = vec![u64::MAX; n / 64];
         if !n.is_multiple_of(64) {
@@ -555,6 +564,7 @@ impl VolumeIndex {
             if self.attrs[i as usize].bits() & attr::DELETED == 0 && self.parents[i as usize] == NONE {
                 self.resolve(i, pid);
                 if self.parents[i as usize] != NONE {
+                    self.hierarchy_changed = true;
                     self.touch(i);
                 }
             }
@@ -845,7 +855,10 @@ impl VolumeIndex {
         if self.changed.is_empty() {
             return false;
         }
-        self.child_counts = Default::default();
+        let mut rebuild_path = std::mem::take(&mut self.hierarchy_changed);
+        if rebuild_path {
+            self.child_counts = Default::default();
+        }
         if self.dead_bytes > (self.lower.len() / 4).max(1 << 20) {
             self.removed_now = FxHashMap::default();
             self.compact();
@@ -857,6 +870,7 @@ impl VolumeIndex {
             }
             let entries = fresh.get_or_insert_with(|| self.changed.iter().copied().filter(|&i| self.listed(i)).collect::<Vec<u32>>());
             if order == Order::Name {
+                rebuild_path = true;
                 if !entries.par_windows(2).all(|w| self.cmp_name(w[0], w[1]) == Ordering::Less) {
                     self.sort_by_name(entries);
                 }
@@ -866,7 +880,7 @@ impl VolumeIndex {
             let range = self.merge_into(order, entries);
             self.update_ranks(order, range);
         }
-        if self.has_order(Order::Path) {
+        if rebuild_path && self.has_order(Order::Path) {
             self.built &= !(1 << Order::Path as u8);
             self.perms[Order::Path as usize] = Vec::new();
             self.ranks[Order::Path as usize] = Vec::new();
@@ -900,11 +914,18 @@ impl IndexSink for VolumeIndex {
                 }
                 self.sizes[k] = r.size;
                 self.modified[k] = r.modified;
-                let was_dir = self.attrs[k].bits() & attr::DIR != 0;
+                let old = self.attrs[k].bits();
+                let moved = self.parent_id(i) != r.parent;
                 self.attrs[k] = attrs;
-                self.removed_dirs += (was_dir && attrs.bits() & attr::DIR == 0) as usize;
-                if self.parent_id(i) != r.parent || self.parents[k] == NONE {
+                self.removed_dirs += (old & attr::DIR != 0 && attrs.bits() & attr::DIR == 0) as usize;
+                if (old ^ attrs.bits()) & ROOT != 0 {
+                    self.live = self.live - (old & ROOT == 0) as usize + (attrs.bits() & ROOT == 0) as usize;
+                    self.hierarchy_changed = true;
+                }
+                if moved || self.parents[k] == NONE {
+                    let before = self.parents[k];
                     self.resolve(i, r.parent);
+                    self.hierarchy_changed |= before != self.parents[k];
                 }
                 i
             }
@@ -922,6 +943,7 @@ impl IndexSink for VolumeIndex {
                 self.modified.push(r.modified);
                 self.attrs.push(attrs);
                 self.index_id(i);
+                self.hierarchy_changed = true;
                 self.live += (attrs.bits() & ROOT == 0) as usize;
                 self.resolve(i, r.parent);
                 i
@@ -938,6 +960,7 @@ impl IndexSink for VolumeIndex {
         self.dead_bytes += self.lower_len[k] as usize + 1;
         self.removed_dirs += (self.attrs[k].bits() & attr::DIR != 0) as usize;
         self.live -= (self.attrs[k].bits() & ROOT == 0) as usize;
+        self.hierarchy_changed = true;
         self.removed_now.insert(id, i);
         self.touch(i);
     }
