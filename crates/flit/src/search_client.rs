@@ -141,7 +141,8 @@ pub fn to_event(msg: Message, backend: SearchBackend, note: &Option<String>) -> 
         Message::Folders { gen, counts } => SearchEvent::Folders { gen, counts },
         Message::Facets { gen, counts } => SearchEvent::Facets { gen, counts },
         Message::Rows { gen, from, entries, dirs } => {
-            let rows = match entries.entries(true) {
+            let windows_names = cfg!(windows) || dirs.iter().any(|dir| !dir.starts_with(b"/"));
+            let rows = match entries.entries(windows_names) {
                 Ok(it) if dirs.len() == entries.len() => it.zip(dirs).map(|((name, meta), dir)| SearchRow { name: name.to_vec(), dir, meta }).collect(),
                 Ok(_) => return Some(SearchEvent::QueryError { gen, message: S::SearchErrorRowsWithoutFolders.t().into() }),
                 Err(e) => return Some(SearchEvent::QueryError { gen, message: tr!(S::SearchErrorInvalidRows, error = e) }),

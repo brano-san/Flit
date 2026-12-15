@@ -50,6 +50,35 @@ fn replies_are_validated_before_reaching_the_ui() {
 }
 
 #[test]
+fn indexed_rows_validate_names_for_the_native_filesystem() {
+    let reply = |name: &[u8], dir: &[u8]| {
+        let mut entries = EntryBatch::default();
+        entries.push(b"normal", Meta::default());
+        entries.push(name, Meta::default());
+        let message = Message::Rows { gen: 7, from: 64, entries, dirs: vec![dir.to_vec(); 2] };
+        let mut wire = Vec::new();
+        flit_proto::write_frame(&mut wire, &message).unwrap();
+        let msg = flit_proto::read_frame(&mut wire.as_slice(), &mut Vec::new()).unwrap();
+        to_event(msg, SearchBackend::Service, &None).unwrap()
+    };
+    for name in [b"part:1".as_slice(), br"part\1"] {
+        assert!(matches!(reply(name, br"C:\data"), SearchEvent::QueryError { gen: 7, .. }));
+        let event = reply(name, br"/tmp/sub\");
+        if cfg!(windows) {
+            assert!(matches!(event, SearchEvent::QueryError { gen: 7, .. }));
+        } else {
+            let SearchEvent::Rows { gen: 7, from: 64, rows } = event else { panic!() };
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows[1].name, name);
+            assert_eq!(FsPath::parse_exact(&rows[1].dir).unwrap().join(name).file_name(), name);
+        }
+    }
+    for name in [b"../part".as_slice(), b"..", b"part\0"] {
+        assert!(matches!(reply(name, b"/tmp"), SearchEvent::QueryError { gen: 7, .. }));
+    }
+}
+
+#[test]
 fn status_and_errors_translate() {
     let volumes = vec![
         VolumeInfo { id: "C:".into(), label: String::new(), file_system: "NTFS".into(), files: 9, state: VolumeState::Scanning { progress: 0.25 } },
