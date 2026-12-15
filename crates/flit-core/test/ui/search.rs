@@ -565,6 +565,20 @@ fn live_results_stream_in_and_keep_old_rows_until_new_ones_arrive() {
 }
 
 #[test]
+fn out_of_range_pages_cannot_overwrite_search_rows() {
+    let mut app = app();
+    app.open_search();
+    let gen = gen_of(&app);
+    app.on_search_event(SearchEvent::Done { gen, total: 3, version: 1 }, t0());
+    app.on_search_event(SearchEvent::Rows { gen, from: u64::MAX, rows: page(0, 2) }, t0());
+    app.on_search_event(SearchEvent::Rows { gen, from: 2, rows: page(0, 2) }, t0());
+    assert!(app.search.rows.is_empty());
+    app.on_search_event(SearchEvent::Rows { gen, from: 2, rows: page(2, 1) }, t0());
+    assert_eq!(app.search.rows.len(), 1);
+    assert!(app.search.rows.contains_key(&2));
+}
+
+#[test]
 fn grouped_results_get_a_header_line_per_folder() {
     let mut app = app();
     app.open_search();

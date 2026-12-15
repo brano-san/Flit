@@ -565,6 +565,9 @@ impl App {
             }
             SearchEvent::Rows { gen, from, rows } if gen == s.gen && s.done => {
                 let n = rows.len() as u64;
+                if from > s.total || n > s.total - from {
+                    return;
+                }
                 for (k, r) in rows.into_iter().enumerate() {
                     s.rows.insert(from + k as u64, r);
                 }

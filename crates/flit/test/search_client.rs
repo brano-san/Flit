@@ -25,6 +25,14 @@ fn requests_map_to_protocol_messages() {
 }
 
 #[test]
+fn reported_result_counts_must_fit_keyboard_navigation() {
+    let reply = |total| to_event(Message::QueryDone { gen: 1, total, version: 1 }, SearchBackend::Service, &None);
+    assert!(matches!(reply(i64::MAX as u64), Some(SearchEvent::Done { .. })));
+    assert!(matches!(reply(i64::MAX as u64 + 1), Some(SearchEvent::Error { .. })));
+    assert!(matches!(reply(u64::MAX), Some(SearchEvent::Error { .. })));
+}
+
+#[test]
 fn replies_are_validated_before_reaching_the_ui() {
     let mut ok = EntryBatch::default();
     ok.push(b"a.txt", Meta { size: 1, ..Default::default() });
