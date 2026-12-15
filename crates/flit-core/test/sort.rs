@@ -150,6 +150,48 @@ fn a_folder_of_umlaut_and_yo_names_lists_them_in_alphabet_order_with_folders_fir
     assert!(is_sorted(&l, &k, &v, &o));
 }
 
+#[test]
+fn compact_prefixes_preserve_empty_keys_shorter_names_and_ties_in_both_directions() {
+    let mut l = Listing::default();
+    let mut keys = SortKeys::new(CaseMode::Insensitive);
+    for (i, name) in ["\u{301}", "а0", "а", "А", "а00", "а", "Report 012", "report 12", "Report 9", "Report 12.txt", "Report 123456789012a", "Report 123456789012b", "Report", "report"].iter().enumerate() {
+        let attrs = [0, attr::DIR, attr::HIDDEN, attr::DIR | attr::HIDDEN][i % 4];
+        l.push(name.as_bytes(), Meta { attrs, ..Default::default() });
+        keys.push(name.as_bytes());
+    }
+    let mut out = vec![u32::MAX];
+    for folders in [Folders::Mixed, Folders::First, Folders::Last, Folders::HiddenLast] {
+        for descending in [false, true] {
+            for show_hidden in [false, true] {
+                let v = ViewSpec { sort: SortSpec { folders, descending, ..Default::default() }, show_hidden, ..Default::default() };
+                let mut expected: Vec<_> = (0..l.len() as u32).filter(|&i| visible(&l, i, &v)).collect();
+                expected.sort_by(|&a, &b| cmp(&l, &keys, &v, a, b));
+                sort(&l, &keys, v, &mut out);
+                assert_eq!(out, expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn visible_rows_across_the_parallel_threshold_keep_distinct_long_prefixes() {
+    let mut l = Listing::default();
+    let mut keys = SortKeys::new(CaseMode::Insensitive);
+    for i in 0..=PARALLEL_SORT {
+        let stem = if i % 2 == 0 { "Документ из папки" } else { "Report from directory" };
+        let name = format!("{stem} {}", i * 7919 % (PARALLEL_SORT + 1));
+        l.push(name.as_bytes(), Meta { attrs: if i < 2 { attr::HIDDEN } else { 0 }, ..Default::default() });
+        keys.push(name.as_bytes());
+    }
+    let mut out = Vec::new();
+    for show_hidden in [false, true] {
+        let v = ViewSpec { show_hidden, ..Default::default() };
+        sort(&l, &keys, v, &mut out);
+        assert_eq!(out.len(), if show_hidden { PARALLEL_SORT + 1 } else { PARALLEL_SORT - 1 });
+        assert!(out.windows(2).all(|p| cmp(&l, &keys, &v, p[0], p[1]).is_lt()));
+    }
+}
+
 const DAY: i64 = 86_400 * 10_000_000;
 const MAR_15_2024: i64 = 133_549_344_000_000_000;
 const SIZES: [u64; 8] = [0, 100, 20_000, 2 << 20, 200 << 20, 2 << 30, 5 << 30, 7];
