@@ -22,13 +22,17 @@ fn image() -> AgentImage {
     AgentImage { bytes, build: Box::leak(flit_proto::build_id::build_id(bytes).into_boxed_str()), gzip_original_len: None }
 }
 
+fn gzip(raw: &[u8]) -> Vec<u8> {
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(raw).unwrap();
+    encoder.finish().unwrap()
+}
+
 #[test]
 fn agent_delivery_checks_the_gzip_trailer_and_exact_size_before_opening_a_pipe() {
     let raw = b"\x7fELFflit-wsl-agent";
     assert!(matches!(agent_bytes(raw, None).unwrap(), Cow::Borrowed(bytes) if bytes == raw));
-    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-    encoder.write_all(raw).unwrap();
-    let mut bytes = encoder.finish().unwrap();
+    let mut bytes = gzip(raw);
     assert_eq!(&*agent_bytes(&bytes, Some(raw.len())).unwrap(), raw);
     for len in [raw.len() - 1, raw.len() + 1] {
         assert!(agent_bytes(&bytes, Some(len)).is_err());
@@ -37,6 +41,16 @@ fn agent_delivery_checks_the_gzip_trailer_and_exact_size_before_opening_a_pipe()
     let crc = bytes.len() - 8;
     bytes[crc] ^= 1;
     assert!(agent_bytes(&bytes, Some(raw.len())).is_err());
+}
+
+#[test]
+fn agent_delivery_rejects_another_gzip_member_and_trailing_bytes() {
+    let raw = b"\x7fELFflit-wsl-agent";
+    for suffix in [gzip(b"other"), gzip(b""), vec![0]] {
+        let mut bytes = gzip(raw);
+        bytes.extend(suffix);
+        assert_eq!(agent_bytes(&bytes, Some(raw.len())).unwrap_err().kind(), io::ErrorKind::InvalidData);
+    }
 }
 
 fn win(p: &FsPath) -> PathBuf {

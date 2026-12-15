@@ -87,9 +87,9 @@ pub struct WslLauncher {
 fn agent_bytes(data: &[u8], gzip_original_len: Option<usize>) -> io::Result<Cow<'_, [u8]>> {
     let Some(len) = gzip_original_len else { return Ok(Cow::Borrowed(data)) };
     let mut bytes = vec![0; len];
-    let mut reader = flate2::read::GzDecoder::new(data);
+    let mut reader = flate2::bufread::GzDecoder::new(data);
     reader.read_exact(&mut bytes)?;
-    if reader.read(&mut [0])? != 0 {
+    if reader.read(&mut [0])? != 0 || !reader.into_inner().is_empty() {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "unexpected WSL agent size"));
     }
     Ok(Cow::Owned(bytes))
