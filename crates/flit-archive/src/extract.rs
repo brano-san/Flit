@@ -288,7 +288,7 @@ fn stream(plan: &Plan<'_>, out: &mut Out<'_>, password: Option<&Secret>) -> Resu
     };
     match plan.index.format {
         Format::Zip => {
-            let mut zip = zip::ZipArchive::new(open()?).map_err(|e| zip_error(e, false))?;
+            let mut zip = zip::ZipArchive::new(crate::member::ArchiveReader::new(open()?)).map_err(|e| zip_error(e, false))?;
             let aligned = zip.len() == plan.index.entries;
             let pw = password.map(|p| p.0.as_bytes());
             for (i, rel) in &plan.steps {
@@ -340,20 +340,16 @@ fn stream(plan: &Plan<'_>, out: &mut Out<'_>, password: Option<&Secret>) -> Resu
             }
         }
         Format::Tar | Format::TarGz | Format::TarZst => {
-            let reader: Box<dyn Read> = match plan.index.format {
-                Format::Tar => Box::new(open()?),
-                Format::TarZst => Box::new(crate::zstd::reader(std::io::BufReader::new(open()?))),
-                _ => Box::new(flate2::read::MultiGzDecoder::new(open()?)),
-            };
-            let mut a = tar::Archive::new(reader);
-            for (o, e) in a.entries().map_err(io_error)?.enumerate() {
-                if o > last {
-                    break;
-                }
-                let mut e = e.map_err(read_error)?;
+            let mut visit = |o: usize, e: &mut dyn Read| {
                 if let Some(&(i, rel)) = by_ordinal.get(&o) {
-                    put(out, i, rel, &mut e)?;
+                    put(out, i, rel, e)?;
                 }
+                Ok(())
+            };
+            match plan.index.format {
+                Format::Tar => extract_tar(crate::member::seekable_tar(&path)?.entries_with_seek(), last, &mut visit)?,
+                Format::TarZst => extract_tar(tar::Archive::new(crate::zstd::reader(open()?)).entries(), last, &mut visit)?,
+                _ => extract_tar(tar::Archive::new(flate2::read::MultiGzDecoder::new(open()?)).entries(), last, &mut visit)?,
             }
         }
         Format::Gz => {
@@ -381,6 +377,13 @@ fn stream(plan: &Plan<'_>, out: &mut Out<'_>, password: Option<&Secret>) -> Resu
                 }
             }
         }
+    }
+    Ok(())
+}
+
+fn extract_tar<R: Read>(entries: io::Result<tar::Entries<'_, R>>, last: usize, mut visit: impl FnMut(usize, &mut dyn Read) -> Result<(), PlatformError>) -> Result<(), PlatformError> {
+    for (ordinal, entry) in entries.map_err(io_error)?.take(last + 1).enumerate() {
+        visit(ordinal, &mut entry.map_err(read_error)?)?;
     }
     Ok(())
 }

@@ -84,10 +84,10 @@ fn tar_skips_reuse_buffered_blocks_and_keep_the_logical_position() {
     let path = s.0.join("blocks");
     let data: Vec<u8> = (0..64).collect();
     fs::write(&path, data).unwrap();
-    let mut reader = TarReader { file: BufReader::with_capacity(16, File::open(path).unwrap()), position: 0 };
+    let mut reader = ArchiveReader::new(BufReader::with_capacity(16, File::open(path).unwrap()));
     let mut buf = [0; 4];
     reader.read_exact(&mut buf).unwrap();
-    assert_eq!(reader.seek(SeekFrom::Current(4)).unwrap(), 8);
+    assert_eq!(reader.seek(SeekFrom::Start(8)).unwrap(), 8);
     assert_eq!(reader.file.buffer().len(), 8);
     reader.read_exact(&mut buf).unwrap();
     assert_eq!(buf, [8, 9, 10, 11]);
@@ -100,6 +100,20 @@ fn tar_skips_reuse_buffered_blocks_and_keep_the_logical_position() {
     assert_eq!(reader.seek(SeekFrom::End(-2)).unwrap(), 62);
     assert_eq!(reader.read(&mut buf).unwrap(), 2);
     assert_eq!(reader.stream_position().unwrap(), 64);
+}
+
+#[test]
+fn tar_index_rejects_a_skip_past_the_end_of_a_truncated_file() {
+    let s = Scratch::new("truncated");
+    let path = s.0.join("truncated.tar");
+    let mut tar = tar::Builder::new(File::create(&path).unwrap());
+    let mut header = tar::Header::new_gnu();
+    header.set_size(65537);
+    header.set_mode(0o644);
+    tar.append_data(&mut header, "large", io::repeat(7).take(65537)).unwrap();
+    tar.into_inner().unwrap().set_len(16384).unwrap();
+    let archive = flit_core::FsPath::parse(path.to_str().unwrap()).unwrap();
+    assert!(crate::preview(&archive).is_err());
 }
 
 #[test]

@@ -209,10 +209,9 @@ pub fn sevenz_error(e: sevenz_rust2::Error, had_password: bool) -> PlatformError
     }
 }
 
-fn tar_index(r: impl Read) -> Result<Vec<Raw>, PlatformError> {
-    let mut a = tar::Archive::new(r);
+fn tar_index<R: Read>(entries: std::io::Result<tar::Entries<'_, R>>) -> Result<Vec<Raw>, PlatformError> {
     let mut out = Vec::new();
-    for e in a.entries().map_err(io_error)? {
+    for e in entries.map_err(io_error)? {
         let e = e.map_err(|e| corrupt(&format!("The TAR archive is damaged: {e}")))?;
         let h = e.header();
         let kind = h.entry_type();
@@ -360,9 +359,9 @@ fn build(archive: &FsPath, path: &Path, len: u64, offset_min: i32) -> Result<Ind
             let (raws, a) = sevenz_index(path, password.as_ref())?;
             (raws, Some(a))
         }
-        Format::Tar => (tar_index(BufReader::new(File::open(path).map_err(io_error)?))?, None),
-        Format::TarGz => (tar_index(flate2::read::MultiGzDecoder::new(BufReader::new(File::open(path).map_err(io_error)?)))?, None),
-        Format::TarZst => (tar_index(zst_file(path)?)?, None),
+        Format::Tar => (tar_index(crate::member::seekable_tar(path)?.entries_with_seek())?, None),
+        Format::TarGz => (tar_index(tar::Archive::new(flate2::read::MultiGzDecoder::new(BufReader::new(File::open(path).map_err(io_error)?))).entries())?, None),
+        Format::TarZst => (tar_index(tar::Archive::new(zst_file(path)?).entries())?, None),
         Format::Rar => (rar_index(path, password.as_ref(), offset_min)?, None),
         Format::Lzh => (lzh_index(path, offset_min)?, None),
         Format::Zst => {
