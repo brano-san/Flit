@@ -6,6 +6,7 @@ use crate::sort::{self, GroupField, ViewSpec};
 use std::hash::Hasher;
 use hashbrown::HashTable;
 use std::borrow::Borrow;
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -87,6 +88,44 @@ pub struct Counts {
     pub files: usize,
 }
 
+struct NameIndex {
+    first: HashTable<u32>,
+    duplicates: FxHashMap<u32, VecDeque<u32>>,
+}
+
+impl NameIndex {
+    fn new(listing: &Listing) -> Self {
+        let mut first = HashTable::with_capacity(listing.len().saturating_sub(listing.nested as usize));
+        let mut duplicates = FxHashMap::<u32, VecDeque<u32>>::default();
+        for (i, entry) in listing.entries.iter().enumerate() {
+            if entry.attrs & (attr::DELETED | attr::NESTED) != 0 {
+                continue;
+            }
+            let i = i as u32;
+            let name = listing.name(i);
+            let row = *first.entry(hash::hash(name), |&j| listing.name(j) == name, |&j| hash::hash(listing.name(j))).or_insert(i).get();
+            if row != i {
+                duplicates.entry(row).or_default().push_back(i);
+            }
+        }
+        Self { first, duplicates }
+    }
+
+    fn remove(&mut self, listing: &Listing, i: u32) {
+        let Ok(mut entry) = self.first.find_entry(hash::hash(listing.name(i)), |&j| j == i) else { return };
+        if let Some(mut rows) = self.duplicates.remove(&i) {
+            if let Some(next) = rows.pop_front() {
+                *entry.get_mut() = next;
+                if !rows.is_empty() {
+                    self.duplicates.insert(next, rows);
+                }
+                return;
+            }
+        }
+        entry.remove();
+    }
+}
+
 pub struct DirView {
     snap: Arc<DirSnapshot>,
     sel: Vec<u64>,
@@ -94,7 +133,7 @@ pub struct DirView {
     sel_rev: u64,
     pub focus: Option<u32>,
     pub anchor: Option<u32>,
-    names: Option<HashTable<u32>>,
+    names: Option<NameIndex>,
     filter: Option<NameFilter>,
     pick: Option<(bool, Option<Arc<crate::pick::Filter>>)>,
     groups: Vec<Group>,
@@ -416,16 +455,8 @@ impl DirView {
 
     pub fn find(&mut self, name: &[u8]) -> Option<u32> {
         let l = &self.snap.listing;
-        let names = self.names.get_or_insert_with(|| {
-            let mut m = HashTable::with_capacity(l.len().saturating_sub(l.nested as usize));
-            for i in 0..l.len() as u32 {
-                if l.entries[i as usize].attrs & (attr::DELETED | attr::NESTED) == 0 {
-                    m.insert_unique(hash::hash(l.name(i)), i, |&j| hash::hash(l.name(j)));
-                }
-            }
-            m
-        });
-        names.iter_hash(hash::hash(name)).copied().filter(|&i| l.name(i) == name).min()
+        let names = self.names.get_or_insert_with(|| NameIndex::new(l));
+        names.first.find(hash::hash(name), |&i| l.name(i) == name).copied()
     }
 
     pub(crate) fn is_visible(&self, i: u32) -> bool {
@@ -566,8 +597,8 @@ impl DirView {
                 Some(i) if c.kind == ChangeKind::Removed => {
                     snap.listing.mark_deleted(i);
                     companions_changed = true;
-                    if let Some(entry) = self.names.as_mut().and_then(|m| m.find_entry(hash::hash(c.name.as_slice()), |&j| j == i).ok()) {
-                        entry.remove();
+                    if let Some(names) = &mut self.names {
+                        names.remove(&snap.listing, i);
                     }
                     i
                 }
@@ -597,7 +628,7 @@ impl DirView {
                     }
                     snap.keys.push_change(snap.listing.label(i));
                     if let Some(m) = &mut self.names {
-                        m.insert_unique(hash::hash(snap.listing.name(i)), i, |&j| hash::hash(snap.listing.name(j)));
+                        m.first.insert_unique(hash::hash(snap.listing.name(i)), i, |&j| hash::hash(snap.listing.name(j)));
                     }
                     i
                 }

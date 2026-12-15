@@ -26,6 +26,41 @@ fn change(kind: ChangeKind, name: &str, size: u64) -> DirChange {
 }
 
 #[test]
+fn repeated_recycle_names_share_one_candidate_and_promote_in_listing_order() {
+    let mut snapshot = snap(&vec!["README.md"; 10_000]);
+    Arc::make_mut(&mut snapshot).path = FsPath::recycle_bin();
+    let mut view = DirView::new(snapshot);
+    assert_eq!(view.find(b"README.md"), Some(0));
+    assert_eq!(view.names.as_ref().unwrap().first.len(), 1);
+    for _ in 0..1000 {
+        assert_eq!(view.find(b"README.md"), Some(0));
+    }
+    let remove = change(ChangeKind::Removed, "README.md", 0);
+    view.apply_all(std::iter::repeat_n(&remove, 9999));
+    assert_eq!(view.find(b"README.md"), Some(9999));
+    view.apply(&remove);
+    assert_eq!(view.find(b"README.md"), None);
+    assert!(view.rows().is_empty());
+}
+
+#[test]
+fn colliding_duplicate_names_advance_independently_and_reset_on_replace() {
+    let a = "Report 168.txt";
+    let b = "Report 300.txt";
+    assert_eq!(hash::hash(a.as_bytes()), hash::hash(b.as_bytes()));
+    let mut view = DirView::new(snap(&[a, b, b, a, a, b]));
+    view.apply(&change(ChangeKind::Removed, a, 0));
+    view.apply(&change(ChangeKind::Removed, b, 0));
+    assert_eq!(view.find(a.as_bytes()), Some(3));
+    assert_eq!(view.find(b.as_bytes()), Some(2));
+    view.apply(&change(ChangeKind::Removed, a, 0));
+    assert_eq!(view.find(a.as_bytes()), Some(4));
+    view.replace(snap(&["x", "y", b]));
+    view.apply(&change(ChangeKind::Removed, b, 0));
+    assert_eq!(view.find(b.as_bytes()), None);
+}
+
+#[test]
 fn oversized_changes_never_alias_the_longest_storable_name_after_growth() {
     let prefix = "a".repeat(u16::MAX as usize);
     let oversized = format!("{prefix}a");
