@@ -137,6 +137,29 @@ fn test_hub() -> Shared<HubHandler> {
 #[path = "../../../tools/measure/allocations.rs"]
 mod allocations;
 
+fn add_window(hub: &Shared<HubHandler>, id: WindowId) {
+    let node = Rc::new(Node { window: Win32Window::new(id, hub.hub), queue: RefCell::default(), ready: Cell::new(true), shared: hub });
+    Rc::make_mut(&mut hub.nodes.borrow_mut()).push(node);
+}
+
+#[test]
+fn nested_window_changes_leave_the_dispatch_snapshot_intact() {
+    let hub = test_hub();
+    add_window(&hub, 1);
+    add_window(&hub, 2);
+    let before = hub.nodes();
+    let handler = hub.handler.borrow_mut();
+    hub.destroyed(HWND::default());
+    add_window(&hub, 3);
+    assert_eq!(hub.dead.borrow().len(), 1);
+    drop(handler);
+    hub.flush();
+    assert!(hub.dead.borrow().is_empty());
+    let ids = |nodes: &WindowNodes<HubHandler>| nodes.iter().map(|n| n.window.id()).collect::<Vec<_>>();
+    assert_eq!(ids(&before), [1, 2]);
+    assert_eq!(ids(&hub.nodes()), [2, 3]);
+}
+
 #[test]
 #[ignore]
 fn measure_wake_and_redraw_dispatch() {
@@ -144,8 +167,7 @@ fn measure_wake_and_redraw_dispatch() {
         let hub = test_hub();
         let ctx = &hub as *const Shared<HubHandler> as *const ();
         for id in 1..=windows {
-            let node = Rc::new(Node { window: Win32Window::new(id, hub.hub), queue: RefCell::default(), ready: Cell::new(true), shared: &hub });
-            hub.nodes.borrow_mut().push(node);
+            add_window(&hub, id);
         }
         let first = hub.nodes.borrow()[0].clone();
         let wake = || assert!(unsafe { hub_dispatch::<HubHandler>(ctx, WM_WAKE, WPARAM(0), LPARAM(0)) });

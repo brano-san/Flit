@@ -633,9 +633,11 @@ pub(crate) struct Node<H> {
     shared: *const Shared<H>,
 }
 
+type WindowNodes<H> = Rc<Vec<Rc<Node<H>>>>;
+
 struct Shared<H> {
     handler: RefCell<H>,
-    nodes: RefCell<Vec<Rc<Node<H>>>>,
+    nodes: RefCell<WindowNodes<H>>,
     dead: RefCell<Vec<Rc<Node<H>>>>,
     woken: Cell<bool>,
     quit_requested: Cell<bool>,
@@ -715,7 +717,7 @@ impl<H: WindowHandler<Win32>> Node<H> {
 }
 
 impl<H: WindowHandler<Win32>> Shared<H> {
-    fn nodes(&self) -> Vec<Rc<Node<H>>> {
+    fn nodes(&self) -> WindowNodes<H> {
         self.nodes.borrow().clone()
     }
 
@@ -730,12 +732,12 @@ impl<H: WindowHandler<Win32>> Shared<H> {
                 h.quit();
             }
             if self.woken.replace(false) {
-                for n in self.nodes() {
+                for n in self.nodes().iter() {
                     h.woken(&n.window);
                 }
             }
             let mut idle = dead.is_empty();
-            for n in self.nodes() {
+            for n in self.nodes().iter() {
                 loop {
                     let next = n.queue.borrow_mut().pop_front();
                     let Some(ev) = next else { break };
@@ -778,7 +780,7 @@ impl<H: WindowHandler<Win32>> Shared<H> {
         }
         let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         update_size(&node.window);
-        self.nodes.borrow_mut().push(node.clone());
+        Rc::make_mut(&mut self.nodes.borrow_mut()).push(node.clone());
         if let Ok(mut h) = self.handler.try_borrow_mut() {
             h.created(&node.window);
         }
@@ -858,7 +860,7 @@ impl<H: WindowHandler<Win32>> Shared<H> {
     fn destroyed(&self, hwnd: HWND) {
         let mut nodes = self.nodes.borrow_mut();
         if let Some(i) = nodes.iter().position(|n| n.window.hwnd() == hwnd) {
-            self.dead.borrow_mut().push(nodes.remove(i));
+            self.dead.borrow_mut().push(Rc::make_mut(&mut nodes).remove(i));
         }
         drop(nodes);
         self.flush();
@@ -1007,7 +1009,7 @@ impl WindowSystem for Win32 {
             }
             let result = first.map_or(Ok(()), |opts| shared.open(opts)).and_then(|()| message_loop(&shared));
             HUB.set(None);
-            for n in shared.nodes() {
+            for n in shared.nodes().iter() {
                 SetWindowLongPtrW(n.window.hwnd(), GWLP_USERDATA, 0);
             }
             drop(shared);
@@ -1046,7 +1048,11 @@ unsafe fn message_loop<H: WindowHandler<Win32>>(sh: &Shared<H>) -> Result<(), Pl
         PostMessageW(Some(sh.hub), WM_WAKE, WPARAM(0), LPARAM(0)).map_err(err)?;
     }
     let mut msg = MSG::default();
+    let mut dirty = Vec::new();
+    let mut handles = Vec::new();
     loop {
+        dirty.clear();
+        handles.clear();
         if !pump(&mut msg) && sh.nodes().is_empty() {
             return Ok(());
         }
@@ -1061,21 +1067,26 @@ unsafe fn message_loop<H: WindowHandler<Win32>>(sh: &Shared<H>) -> Result<(), Pl
                 flit_platform::Idle::Open(opts) => sh.open(opts)?,
             }
         }
-        let dirty: Vec<Rc<Node<H>>> = sh.nodes().into_iter().filter(|n| n.window.redraw.get()).collect();
+        for n in sh.nodes.borrow().iter().filter(|n| n.window.redraw.get()) {
+            let handle = n.window.sync.waitable.get();
+            let index = (!handle.is_invalid()).then(|| {
+                handles.push(handle);
+                handles.len() - 1
+            });
+            dirty.push((n.clone(), index));
+        }
         if dirty.is_empty() {
             let _ = WaitMessage();
             continue;
         }
-        let paced: Vec<&Rc<Node<H>>> = dirty.iter().filter(|n| !n.window.sync.waitable.get().is_invalid()).collect();
-        if !paced.is_empty() {
-            let handles: Vec<HANDLE> = paced.iter().map(|n| n.window.sync.waitable.get()).collect();
+        if !handles.is_empty() {
             let r = MsgWaitForMultipleObjectsEx(Some(&handles), 1000, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
             let k = r.0.wrapping_sub(WAIT_OBJECT_0.0) as usize;
             if k == handles.len() {
                 continue;
             }
-            for (i, n) in paced.iter().enumerate() {
-                if i == k || WaitForSingleObjectEx(handles[i], 0, false) == WAIT_OBJECT_0 {
+            for (n, index) in &dirty {
+                if index.is_some_and(|i| i == k || WaitForSingleObjectEx(handles[i], 0, false) == WAIT_OBJECT_0) {
                     n.window.sync.waited.set(true);
                 }
             }
@@ -1083,7 +1094,7 @@ unsafe fn message_loop<H: WindowHandler<Win32>>(sh: &Shared<H>) -> Result<(), Pl
                 return Ok(());
             }
         }
-        for n in &dirty {
+        for (n, _) in &dirty {
             let s = &n.window.sync;
             if n.window.redraw.get() && (s.waited.get() || s.waitable.get().is_invalid()) {
                 n.redraw_now();
