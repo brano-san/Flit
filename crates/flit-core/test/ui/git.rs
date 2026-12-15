@@ -882,7 +882,7 @@ fn git_leftover_index_lock_requires_an_operations_action_and_confirmation() {
     app.jobs_click(Hit::OpsButton, now);
     for button in [1, 0] {
         app.jobs_click(Hit::OpsMore(0), now);
-        app.jobs_click(Hit::OpsMenu(1), now);
+        app.jobs_click(Hit::OpsMenu(S::GitLockRemove), now);
         assert!(matches!(&app.dialogs.form.as_ref().unwrap().kind, Kind::GitRemoveIndexLock { lock: offered, .. } if *offered == lock));
         assert!(app.drain_effects().all(|e| !matches!(e, Effect::Git(GitRequest::RemoveIndexLock { .. }))));
         app.form_submit(button);
@@ -891,7 +891,7 @@ fn git_leftover_index_lock_requires_an_operations_action_and_confirmation() {
     }
     app.on_git(GitEvent::IndexLockRemoved { tab: *tab, id: job.id, error: None });
     app.jobs_click(Hit::OpsMore(0), now);
-    app.jobs_click(Hit::OpsMenu(1), now);
+    app.jobs_click(Hit::OpsMenu(S::GitLockRemove), now);
     assert!(app.dialogs.form.is_none());
 }
 

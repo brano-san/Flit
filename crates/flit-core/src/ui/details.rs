@@ -5,7 +5,6 @@ use super::sidebar::PlaceCmd;
 use super::{centered, App, Column, Drag, Effect, Hit, MenuItem, ShellMenu, Tab, BIN_COLUMNS, COLUMNS, COMPUTER_COLUMNS, REPO_COLUMNS, G_CHEVRON, G_FOLDER, G_SORT_DOWN};
 use super::menu::ColumnCmd;
 use crate::fmt as format;
-use crate::hash::{FxHashMap, FxHasher};
 use crate::i18n::S;
 use crate::input::{CursorIcon, MouseButton};
 use crate::listing::{attr, FsError, FsErrorKind, Listing};
@@ -23,12 +22,12 @@ use bumpalo::Bump;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::fmt::Write as _;
-use std::hash::Hasher;
 use std::ops::Range;
-use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-pub const FOLDER_VIEWS_CAP: usize = 4096;
+mod folders;
+pub use folders::{folder_key, FolderViews};
+
 pub const MIN_COL_W: f32 = 40.0;
 pub const MAX_COL_W: f32 = 600.0;
 pub const MAX_NAME_W: f32 = 8000.0;
@@ -99,39 +98,17 @@ pub const DEFAULT_ORDER: [Column; ORDERED] = [
     Column::Comment,
     Column::PortableTags,
 ];
-const ALL_COLUMNS: [Column; ORDERED] = [
-    Column::Name,
-    Column::Modified,
-    Column::Type,
-    Column::Size,
-    Column::Origin,
-    Column::Deleted,
-    Column::Created,
-    Column::Tag,
-    Column::Folders,
-    Column::Accessed,
-    Column::Volume,
-    Column::FolderUsage,
-    Column::Free,
-    Column::FileSystem,
-    Column::Percent,
-    Column::Files,
-    Column::Attributes,
-    Column::ImageSize,
-    Column::Duration,
-    Column::Artist,
-    Column::Version,
-    Column::DateTaken,
-    Column::CameraModel,
-    Column::Album,
-    Column::Title,
-    Column::Authors,
-    Column::Company,
-    Column::GitStatus,
-    Column::Rating,
-    Column::Comment,
-    Column::PortableTags,
-];
+const COLUMN_BY_ID: [Option<Column>; Column::PortableTags as usize + 1] = {
+    let mut columns = [None; Column::PortableTags as usize + 1];
+    let mut i = 0;
+    while i < DEFAULT_ORDER.len() {
+        let column = DEFAULT_ORDER[i];
+        assert!(columns[column as usize].is_none());
+        columns[column as usize] = Some(column);
+        i += 1;
+    }
+    columns
+};
 
 fn git_widths() -> [f32; 5] {
     GIT_WIDTHS
@@ -226,7 +203,7 @@ impl Columns {
     }
 
     pub fn ordered(&self, kinds: &[Column]) -> Vec<Column> {
-        let mut out: Vec<Column> = self.order.iter().filter_map(|&id| ALL_COLUMNS.iter().copied().find(|&c| c as u8 == id)).filter(|c| kinds.contains(c)).collect();
+        let mut out: Vec<Column> = self.order.iter().filter_map(|&id| COLUMN_BY_ID.get(id as usize).copied().flatten()).filter(|c| kinds.contains(c)).collect();
         let missing: Vec<Column> = kinds.iter().copied().filter(|c| !out.contains(c)).collect();
         out.extend(missing);
         if let Some(k) = out.iter().position(|&c| c == Column::Name) {
@@ -282,9 +259,8 @@ impl Columns {
             }
         }
         self.hidden &= 0xFE;
-        let mut seen = self.order;
-        seen.sort_unstable();
-        if seen != ALL_COLUMNS.map(|c| c as u8) {
+        let mut remaining = COLUMN_BY_ID;
+        if !self.order.iter().all(|&id| remaining.get_mut(id as usize).and_then(Option::take).is_some()) {
             self.order = d.order;
         }
         self
@@ -387,13 +363,6 @@ impl Default for ViewPrefs {
     }
 }
 
-#[derive(Default)]
-struct Lru {
-    map: FxHashMap<u64, (u64, FolderView)>,
-    deep: Vec<u64>,
-    clock: u64,
-}
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ViewMode {
     None,
@@ -407,141 +376,6 @@ pub(super) fn view_mode_glyph(mode: ViewMode) -> &'static str {
         ViewMode::Folder => G_FOLDER,
         ViewMode::Subfolders => "\u{E8F4}",
     }
-}
-
-#[derive(Clone, Default)]
-pub struct FolderViews(Arc<Mutex<Lru>>);
-
-impl FolderViews {
-    fn lock(&self) -> MutexGuard<'_, Lru> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    pub fn get(&self, key: u64) -> Option<FolderView> {
-        let mut l = self.lock();
-        l.clock += 1;
-        let now = l.clock;
-        l.map.get_mut(&key).map(|e| {
-            e.0 = now;
-            e.1
-        })
-    }
-
-    pub fn put(&self, key: u64, v: FolderView) {
-        let mut l = self.lock();
-        l.clock += 1;
-        let now = l.clock;
-        l.map.insert(key, (now, v));
-        if l.map.len() > FOLDER_VIEWS_CAP {
-            let mut stamps: Vec<u64> = l.map.values().map(|e| e.0).collect();
-            let cut = stamps.len() - FOLDER_VIEWS_CAP * 3 / 4;
-            let keep = *stamps.select_nth_unstable(cut).1;
-            l.map.retain(|_, e| e.0 >= keep);
-            let Lru { map, deep, .. } = &mut *l;
-            deep.retain(|k| map.contains_key(k));
-        }
-    }
-
-    pub fn mode(&self, key: u64) -> ViewMode {
-        let l = self.lock();
-        match (l.map.contains_key(&key), l.deep.contains(&key)) {
-            (false, _) => ViewMode::None,
-            (true, false) => ViewMode::Folder,
-            (true, true) => ViewMode::Subfolders,
-        }
-    }
-
-    pub fn set_mode(&self, key: u64, mode: ViewMode, v: FolderView) {
-        if mode == ViewMode::None {
-            let mut l = self.lock();
-            l.map.remove(&key);
-            l.deep.retain(|&k| k != key);
-            return;
-        }
-        if !self.lock().map.contains_key(&key) {
-            self.put(key, v);
-        }
-        let mut l = self.lock();
-        l.deep.retain(|&k| k != key);
-        if mode == ViewMode::Subfolders {
-            l.deep.push(key);
-        }
-    }
-
-    pub fn owner(&self, keys: &[u64]) -> Option<u64> {
-        let l = self.lock();
-        let (first, rest) = keys.split_first()?;
-        if l.map.contains_key(first) {
-            return Some(*first);
-        }
-        rest.iter().copied().find(|k| l.deep.contains(k) && l.map.contains_key(k))
-    }
-
-    pub fn deep_keys(&self) -> Vec<u64> {
-        self.lock().deep.clone()
-    }
-
-    pub fn set_deep(&self, keys: Vec<u64>) {
-        let mut l = self.lock();
-        let Lru { map, deep, .. } = &mut *l;
-        *deep = keys.into_iter().filter(|k| map.contains_key(k)).collect();
-    }
-
-    pub fn clear(&self) {
-        let mut l = self.lock();
-        l.map.clear();
-        l.deep.clear();
-    }
-
-    pub fn len(&self) -> usize {
-        self.lock().map.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-
-    pub fn entries(&self) -> Vec<(u64, FolderView)> {
-        let l = self.lock();
-        let mut v: Vec<(u64, u64, FolderView)> = l.map.iter().map(|(&k, &(at, f))| (at, k, f)).collect();
-        v.sort_unstable_by_key(|e| e.0);
-        v.into_iter().map(|(_, k, f)| (k, f)).collect()
-    }
-
-    pub fn from_entries(entries: Vec<(u64, FolderView)>) -> Self {
-        let mut l = Lru::default();
-        let skip = entries.len().saturating_sub(FOLDER_VIEWS_CAP);
-        for (k, f) in entries.into_iter().skip(skip) {
-            l.clock += 1;
-            l.map.insert(k, (l.clock, f.sanitized()));
-        }
-        Self(Arc::new(Mutex::new(l)))
-    }
-}
-
-impl PartialEq for FolderViews {
-    fn eq(&self, o: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &o.0) || self.entries() == o.entries()
-    }
-}
-
-impl std::fmt::Debug for FolderViews {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "FolderViews({})", self.len())
-    }
-}
-
-fn lineage(loc: &Location) -> Vec<u64> {
-    std::iter::successors(Some(loc.clone()), Location::parent).map(|l| folder_key(&l)).collect()
-}
-
-pub fn folder_key(loc: &Location) -> u64 {
-    let mut h = FxHasher::default();
-    match loc {
-        Location::Local(p) if !p.case_sensitive() => p.as_bytes().iter().for_each(|b| h.write_u8(b.to_ascii_lowercase())),
-        _ => loc.to_bytes().iter().for_each(|&b| h.write_u8(b)),
-    }
-    h.finish()
 }
 
 struct Pick {
@@ -651,65 +485,8 @@ fn bucket_label(s: &mut impl std::fmt::Write, table: &[S], bucket: u64) {
 
 const NO_ITEMS: &str = "--";
 const G_CALENDAR: &str = "\u{E787}";
-const WINDOWS_COLUMNS: [Column; 25] = [
-    Column::Name,
-    Column::Type,
-    Column::Modified,
-    Column::Folders,
-    Column::Files,
-    Column::Size,
-    Column::Volume,
-    Column::Created,
-    Column::Accessed,
-    Column::FolderUsage,
-    Column::Tag,
-    Column::Attributes,
-    Column::ImageSize,
-    Column::Duration,
-    Column::Artist,
-    Column::Version,
-    Column::DateTaken,
-    Column::CameraModel,
-    Column::Album,
-    Column::Title,
-    Column::Authors,
-    Column::Company,
-    Column::Rating,
-    Column::Comment,
-    Column::PortableTags,
-];
-const WINDOWS_REPO_COLUMNS: [Column; 30] = [
-    Column::Name,
-    Column::Type,
-    Column::Modified,
-    Column::Folders,
-    Column::Files,
-    Column::Size,
-    Column::Volume,
-    Column::Created,
-    Column::Accessed,
-    Column::FolderUsage,
-    Column::Tag,
-    Column::Attributes,
-    Column::ImageSize,
-    Column::Duration,
-    Column::Artist,
-    Column::Version,
-    Column::DateTaken,
-    Column::CameraModel,
-    Column::Album,
-    Column::Title,
-    Column::Authors,
-    Column::Company,
-    Column::GitStatus,
-    Column::GitMessage,
-    Column::GitAuthor,
-    Column::GitDate,
-    Column::GitHash,
-    Column::Rating,
-    Column::Comment,
-    Column::PortableTags,
-];
+const WINDOWS_COLUMNS: [Column; COLUMNS.len() + 1 + super::SHELL_COLUMNS.len()] = super::file_columns(&super::SHELL_COLUMNS, &[]);
+const WINDOWS_REPO_COLUMNS: [Column; WINDOWS_COLUMNS.len() + super::GIT_COLUMNS.len()] = super::file_columns(&super::SHELL_COLUMNS, &super::GIT_COLUMNS);
 
 const fn without_tags<const N: usize>(all: &[Column]) -> [Column; N] {
     let mut columns = [Column::Name; N];
@@ -721,6 +498,7 @@ const fn without_tags<const N: usize>(all: &[Column]) -> [Column; N] {
         }
         i += 1;
     }
+    assert!(k == N);
     columns
 }
 
@@ -790,11 +568,11 @@ impl App {
 
     fn view_for(&self, t: &Tab) -> FolderView {
         let inherited = if t.mode == LayoutMode::Columns { t.folder_view() } else { self.prefs.defaults };
-        self.settings.folders.owner(&lineage(t.location())).and_then(|k| self.settings.folders.get(k)).unwrap_or(inherited)
+        self.settings.folders.resolve(t.location()).unwrap_or(inherited)
     }
 
     pub(super) fn has_saved_view(&self, location: &Location) -> bool {
-        self.settings.folders.owner(&lineage(location)).is_some()
+        self.settings.folders.has_view(location)
     }
 
     pub(super) fn view_mode(&self) -> ViewMode {
@@ -895,12 +673,9 @@ impl App {
             return;
         }
         let t = self.tab();
-        let special = matches!(t.location().path().kind(), PathKind::RecycleBin | PathKind::Computer | PathKind::Home);
-        match self.settings.folders.owner(&lineage(t.location())) {
-            Some(k) => self.settings.folders.put(k, t.folder_view()),
-            None if special => self.settings.folders.put(folder_key(t.location()), t.folder_view()),
-            None if t.mode != LayoutMode::Columns => self.prefs.defaults = t.folder_view(),
-            None => {}
+        let view = t.folder_view();
+        if !self.settings.folders.remember(t.location(), view) && t.mode != LayoutMode::Columns {
+            self.prefs.defaults = view;
         }
     }
 

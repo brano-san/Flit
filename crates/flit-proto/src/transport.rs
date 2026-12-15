@@ -62,7 +62,15 @@ impl fmt::Display for ProtoError {
     }
 }
 
-impl std::error::Error for ProtoError {}
+impl std::error::Error for ProtoError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(error) => Some(error),
+            Self::Decode(error) => Some(error),
+            _ => None,
+        }
+    }
+}
 
 impl From<io::Error> for ProtoError {
     fn from(e: io::Error) -> Self {
@@ -79,8 +87,10 @@ impl From<postcard::Error> for ProtoError {
 pub fn encode<T: Serialize>(msg: &T, out: &mut Vec<u8>) -> Result<(), ProtoError> {
     let start = out.len();
     out.extend_from_slice(&[0; 4]);
-    let buf = std::mem::take(out);
-    *out = postcard::to_extend(msg, buf)?;
+    if let Err(error) = postcard::to_io(msg, &mut *out) {
+        out.truncate(start);
+        return Err(error.into());
+    }
     let len = out.len() - start - 4;
     if len > MAX_FRAME {
         out.truncate(start);
@@ -126,15 +136,10 @@ pub fn read_frame_limited<R: Read, T: DeserializeOwned>(r: &mut R, buf: &mut Vec
 const MAX_HELLO: usize = 256;
 
 pub fn read_hello<R: Read>(r: &mut R, ours: &Hello) -> Result<Hello, ProtoError> {
-    let mut len = [0u8; 4];
-    r.read_exact(&mut len)?;
-    let len = u32::from_le_bytes(len) as usize;
-    if len > MAX_HELLO {
-        return Err(ProtoError::NotFlit);
-    }
-    let mut buf = vec![0; len];
-    r.read_exact(&mut buf)?;
-    let theirs: Hello = decode(&buf).map_err(|_| ProtoError::NotFlit)?;
+    let theirs = read_frame_limited(r, &mut Vec::new(), MAX_HELLO).map_err(|error| match error {
+        ProtoError::TooLarge(_) | ProtoError::Decode(_) => ProtoError::NotFlit,
+        other => other,
+    })?;
     ours.check(&theirs)?;
     Ok(theirs)
 }

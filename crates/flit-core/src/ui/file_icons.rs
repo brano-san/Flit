@@ -13,6 +13,34 @@ pub(super) struct FileIcons {
     requested: usize,
 }
 
+#[derive(Default)]
+pub(super) struct FileRequests {
+    pub icons: Vec<IconRequest>,
+    pub thumbnails: Vec<IconRequest>,
+    types: Vec<Vec<u8>>,
+}
+
+impl FileRequests {
+    pub fn want_type(&mut self, app: &App, ext: &[u8]) {
+        let folded = crate::name::fold_ext(ext);
+        if !app.type_names.contains_key(folded.as_slice()) && !self.types.iter().any(|r| r.as_slice() == folded.as_slice()) {
+            self.types.push(folded.into_vec());
+        }
+    }
+
+    pub fn submit(self, app: &mut App) {
+        app.request_icons(self.icons);
+        for r in self.thumbnails {
+            app.thumbs.insert(r.key, super::IconState::Pending);
+            app.effects.push(Effect::Thumbnail(r));
+        }
+        for ext in self.types {
+            app.type_names.insert(ext.clone(), None);
+            app.effects.push(Effect::TypeName(ext));
+        }
+    }
+}
+
 impl FileIcons {
     pub(super) fn begin(&mut self) {
         self.visible.get_mut().clear();
@@ -75,7 +103,7 @@ impl App {
         false
     }
 
-    pub(super) fn request_file_icons(&mut self, requests: Vec<IconRequest>) {
+    pub(super) fn request_icons(&mut self, requests: Vec<IconRequest>) {
         for r in requests {
             if r.kind == IconKind::Content {
                 if self.file_icons.requested >= CONTENT_PER_FRAME {

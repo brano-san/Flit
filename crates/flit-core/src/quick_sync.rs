@@ -9,6 +9,9 @@ pub struct Snapshot {
 
 pub trait QuickAccess {
     fn pinned(&mut self) -> Option<Snapshot>;
+    fn tracks(&self, _folder: &FsPath) -> bool {
+        true
+    }
     fn stamp(&mut self) -> Option<(u64, u128)>;
     fn set_pinned(&mut self, folder: &FsPath, pin: bool) -> bool;
     fn is_dir(&mut self, path: &FsPath) -> bool;
@@ -17,6 +20,9 @@ pub trait QuickAccess {
 impl<T: QuickAccess + ?Sized> QuickAccess for Box<T> {
     fn pinned(&mut self) -> Option<Snapshot> {
         (**self).pinned()
+    }
+    fn tracks(&self, folder: &FsPath) -> bool {
+        (**self).tracks(folder)
     }
     fn stamp(&mut self) -> Option<(u64, u128)> {
         (**self).stamp()
@@ -110,21 +116,25 @@ fn folders(list: &[FsPath]) -> Vec<FsPath> {
 
 pub const HOLD_POLLS: u32 = 3;
 
+enum Pins {
+    Disabled,
+    Waiting,
+    Known { folders: Vec<FsPath>, stamp: Option<(u64, u128)> },
+}
+
 pub struct QuickSync<Q: QuickAccess> {
     quick: Q,
-    on: bool,
-    known: Option<Vec<FsPath>>,
-    stamp: Option<(u64, u128)>,
+    pins: Pins,
     held: Vec<(FsPath, bool, u32)>,
 }
 
 impl<Q: QuickAccess> QuickSync<Q> {
     pub fn new(quick: Q) -> Self {
-        Self { quick, on: false, known: None, stamp: None, held: Vec::new() }
+        Self { quick, pins: Pins::Disabled, held: Vec::new() }
     }
 
     pub fn enabled(&self) -> bool {
-        self.on
+        !matches!(self.pins, Pins::Disabled)
     }
 
     pub fn quick(&self) -> &Q {
@@ -142,31 +152,34 @@ impl<Q: QuickAccess> QuickSync<Q> {
         now
     }
 
-    fn reread(&mut self) -> Option<Vec<FsPath>> {
-        self.stamp = self.quick.stamp();
-        let snap = self.quick.pinned();
-        if snap.is_none() {
-            self.stamp = None;
-        }
-        snap.map(|s| self.settle(folders(&s.pinned)))
+    fn reread(&mut self, fallback: Pins) {
+        let stamp = self.quick.stamp();
+        self.pins = match self.quick.pinned() {
+            Some(snap) => Pins::Known { folders: self.settle(folders(&snap.pinned)), stamp },
+            None => match fallback {
+                Pins::Known { folders, .. } => Pins::Known { folders: self.settle(folders), stamp: None },
+                state => state,
+            },
+        };
     }
 
     fn hold(&mut self, p: FsPath, pin: bool) {
         self.held.retain(|(x, _, _)| !same(x, &p));
-        self.held.push((p, pin, HOLD_POLLS));
+        if self.quick.tracks(&p) {
+            self.held.push((p, pin, HOLD_POLLS));
+        }
     }
 
     pub fn resume(&mut self) {
-        self.on = true;
-        self.known = self.reread();
+        self.reread(Pins::Waiting);
     }
 
     pub fn enable(&mut self, flit: &[Location]) -> Change {
-        self.on = true;
-        let Some(quick) = self.reread() else {
-            self.known = None;
+        let Some(snapshot) = self.quick.pinned() else {
+            self.pins = Pins::Waiting;
             return Change::default();
         };
+        let quick = self.settle(folders(&snapshot.pinned));
         for p in flit.iter().filter_map(eligible) {
             if !has(&quick, &p) && self.quick.is_dir(&p) {
                 if self.quick.set_pinned(&p, true) {
@@ -177,86 +190,74 @@ impl<Q: QuickAccess> QuickSync<Q> {
             }
         }
         let added: Vec<FsPath> = quick.iter().filter(|p| !flit.iter().filter_map(eligible).any(|f| same(&f, p))).cloned().collect();
-        self.known = Some(self.reread().unwrap_or_else(|| self.settle(quick)));
+        self.reread(Pins::Known { folders: quick, stamp: None });
         Change { added, removed: Vec::new() }
     }
 
     pub fn disable(&mut self) {
-        self.on = false;
-        self.known = None;
-        self.stamp = None;
+        self.pins = Pins::Disabled;
         self.held.clear();
     }
 
     pub fn flit_changed(&mut self, old: &[Location], new: &[Location]) {
-        if !self.on {
+        if !self.enabled() {
             return;
         }
         let diff = pins_diff(old, new);
         let mut touched = false;
-        for p in diff.added.iter().filter_map(eligible) {
-            if !self.known.as_deref().is_some_and(|k| has(k, &p)) && self.quick.is_dir(&p) {
-                touched = true;
-                if self.quick.set_pinned(&p, true) {
-                    self.hold(p.clone(), true);
-                    if let Some(k) = &mut self.known {
-                        k.push(p);
-                    }
-                }
-            }
-        }
-        for p in diff.removed.iter().filter_map(eligible) {
-            if self.known.as_deref().is_some_and(|k| has(k, &p)) && self.quick.is_dir(&p) {
-                touched = true;
-                if self.quick.set_pinned(&p, false) {
-                    self.hold(p.clone(), false);
-                    if let Some(k) = &mut self.known {
-                        k.retain(|x| !same(x, &p));
+        for (changes, pin) in [(diff.added, true), (diff.removed, false)] {
+            for p in changes.iter().filter_map(eligible) {
+                let present = matches!(&self.pins, Pins::Known { folders, .. } if has(folders, &p));
+                if present != pin && self.quick.is_dir(&p) {
+                    touched = true;
+                    if self.quick.set_pinned(&p, pin) {
+                        self.hold(p, pin);
                     }
                 }
             }
         }
         if touched {
-            if let Some(now) = self.reread() {
-                self.known = Some(now);
-            }
+            let previous = std::mem::replace(&mut self.pins, Pins::Waiting);
+            self.reread(previous);
         }
     }
 
     pub fn poll(&mut self) -> Option<Change> {
-        if !self.on {
+        if !self.enabled() {
             return None;
         }
-        for h in &mut self.held {
-            h.2 = h.2.saturating_sub(1);
-        }
-        self.held.retain(|h| h.2 > 0);
+        let held = self.held.len();
+        self.held.retain_mut(|(_, _, left)| {
+            *left -= 1;
+            *left > 0
+        });
         let stamp = self.quick.stamp();
-        if stamp.is_some() && stamp == self.stamp && self.known.is_some() {
+        if self.held.len() == held && stamp.is_some() && matches!(self.pins, Pins::Known { stamp: old, .. } if stamp == old) {
             return None;
         }
         let Some(snap) = self.quick.pinned() else {
-            self.stamp = None;
+            if let Pins::Known { stamp, .. } = &mut self.pins {
+                *stamp = None;
+            }
             return None;
         };
-        self.stamp = stamp;
         let now = self.settle(folders(&snap.pinned));
-        let Some(known) = self.known.take() else {
-            self.known = Some(now);
+        let Pins::Known { folders: known, .. } = &self.pins else {
+            self.pins = Pins::Known { folders: now, stamp };
             return None;
         };
-        let added: Vec<FsPath> = now.iter().filter(|p| !has(&known, p)).cloned().collect();
+        let added: Vec<FsPath> = now.iter().filter(|p| !has(known, p)).cloned().collect();
         let missing: Vec<FsPath> = known.iter().filter(|p| !has(&now, p)).cloned().collect();
         let removed: Vec<FsPath> = missing.iter().filter(|p| self.quick.is_dir(p)).cloned().collect();
         let unavailable: Vec<FsPath> = missing.iter().filter(|p| !has(&removed, p)).cloned().collect();
         let reset = stamp.is_none() || (now.is_empty() && !known.is_empty()) || removed.len() > 1 || (known.len() > 2 && missing.len() * 2 > known.len());
         if reset {
             tracing::info!("Quick access lost {} of {} pinned folders at once; Flit keeps its bookmarks", missing.len(), known.len());
-            self.known = Some(now.into_iter().chain(unavailable).collect());
+            self.pins = Pins::Known { folders: now.into_iter().chain(unavailable).collect(), stamp };
             return None;
         }
         let (removed, kept) = if snap.complete { (removed, unavailable) } else { (Vec::new(), missing) };
-        self.known = Some(now.into_iter().chain(kept).collect());
+        self.pins = Pins::Known { folders: now.into_iter().chain(kept).collect(), stamp };
         let change = Change { added, removed };
         (!change.is_empty()).then_some(change)
     }

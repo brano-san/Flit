@@ -1,4 +1,6 @@
 use super::*;
+use super::folders::FOLDER_VIEWS_CAP;
+use std::sync::Arc;
 use crate::input::{Event, Mods};
 use crate::listing::{DirSnapshot, Meta};
 use crate::provider::{ProviderEvent, ProviderRequest};
@@ -1470,4 +1472,64 @@ fn a_mouse_drag_in_the_list_still_draws_a_rubber_band_and_does_not_scroll() {
     app.on_event(&Event::MouseUp { x, y: y - 150.0, button: MouseButton::Left }, Instant::now());
     assert_eq!(app.tab().scroll, 0.0);
     assert!(selected(&app).len() > 3, "the band selected rows: {:?}", selected(&app).len());
+}
+
+#[test]
+fn persisted_column_ids_accept_only_permutations_of_the_original_set() {
+    let default = Columns::default();
+    let mut columns = default;
+    columns.order.reverse();
+    let mut ids = columns.order;
+    ids.sort_unstable();
+    assert_eq!(ids, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 32, 33, 34]);
+    assert_eq!(columns.sanitized().order, columns.order);
+    for id in u8::MIN..=u8::MAX {
+        let mut invalid = columns;
+        invalid.order[0] = id;
+        let expected = if id == columns.order[0] { columns.order } else { default.order };
+        assert_eq!(invalid.sanitized().order, expected, "id {id}");
+    }
+}
+
+#[test]
+fn platform_columns_keep_git_between_shell_and_portable_metadata() {
+    use crate::ui::{GIT_COLUMNS, PORTABLE_COLUMNS, SHELL_COLUMNS};
+    for (columns, windows, git) in [(&COLUMNS[..], false, false), (&REPO_COLUMNS[..], false, true), (&WINDOWS_COLUMNS[..], true, false), (&WINDOWS_REPO_COLUMNS[..], true, true)] {
+        let mut expected = vec![Column::Name, Column::Type, Column::Modified, Column::Folders, Column::Files, Column::Size, Column::Volume, Column::Created, Column::Accessed, Column::FolderUsage, Column::Tag];
+        if windows {
+            expected.push(Column::Attributes);
+            expected.extend(SHELL_COLUMNS);
+        }
+        if git {
+            expected.extend(GIT_COLUMNS);
+        }
+        expected.extend(PORTABLE_COLUMNS);
+        assert_eq!(columns, expected);
+    }
+}
+
+#[test]
+fn the_nearest_saved_parent_owns_the_view_and_its_lru_stamp() {
+    let store = FolderViews::default();
+    let root = folder_key(&loc(r"C:\a"));
+    let child = folder_key(&loc(r"C:\a\b"));
+    let path = loc(r"C:\a\b\c");
+    let first = FolderView::default();
+    let second = FolderView { zoom: 1, ..first };
+    store.set_mode(root, ViewMode::Subfolders, first);
+    store.set_mode(child, ViewMode::Folder, second);
+    assert_eq!(store.resolve(&path), Some(first));
+    assert_eq!(store.entries(), [(child, second), (root, first)]);
+    store.set_mode(child, ViewMode::Subfolders, first);
+    assert_eq!(store.resolve(&path), Some(second));
+    assert_eq!(store.entries(), [(root, first), (child, second)]);
+    assert!(store.remember(&path, first));
+    assert_eq!(store.get(child), Some(first));
+    store.set_mode(child, ViewMode::None, second);
+    assert_eq!(store.deep_keys(), [root]);
+    assert!(store.remember(&path, second));
+    assert_eq!(store.entries(), [(root, second)]);
+    store.clear();
+    assert!(!store.remember(&path, first));
+    assert!(store.is_empty());
 }

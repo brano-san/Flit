@@ -3,17 +3,21 @@ use crate::index::{IndexRecord, IndexSink, VolumeIndex};
 use crate::proto::{SortKey, VolumeState};
 use flit_core::attr;
 
-fn shared() -> Arc<SharedIndex> {
-    let s = SharedIndex::new();
-    let mut v = VolumeIndex::new("C:", b"C:\\", b'\\');
+fn volume(drive: &str, count: u64) -> VolumeIndex {
+    let mut v = VolumeIndex::new(drive, format!("{drive}\\").as_bytes(), b'\\');
     v.upsert(&IndexRecord { id: 5, parent: 5, name: b".", size: 0, modified: 0, attrs: attr::DIR });
-    for k in 0..100u64 {
+    for k in 0..count {
         let name = format!("file{k:03}.txt");
         v.upsert(&IndexRecord { id: 100 + k, parent: 5, name: name.as_bytes(), size: k, modified: 0, attrs: 0 });
     }
     v.commit();
+    v
+}
+
+fn shared() -> Arc<SharedIndex> {
+    let s = SharedIndex::new();
     let mut e = s.write();
-    e.volumes.push(v);
+    e.volumes.push(volume("C:", 100));
     e.version = 1;
     drop(e);
     s
@@ -101,7 +105,7 @@ fn w3_review_summaries_are_cached_and_refresh_at_the_same_total_after_an_index_c
     run(&mut s, &latest, query(1, "file000"));
     let original_facets = run(&mut s, &latest, facets.clone());
     let original_folders = run(&mut s, &latest, folders.clone());
-    let current = s.current.as_ref().unwrap();
+    let current = s.current.as_ref().unwrap().search.as_ref().unwrap().results.as_ref().unwrap();
     assert!(current.facets.is_some() && current.folders.is_some());
     open.store(0, Ordering::Release);
     assert!(run(&mut s, &latest, facets.clone()).is_empty());
@@ -207,4 +211,53 @@ fn superseded_pages_are_not_materialized() {
     run(&mut session, &latest, query(1, "file"));
     latest.store(2, Ordering::Release);
     assert!(run(&mut session, &latest, Message::GetRows { gen: 1, from: 70, to: 80 }).is_empty());
+}
+
+#[test]
+fn cancelling_while_waiting_for_the_index_leaves_the_page_cache_unchanged() {
+    let index = SharedIndex::new();
+    index.write().volumes.extend([volume("C:", 5000), volume("D:", 5000)]);
+    let mut session = Session::new(index.clone(), 0);
+    let latest = AtomicU64::new(1);
+    let cached = |s: &Session| s.current.as_ref().unwrap().search.as_ref().unwrap().results.as_ref().unwrap().set.materialized();
+    let replies = run(&mut session, &latest, query(1, "file"));
+    assert!(matches!(replies[0], Message::QueryDone { total: 10_000, .. }));
+    assert_eq!(cached(&session), FIRST_PAGE as usize);
+    let (ready, waiting) = std::sync::mpsc::sync_channel(0);
+    std::thread::scope(|scope| {
+        let writer = index.write();
+        let worker = scope.spawn(|| {
+            ready.send(()).unwrap();
+            run(&mut session, &latest, Message::GetRows { gen: 1, from: 9999, to: 10_000 })
+        });
+        waiting.recv().unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        latest.store(2, Ordering::Release);
+        drop(writer);
+        assert!(worker.join().unwrap().is_empty());
+    });
+    assert_eq!(cached(&session), FIRST_PAGE as usize);
+}
+
+#[test]
+fn rejected_queries_drop_old_summaries_and_never_request_a_sort() {
+    let index = shared();
+    let latest = AtomicU64::new(1);
+    let mut session = Session::new(index.clone(), 0);
+    run(&mut session, &latest, query(1, "file"));
+    assert!(!run(&mut session, &latest, Message::GetFolders { gen: 1 }).is_empty());
+    let mut bad = query(2, "regex:(");
+    let Message::Query { sort, .. } = &mut bad else { unreachable!() };
+    sort.key = SortKey::Size;
+    latest.store(2, Ordering::Release);
+    let out = run(&mut session, &latest, bad);
+    assert!(matches!(out.as_slice(), [Message::Error { .. }, Message::QueryDone { gen: 2, total: 0, version: 1 }]));
+    assert!(run(&mut session, &latest, Message::GetFolders { gen: 2 }).is_empty());
+    assert_eq!(run(&mut session, &latest, Message::GetRows { gen: 2, from: 0, to: 5 }), [Message::QueryDone { gen: 2, total: 0, version: 1 }]);
+    index.write().version = 2;
+    session.refreshed -= REFRESH_EVERY;
+    let mut out = Vec::new();
+    session.tick(&latest, &mut |m| out.push(m));
+    assert_eq!(out, [Message::QueryDone { gen: 2, total: 0, version: 2 }]);
+    assert!(!index.read().has_order(crate::index::Order::Size));
 }
