@@ -906,6 +906,7 @@ dependencies = [
  "crc32fast",
  "criterion",
  "crossbeam-channel",
+ "flate2",
  "flit-archive",
  "flit-core",
  "flit-platform",

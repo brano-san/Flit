@@ -21,6 +21,7 @@ const CANCEL_POLL: Duration = Duration::from_millis(50);
 pub struct AgentImage {
     pub bytes: &'static [u8],
     pub build: &'static str,
+    pub gzip_original_len: Option<usize>,
 }
 
 #[derive(Clone, Copy, Default)]

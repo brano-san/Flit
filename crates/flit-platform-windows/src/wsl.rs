@@ -1,4 +1,5 @@
 use flit_platform::{AgentImage, AgentImages, AgentLauncher, AgentProcess};
+use std::borrow::Cow;
 use std::io::{self, Read, Write};
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
@@ -83,6 +84,17 @@ pub struct WslLauncher {
     image: AgentImage,
 }
 
+fn agent_bytes(data: &[u8], gzip_original_len: Option<usize>) -> io::Result<Cow<'_, [u8]>> {
+    let Some(len) = gzip_original_len else { return Ok(Cow::Borrowed(data)) };
+    let mut bytes = vec![0; len];
+    let mut reader = flate2::read::GzDecoder::new(data);
+    reader.read_exact(&mut bytes)?;
+    if reader.read(&mut [0])? != 0 {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "unexpected WSL agent size"));
+    }
+    Ok(Cow::Owned(bytes))
+}
+
 impl WslLauncher {
     pub fn new(distro: &str, image: AgentImage) -> Self {
         Self { distro: distro.to_owned(), image }
@@ -103,12 +115,12 @@ impl AgentLauncher for WslLauncher {
     }
 
     fn deliver(&self) -> io::Result<()> {
+        let bytes = agent_bytes(self.image.bytes, self.image.gzip_original_len)?;
         let id = self.image.build;
         let script = format!(r#"set -e; d={AGENT_DIR}; mkdir -p "$d"; chmod 700 "$d"; t="$d/agent-{id}.$$"; cat > "$t"; chmod 700 "$t"; mv -f "$t" "$d/agent-{id}""#);
         let mut child = shell(&self.distro, &script)?;
         let mut input = child.stdin.take().ok_or_else(|| io::Error::other("wsl.exe has no stdin"))?;
-        let bytes = self.image.bytes;
-        let writer = std::thread::spawn(move || input.write_all(bytes));
+        let writer = std::thread::spawn(move || input.write_all(&bytes));
         let out = child.wait_with_output()?;
         let written = writer.join().unwrap_or_else(|_| Err(io::Error::other("agent writer panicked")));
         if !out.status.success() {

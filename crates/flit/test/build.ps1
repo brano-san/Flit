@@ -15,7 +15,13 @@ foreach ($crate in $Crates) {
     $script = Join-Path $env:OUT_DIR "$crate.exe"
     $previous = Join-Path $env:OUT_DIR "removed/crates/$crate"
     $env:CARGO_MANIFEST_DIR = $previous
-    & rustc --edition=2021 (Join-Path $current 'build.rs') -o $script
+    $deps = @()
+    if ($crate -eq 'flit') {
+        & cargo build --locked --manifest-path (Join-Path $root 'Cargo.toml') -p flate2
+        if ($LASTEXITCODE) { throw 'Cannot build flate2 for the resource test' }
+        $deps = @('-L',"dependency=$target/debug/deps",'--extern',"flate2=$target/debug/libflate2.rlib")
+    }
+    & rustc --edition=2021 (Join-Path $current 'build.rs') @deps -o $script
     if ($LASTEXITCODE) { throw "Cannot compile $crate build script" }
     $env:CARGO_MANIFEST_DIR = $current
     $output = & $script
@@ -36,9 +42,17 @@ foreach ($crate in $Crates) {
             if ($inputs -notcontains (Join-Path $root $part)) { throw "Missing agent dependency $part" }
         }
         $agent = Join-Path $target 'wsl-agent/x86_64-unknown-linux-musl/wsl-agent/flit-wsl-agent'
-        $hash = (Get-FileHash -LiteralPath $agent -Algorithm SHA256).Hash.Substring(0, 16).ToLowerInvariant()
+        $hash = (Get-FileHash -LiteralPath $agent -Algorithm SHA256).Hash
+        $id = $hash.Substring(0, 16).ToLowerInvariant()
         $images = Get-Content -Raw -LiteralPath (Join-Path $env:OUT_DIR 'wsl_agent.rs')
-        if ($images -notmatch "x64: Some.*test-$hash" -or -not (Test-Path (Join-Path $env:OUT_DIR 'flit.res'))) { throw 'Missing or stale Windows resources' }
+        if ($images -notmatch "x64: Some.*test-$id" -or -not (Test-Path (Join-Path $env:OUT_DIR 'flit.res'))) { throw 'Missing or stale Windows resources' }
+        $file = [IO.File]::OpenRead((Join-Path $env:OUT_DIR 'agent-x64.gz'))
+        $gzip = [IO.Compression.GZipStream]::new($file, [IO.Compression.CompressionMode]::Decompress)
+        try {
+            if ((Get-FileHash -InputStream $gzip -Algorithm SHA256).Hash -ne $hash) { throw 'Packed agent differs from the original' }
+        } finally {
+            $gzip.Dispose()
+        }
     }
     "$crate used the current workspace"
 }

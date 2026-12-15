@@ -12,6 +12,7 @@ flit-search.workspace = true
 flit-platform.workspace = true
 flit-proto.workspace = true
 flit-archive.workspace = true
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 crc32fast.workspace = true
 crossbeam-channel.workspace = true
 rayon.workspace = true

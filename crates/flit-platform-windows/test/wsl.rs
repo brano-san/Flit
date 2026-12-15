@@ -19,7 +19,24 @@ fn distro() -> String {
 fn image() -> AgentImage {
     let path = std::env::var_os("FLIT_WSL_AGENT_X64").map_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/wsl-agent/x86_64-unknown-linux-musl/wsl-agent/flit-wsl-agent"), PathBuf::from);
     let bytes: &'static [u8] = Box::leak(std::fs::read(&path).unwrap_or_else(|e| panic!("build the agent first ({}): {e}", path.display())).into_boxed_slice());
-    AgentImage { bytes, build: Box::leak(flit_proto::build_id::build_id(bytes).into_boxed_str()) }
+    AgentImage { bytes, build: Box::leak(flit_proto::build_id::build_id(bytes).into_boxed_str()), gzip_original_len: None }
+}
+
+#[test]
+fn agent_delivery_checks_the_gzip_trailer_and_exact_size_before_opening_a_pipe() {
+    let raw = b"\x7fELFflit-wsl-agent";
+    assert!(matches!(agent_bytes(raw, None).unwrap(), Cow::Borrowed(bytes) if bytes == raw));
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(raw).unwrap();
+    let mut bytes = encoder.finish().unwrap();
+    assert_eq!(&*agent_bytes(&bytes, Some(raw.len())).unwrap(), raw);
+    for len in [raw.len() - 1, raw.len() + 1] {
+        assert!(agent_bytes(&bytes, Some(len)).is_err());
+    }
+    assert!(agent_bytes(&bytes[..bytes.len() - 1], Some(raw.len())).is_err());
+    let crc = bytes.len() - 8;
+    bytes[crc] ^= 1;
+    assert!(agent_bytes(&bytes, Some(raw.len())).is_err());
 }
 
 fn win(p: &FsPath) -> PathBuf {

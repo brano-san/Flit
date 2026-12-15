@@ -1,3 +1,5 @@
+use flate2::{write::GzEncoder, Compression};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -134,8 +136,16 @@ fn embed_agents(root: &Path, out: &Path) -> std::io::Result<()> {
         let given = std::env::var_os(var).map(PathBuf::from);
         given.iter().for_each(|p| println!("cargo:rerun-if-changed={}", p.display()));
         let path = given.or_else(|| (windows && arch == "x64").then(|| build_agent(root, target)).flatten());
-        match path.and_then(|p| Some((std::fs::read(&p).ok()?, p))) {
-            Some((bytes, p)) => code += &format!("    {arch}: Some(flit_platform::AgentImage {{ bytes: include_bytes!({:?}), build: {:?} }}),\n", p.display().to_string(), build_id::build_id(&bytes)),
+        match path.and_then(|p| std::fs::read(p).ok()) {
+            Some(bytes) => {
+                let mut gzip = GzEncoder::new(Vec::new(), Compression::default());
+                gzip.write_all(&bytes)?;
+                let packed = out.join(format!("agent-{arch}.gz"));
+                std::fs::write(&packed, gzip.finish()?)?;
+                let build = build_id::build_id(&bytes);
+                let len = bytes.len();
+                code += &format!("    {arch}: Some(flit_platform::AgentImage {{ bytes: include_bytes!({packed:?}), build: {build:?}, gzip_original_len: Some({len}) }}),\n");
+            }
             None => code += &format!("    {arch}: None,\n"),
         }
     }
