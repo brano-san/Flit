@@ -439,15 +439,30 @@ fn append_batch(dir: &FsPath, out: &mut ListingBuilder<'_>, buf: &[u64], used: u
 }
 
 fn list_ahead(handle: &Handle, dir: &FsPath, mut record: DirectoryRecord, out: &mut ListingBuilder<'_>) -> Result<bool, FsError> {
+    let buffers = (0..READ_AHEAD).map(|_| vec![0u64; READ_BUFFER / 8]);
+    read_batches(
+        buffers,
+        move |buf| {
+            let directory = handle;
+            query_dir(directory.0, buf, false, &mut record)
+        },
+        |buf, used| append_batch(dir, out, buf, used, record),
+    )
+}
+
+fn read_batches(buffers: impl Iterator<Item = Vec<u64>> + Send, mut query: impl FnMut(&mut [u64]) -> Result<Option<usize>, FsError> + Send, append: impl FnMut(&[u64], usize) -> Result<bool, FsError>) -> Result<bool, FsError> {
     use crossbeam_channel::bounded;
+    let stopped = AtomicBool::new(false);
     std::thread::scope(|scope| {
+        let stopped = &stopped;
         let (recycle, free) = bounded::<Vec<u64>>(READ_AHEAD);
         let (send, ready) = bounded(READ_AHEAD);
         let reader = std::thread::Builder::new().name("flit-read-dir".into()).spawn_scoped(scope, move || {
-            let directory = handle;
-            let buffers = (0..READ_AHEAD).map(|_| vec![0u64; READ_BUFFER / 8]);
             for mut buf in buffers.chain(free) {
-                match query_dir(directory.0, &mut buf, false, &mut record) {
+                if stopped.load(Ordering::Acquire) {
+                    break;
+                }
+                match query(&mut buf) {
                     Ok(Some(used)) => {
                         if send.send(Ok((buf, used))).is_err() {
                             break;
@@ -465,10 +480,13 @@ fn list_ahead(handle: &Handle, dir: &FsPath, mut record: DirectoryRecord, out: &
             tracing::warn!("cannot start directory reader, continuing sequentially: {error}");
             return Ok(false);
         }
+        let mut append = append;
         for batch in ready {
             let (buf, used) = batch?;
-            if !append_batch(dir, out, &buf, used, record)? {
-                break;
+            let result = append(&buf, used);
+            if !matches!(result, Ok(true)) {
+                stopped.store(true, Ordering::Release);
+                return result.map(|_| true);
             }
             let _ = recycle.send(buf);
         }

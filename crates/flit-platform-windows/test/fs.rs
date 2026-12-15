@@ -323,6 +323,34 @@ fn directory_read_ahead_keeps_every_entry_once_and_stops_at_the_cancelled_batch(
 }
 
 #[test]
+fn directory_read_ahead_does_not_query_after_cancellation_or_parse_error() {
+    for outcome in [Ok(false), Err(fs_error(ERROR_INVALID_DATA))] {
+        let reads = AtomicUsize::new(0);
+        let expected = outcome.clone().map(|_| true);
+        let (consumer, stopped) = std::sync::mpsc::channel::<()>();
+        let buffers = (0..2).map(move |i| {
+            if i == 1 {
+                assert_eq!(stopped.recv_timeout(std::time::Duration::from_secs(5)), Err(std::sync::mpsc::RecvTimeoutError::Disconnected));
+            }
+            vec![0; 1]
+        });
+        let result = read_batches(
+            buffers,
+            |_| {
+                reads.fetch_add(1, Ordering::Relaxed);
+                Ok(Some(8))
+            },
+            move |_, _| {
+                let _guard = &consumer;
+                outcome.clone()
+            },
+        );
+        assert_eq!(result, expected);
+        assert_eq!(reads.load(Ordering::Relaxed), 1, "{expected:?}");
+    }
+}
+
+#[test]
 fn directory_read_ahead_propagates_query_errors() {
     let t = Temp::new("read-ahead-error");
     t.file("plain.txt", 3);
