@@ -17,7 +17,7 @@ impl Probe {
     }
 }
 
-static PROBES: [Probe; 5] = [Probe::new(), Probe::new(), Probe::new(), Probe::new(), Probe::new()];
+static PROBES: [Probe; 6] = [const { Probe::new() }; 6];
 
 struct Handlers<const N: usize>;
 
@@ -146,4 +146,13 @@ fn platforms_without_overlays_start_no_thread() {
     o.send(job(1, vec![item(1, "mark")], Vec::new(), &shown(&[1])));
     assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
     assert_eq!(PROBES[4].made.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn dropping_overlays_releases_the_sleeping_watchdog() {
+    for _ in 0..32 {
+        let (overlays, replies) = started::<Handlers<5>>(HUNG, BUDGET);
+        drop(overlays);
+        assert!(matches!(replies.recv_timeout(WAIT), Err(crossbeam_channel::RecvTimeoutError::Disconnected)));
+    }
 }
