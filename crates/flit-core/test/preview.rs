@@ -160,6 +160,13 @@ fn folder_summary_folds_ascii_only_and_preserves_noisy_names() {
         s.add(name, false, false, 1, 0);
     }
     assert_eq!(s.finish(true).types, [("�z".into(), 2), ("Яz".into(), 1), ("яz".into(), 1)]);
+    let mut long = FolderSummary::default();
+    for suffix in [b"\xffZ".as_slice(), b"\xffz"] {
+        let mut name = "a.ЯABCDEFGHIJKLMNOPQRSTUVWXY".as_bytes().to_vec();
+        name.extend_from_slice(suffix);
+        long.add(&name, false, false, 1, 0);
+    }
+    assert_eq!(long.finish(true).types, [("Яabcdefghijklmnopqrstuvwxy�z".into(), 2)]);
 }
 
 #[test]

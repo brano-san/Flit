@@ -722,8 +722,8 @@ impl FolderSummary {
         self.files += 1;
         self.bytes += size;
         let ext = &name[name.len() - name::ext_len(name)..];
-        let folded = name::fold_ext(ext);
-        let key = name::display(&folded);
+        let mut scratch = Default::default();
+        let key = name::lowercase_ascii_ext(name::display(ext), &mut scratch);
         if let Some(count) = self.counts.get_mut(key.as_ref()) {
             *count += 1;
         } else {

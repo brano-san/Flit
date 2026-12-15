@@ -123,8 +123,16 @@ pub fn lowercase_ext<'a>(ext: &'a str, scratch: &'a mut FoldedExt) -> Cow<'a, st
     if !ext.is_ascii() {
         return Cow::Owned(ext.to_lowercase());
     }
+    lowercase_ascii_ext(Cow::Borrowed(ext), scratch)
+}
+
+pub(crate) fn lowercase_ascii_ext<'a>(mut ext: Cow<'a, str>, scratch: &'a mut FoldedExt) -> Cow<'a, str> {
     if !ext.as_bytes().iter().any(u8::is_ascii_uppercase) {
-        return Cow::Borrowed(ext);
+        return ext;
+    }
+    if ext.len() > scratch.inline_size() || matches!(ext, Cow::Owned(_)) {
+        ext.to_mut().make_ascii_lowercase();
+        return ext;
     }
     *scratch = fold_ext(ext.as_bytes());
     String::from_utf8_lossy(scratch)
