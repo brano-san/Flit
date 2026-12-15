@@ -29,7 +29,7 @@ fn main() -> std::io::Result<()> {
         });
     });
     assert_eq!(reports.load(Ordering::Relaxed), 1);
-    println!("folder_sizes_256 calls={calls} bytes={bytes}");
+    println!("folder_sizes_256 calls={calls} bytes={bytes} path_bytes={}", t.as_os_str().len());
     std::fs::remove_dir_all(t)
 }
 
