@@ -1,0 +1,137 @@
+#[path = "../../../tools/measure/bench.rs"]
+mod measure;
+use criterion::{criterion_group, criterion_main, BatchSize, Criterion};
+use flit_core::listing::DirStats;
+use flit_core::sort::{self, CaseMode, ViewSpec};
+use flit_core::ui::{App, Effect, Persisted};
+use flit_core::view::DirView;
+use flit_core::{attr, DirSnapshot, FsPath, ListingBuilder, Location, Meta, ProviderRequest};
+use measure::bench;
+use std::sync::Arc;
+use std::time::Instant;
+
+const DIR: Meta = Meta { attrs: attr::DIR, size: 0, modified: 0, created: 0 };
+
+fn snapshot(path: FsPath, gen: u64, view: ViewSpec, fill: impl FnOnce(&mut ListingBuilder<'_>)) -> Arc<DirSnapshot> {
+    let mut accept = |_: &ListingBuilder<'_>| true;
+    let mut builder = ListingBuilder::new(CaseMode::Insensitive, &mut accept);
+    fill(&mut builder);
+    let mut order = Vec::new();
+    sort::sort(&builder.listing, &builder.keys, view, &mut order);
+    Arc::new(DirSnapshot { gen, path, listing: builder.listing, keys: builder.keys, order, view, done: true, error: None, elapsed: Default::default() })
+}
+
+fn tree(deep: bool, roots: usize, children: usize) -> App {
+    let path = Location::parse(r"C:\bench").ok_or("location").unwrap_or_else(measure::fail);
+    let now = Instant::now();
+    let mut app = App::new(Persisted { path, ..Default::default() }, Vec::new(), 0, false, 1.0, (1400, 900), now);
+    app.animations = false;
+    assert!(app.run_action("view.layout.tree", now));
+    for effect in app.drain_effects() {
+        if let Effect::Provider { req: ProviderRequest::List { gen, path, view, out, .. }, .. } = effect {
+            out.publish(snapshot(path, gen, ViewSpec { tree: true, deep, ..view }, |builder| {
+                for i in 0..roots {
+                    let root = format!("dir{i}");
+                    let known = Meta { attrs: attr::DIR | attr::SIZE_KNOWN, size: 42, ..DIR };
+                    builder.push(root.as_bytes(), known);
+                    for j in 0..children {
+                        builder.push_nested(format!("sub{j}").as_bytes(), known, 0, root.as_bytes());
+                        builder.push_nested(b"file.txt", Meta::default(), 0, format!(r"{root}\sub{j}").as_bytes());
+                    }
+                }
+            }));
+        }
+    }
+    app.poll();
+    app.drain_effects().for_each(drop);
+    assert_eq!(app.tab().rows(), roots);
+    app
+}
+
+fn pending_tree() -> App {
+    let mut app = tree(false, 256, 0);
+    let now = Instant::now();
+    assert!(app.run_action("select.all", now));
+    assert!(app.run_action("tree.open_all", now));
+    let mut replies = 0;
+    for effect in app.drain_effects() {
+        if let Effect::Provider { req: ProviderRequest::List { gen, path, view, out, .. }, .. } = effect {
+            out.publish(snapshot(path, gen, view, |builder| {
+                builder.push(b"inner", DIR);
+                for i in 0..15 {
+                    builder.push(format!("file{i}").as_bytes(), Meta::default());
+                }
+            }));
+            replies += 1;
+        }
+    }
+    assert_eq!(replies, 256);
+    app
+}
+
+fn poll(app: &mut App) {
+    assert!(app.poll());
+    assert_eq!(app.tab().rows(), 256 * 17);
+    assert_eq!(app.drain_effects().filter(|e| matches!(e, Effect::Provider { req: ProviderRequest::List { .. }, .. })).count(), 256);
+}
+
+fn trees(c: &mut Criterion) {
+    for n in [64, 256] {
+        let mut app = tree(true, n, 16);
+        let now = Instant::now();
+        bench(c, &format!("tree_recursive_{n}x16"), || {
+            assert!(app.run_action("select.all", now));
+            assert!(app.run_action("tree.open_all", now));
+            assert_eq!(app.tab().rows(), n * 33);
+            assert!(app.run_action("select.all", now));
+            assert!(app.run_action("tree.close_all", now));
+            assert_eq!(app.tab().rows(), n);
+            app.drain_effects().for_each(drop);
+        });
+    }
+    c.bench_function("tree_refresh_sizes_64x16", |b| {
+        b.iter_batched_ref(
+            || {
+                let mut app = tree(true, 64, 16);
+                let now = Instant::now();
+                assert!(app.run_action("select.all", now));
+                assert!(app.run_action("tree.open_all", now));
+                app.prefs.auto_sizes = true;
+                app
+            },
+            |app| {
+                assert!(app.run_action("folder.refresh_stats", Instant::now()));
+                assert!(app.drain_effects().any(|e| matches!(e, Effect::Provider { req: ProviderRequest::DirSizes { items, .. }, .. } if items.len() == 64 * 17)));
+            },
+            BatchSize::PerIteration,
+        );
+    });
+    c.bench_function("tree_poll_256x16", |b| b.iter_batched_ref(pending_tree, poll, BatchSize::PerIteration));
+    bench(c, "tree_requests_and_poll_256x16", || poll(&mut pending_tree()));
+}
+
+fn stats(c: &mut Criterion) {
+    let path = FsPath::parse(r"C:\bench").ok_or("path").unwrap_or_else(measure::fail);
+    let mut view = DirView::new(snapshot(path, 1, ViewSpec::default(), |builder| {
+        for i in 0..1_000_000 {
+            builder.push(format!("dir{i}").as_bytes(), DIR);
+        }
+    }));
+    let mut batch: Vec<_> = (0..100).map(|i| (i * 10_000, DirStats::default())).collect();
+    bench(c, "stats_batch_100x1m", || {
+        for (_, stats) in &mut batch {
+            stats.size += 1;
+        }
+        view.set_dir_stats_many(&batch);
+        assert_eq!(view.listing().stats(batch[99].0), Some(batch[99].1));
+    });
+    let mut stats = DirStats::default();
+    bench(c, "stats_single_1m", || {
+        stats.size += 1;
+        view.set_dir_stats(0, stats);
+        assert_eq!(view.listing().stats(0), Some(stats));
+    });
+}
+
+criterion_group!(algorithms, trees, stats);
+criterion_main!(algorithms);
