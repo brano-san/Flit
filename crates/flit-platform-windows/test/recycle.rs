@@ -350,6 +350,37 @@ fn review_bin_cancellation_stops_orphan_cleanup() {
 }
 
 #[test]
+#[ignore]
+fn measure_private_recycle_bin_batches() {
+    use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessIoCounters, IO_COUNTERS};
+    let counters = || {
+        let mut io = IO_COUNTERS::default();
+        unsafe { GetProcessIoCounters(GetCurrentProcess(), &mut io) }.unwrap();
+        io
+    };
+    for (count, size) in [(128, 4096), (2, 8 << 20)] {
+        let bin = FakeBin::new("batch");
+        let root = bin.path();
+        let data = vec![1; size];
+        let files = (0..count)
+            .map(|i| {
+                let path = bin.top.join(format!("report-{i}.txt"));
+                std::fs::write(&path, &data).unwrap();
+                FsPath::parse(path.to_str().unwrap()).unwrap()
+            })
+            .collect::<Vec<_>>();
+        let (mut budget, mut seed) = (u64::MAX, 1);
+        let before = counters();
+        for file in &files {
+            recycle_into(&root, file, &mut budget, &mut seed).unwrap();
+        }
+        let after = counters();
+        assert_eq!(bin.names().len(), count * 2);
+        eprintln!("recycle {count} {} {} {}", after.ReadOperationCount - before.ReadOperationCount, after.WriteOperationCount - before.WriteOperationCount, after.OtherOperationCount - before.OtherOperationCount);
+    }
+}
+
+#[test]
 fn review_bin_keeps_the_root_in_place_until_cleanup_finishes() {
     let bin = FakeBin::new("held");
     bin.recycle("A", r"C:\folder", 2, true);
