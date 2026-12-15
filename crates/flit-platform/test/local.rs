@@ -1505,9 +1505,9 @@ fn dropping_a_queued_operation_releases_both_path_and_activity() {
     let queue = Arc::new(PathQueue::default());
     let op = FileOp::Rename { item: FsPath::parse("/tmp/a").unwrap(), name: b"b".to_vec() };
     let job = Job::detached(flit_core::provider::Resolve::Skip);
-    let (first, blocked) = queue.reserve(&op, &job);
+    let (first, blocked) = queue.accept().reserve(&op, &job);
     assert!(!blocked);
-    let (second, blocked) = queue.reserve(&op, &job);
+    let (second, blocked) = queue.accept().reserve(&op, &job);
     assert!(blocked);
     assert_eq!(queue.active.load(Ordering::Acquire), 2);
     drop(first);
@@ -1517,5 +1517,62 @@ fn dropping_a_queued_operation_releases_both_path_and_activity() {
     drop(rx);
     assert!(tx.send(second).is_err());
     assert_eq!(queue.active.load(Ordering::Acquire), 0);
+    let (tx, rx) = unbounded();
+    drop(rx);
+    assert!(tx.send(OpMsg { tab: 1, id: 2, op, ctl: OpCtl::default(), active: queue.accept() }).is_err());
+    assert_eq!(queue.active.load(Ordering::Acquire), 0);
     assert!(queue.pending.lock().unwrap().is_empty());
+}
+
+#[test]
+fn wait_idle_includes_queued_operations_and_clipboard_resolution() {
+    use std::sync::LazyLock;
+    type Signal = (Sender<()>, crossbeam_channel::Receiver<()>);
+    static READING: LazyLock<Signal> = LazyLock::new(|| bounded(1));
+    static RELEASE: LazyLock<Signal> = LazyLock::new(|| bounded(1));
+
+    struct SlowClipboard;
+    impl Shell for SlowClipboard {
+        fn new() -> Result<Self, PlatformError> {
+            Ok(Self)
+        }
+        fn icon(&mut self, _: &IconRequest) -> Option<Bitmap> {
+            None
+        }
+        fn type_name(&mut self, _: &[u8]) -> Option<String> {
+            None
+        }
+        fn open(&mut self, _: &FsPath) -> Result<(), PlatformError> {
+            unreachable!()
+        }
+    }
+    impl FileOps for SlowClipboard {
+        fn file_op(&mut self, _: &FileOp, _: &Job) -> OpOutcome {
+            OpOutcome::default()
+        }
+        fn clipboard_files(&mut self) -> Result<(Vec<FsPath>, bool), PlatformError> {
+            READING.0.send(()).unwrap();
+            RELEASE.1.recv_timeout(Duration::from_secs(5)).unwrap();
+            Err(PlatformError::new(-1, "empty"))
+        }
+        fn clear_clipboard(&mut self) {}
+    }
+    let (tx, rx) = unbounded();
+    let provider = LocalProvider::new::<_, NoWatch, SlowClipboard>(fs(), 1, tx, Arc::new(|| {})).unwrap();
+    provider.submit(ProviderRequest::Op { tab: 1, id: 1, op: FileOp::Paste { dest: p(r"C:\b") }, ctl: OpCtl::default() });
+    READING.1.recv_timeout(Duration::from_secs(5)).unwrap();
+    provider.submit(ProviderRequest::Op { tab: 1, id: 2, op: FileOp::Trash(vec![p(r"C:\r\c")]), ctl: OpCtl::default() });
+    let active = provider.paths.active.load(Ordering::Acquire);
+    assert!(provider.paths.pending.lock().unwrap().is_empty());
+    let limit = Duration::from_millis(100);
+    let start = Instant::now();
+    provider.wait_idle(limit);
+    let elapsed = start.elapsed();
+    RELEASE.0.send(()).unwrap();
+    assert!(elapsed >= limit, "idle after {elapsed:?} while reading the clipboard");
+    assert_eq!(active, 2);
+    provider.wait_idle(Duration::from_secs(5));
+    assert!(matches!(rx.try_recv(), Ok(ProviderEvent::OpDone { id: 1, error: Some(_), .. })));
+    assert!(matches!(rx.try_recv(), Ok(ProviderEvent::OpDone { id: 2, error: None, .. })));
+    assert_eq!(provider.paths.active.load(Ordering::Acquire), 0);
 }

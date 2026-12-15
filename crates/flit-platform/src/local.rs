@@ -59,6 +59,7 @@ struct HashMsg {
 }
 
 struct OpMsg {
+    active: ActiveOp,
     tab: TabId,
     id: OpId,
     op: FileOp,
@@ -199,14 +200,30 @@ struct PathQueue {
     freed: Condvar,
 }
 
-struct PathTurn {
+struct ActiveOp {
     queue: Arc<PathQueue>,
+}
+
+struct PathTurn {
+    active: ActiveOp,
     paths: Arc<OperationPaths>,
 }
 
 impl PathQueue {
-    fn reserve(self: &Arc<Self>, op: &FileOp, job: &Job) -> (PathTurn, bool) {
+    fn accept(self: &Arc<Self>) -> ActiveOp {
         self.active.fetch_add(1, Ordering::AcqRel);
+        ActiveOp { queue: self.clone() }
+    }
+}
+
+impl Drop for ActiveOp {
+    fn drop(&mut self) {
+        self.queue.active.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+impl ActiveOp {
+    fn reserve(self, op: &FileOp, job: &Job) -> (PathTurn, bool) {
         let mut paths = OperationPaths::default();
         if let Some(replay) = job.ctl().replay() {
             for step in &replay.steps {
@@ -217,16 +234,17 @@ impl PathQueue {
             paths.add(op);
         }
         let paths = Arc::new(paths);
-        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        let mut pending = self.queue.pending.lock().unwrap_or_else(|e| e.into_inner());
         let blocked = pending.iter().any(|earlier| paths.conflicts(earlier));
         pending.push(paths.clone());
-        (PathTurn { queue: self.clone(), paths }, blocked)
+        drop(pending);
+        (PathTurn { active: self, paths }, blocked)
     }
 }
 
 impl PathTurn {
     fn wait(&self, job: &Job) -> bool {
-        let mut pending = self.queue.pending.lock().unwrap_or_else(|e| e.into_inner());
+        let mut pending = self.active.queue.pending.lock().unwrap_or_else(|e| e.into_inner());
         loop {
             if job.cancelled() {
                 return false;
@@ -237,9 +255,9 @@ impl PathTurn {
             if job.progress().stage != Stage::Queued {
                 drop(pending);
                 job.update(|p| p.stage = Stage::Queued);
-                pending = self.queue.pending.lock().unwrap_or_else(|e| e.into_inner());
+                pending = self.active.queue.pending.lock().unwrap_or_else(|e| e.into_inner());
             } else {
-                pending = self.queue.freed.wait_timeout(pending, QUEUE_POLL).unwrap_or_else(|e| e.into_inner()).0;
+                pending = self.active.queue.freed.wait_timeout(pending, QUEUE_POLL).unwrap_or_else(|e| e.into_inner()).0;
             }
         }
     }
@@ -247,9 +265,8 @@ impl PathTurn {
 
 impl Drop for PathTurn {
     fn drop(&mut self) {
-        self.queue.pending.lock().unwrap_or_else(|e| e.into_inner()).retain(|paths| !Arc::ptr_eq(paths, &self.paths));
-        self.queue.freed.notify_all();
-        self.queue.active.fetch_sub(1, Ordering::AcqRel);
+        self.active.queue.pending.lock().unwrap_or_else(|e| e.into_inner()).retain(|paths| !Arc::ptr_eq(paths, &self.paths));
+        self.active.queue.freed.notify_all();
     }
 }
 
@@ -466,7 +483,7 @@ fn run_transfer<S: Shell + FileOps>(fs: &dyn Fs, gate: &Gate, path_turn: &PathTu
     }
 }
 
-fn start_operations<F: Fs, S: Shell + FileOps + 'static>(fs: Arc<F>, paths: Arc<PathQueue>, events: Sender<ProviderEvent>, wake: Wake) -> Result<Sender<OpMsg>, PlatformError> {
+fn start_operations<F: Fs, S: Shell + FileOps + 'static>(fs: Arc<F>, events: Sender<ProviderEvent>, wake: Wake) -> Result<Sender<OpMsg>, PlatformError> {
     let gate = Arc::new(Gate::default());
     let (ops, ops_rx) = unbounded::<OpMsg>();
     let (quick_ops, quick_rx) = unbounded::<(FileOp, bool, Job, Reply, PathTurn)>();
@@ -483,7 +500,7 @@ fn start_operations<F: Fs, S: Shell + FileOps + 'static>(fs: Arc<F>, paths: Arc<
     })?;
     spawn("flit-shell-ops".into(), move || {
         let mut sh = S::new();
-        for OpMsg { tab, id, op, ctl } in ops_rx {
+        for OpMsg { tab, id, op, ctl, active } in ops_rx {
             let reply = Reply { tab, id, events: events.clone(), wake: wake.clone() };
             let sh = match &mut sh {
                 Ok(sh) => sh,
@@ -500,7 +517,7 @@ fn start_operations<F: Fs, S: Shell + FileOps + 'static>(fs: Arc<F>, paths: Arc<
                 }
             };
             let job = reply.job(ctl);
-            let (path_turn, blocked) = paths.reserve(&op, &job);
+            let (path_turn, blocked) = active.reserve(&op, &job);
             if !blocked && job.ctl().replay().is_none() && !job.ctl().includes_companions() && quick(&op) {
                 if quick_ops.send((op, cut, job, reply.clone(), path_turn)).is_err() {
                     reply.done((Some(flit_core::i18n::S::ErrorsOpsUndoUnavailable.en().into()), None));
@@ -543,7 +560,7 @@ impl LocalProvider {
         let shell = start_shell::<S>(events.clone(), wake.clone())?;
         let hashes = start_hashes(fs.clone(), events.clone(), wake.clone())?;
         let paths = Arc::new(PathQueue::default());
-        let ops = start_operations::<_, S>(fs.clone(), paths.clone(), events.clone(), wake.clone())?;
+        let ops = start_operations::<_, S>(fs.clone(), events.clone(), wake.clone())?;
         Ok(Self { jobs, sizes, ops, shell, hashes, watch, pending_watch: Mutex::default(), paths, tags: TagCell::default(), measure_fs: fs, measure_events: events, measure_wake: wake, picker_mime: None })
     }
 
@@ -665,7 +682,7 @@ impl Provider for LocalProvider {
                 pending().remove(&tab);
                 self.watch.send(WatchCmd::Stop { tab, gen }).map_err(drop)
             }
-            ProviderRequest::Op { tab, id, op, ctl } => self.ops.send(OpMsg { tab, id, op, ctl }).map_err(drop),
+            ProviderRequest::Op { tab, id, op, ctl } => self.ops.send(OpMsg { tab, id, op, ctl, active: self.paths.accept() }).map_err(drop),
             ProviderRequest::Open { tab, path } => self.shell.send((tab, ShellJob::Open(path))).map_err(drop),
             ProviderRequest::Launch { tab, launch } => self.shell.send((tab, ShellJob::Launch(launch))).map_err(drop),
             ProviderRequest::Access { tab, id, items } => self.shell.send((tab, ShellJob::Access(id, items))).map_err(drop),
