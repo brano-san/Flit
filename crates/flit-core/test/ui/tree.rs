@@ -291,3 +291,71 @@ fn tree_folders_fold_their_rows_in_and_out_and_the_rows_below_follow() {
     assert_eq!(rows(&app), ["alpha", "inner", "a.txt", "beta", "z.txt"]);
     assert!(app.tab().motion.fold.is_none(), "without Animations the rows are there at once");
 }
+
+#[test]
+fn recursive_open_upgrades_pending_lists_and_waits_for_each_final_reply() {
+    let mut app = tree_app();
+    app.run_action("select.all", Instant::now());
+    app.tree_open(false);
+    app.tree_open(true);
+    let t = app.tab();
+    assert_eq!(t.tree.probes.len(), 2);
+    for p in &t.tree.probes {
+        assert!(p.all);
+        let mut reply = snapshot(p.gen, t.location(), t.view_spec, &["same", "x.txt"], &[]);
+        reply.done = p.rel == b"alpha";
+        p.slot.publish(Arc::new(reply));
+    }
+    app.poll();
+    assert_eq!(rows(&app), ["alpha", "same", "x.txt", "beta", "z.txt"]);
+    let t = app.tab();
+    assert_eq!(t.tree.probes.len(), 2);
+    for p in &t.tree.probes {
+        let names = match p.rel.as_slice() {
+            b"beta" => &["same", "y.txt"][..],
+            br"alpha\same" => &["a.txt"][..],
+            _ => panic!("unexpected probe"),
+        };
+        p.slot.publish(Arc::new(snapshot(p.gen, t.location(), t.view_spec, names, &[])));
+    }
+    app.poll();
+    assert_eq!(rows(&app), ["alpha", "same", "a.txt", "x.txt", "beta", "same", "y.txt", "z.txt"]);
+    assert_eq!(app.tab().tree.probes.len(), 1);
+    app.tree_open(true);
+    assert_eq!(app.tab().tree.probes.len(), 1);
+    answer_probes(&mut app, &[(r"beta\same", &["b.txt"])]);
+    assert!(app.tab().tree.probes.is_empty());
+    assert_eq!(rows(&app), ["alpha", "same", "a.txt", "x.txt", "beta", "same", "b.txt", "y.txt", "z.txt"]);
+    assert_eq!(app.tab().view.as_ref().unwrap().selected_count(), 3);
+}
+
+#[test]
+fn late_recursive_replies_keep_closed_roots_closed_and_ignore_stale_generations() {
+    let mut app = tree_app();
+    app.run_action("select.all", Instant::now());
+    app.tree_open(true);
+    app.tree_close(true);
+    for p in &app.tab().tree.probes {
+        p.slot.publish(Arc::new(snapshot(p.gen + 1, app.tab().location(), app.tab().view_spec, &["old"], &[])));
+    }
+    app.poll();
+    assert_eq!(app.tab().tree.probes.len(), 2);
+    answer_probes(&mut app, &[("alpha", &["inner"]), ("beta", &["new.txt"])]);
+    assert_eq!(rows(&app), ["alpha", "beta", "z.txt"]);
+    assert_eq!(app.tab().tree.probes.len(), 1);
+    assert_eq!(app.tab().tree.probes[0].rel, br"alpha\inner");
+    answer_probes(&mut app, &[(r"alpha\inner", &["last.txt"])]);
+    app.tree_open(true);
+    assert_eq!(rows(&app), ["alpha", "inner", "last.txt", "beta", "new.txt", "z.txt"]);
+}
+
+#[test]
+fn recursive_close_of_multiple_paths_respects_component_boundaries() {
+    let mut app = tree_app();
+    for path in ["alpha", "alpha\\same", "alphabet", "alphabet\\same", "beta", "beta\\other", "beta\\other\\deep"] {
+        app.tab_mut().tree.open.insert(path.as_bytes().to_vec());
+    }
+    app.run_action("select.all", Instant::now());
+    app.tree_close(true);
+    assert_eq!(app.tab().tree.open, FxHashSet::from_iter([b"alphabet".to_vec(), br"alphabet\same".to_vec()]));
+}
