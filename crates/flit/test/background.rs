@@ -50,3 +50,24 @@ fn a_second_launch_wakes_the_background_instance_and_requests_its_window() {
     sink.lock().unwrap().take();
     assert!(matches!(TestInstance::acquire(&Open::default()), Instance::Standalone(_)));
 }
+
+#[test]
+fn startup_defers_servers_before_system_links_and_keeps_launch_metadata() {
+    let server = b"smb://host/share".to_vec();
+    let link = b"flit:folder?path=tmp".to_vec();
+    let input = Open { paths: vec![link.clone(), server.clone()], target: OpenTarget::NewTab, ..Default::default() };
+    let (initial, queued) = startup_opens(input.clone(), true);
+    assert_eq!(initial, Open::default());
+    assert_eq!(queued, [Open { paths: vec![server], ..Default::default() }, Open { paths: vec![link], ..input.clone() }]);
+    assert_eq!(startup_opens(input.clone(), false), (Open::default(), vec![input]));
+}
+
+#[test]
+fn startup_moves_non_unicode_paths_and_servers_without_copying_their_bytes() {
+    let raw = vec![b'/', 0xff];
+    let server = b"smb://host/share".to_vec();
+    let pointers = (raw.as_ptr(), server.as_ptr());
+    let (initial, queued) = startup_opens(Open { paths: vec![raw, server], ..Default::default() }, true);
+    assert_eq!(initial.paths[0].as_ptr(), pointers.0);
+    assert_eq!(queued[0].paths[0].as_ptr(), pointers.1);
+}

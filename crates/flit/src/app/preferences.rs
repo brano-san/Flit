@@ -1,4 +1,7 @@
 use super::*;
+use super::workers::PreviewJob;
+use flit_core::ui::SettingsCmd;
+use flit_core::update::UpdateEvent;
 
 impl<P: Platform> Handler<P> {
     pub(super) fn settings_cmd(&mut self, id: WindowId, cmd: SettingsCmd) {

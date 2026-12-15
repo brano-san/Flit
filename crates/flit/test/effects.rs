@@ -1,4 +1,5 @@
 use super::*;
+use flit_core::ui::SettingsCmd;
 
 #[test]
 fn the_picker_accepts_listing_and_selection_but_cannot_launch_files_or_manage_windows() {

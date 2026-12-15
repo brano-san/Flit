@@ -1,4 +1,8 @@
 use super::*;
+use super::workers::Done;
+use flit_core::listing::DirStats;
+use flit_core::ui::{IconRequest, IconResult};
+use crate::places::{worth_keeping, Reply};
 
 type SizeBatch = (TabId, u64, Vec<(u32, DirStats)>);
 
@@ -132,9 +136,7 @@ impl<P: Platform> Handler<P> {
             }
         }
         while let Ok(ev) = self.git.events.try_recv() {
-            let base = ev.tab() / TAB_STRIDE * TAB_STRIDE;
-            let owns = |app: &App| app.tabs().first().is_some_and(|t| t.id / TAB_STRIDE * TAB_STRIDE == base);
-            let target = self.windows.values_mut().map(|st| &mut st.app).chain(self.pending.iter_mut()).find(|app| owns(app));
+            let target = self.windows.values_mut().map(|st| &mut st.app).chain(self.pending.iter_mut()).find(|app| owns_tab(app, ev.tab()));
             if let Some(app) = target {
                 app.on_git(ev);
             }

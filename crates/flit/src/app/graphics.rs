@@ -1,4 +1,5 @@
 use super::*;
+use crate::metrics::Step;
 
 const HARDWARE_WAIT: Duration = Duration::from_secs(3);
 

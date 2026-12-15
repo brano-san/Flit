@@ -1,4 +1,6 @@
 use super::*;
+use super::workers::{batched, folder_batches, PreviewJob, ShellJob, SortJob, ThumbJob};
+use flit_core::ui::{NavState, WindowCmd};
 
 fn picker_allows(effect: &Effect) -> bool {
     match effect {
@@ -274,7 +276,7 @@ impl<P: Platform> Handler<P> {
     }
     fn close_window(&mut self, window: &Win<P>) {
         if let Some(st) = self.windows.get(&window.id()) {
-            self.saved = Saved::new(st.app.persisted(), Some(window.placement())).with_nav(st.app.nav_state()).with_pane(st.app.pane_state()).with_side(st.app.nav_prefs()).with_tools(tools(&st.app));
+            self.saved = st.snapshot(window);
         }
         window.close();
     }
