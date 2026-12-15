@@ -496,7 +496,8 @@ fn a_cut_or_unknown_shell_record_keeps_every_older_setting() {
     assert_eq!(cut.view.columns.width(Column::Version), 123.0);
     assert_eq!((cut.view.sort.field, cut.view.group.field), (SortField::Name, GroupField::Type));
     let mut future = bytes[..bytes.len() - newer_len(&s)].to_vec();
-    let mut record = shelled(&s.persisted.view);
+    let (extra, widths, order, sort, group) = shelled(&s.persisted.view);
+    let mut record: Shelled = (extra, widths.to_vec(), order.to_vec(), sort, group);
     (record.3, record.4) = (200, 200);
     record.0 |= 1 << 30;
     record.1.push(77.0);
