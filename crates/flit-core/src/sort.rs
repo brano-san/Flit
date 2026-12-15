@@ -887,14 +887,18 @@ fn sort_name_items<const N: usize>(l: &Listing, k: &SortKeys, spec: SortSpec, ou
         let (first, rest) = prefixes.map_or((0, key), |p| p.split(key));
         let mut bytes = [0; 8];
         bytes[1] = first;
-        let n = rest.len().min(6);
-        bytes[2..2 + n].copy_from_slice(&rest[..n]);
-        let mut head = u64::from_be_bytes(bytes);
         let mut tail = [0; N];
-        if let Some(suffix) = rest.get(6..) {
-            let n = suffix.len().min(N);
-            tail[..n].copy_from_slice(&suffix[..n]);
+        if let Some((head, suffix)) = rest.split_first_chunk::<6>() {
+            bytes[2..].copy_from_slice(head);
+            if let Some(chunk) = suffix.first_chunk::<N>() {
+                tail = *chunk;
+            } else {
+                tail[..suffix.len()].copy_from_slice(suffix);
+            }
+        } else {
+            bytes[2..2 + rest.len()].copy_from_slice(rest);
         }
+        let mut head = u64::from_be_bytes(bytes);
         if spec.descending {
             head ^= u64::MAX >> 8;
             tail = tail.map(|byte| !byte);
