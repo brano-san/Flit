@@ -494,6 +494,10 @@ fn read_batches(buffers: impl Iterator<Item = Vec<u64>> + Send, mut query: impl 
     })
 }
 
+fn should_read_ahead(reads: usize, used: usize) -> bool {
+    reads >= SERIAL_BUFFERS && used > BUFFER - 1024
+}
+
 impl NtFs {
     fn list(&self, dir: &FsPath, out: &mut ListingBuilder<'_>, background: bool) -> Result<(), FsError> {
         match dir.kind() {
@@ -523,14 +527,18 @@ impl NtFs {
         }
         let mut record = if dir.kind() == PathKind::Drive && out.tagging().is_none() { DirectoryRecord::Full } else { DirectoryRecord::WithId };
         let mut reads = 0;
+        let mut allow_read_ahead = !out.wants_streams();
         let result = loop {
-            if reads == SERIAL_BUFFERS && !out.wants_streams() && list_ahead(&handle, dir, record, out)? {
-                break Ok(());
-            }
             let Some(used) = query_dir(h, &mut buf, reads == 0, &mut record)? else { break Ok(()) };
             reads += 1;
             if !append_batch(dir, out, &buf, used, record)? {
                 break Ok(());
+            }
+            if allow_read_ahead && should_read_ahead(reads, used) {
+                if list_ahead(&handle, dir, record, out)? {
+                    break Ok(());
+                }
+                allow_read_ahead = false;
             }
         };
         LIST_BUFFER.set(buf);

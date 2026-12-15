@@ -351,6 +351,14 @@ fn directory_read_ahead_does_not_query_after_cancellation_or_parse_error() {
 }
 
 #[test]
+fn directory_read_ahead_defers_the_worker_after_a_short_batch() {
+    assert!(!should_read_ahead(SERIAL_BUFFERS - 1, BUFFER));
+    assert!(!should_read_ahead(SERIAL_BUFFERS, BUFFER / 2));
+    assert!(should_read_ahead(SERIAL_BUFFERS, BUFFER - 128));
+    assert!(should_read_ahead(SERIAL_BUFFERS + 1, BUFFER - 128));
+}
+
+#[test]
 fn directory_read_ahead_propagates_query_errors() {
     let t = Temp::new("read-ahead-error");
     t.file("plain.txt", 3);
