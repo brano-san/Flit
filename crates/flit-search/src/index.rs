@@ -661,6 +661,12 @@ impl VolumeIndex {
                 *r = NONE;
             }
         }
+        if dropped.len() == perm.len() {
+            perm.clear();
+            perm.extend_from_slice(fresh);
+            self.perms[o] = perm;
+            return 0..fresh.len();
+        }
         dropped.sort_unstable();
         let mut limit = perm.len();
         if dropped.len() == fresh.len() {
@@ -675,11 +681,6 @@ impl VolumeIndex {
             let end = dropped.get(k + 1).copied().unwrap_or(limit);
             perm.copy_within(d + 1..end, kept);
             kept += end - d - 1;
-        }
-        if perm.is_empty() {
-            perm.extend_from_slice(fresh);
-            self.perms[o] = perm;
-            return 0..fresh.len();
         }
         let mut at = 0;
         let points: Vec<usize> = fresh

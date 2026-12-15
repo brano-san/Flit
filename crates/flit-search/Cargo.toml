@@ -24,5 +24,9 @@ proptest.workspace = true
 name = "search"
 harness = false
 
+[[test]]
+name = "search_allocations"
+path = "test/allocations.rs"
+
 [lints]
 workspace = true
