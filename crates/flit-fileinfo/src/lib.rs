@@ -235,7 +235,6 @@ pub fn kind_of_name(file_name: &[u8]) -> Option<Kind> {
 
 pub fn read(path: &Path, cover_px: u32) -> Option<Info> {
     let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let mut file = File::open(path).ok()?;
     if !file.metadata().ok()?.is_file() {
         return None;
@@ -244,10 +243,9 @@ pub fn read(path: &Path, cover_px: u32) -> Option<Info> {
         book::read(&mut file, path, &ext)
     } else if cert::handles(ext.as_bytes()) {
         cert::read(&mut file, path)
-    } else if exe::handles(ext.as_bytes()) || exe::compressed_module(name.as_bytes()) || exe::sniff(&mut file) {
-        exe::read(&mut file, path, &ext)
     } else {
-        None
+        let known = exe::handles(ext.as_bytes()) || path.file_name().is_some_and(|name| exe::compressed_module(name.to_string_lossy().as_bytes()));
+        exe::read(&mut file, &ext, known)
     }?;
     let cover = match found.cover {
         Some(Cover::Encoded(bytes)) if cover_px > 0 => picture::decode(&bytes, cover_px),
@@ -260,7 +258,7 @@ pub fn read(path: &Path, cover_px: u32) -> Option<Info> {
 
 pub fn read_at(file: &mut (impl Read + Seek), offset: u64, len: usize) -> Option<Vec<u8>> {
     file.seek(SeekFrom::Start(offset)).ok()?;
-    let mut buf = Vec::new();
+    let mut buf = Vec::with_capacity(len.min(64 << 10));
     file.take(len as u64).read_to_end(&mut buf).ok()?;
     (buf.len() == len).then_some(buf)
 }

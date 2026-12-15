@@ -1,9 +1,9 @@
 use super::zipped::{self, date, encoding_of, picture_of, series, Builder, Element, Zipped};
-use crate::{read_head, Field, Found, Section, MAX_ENTRY_BYTES, MAX_TEXT_BYTES};
+use crate::{Field, Found, Section, MAX_ENTRY_BYTES, MAX_TEXT_BYTES};
 use encoding_rs::{Encoding, UTF_8};
 use quick_xml::events::Event;
 use std::fs::File;
-use std::io::{BufRead, BufReader, Cursor, Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Cursor, Read, Seek};
 use std::path::Path;
 
 const MAX_ZIPPED_FB2: u64 = 1 << 30;
@@ -11,14 +11,12 @@ const MAX_TAG: usize = 4096;
 const MAX_PEOPLE: usize = 64;
 
 pub(super) fn read(file: &mut File, _path: &Path, _ext: &str) -> Option<Found> {
-    let head = read_head(file, 4)?;
-    if head.starts_with(b"PK") {
-        file.seek(SeekFrom::Start(0)).ok()?;
-        let mut zip = Zipped::open(BufReader::new(file))?;
+    let mut src = BufReader::new(file);
+    if src.fill_buf().ok()?.starts_with(b"PK") {
+        let mut zip = Zipped::open(src)?;
         return read_zipped(&mut zip);
     }
-    file.seek(SeekFrom::Start(0)).ok()?;
-    let mut found = read_stream(file)?;
+    let mut found = read_buffered(src)?;
     found.field(Section::Book, Field::Format, "FB2");
     Some(found)
 }
@@ -32,7 +30,10 @@ pub(super) fn read_zipped<R: Read + Seek>(zip: &mut Zipped<R>) -> Option<Found> 
 }
 
 pub(super) fn read_stream(source: impl Read) -> Option<Found> {
-    let mut src = BufReader::with_capacity(1 << 16, source);
+    read_buffered(BufReader::new(source))
+}
+
+fn read_buffered(mut src: impl BufRead) -> Option<Found> {
     let encoding = encoding_of(src.fill_buf().ok()?);
     if encoding == encoding_rs::UTF_16LE || encoding == encoding_rs::UTF_16BE {
         let mut raw = Vec::new();
@@ -48,7 +49,7 @@ fn scan(src: &mut impl BufRead, encoding: &'static Encoding) -> Option<Found> {
     let mut found = Found::default();
     let cover_id = fill(&description, &mut found);
     if let Some(id) = cover_id {
-        found.cover = find_binary(src, &id, encoding).and_then(picture_of);
+        found.cover = find_binary(&mut BufReader::with_capacity(1 << 16, src), &id, encoding).and_then(picture_of);
     }
     Some(found)
 }

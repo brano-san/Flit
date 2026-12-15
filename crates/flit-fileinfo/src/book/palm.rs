@@ -1,7 +1,6 @@
 use super::{chm, kfx};
 use crate::{picture, read_at, read_head, Cover, Field, Found, Section, MAX_ENTRY_BYTES, MAX_TEXT_BYTES};
 use std::fs::File;
-use std::path::Path;
 
 const HEADER_LEN: usize = 78;
 const RECORD_ENTRY_LEN: usize = 8;
@@ -13,10 +12,10 @@ const EREADER_SCAN_RECORDS: usize = 1024;
 const MSVC_MAGICS: [&[u8]; 2] = [b"Microsoft C/C++ MSF 7.00", b"Microsoft C/C++ program database 2.00"];
 const NO_INDEX: u32 = u32::MAX;
 
-pub(super) fn read(file: &mut File, path: &Path) -> Option<Found> {
+pub(super) fn read(file: &mut File) -> Option<Found> {
     let head = read_head(file, 16)?;
     if kfx::sniff(&head) {
-        return kfx::read(file, path);
+        return kfx::read(file, &head);
     }
     let len = file.metadata().ok()?.len();
     let db = Database::open(file, len)?;

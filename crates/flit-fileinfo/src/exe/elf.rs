@@ -1,7 +1,5 @@
 use crate::{Field, Found, Section};
-use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
-use std::path::Path;
 
 const MAX_HEADERS: usize = 4096;
 const MAX_TABLE_BYTES: usize = 4 << 20;
@@ -19,11 +17,6 @@ const SHT_DYNAMIC: u32 = 6;
 const SHT_NOTE: u32 = 7;
 const DF_1_PIE: u64 = 0x0800_0000;
 const MAX_SIGNATURE: usize = 1 << 16;
-
-pub(super) fn read(file: &mut File, path: &Path) -> Option<Found> {
-    let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-    parse(file, &ext)
-}
 
 #[derive(Clone, Copy)]
 struct Layout {

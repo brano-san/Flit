@@ -1,8 +1,7 @@
 use super::palm::{le16, le32, le64, strip_markup};
-use crate::{picture, read_at, read_head, Cover, Field, Found, Section, MAX_ENTRY_BYTES};
+use crate::{picture, read_at, Cover, Field, Found, Section, MAX_ENTRY_BYTES};
 use std::fs::File;
 use std::io::{Cursor, Read, Seek};
-use std::path::Path;
 
 const CONT: &[u8] = b"CONT";
 const ENTY: &[u8] = b"ENTY";
@@ -46,8 +45,7 @@ pub(super) fn sniff(head: &[u8]) -> bool {
     head.starts_with(CONT) || head.starts_with(DRMION) || head.starts_with(ZIP)
 }
 
-pub(super) fn read(file: &mut File, path: &Path) -> Option<Found> {
-    let head = read_head(file, 16)?;
+pub(super) fn read(file: &mut File, head: &[u8]) -> Option<Found> {
     let mut found = Found::default();
     if head.starts_with(DRMION) {
         found.field(Section::Book, Field::Format, "KFX (DRM)");
@@ -61,13 +59,14 @@ pub(super) fn read(file: &mut File, path: &Path) -> Option<Found> {
         return Some(found);
     }
     if head.starts_with(ZIP) {
-        return zipped(path);
+        file.rewind().ok()?;
+        return zipped(file);
     }
     None
 }
 
-fn zipped(path: &Path) -> Option<Found> {
-    let mut archive = zip::ZipArchive::new(File::open(path).ok()?).ok()?;
+fn zipped(file: &mut File) -> Option<Found> {
+    let mut archive = zip::ZipArchive::new(file).ok()?;
     let mut merged: Option<Book> = None;
     let mut drm = false;
     let mut containers = 0;
