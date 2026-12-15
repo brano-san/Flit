@@ -209,7 +209,7 @@ pub struct DateBucket {
 #[derive(Default)]
 pub struct FacetCounts {
     ext: std::collections::HashMap<String, u64>,
-    short: crate::hash::FxHashMap<[u8; 8], u64>,
+    short: std::collections::HashMap<[u8; 8], u64>,
     days: crate::hash::FxHashMap<i64, u64>,
     sizes: [u64; 5],
 }
@@ -234,6 +234,9 @@ impl FacetCounts {
         }
         let mut scratch = Default::default();
         let ext = crate::name::lowercase_ext(&ext, &mut scratch);
+        if ext.len() < 8 && ext.is_ascii() {
+            return self.add_extension(ext.as_bytes());
+        }
         if let Some(count) = self.ext.get_mut(ext.as_ref()) {
             *count += 1;
         } else {
@@ -255,30 +258,50 @@ impl FacetCounts {
         }
     }
 
-    pub fn merge(&mut self, mut other: Self) {
+    pub fn merge(&mut self, other: Self) {
+        let _ = self.try_merge(other, &|| false);
+    }
+
+    pub fn try_merge(&mut self, mut other: Self, cancel: &dyn Fn() -> bool) -> Option<()> {
         if self.ext.len() + self.short.len() < other.ext.len() + other.short.len() {
             std::mem::swap(self, &mut other);
         }
-        for (key, count) in other.short {
+        for (i, (key, count)) in other.short.into_iter().enumerate() {
+            if i.is_multiple_of(4096) && cancel() {
+                return None;
+            }
             *self.short.entry(key).or_default() += count;
         }
-        for (ext, count) in other.ext {
+        for (i, (ext, count)) in other.ext.into_iter().enumerate() {
+            if i.is_multiple_of(4096) && cancel() {
+                return None;
+            }
             *self.ext.entry(ext).or_default() += count;
         }
-        for (day, count) in other.days {
+        for (i, (day, count)) in other.days.into_iter().enumerate() {
+            if i.is_multiple_of(4096) && cancel() {
+                return None;
+            }
             *self.days.entry(day).or_default() += count;
         }
         for (total, count) in self.sizes.iter_mut().zip(other.sizes) {
             *total += count;
         }
+        Some(())
     }
 
     pub fn finish(mut self) -> Facets {
-        for (key, count) in self.short {
-            let ext = String::from_utf8_lossy(&key[..key[7] as usize]);
-            *self.ext.entry(ext.into_owned()).or_default() += count;
+        const LIMIT: usize = 128;
+        let mut short: Vec<_> = self.short.into_iter().collect();
+        if short.len() > LIMIT {
+            short.select_nth_unstable_by_key(LIMIT, |&(key, count)| (std::cmp::Reverse(count), key));
+            short.truncate(LIMIT);
         }
-        let extensions = top_counts(self.ext.into_iter().collect(), 128);
+        for (key, count) in short {
+            let ext = String::from_utf8_lossy(&key[..key[7] as usize]);
+            self.ext.insert(ext.into_owned(), count);
+        }
+        let extensions = top_counts(self.ext.into_iter().collect(), LIMIT);
         let mut dates = Vec::new();
         let mut years = std::collections::BTreeMap::<i64, u64>::new();
         if let Some((&first, &last)) = self.days.keys().min().zip(self.days.keys().max()) {
@@ -297,3 +320,7 @@ impl FacetCounts {
         Facets { extensions, years, sizes: self.sizes, dates }
     }
 }
+
+#[cfg(test)]
+#[path = "../test/query_attrs.rs"]
+mod tests;

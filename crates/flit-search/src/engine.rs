@@ -1060,7 +1060,7 @@ impl Engine {
                     if cancel() {
                         return None;
                     }
-                    facets.merge(part);
+                    facets.try_merge(part, cancel)?;
                 }
             }
         }
