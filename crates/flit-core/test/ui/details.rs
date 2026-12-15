@@ -1,4 +1,6 @@
 use super::*;
+use super::folders::FOLDER_VIEWS_CAP;
+use std::sync::Arc;
 use crate::input::{Event, Mods};
 use crate::listing::{DirSnapshot, Meta};
 use crate::provider::{ProviderEvent, ProviderRequest};
@@ -1504,4 +1506,30 @@ fn platform_columns_keep_git_between_shell_and_portable_metadata() {
         expected.extend(PORTABLE_COLUMNS);
         assert_eq!(columns, expected);
     }
+}
+
+#[test]
+fn the_nearest_saved_parent_owns_the_view_and_its_lru_stamp() {
+    let store = FolderViews::default();
+    let root = folder_key(&loc(r"C:\a"));
+    let child = folder_key(&loc(r"C:\a\b"));
+    let path = loc(r"C:\a\b\c");
+    let first = FolderView::default();
+    let second = FolderView { zoom: 1, ..first };
+    store.set_mode(root, ViewMode::Subfolders, first);
+    store.set_mode(child, ViewMode::Folder, second);
+    assert_eq!(store.resolve(&path), Some(first));
+    assert_eq!(store.entries(), [(child, second), (root, first)]);
+    store.set_mode(child, ViewMode::Subfolders, first);
+    assert_eq!(store.resolve(&path), Some(second));
+    assert_eq!(store.entries(), [(root, first), (child, second)]);
+    assert!(store.remember(&path, first));
+    assert_eq!(store.get(child), Some(first));
+    store.set_mode(child, ViewMode::None, second);
+    assert_eq!(store.deep_keys(), [root]);
+    assert!(store.remember(&path, second));
+    assert_eq!(store.entries(), [(root, second)]);
+    store.clear();
+    assert!(!store.remember(&path, first));
+    assert!(store.is_empty());
 }
