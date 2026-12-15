@@ -1,3 +1,6 @@
+mod graphics;
+pub use graphics::shown;
+use graphics::{Graphics, Surface};
 mod effects;
 mod preferences;
 mod replies;
@@ -32,7 +35,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-const HARDWARE_WAIT: Duration = Duration::from_secs(3);
 const ATLAS: u32 = 2048;
 const OPS_GRACE: Duration = Duration::from_secs(2);
 const ACTIVATION_WAIT: Duration = Duration::from_secs(2);
@@ -64,15 +66,12 @@ fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> Result<(), PlatformEr
 struct WinState<P: Platform> {
     app: App,
     gfx: Gfx<P::Text>,
-    renderer: Option<P::Renderer>,
+    surface: Option<Surface<P::Renderer>>,
     software: bool,
-    device_gen: u64,
     visible: Arc<Visible>,
     session_rev: u64,
     placement: Option<Placement>,
     born: Option<Instant>,
-    preview_rev: u64,
-    backdrop_rev: u64,
     dark: Option<bool>,
     selection_key: Option<(TabId, u64, u64, Option<u32>)>,
     progress: Option<(u32, bool)>,
@@ -220,23 +219,6 @@ impl<P: Platform> Handler<P> {
         self.final_session(snapshot);
         self.local.wait_idle(OPS_GRACE);
         true
-    }
-
-    fn start_gpu(&mut self) {
-        if self.graphics.pending == 0 && self.graphics.hw.is_none() && self.graphics.sw.is_none() {
-            match start_gpu::<P>(self.wake.clone()) {
-                Ok(rx) => {
-                    self.graphics.started = Instant::now();
-                    self.graphics.replies = rx;
-                    self.graphics.pending = 2;
-                }
-                Err(e) => tracing::error!("{e}"),
-            }
-        }
-    }
-
-    fn poll_gpu(&mut self, block: bool) -> bool {
-        self.graphics.poll(block, cfg!(windows))
     }
 
     fn new_app(&mut self, routes: Vec<Route>, persisted: Persisted) -> App {
@@ -586,127 +568,6 @@ impl<P: Platform> Handler<P> {
         self.raise = Some(target);
         (self.wake)();
     }
-
-    fn render(&mut self, window: &Win<P>) {
-        let id = window.id();
-        let needs = self.windows.get(&id).is_some_and(|st| st.renderer.is_none());
-        self.poll_gpu(needs);
-        let Some(st) = self.windows.get_mut(&id) else { return };
-        if st.renderer.is_none() || (st.software && self.graphics.hw.is_some()) {
-            let (dev, software) = match (&self.graphics.hw, &self.graphics.sw) {
-                (Some(d), _) => (d, false),
-                (None, Some(d)) => (d, true),
-                (None, None) => {
-                    tracing::error!("no graphics device");
-                    return;
-                }
-            };
-            st.renderer = None;
-            match P::Renderer::new(dev, window, ATLAS) {
-                Ok(r) => {
-                    st.gfx.reset_atlas();
-                    st.gfx.set_texture_limit(r.max_texture_size());
-                    st.preview_rev = u64::MAX;
-                    st.backdrop_rev = u64::MAX;
-                    st.renderer = Some(r);
-                    st.software = software;
-                    st.device_gen = self.device_gen;
-                }
-                Err(e) => {
-                    tracing::error!("renderer: {e}");
-                    return;
-                }
-            }
-            if self.graphics.hw.is_some() && self.windows.values().all(|w| !w.software) {
-                self.graphics.sw = None;
-            }
-        }
-        let Some(st) = self.windows.get_mut(&id) else { return };
-        if st.dark != Some(st.app.is_dark()) {
-            st.dark = Some(st.app.is_dark());
-            window.set_dark(st.app.is_dark());
-        }
-        st.app.set_clock(filetime_now());
-        let t = Instant::now();
-        let animating = st.app.frame(&mut st.gfx, t);
-        *st.visible.content.lock().unwrap_or_else(|e| e.into_inner()) = st.app.visible_content_icons();
-        *st.visible.overlays.lock().unwrap_or_else(|e| e.into_inner()) = st.app.visible_overlays();
-        let Some(renderer) = &mut st.renderer else { return };
-        for &(slot, off) in &st.gfx.uploads.rects {
-            let len = (slot.w * slot.h * 4) as usize;
-            renderer.upload(slot, &st.gfx.uploads.data[off..off + len]);
-        }
-        st.gfx.uploads.clear();
-        let thumbs = &mut st.gfx.thumbs.uploads;
-        for &(slot, off) in &thumbs.rects {
-            renderer.upload_thumb(slot, &thumbs.data[off..off + (slot.w * slot.h * 4) as usize]);
-        }
-        thumbs.clear();
-        let (rev, image) = st.app.preview_image();
-        if rev != st.preview_rev {
-            renderer.upload_preview(image, st.app.shows_image());
-            st.preview_rev = rev;
-        }
-        let (rev, image) = st.app.backdrop_image();
-        if rev != st.backdrop_rev {
-            renderer.upload_backdrop(image);
-            st.backdrop_rev = rev;
-        }
-        let lost = matches!(renderer.render(&st.gfx.dl), Err(RenderError::DeviceLost));
-        if lost {
-            let (software, stale) = (st.software, st.device_gen != self.device_gen);
-            st.renderer = None;
-            if !stale {
-                self.device_gen += 1;
-                if software {
-                    self.graphics.sw = None;
-                } else {
-                    self.graphics.hw = P::Renderer::device(false).map_err(|e| tracing::error!("graphics device: {e}")).ok();
-                }
-                if self.graphics.hw.is_none() && self.graphics.sw.is_none() {
-                    self.graphics.sw = P::Renderer::device(true).map_err(|e| tracing::error!("software device: {e}")).ok();
-                }
-            }
-            window.request_redraw();
-            return;
-        }
-        if let Some(b) = st.born.take() {
-            let (ms, tabs) = (b.elapsed().as_secs_f64() * 1e3, st.app.tabs().len());
-            SHOWN.store(true, Ordering::Release);
-            tracing::info!("window ready in {ms:.1} ms with {tabs} tabs, software rendering: {}", st.software);
-            if self.timing {
-                eprintln!("window ready in {ms:.1} ms with {tabs} tabs, software rendering: {}", st.software);
-            }
-        }
-        st.visible.pane.store(st.app.visible_rows());
-        *st.visible.parked.lock().unwrap_or_else(|e| e.into_inner()) = st.app.parked_rows().collect();
-        self.places.start_once();
-        let now = Instant::now();
-        if animating {
-            window.request_redraw();
-        }
-        if let Some(m) = &mut self.metrics {
-            let cpu = (now - t).as_secs_f32() * 1e3;
-            match m.after_frame(&st.app, st.software, cpu, now) {
-                Step::None => {}
-                Step::Inject(ev) => st.app.on_event(&ev, now),
-                Step::InjectAfter(delay, ev) => {
-                    self.injection = Some((now + delay, ev));
-                    let wake = self.wake.clone();
-                    let _ = spawn("flit-metrics-input", move || {
-                        std::thread::sleep(delay);
-                        wake();
-                    });
-                }
-                Step::Finish => {
-                    self.metrics = None;
-                    window.close();
-                }
-            }
-            window.request_redraw();
-        }
-        self.flush(window);
-    }
 }
 
 impl<P: Platform> WindowHandler<Ws<P>> for Handler<P> {
@@ -746,7 +607,7 @@ impl<P: Platform> WindowHandler<Ws<P>> for Handler<P> {
         for k in &self.kept.kept {
             gfx.add_image(k.key, k.image.width, k.image.height, k.image.rgba.clone());
         }
-        let st = WinState { app, gfx, renderer: None, software: false, device_gen: 0, visible: Arc::default(), session_rev: 0, placement: Some(window.placement()), born, preview_rev: u64::MAX, backdrop_rev: u64::MAX, dark: None, selection_key: None, progress: None };
+        let st = WinState { app, gfx, surface: None, software: false, visible: Arc::default(), session_rev: 0, placement: Some(window.placement()), born, dark: None, selection_key: None, progress: None };
         self.windows.insert(id, st);
         self.active = Some(id);
         self.apply_startup_open(window);
@@ -777,8 +638,8 @@ impl<P: Platform> WindowHandler<Ws<P>> for Handler<P> {
         }
         let Some(st) = self.windows.get_mut(&id) else { return };
         if let Event::Resized { width, height } = event {
-            if let Some(r) = &mut st.renderer {
-                r.resize(width, height);
+            if let Some(surface) = &mut st.surface {
+                surface.renderer.resize(width, height);
             }
             st.app.set_maximized(window.is_maximized());
             st.placement = Some(window.placement());
@@ -814,7 +675,7 @@ impl<P: Platform> WindowHandler<Ws<P>> for Handler<P> {
         self.settings_replies(window);
         self.inject_due(window);
         let received_device = self.poll_gpu(false);
-        if (self.graphics.hw.is_some() && self.windows.get(&window.id()).is_some_and(|st| st.software)) || (cfg!(windows) && received_device && self.windows.get(&window.id()).is_some_and(|st| st.renderer.is_none())) {
+        if self.needs_device_redraw(window.id(), received_device) {
             window.request_redraw();
         }
         self.apply_opens(window);
@@ -936,114 +797,6 @@ impl<P: Platform> WindowHandler<Ws<P>> for Handler<P> {
 
 use flit_core::input::HitArea;
 
-fn filetime_now() -> i64 {
-    let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-    (unix + 11_644_473_600) * 10_000_000
-}
-
-static SHOWN: AtomicBool = AtomicBool::new(false);
-
-pub fn shown() -> bool {
-    SHOWN.load(Ordering::Acquire)
-}
-
-type Gpu<D> = (bool, Result<D, PlatformError>);
-
-struct Graphics<D> {
-    started: Instant,
-    replies: Receiver<Gpu<D>>,
-    hw: Option<D>,
-    sw: Option<D>,
-    pending: usize,
-}
-
-impl<D> Default for Graphics<D> {
-    fn default() -> Self {
-        Self { started: Instant::now(), replies: crossbeam_channel::never(), hw: None, sw: None, pending: 0 }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum GpuChoice {
-    Hardware,
-    Software,
-    Wait,
-    WaitUntil(Duration),
-    Unavailable,
-}
-
-fn gpu_choice(windows: bool, hardware: bool, software: bool, pending: usize, elapsed: Duration) -> GpuChoice {
-    if hardware {
-        GpuChoice::Hardware
-    } else if software && (!windows || pending == 0 || elapsed >= HARDWARE_WAIT) {
-        GpuChoice::Software
-    } else if pending == 0 {
-        GpuChoice::Unavailable
-    } else if windows && elapsed < HARDWARE_WAIT {
-        GpuChoice::WaitUntil(HARDWARE_WAIT - elapsed)
-    } else {
-        GpuChoice::Wait
-    }
-}
-
-impl<D> Graphics<D> {
-    fn poll(&mut self, block: bool, windows: bool) -> bool {
-        use crossbeam_channel::{RecvTimeoutError, TryRecvError};
-        let mut received_device = false;
-        while self.pending > 0 {
-            let reply = match self.replies.try_recv() {
-                Ok(msg) => Some(msg),
-                Err(TryRecvError::Disconnected) => None,
-                Err(TryRecvError::Empty) if !block => break,
-                Err(TryRecvError::Empty) => match gpu_choice(windows, self.hw.is_some(), self.sw.is_some(), self.pending, self.started.elapsed()) {
-                    GpuChoice::Wait => self.replies.recv().ok(),
-                    GpuChoice::WaitUntil(left) => match self.replies.recv_timeout(left) {
-                        Ok(msg) => Some(msg),
-                        Err(RecvTimeoutError::Disconnected) => None,
-                        Err(RecvTimeoutError::Timeout) => continue,
-                    },
-                    GpuChoice::Software if windows => {
-                        tracing::warn!("hardware graphics device did not respond within {HARDWARE_WAIT:?}; the window will use WARP");
-                        self.replies = crossbeam_channel::never();
-                        self.pending = 0;
-                        break;
-                    }
-                    _ => break,
-                },
-            };
-            let Some((software, result)) = reply else {
-                self.pending = 0;
-                break;
-            };
-            self.pending -= 1;
-            received_device |= result.is_ok();
-            match result {
-                Ok(d) if software => self.sw = Some(d),
-                Ok(d) => self.hw = Some(d),
-                Err(e) => tracing::warn!("graphics device (software: {software}): {e}"),
-            }
-        }
-        received_device
-    }
-
-    fn release(&mut self) {
-        *self = Self::default();
-    }
-}
-
-fn start_gpu<P: WindowPlatform>(wake: Wake) -> Result<Receiver<Gpu<Device<P>>>, PlatformError> {
-    let (tx, rx) = unbounded();
-    spawn("flit-gpu", move || {
-        for software in [true, false] {
-            if tx.send((software, P::Renderer::device(software))).is_err() {
-                break;
-            }
-            wake();
-        }
-    })?;
-    Ok(rx)
-}
-
 fn open_inbox<I: SingleInstance>(instance: Option<I>, wake: Wake) -> (OpenSink, Receiver<Open>) {
     let (tx, rx) = unbounded();
     let sink = Arc::new(Mutex::new(Some(tx)));
@@ -1058,11 +811,7 @@ pub fn run<P: Platform>(open: Open, instance: Option<P::Instance>, metrics: Opti
     let ws = Ws::<P>::new()?;
     let waker = ws.waker();
     let wake: Wake = Arc::new(move || waker.wake());
-    let mut graphics = Graphics::default();
-    if !background {
-        graphics.replies = start_gpu::<P>(wake.clone())?;
-        graphics.pending = 2;
-    }
+    let graphics = if background { Graphics::default() } else { graphics::start::<P>(wake.clone())? };
     let mut saved = state::load::<P>();
     let picking = picker.is_some();
     let settings_file = settings::file::<P>();
