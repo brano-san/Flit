@@ -791,20 +791,41 @@ struct NameItem<const N: usize> {
     idx: u32,
 }
 
-fn common_prefix_lengths(k: &SortKeys, indices: &[u32]) -> [usize; 256] {
+struct NamePrefixes {
+    at: usize,
+    skip: [usize; 256],
+}
+
+impl NamePrefixes {
+    fn split<'a>(&self, key: &'a [u8]) -> (u8, &'a [u8]) {
+        let bucket = key.get(self.at).copied().unwrap_or(0);
+        (bucket, &key[self.skip[bucket as usize]..])
+    }
+}
+
+fn common_prefix_lengths(k: &SortKeys, indices: &[u32]) -> NamePrefixes {
     #[cfg(test)]
     tests::PREFIX_TABLES.set(tests::PREFIX_TABLES.get() + 1);
+    let first = k.prefix[indices[0] as usize];
+    let mut differences = 0;
+    for &i in &indices[1..] {
+        differences |= first ^ k.prefix[i as usize];
+        if differences >> 56 != 0 {
+            break;
+        }
+    }
+    let at = differences.leading_zeros() as usize / 8;
     let mut prefixes: [Option<&[u8]>; 256] = [None; 256];
     for &i in indices {
         let key = k.key(i);
-        let head = key.first().copied().unwrap_or(0);
+        let head = key.get(at).copied().unwrap_or(0);
         let prefix = prefixes[head as usize].get_or_insert(key);
-        if prefix.len() > 1 && !key.starts_with(prefix) {
+        if (prefix.len() > at + 1 || prefix.len() > key.len()) && !key.starts_with(prefix) {
             let len = prefix.iter().zip(key).take_while(|(a, b)| a == b).count();
             *prefix = &prefix[..len];
         }
     }
-    prefixes.map(|p| p.map_or(0, <[u8]>::len))
+    NamePrefixes { at, skip: prefixes.map(|p| p.map_or(0, <[u8]>::len)) }
 }
 
 fn visible_indices(l: &Listing, view: &ViewSpec, out: &mut Vec<u32>) {
@@ -818,7 +839,7 @@ fn visible_indices(l: &Listing, view: &ViewSpec, out: &mut Vec<u32>) {
     }
 }
 
-fn needs_long_prefix(k: &SortKeys, indices: &[u32], skip: &[usize; 256]) -> bool {
+fn needs_long_prefix(k: &SortKeys, indices: &[u32], prefixes: &NamePrefixes) -> bool {
     const SHORT: usize = 6 + 4;
     const LONG: usize = 6 + 12;
     let mut previous: [Option<&[u8]>; 64] = [None; 64];
@@ -826,9 +847,7 @@ fn needs_long_prefix(k: &SortKeys, indices: &[u32], skip: &[usize; 256]) -> bool
     let threshold = indices.len().div_ceil(stride).div_ceil(8);
     let mut collisions = 0;
     for &i in indices.iter().step_by(stride) {
-        let key = k.key(i);
-        let first = key.first().copied().unwrap_or(0);
-        let rest = &key[skip[first as usize]..];
+        let (first, rest) = prefixes.split(k.key(i));
         if rest.len() <= SHORT {
             continue;
         }
@@ -862,15 +881,10 @@ fn sort_names(l: &Listing, k: &SortKeys, view: &ViewSpec, out: &mut Vec<u32>) {
     }
 }
 
-fn sort_name_items<const N: usize>(l: &Listing, k: &SortKeys, spec: SortSpec, out: &mut Vec<u32>, skip: Option<&[usize; 256]>) {
+fn sort_name_items<const N: usize>(l: &Listing, k: &SortKeys, spec: SortSpec, out: &mut Vec<u32>, prefixes: Option<&NamePrefixes>) {
     let item = |i: u32| {
         let key = k.key(i);
-        let (first, rest) = if let Some(skip) = skip {
-            let first = key.first().copied().unwrap_or(0);
-            (first, &key[skip[first as usize]..])
-        } else {
-            (0, key)
-        };
+        let (first, rest) = prefixes.map_or((0, key), |p| p.split(key));
         let mut bytes = [0; 8];
         bytes[1] = first;
         let n = rest.len().min(6);

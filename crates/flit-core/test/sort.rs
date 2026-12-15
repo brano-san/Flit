@@ -54,6 +54,8 @@ fn check_numbered_series(name: fn(usize, usize) -> String) {
     assert_eq!(out.len(), l.len());
     assert!(is_sorted(&l, &keys, &v, &out));
     assert_eq!(full, 0);
+    let rows: Vec<_> = (0..l.len() as u32).collect();
+    assert!(!needs_long_prefix(&keys, &rows, &common_prefix_lengths(&keys, &rows)));
 }
 
 #[test]
@@ -269,7 +271,7 @@ fn compact_prefixes_preserve_empty_keys_shorter_names_and_ties_in_both_direction
 
 #[test]
 fn extended_prefixes_resolve_long_ties_and_preserve_folder_priority() {
-    let (mut l, mut k) = listing(&[("data.csv", 0, false)]);
+    let (mut l, mut k) = listing(&[("data.csv", 0, false), ("notes.txt", 0, false)]);
     for i in 0..256 {
         let name = format!("Download_{:05}_common_suffix_{}", i % 53, i % 3);
         l.push(name.as_bytes(), Meta { attrs: if i % 7 == 0 { attr::DIR } else { 0 }, ..Default::default() });
