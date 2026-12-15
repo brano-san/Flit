@@ -1,13 +1,13 @@
-#![allow(dead_code)]
-
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::fs::File;
+use std::io::Write;
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use flit_core::text::Subpixel;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock};
+#[cfg(test)]
 use std::time::{Duration, Instant};
 
 pub const SANS: &[u8] = include_bytes!("../assets/FlitSans.ttf");
@@ -39,16 +39,16 @@ impl Resolved {
         let mut line = |kind: &str, f: &FontFile| {
             let path = f.path.as_os_str().as_bytes();
             if !path.contains(&b'\n') && !path.is_empty() {
-                out.extend_from_slice(format!("{kind}\t{}\t", f.index).as_bytes());
+                let _ = write!(out, "{kind}\t{}\t", f.index);
                 out.extend_from_slice(path);
                 out.push(b'\n');
             }
         };
-        let pairs = [("ui", &self.ui), ("mono", &self.mono), ("fam", &self.family.as_ref().map(|f| f.1.clone()))];
-        for (kind, pair) in pairs {
+        let pairs = [("ui", "uib", self.ui.as_ref()), ("mono", "monob", self.mono.as_ref()), ("fam", "famb", self.family.as_ref().map(|f| &f.1))];
+        for (kind, bold_kind, pair) in pairs {
             if let Some([regular, bold]) = pair {
                 line(kind, regular);
-                line(&format!("{kind}b"), bold);
+                line(bold_kind, bold);
             }
         }
         for f in &self.fallback {
@@ -56,7 +56,7 @@ impl Resolved {
         }
         if let Some((name, _)) = &self.family {
             if !name.contains('\n') {
-                out.extend_from_slice(format!("name\t{name}\n").as_bytes());
+                let _ = writeln!(out, "name\t{name}");
             }
         }
         out
@@ -579,7 +579,9 @@ fn desktop() -> Desktop {
 pub struct Live {
     pub fc: Option<Fontconfig>,
     pub resolved: Resolved,
+    #[cfg(test)]
     pub init: Duration,
+    #[cfg(test)]
     pub total: Duration,
 }
 
@@ -609,8 +611,10 @@ pub fn fonts() -> &'static Fonts {
 }
 
 fn resolve_live(family: Option<&str>) -> Live {
+    #[cfg(test)]
     let start = Instant::now();
     let fc = Fontconfig::load();
+    #[cfg(test)]
     let init = start.elapsed();
     let desk = desktop();
     let resolved = fc.as_ref().map(|fc| fc.resolve(family, desk.family.as_deref())).unwrap_or_default();
@@ -619,7 +623,14 @@ fn resolve_live(family: Option<&str>) -> Live {
         p.0 = desk.prefs;
         p.1 = fc_prefs;
     });
-    Live { fc, resolved, init, total: start.elapsed() }
+    Live {
+        fc,
+        resolved,
+        #[cfg(test)]
+        init,
+        #[cfg(test)]
+        total: start.elapsed(),
+    }
 }
 
 impl Fonts {

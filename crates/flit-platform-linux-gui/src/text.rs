@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use crate::fonts::{self, FontFile, Hinting, Pair};
 use flit_core::hash::FxHashMap;
 use flit_core::text::{FontFamily, FontMetrics, FontStyle, GlyphBitmap, GlyphKey, GlyphMode, ShapedGlyph, ShapedText, Subpixel, TextBackend};
@@ -284,7 +282,8 @@ impl LinuxText {
         t
     }
 
-    pub fn fonts_ready(&self) -> bool {
+    #[cfg(test)]
+    fn fonts_ready(&self) -> bool {
         self.adopted
     }
 
@@ -432,7 +431,8 @@ impl LinuxText {
         self.buffer = Some(buffer);
     }
 
-    pub fn set_hinting(&mut self, hinting: Hinting) {
+    #[cfg(test)]
+    fn set_hinting(&mut self, hinting: Hinting) {
         self.hinting = hinting;
     }
 
