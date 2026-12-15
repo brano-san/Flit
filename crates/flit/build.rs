@@ -5,7 +5,7 @@ use std::process::Command;
 mod build_id;
 
 const RT_ICON: u16 = 3;
-const AGENT_SOURCES: [&str; 8] = ["crates/flit-platform-linux", "crates/flit-proto", "crates/flit-core", "crates/flit-platform", "crates/flit-search", "Cargo.toml", "Cargo.lock", ".cargo/config.toml"];
+const AGENT_CRATES: [&str; 5] = ["flit-platform-linux", "flit-proto", "flit-core", "flit-platform", "flit-search"];
 const AGENTS: [(&str, &str, &str); 2] = [("x64", "FLIT_WSL_AGENT_X64", "x86_64-unknown-linux-musl"), ("arm64", "FLIT_WSL_AGENT_ARM64", "aarch64-unknown-linux-musl")];
 const OUTER_BUILD_ENV: [&str; 6] = ["RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_RUSTFLAGS", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER", "CARGO_BUILD_TARGET"];
 const RT_GROUP_ICON: u16 = 14;
@@ -102,7 +102,15 @@ fn version_res(res: &mut Vec<u8>) {
 }
 
 fn build_agent(root: &Path, target: &str) -> Option<PathBuf> {
-    AGENT_SOURCES.iter().for_each(|s| println!("cargo:rerun-if-changed={}", root.join(s).display()));
+    for name in AGENT_CRATES {
+        let dir = root.join("crates").join(name);
+        for input in ["Cargo.toml", "src"] {
+            println!("cargo:rerun-if-changed={}", dir.join(input).display());
+        }
+    }
+    for input in ["crates/flit-core/build.rs", "crates/flit-core/lang", "Cargo.toml", "Cargo.lock", ".cargo/config.toml"] {
+        println!("cargo:rerun-if-changed={}", root.join(input).display());
+    }
     let dir = std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| root.join("target"), PathBuf::from).join("wsl-agent");
     let mut cargo = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
     cargo.current_dir(root).args(["build", "--quiet", "--locked", "-p", "flit-platform-linux", "--bin", "flit-wsl-agent", "--features", "agent", "--profile", "wsl-agent", "--target", target, "--target-dir"]).arg(&dir);

@@ -20,9 +20,21 @@ foreach ($crate in $Crates) {
     $env:CARGO_MANIFEST_DIR = $current
     $output = & $script
     if ($LASTEXITCODE -or ($output -match [regex]::Escape($previous))) { throw "$crate used the previous workspace" }
+    $inputs = $output | Where-Object { $_ -like 'cargo:rerun-if-changed=*' } | ForEach-Object { [IO.Path]::GetFullPath($_.Split('=', 2)[1]) }
     if ($crate -eq 'flit-core') {
         if (-not (Test-Path (Join-Path $env:OUT_DIR 'strings.rs'))) { throw 'Missing catalogs' }
+        if ($inputs -notcontains (Join-Path $current 'lang')) { throw 'Missing catalog directory dependency' }
     } else {
+        foreach ($name in 'flit-platform-linux','flit-platform','flit-core','flit-proto','flit-search') {
+            $dir = Join-Path $root "crates\$name"
+            if ($inputs -contains $dir) { throw "Tests and benchmarks in $name invalidate the agent" }
+            foreach ($part in 'src','Cargo.toml') {
+                if ($inputs -notcontains (Join-Path $dir $part)) { throw "Missing agent dependency $name/$part" }
+            }
+        }
+        foreach ($part in 'crates\flit-core\build.rs','crates\flit-core\lang','Cargo.toml','Cargo.lock','.cargo\config.toml') {
+            if ($inputs -notcontains (Join-Path $root $part)) { throw "Missing agent dependency $part" }
+        }
         $agent = Join-Path $target 'wsl-agent/x86_64-unknown-linux-musl/wsl-agent/flit-wsl-agent'
         $hash = (Get-FileHash -LiteralPath $agent -Algorithm SHA256).Hash.Substring(0, 16).ToLowerInvariant()
         $images = Get-Content -Raw -LiteralPath (Join-Path $env:OUT_DIR 'wsl_agent.rs')
