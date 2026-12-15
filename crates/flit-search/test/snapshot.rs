@@ -1,6 +1,34 @@
 use super::*;
 use crate::index::Order;
 
+thread_local! {
+    pub(super) static PROBE_BYTES: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+#[test]
+#[ignore]
+fn snapshot_probe_io() {
+    let mut v = sample();
+    for k in 0..300_000 {
+        let name = format!("Report{k:06}.txt");
+        v.upsert(&IndexRecord { id: k + 100, parent: 10, name: name.as_bytes(), size: k, modified: 8, attrs: 0 });
+    }
+    v.commit();
+    let mut bytes = Vec::new();
+    save(&v, Default::default(), &mut bytes);
+    assert_eq!(bytes.len(), 16_200_245);
+    let hash = fnv1a(&bytes);
+    assert_eq!(hash, 16_300_370_399_143_449_842);
+    PROBE_BYTES.set(Some(0));
+    let (loaded, cp) = load(&bytes).unwrap();
+    let initialized = PROBE_BYTES.take().unwrap();
+    let mut saved = Vec::new();
+    save(&loaded, cp, &mut saved);
+    assert!(bytes == saved);
+    assert!(initialized > 0 && initialized < bytes.len());
+    println!("snapshot len={} hash={hash} initialized={initialized}", bytes.len());
+}
+
 fn sample() -> VolumeIndex {
     let mut v = VolumeIndex::new("C:", br"C:\", b'\\');
     v.upsert(&IndexRecord { id: 5, parent: 5, name: b".", size: 0, modified: 0, attrs: attr::DIR });

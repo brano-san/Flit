@@ -168,10 +168,20 @@ fn load_with(bytes: &[u8], bulk: bool) -> Result<(VolumeIndex, Checkpoint), Stri
 }
 
 fn block_size() -> usize {
-    let chunks = if cfg!(test) { 2 } else { (rayon::current_num_threads() * 2).clamp(8, 32) };
-    chunks * FRESH_CHUNK
+    #[cfg(test)]
+    if tests::PROBE_BYTES.get().is_none() {
+        return 2 * FRESH_CHUNK;
+    }
+    (rayon::current_num_threads() * 2).clamp(8, 32) * FRESH_CHUNK
 }
-const READ: usize = if cfg!(test) { 1 << 12 } else { 1 << 22 };
+
+fn read_size() -> usize {
+    #[cfg(test)]
+    if tests::PROBE_BYTES.get().is_none() {
+        return 1 << 12;
+    }
+    1 << 22
+}
 
 enum Sum {
     Fnv(u64),
@@ -244,9 +254,11 @@ impl<R: Read> Stream<R> {
                 self.pos -= self.mark;
                 self.mark = 0;
             }
-            let want = (need - (self.end - self.pos)).max(READ).min(usize::try_from(self.left).unwrap_or(usize::MAX));
+            let want = (need - (self.end - self.pos)).max(read_size()).min(usize::try_from(self.left).unwrap_or(usize::MAX));
             let at = self.end;
             if self.buf.len() < at + want {
+                #[cfg(test)]
+                tests::PROBE_BYTES.set(tests::PROBE_BYTES.get().map(|n| n + (at + want - self.buf.len())));
                 self.buf.resize(at + want, 0);
             }
             match self.r.read(&mut self.buf[at..at + want]) {

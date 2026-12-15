@@ -8,6 +8,30 @@ use std::collections::HashMap;
 use std::io::PipeWriter;
 use std::path::Path;
 
+#[path = "../../../tools/measure/allocations.rs"]
+mod allocations;
+
+#[test]
+#[ignore]
+fn writer_io_probe() {
+    let (tx, rx) = unbounded();
+    let mut batch = EntryBatch::default();
+    for i in 0..4096 {
+        batch.push(format!("Документ {i:04}.txt").as_bytes(), Meta { size: i, ..Default::default() });
+    }
+    let event = Event::Entries { id: 42, batch };
+    tx.send(event.clone()).unwrap();
+    drop(tx);
+    let mut buf = Vec::with_capacity(256 << 10);
+    let (calls, size) = allocations::count(|| write_loop(&mut buf, hello("abc".into()), rx));
+    println!("writer calls={calls} bytes={size} len={}", buf.len());
+    assert_eq!(buf.len(), 126873);
+    let mut input = buf.as_slice();
+    read_hello(&mut input, &hello("abc".into())).unwrap();
+    assert_eq!(read_frame::<_, Event>(&mut input, &mut Vec::new()).unwrap(), event);
+    assert!(input.is_empty());
+}
+
 thread_local! {
     pub(super) static REJECT_SIZE_WORKER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }

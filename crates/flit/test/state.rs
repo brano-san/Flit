@@ -11,6 +11,24 @@ impl<const HAS_STATE_DIR: bool> ProfilePlatform for TestProfile<HAS_STATE_DIR> {
 }
 
 #[test]
+#[ignore]
+fn profile_io_probe() {
+    let _guard = crate::IO_PROBE.lock().unwrap();
+    let saved = classic();
+    for (n, expected_len, expected_hash) in [(0, 1201, 15296286867709790084u64), (1000, 377199, 11777081346401327164)] {
+        for i in 0..n {
+            saved.persisted.folders.put(folder_key(&loc(&format!(r"D:\media\{i}"))), saved.persisted.view);
+        }
+        let bytes = saved.encode().unwrap();
+        let hash = bytes.iter().fold(0u64, |h, &b| h.wrapping_mul(31).wrapping_add(b as u64));
+        assert_eq!((bytes.len(), hash), (expected_len, expected_hash));
+        let (output, calls, size, _, _) = crate::allocations::sample(|| saved.encode().unwrap());
+        assert_eq!(output, bytes);
+        println!("state {n} calls={calls} bytes={size} len={} hash={hash}", output.len());
+    }
+}
+
+#[test]
 fn window_state_is_written_only_when_the_profile_has_a_state_directory() {
     let scratch = crate::find::tests::Scratch::new("state-profile", &["profile/"]);
     let state = classic();
