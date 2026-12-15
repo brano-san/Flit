@@ -106,9 +106,6 @@ fn at_volume_root(v: &VolumeIndex, path: &FsPath) -> bool {
 }
 
 fn path_ids(v: &VolumeIndex, path: &FsPath, cancel: Cancel<'_>) -> Option<Vec<u32>> {
-    let name = lowercase(path.file_name());
-    let perm = &v.perms[Order::Name as usize];
-    let start = perm.partition_point(|&i| v.lower_name(i) < name.as_slice());
     let root = v.root.strip_suffix(&[v.sep]).unwrap_or(&v.root);
     let components: Vec<_> = path.as_bytes()[root.len()..].rsplit(|&b| b == v.sep).filter(|c| !c.is_empty()).collect();
     let matches = |mut i| {
@@ -121,6 +118,20 @@ fn path_ids(v: &VolumeIndex, path: &FsPath, cancel: Cancel<'_>) -> Option<Vec<u3
         at_root(v, i)
     };
     let mut ids = Vec::new();
+    if v.pending() != 0 {
+        for i in 0..v.len() as u32 {
+            if (i as usize).is_multiple_of(MIN_CHUNK) && cancel() {
+                return None;
+            }
+            if v.listed(i) && matches(i) {
+                ids.push(i);
+            }
+        }
+        return Some(ids);
+    }
+    let name = lowercase(path.file_name());
+    let perm = &v.perms[Order::Name as usize];
+    let start = perm.partition_point(|&i| v.lower_name(i) < name.as_slice());
     for (n, &i) in perm[start..].iter().take_while(|&&i| v.lower_name(i) == name).enumerate() {
         if n.is_multiple_of(MIN_CHUNK) && cancel() {
             return None;
@@ -751,7 +762,7 @@ impl Engine {
                 continue;
             }
             let before = total;
-            let (kind, pos) = if query.terms.is_empty() && access.is_none() {
+            let (kind, pos) = if query.terms.is_empty() && access.is_none() && v.pending() == 0 {
                 let perm = &v.perms[order as usize];
                 if scope.is_empty() {
                     total += perm.len() as u64;

@@ -165,6 +165,43 @@ fn sort_click_resorts_and_diffs_apply() {
 }
 
 #[test]
+fn background_sort_keeps_files_revealed_before_either_watch_batch_order() {
+    for reverse in [false, true] {
+        let mut app = app_at(r"C:\work");
+        publish(&mut app, ViewSpec::default(), true, &[("alpha", 0), ("beta", attr::HIDDEN)]);
+        app.drain_effects().for_each(drop);
+        let header = |app: &App, column| app.layout.cols[app.layout.columns.iter().position(|&c| c == column).unwrap()];
+        let size = header(&app, Column::Size);
+        click(&mut app, size);
+        resort_now(&mut app);
+        let name = header(&app, Column::Name);
+        click(&mut app, name);
+        let (tab, gen, view, snap) = app.drain_effects().find_map(|e| if let Effect::Resort { tab, gen, view, snap } = e { Some((tab, gen, view, snap)) } else { None }).unwrap();
+        assert_eq!(view.sort.field, SortField::Name);
+        let mut order = Vec::new();
+        sort::sort(&snap.listing, &snap.keys, view, &mut order);
+        assert_eq!(order, [0]);
+        let modified = |name: &str, size| DirChange { label: crate::listing::Label::Keep, kind: ChangeKind::Modified, name: name.into(), meta: Some(Meta { size, ..Default::default() }) };
+        let mut gfx = Gfx::new(Mono, 1024);
+        app.on_provider_event(ProviderEvent::Changes { tab, gen, changes: vec![modified("beta", 1)] }, t0());
+        app.frame(&mut gfx, t0());
+        assert_eq!(app.tab().view.as_ref().unwrap().rows(), [1, 0]);
+        app.on_resorted(tab, gen, view, snap.listing.len(), order);
+        assert_eq!(app.tab().view.as_ref().unwrap().rows().len(), 2);
+        resort_now(&mut app);
+        let mut changes = vec![modified("alpha", 30), modified("beta", 20)];
+        if reverse {
+            changes.reverse();
+        }
+        app.on_provider_event(ProviderEvent::Changes { tab, gen, changes }, t0());
+        app.frame(&mut gfx, t0());
+        let v = app.tab().view.as_ref().unwrap();
+        assert_eq!(v.rows(), [0, 1]);
+        assert_eq!(v.listing().entries[1].size, 20);
+    }
+}
+
+#[test]
 fn frame_draws_and_requests_icons() {
     let mut app = app_at(r"C:\x");
     let names: Vec<String> = (0..1000).map(|i| format!("file{i}.txt")).collect();

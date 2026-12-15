@@ -141,6 +141,13 @@ fn typing(c: &mut Criterion) {
         });
     }
     let prefix = "Отчёт за декабрь — ".repeat(6);
+    let name = format!("{prefix}012345.txt");
+    let mut key = Vec::with_capacity(name.len());
+    bench(c, "long_prefix_key", || {
+        key.clear();
+        sort::encode_key(black_box(name.as_bytes()), CaseMode::Insensitive, &mut key);
+        black_box(&key);
+    });
     let input: Vec<_> = (0..100_000).map(|i| (format!("{prefix}{:06}.txt", (i * 7919) % 100_000).encode_utf16().collect(), Meta::default())).collect();
     let build = || snapshot(path.clone(), &input, ViewSpec::default(), 1);
     bench(c, "long_prefix_snapshot_100k", build);

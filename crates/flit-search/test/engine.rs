@@ -97,6 +97,41 @@ fn prefix_search_includes_pending_inserts_in_the_current_order() {
 }
 
 #[test]
+fn pending_changes_are_visible_to_empty_queries_and_path_scopes() {
+    let mut v = VolumeIndex::new("C:", b"C:\\", b'\\');
+    put(&mut v, 1, 1, ".", 0, 0, true);
+    put(&mut v, 2, 1, "zzz", 0, 0, true);
+    put(&mut v, 3, 1, "old", 1, 0, false);
+    put(&mut v, 4, 2, "file.txt", 1, 0, false);
+    v.commit();
+    let mut e = ready(Engine { volumes: vec![v], version: 1 });
+    let v = &mut e.volumes[0];
+    put(v, 2, 1, "aaa", 0, 0, true);
+    v.remove(3);
+    v.remove(4);
+    put(v, 4, 2, "file.txt", 1, 0, false);
+    let path = FsPath::parse(r"C:\aaa").unwrap();
+    let mut under = parse("file*", clock()).unwrap();
+    under.paths.under = Some(path.clone());
+    let mut parent = parse("", clock()).unwrap();
+    parent.paths.parent = Some(path.clone());
+    let mut exclude = parse("file*", clock()).unwrap();
+    exclude.paths.exclude.push(path);
+    for committed in [false, true] {
+        if committed {
+            e.volumes[0].commit();
+            e.build_order(Order::Path);
+        }
+        for key in [SortKey::Name, SortKey::Path, SortKey::Size, SortKey::Modified] {
+            let sort = Sort { key, descending: false };
+            let counts = [&under, &parent, &exclude].map(|q| e.search(q, sort, &|| false).unwrap().total);
+            assert_eq!(counts, [1, 1, 0]);
+            assert_eq!(names(&e, "", key, false), [r"C:\aaa", r"C:\aaa\file.txt"]);
+        }
+    }
+}
+
+#[test]
 fn filters_and_sorts_across_volumes() {
     let e = sample();
     assert_eq!(names(&e, "report", SortKey::Name, false), [r"C:\Projects\report-old.txt", r"D:\backup\report.bak", r"C:\Projects\src\Report.TXT"]);

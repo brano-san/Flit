@@ -221,10 +221,13 @@ fn a_snapshot_rewritten_between_the_two_reads_is_refused_without_a_partial_index
     let mut buf = Vec::new();
     save(&sample(), Checkpoint::default(), &mut buf);
     let at = buf.windows(10).position(|w| w == b"report.pdf").unwrap();
-    let mut later = buf.clone();
-    later[at..at + 6].copy_from_slice(b"REPORT");
     let (whole, _) = load_from(Rewritten { first: io::Cursor::new(buf.clone()), later: io::Cursor::new(buf.clone()), seeks: 0 }, true).unwrap();
     assert_eq!(rows(&whole), rows(&sample()));
-    let error = load_from(Rewritten { first: io::Cursor::new(buf), later: io::Cursor::new(later), seeks: 0 }, true).err().unwrap();
-    assert!(error.contains("changed while loading"), "{error}");
+    for replacement in [b"REPORT", b"budget"] {
+        let mut later = buf.clone();
+        later[at..at + 6].copy_from_slice(replacement);
+        assert!(load(&later).is_err());
+        let error = load_from(Rewritten { first: io::Cursor::new(buf.clone()), later: io::Cursor::new(later), seeks: 0 }, true).err().unwrap();
+        assert!(error.contains("changed while loading"), "{error}");
+    }
 }

@@ -235,10 +235,9 @@ impl App {
         }
         if let Some(k) = self.tabs.items.iter().position(|t| t.id == tab && t.gen == gen && t.view_spec == view) {
             if let Some(v) = &mut self.tabs.items[k].view {
-                if base_len > v.listing().len() {
+                if v.try_merge_order(order, view, base_len).is_err() {
                     return self.resort(k);
                 }
-                v.merge_order(order, view, base_len);
                 self.dirty |= k == self.tabs.cur;
             }
         }

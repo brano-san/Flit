@@ -44,6 +44,22 @@ fn repeated_recycle_names_share_one_candidate_and_promote_in_listing_order() {
 }
 
 #[test]
+fn duplicate_runs_skip_deleted_and_nested_names_before_resuming() {
+    let mut s = snap(&["same", "same", "same", "same", "same", "same", "same"]);
+    let snap = Arc::make_mut(&mut s);
+    snap.listing.mark_deleted(3);
+    snap.listing.entries[5].attrs |= attr::NESTED;
+    snap.listing.nested = 1;
+    snap.order.retain(|&i| i != 3 && i != 5);
+    let mut view = DirView::new(s);
+    for i in [0, 1, 2, 4, 6] {
+        assert_eq!(view.find(b"same"), Some(i));
+        view.apply(&change(ChangeKind::Removed, "same", 0));
+    }
+    assert_eq!(view.find(b"same"), None);
+}
+
+#[test]
 fn colliding_duplicate_names_advance_independently_and_reset_on_replace() {
     let a = "Report 168.txt";
     let b = "Report 300.txt";
@@ -141,6 +157,31 @@ fn first_addition_to_a_packed_snapshot_keeps_capacity_bounded() {
 }
 
 #[test]
+fn graft_into_a_packed_tree_reserves_the_child_name_and_parent_path() {
+    let mut s = snap(&vec!["folder0"; 10_000]);
+    let packed = Arc::make_mut(&mut s);
+    packed.view.tree = true;
+    for entry in &mut packed.listing.entries {
+        entry.attrs = attr::DIR;
+    }
+    packed.listing.shrink();
+    packed.keys.shrink();
+    packed.order.shrink_to_fit();
+    let mut view = DirView::new(s);
+    let mut child = Listing::default();
+    child.push(b"child", Meta::default());
+    let folder = vec![b'x'; 8000];
+    assert_eq!(view.graft(&folder, &child), 1);
+    let listing = view.listing();
+    assert_eq!(listing.folder(10_000), folder);
+    assert_eq!(listing.name(10_000), b"child");
+    assert_eq!(view.snap().keys.len(), listing.len());
+    assert!(listing.entries.capacity() < 12_000, "{}", listing.entries.capacity());
+    assert!(listing.names.capacity() < 90_000, "{}", listing.names.capacity());
+    assert!(view.snap().order.capacity() < 12_000);
+}
+
+#[test]
 fn diffs_keep_order_and_indices() {
     let mut v = DirView::new(snap(&["b", "d", "f"]));
     v.set_selected(1, true);
@@ -196,6 +237,17 @@ fn merge_after_concurrent_changes() {
     v.apply(&change(ChangeKind::Removed, "c", 0));
     v.merge_order(order, view, 2);
     assert_eq!(rows(&v), ["b", "a"]);
+}
+
+#[test]
+fn merging_an_order_keeps_rows_that_traded_visibility_and_new_entries() {
+    let mut v = DirView::new(snap(&["alpha", "beta"]));
+    let hidden = |name: &str| DirChange { meta: Some(Meta { attrs: attr::HIDDEN, ..Default::default() }), ..change(ChangeKind::Modified, name, 0) };
+    v.apply(&hidden("beta"));
+    let order = v.snap.order.clone();
+    v.apply_all([hidden("alpha"), change(ChangeKind::Modified, "beta", 1), change(ChangeKind::Added, "gamma", 2)]);
+    v.merge_order(order, ViewSpec::default(), 2);
+    assert_eq!(rows(&v), ["beta", "gamma"]);
 }
 
 #[test]

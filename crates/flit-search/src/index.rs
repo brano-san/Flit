@@ -681,6 +681,7 @@ impl VolumeIndex {
             }
         }
         if dropped.len() == perm.len() {
+            room(self.settled, &mut perm, fresh.len().saturating_sub(dropped.len()));
             perm.clear();
             perm.extend_from_slice(fresh);
             self.perms[o] = perm;
@@ -721,7 +722,19 @@ impl VolumeIndex {
             end = p;
         }
         self.perms[o] = perm;
-        first_dropped.min(points.first().copied().unwrap_or(usize::MAX))..kept + fresh.len()
+        let inserted = points.first().copied().unwrap_or(usize::MAX);
+        let range = first_dropped.min(inserted)..kept + fresh.len();
+        if range.len() > self.ranks[o].len() / 2 && !fresh.is_empty() && fresh.len() == dropped.len() && dropped.last() == Some(&(first_dropped + fresh.len() - 1)) && points.last() == Some(&inserted) {
+            let shift = if inserted < first_dropped { fresh.len() as u32 } else { (fresh.len() as u32).wrapping_neg() };
+            let moved = range.start as u32..range.end as u32;
+            for rank in &mut self.ranks[o] {
+                if moved.contains(rank) {
+                    *rank = rank.wrapping_add(shift);
+                }
+            }
+            return inserted..inserted + fresh.len();
+        }
+        range
     }
 
     fn before(&self, order: Order, a: u32, b: u32) -> bool {

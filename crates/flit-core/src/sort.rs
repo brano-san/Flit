@@ -382,8 +382,9 @@ const fn ranks<const N: usize>(alphabet: &[char], first: char) -> [u8; N] {
     table
 }
 
+const CYRILLIC_RANKS: [u8; 'ґ' as usize - 'а' as usize + 1] = ranks(&CYRILLIC, 'а');
+
 fn script_rank(c: char) -> Option<(u8, u8)> {
-    const CYRILLIC_RANKS: [u8; 'ґ' as usize - 'а' as usize + 1] = ranks(&CYRILLIC, 'а');
     const GREEK_RANKS: [u8; 'ω' as usize - 'α' as usize + 1] = ranks(&GREEK, 'α');
     let base = match c {
         'ё' | 'ѐ' => 'е',
@@ -422,9 +423,15 @@ fn letter(c: char) -> Letter {
 #[inline]
 fn push_letter(out: &mut Vec<u8>, cp: u32, sensitive: bool) {
     let Some(c) = char::from_u32(cp) else { return name::push_cp(out, cp) };
-    let lower = c.to_lowercase().next().unwrap_or(c);
-    let upper = u8::from(lower != c);
-    match letter(lower) {
+    let (weight, upper) = match c {
+        'А'..='Я' => (Letter::Script(CYRILLIC_LEAD, CYRILLIC_RANKS[c as usize - 'А' as usize]), 1),
+        'а'..='я' => (Letter::Script(CYRILLIC_LEAD, CYRILLIC_RANKS[c as usize - 'а' as usize]), 0),
+        _ => {
+            let lower = c.to_lowercase().next().unwrap_or(c);
+            (letter(lower), u8::from(lower != c))
+        }
+    };
+    match weight {
         Letter::Latin(base) if sensitive => out.extend(base.iter().map(|b| LETTERS + 2 * (b - b'a') + upper)),
         Letter::Latin(base) => out.extend(base.iter().map(|b| LETTERS + (b - b'a'))),
         Letter::Script(lead, rank) if sensitive => out.extend_from_slice(&[lead, 2 * rank + upper]),
