@@ -397,6 +397,9 @@ fn each_entry(buf: &[u64], used: usize, record: DirectoryRecord, f: &mut EntryVi
             let attrs = map_attrs((*e).FileAttributes, (*e).EaSize);
             (name, Meta { size: (*e).EndOfFile as u64, modified: (*e).LastWriteTime, created: (*e).CreationTime, attrs }, id, (*e).LastAccessTime, (*e).FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0)
         };
+        if name.len() > u16::MAX as usize / 3 && char::decode_utf16(name.iter().copied()).map(|unit| unit.map_or(3, char::len_utf8)).sum::<usize>() > u16::MAX as usize {
+            return Err(invalid());
+        }
         if name != [b'.' as u16] && name != [b'.' as u16, b'.' as u16] {
             f(name, meta, id, accessed, reparse);
         }

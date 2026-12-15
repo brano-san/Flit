@@ -397,3 +397,25 @@ fn a_failed_size_query_returns_its_ntstatus() {
     assert_eq!(counts, DirStats::default());
     assert!(scan(&invalid, &|| false, &mut counts, |_| unreachable!()).is_ok());
 }
+
+#[test]
+fn names_too_wide_for_a_listing_are_rejected_after_measuring_wtf8() {
+    for (record, header) in [(DirectoryRecord::Full, offset_of!(FILE_FULL_DIR_INFORMATION, FileName)), (DirectoryRecord::WithId, offset_of!(FILE_ID_BOTH_DIR_INFORMATION, FileName))] {
+        let units = u16::MAX as usize / 3;
+        let mut buf = vec![0u64; (header + (units + 1) * 2).div_ceil(8)];
+        let field = offset_of!(FILE_FULL_DIR_INFORMATION, FileNameLength);
+        for extra in [0, 1] {
+            let len = (units + extra) * 2;
+            buf[field / 8] = (len as u64) << (8 * (field % 8));
+            for i in 0..units + extra {
+                let at = header + i * 2;
+                let unit = if i < extra { 97 } else { 0x4e00 };
+                let shift = 8 * (at % 8);
+                buf[at / 8] = (buf[at / 8] & !(0xffff << shift)) | (unit << shift);
+            }
+            let mut delivered = 0;
+            let result = each_entry(&buf, header + len, record, &mut |_, _, _, _, _| delivered += 1);
+            assert_eq!((result.is_ok(), delivered), (extra == 0, usize::from(extra == 0)));
+        }
+    }
+}
