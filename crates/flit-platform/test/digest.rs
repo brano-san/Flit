@@ -59,3 +59,32 @@ fn a_cancelled_job_stops() {
     let job = Job::new(ctl, Box::new(|_| {}), Box::new(|_| {}));
     assert_eq!(hash_file(&f.path(), &[HashKind::Sha256], &job).unwrap_err().message, CANCELLED);
 }
+
+#[test]
+fn a_backend_failure_keeps_its_code_and_never_completes_the_item() {
+    struct Reject;
+
+    impl FileDigest for Reject {
+        fn new(_: HashKind) -> Result<Self, PlatformError> {
+            Ok(Self)
+        }
+
+        fn update(&mut self, _: &[u8]) -> Result<(), PlatformError> {
+            Err(PlatformError::new(73, "update failed"))
+        }
+
+        fn finish(self) -> Result<Vec<u8>, PlatformError> {
+            Err(PlatformError::new(74, "finish failed"))
+        }
+    }
+
+    for (name, data, expected) in [("update", &b"abc"[..], 73), ("finish", &b""[..], 74)] {
+        let file = TempFile::new(name, data);
+        for kinds in [&HashKind::ALL[..1], &HashKind::ALL[..2]] {
+            let job = Job::detached(Resolve::Skip);
+            let error = hash_open_file::<Reject>(File::open(&file.0).unwrap(), kinds, &job, |e| PlatformError::from_io(&e, e.to_string())).unwrap_err();
+            assert_eq!(error.code, expected);
+            assert_eq!(job.progress().items, 0);
+        }
+    }
+}
