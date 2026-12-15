@@ -38,11 +38,25 @@ fn mount_point(path: &Path, dev: u64) -> PathBuf {
 }
 
 fn private_dirs(p: &Path) -> io::Result<()> {
+    if p.is_dir() {
+        return Ok(());
+    }
     DirBuilder::new().recursive(true).mode(0o700).create(p)
 }
 
 pub fn percent_encode(path: &[u8]) -> String {
-    path.iter().map(|&b| if b.is_ascii_alphanumeric() || b"-_.~/".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+    const HEX: &[u8] = b"0123456789ABCDEF";
+    let mut encoded = String::with_capacity(path.len());
+    for &byte in path {
+        if byte.is_ascii_alphanumeric() || b"-_.~/".contains(&byte) {
+            encoded.push(byte as char);
+        } else {
+            encoded.push('%');
+            encoded.push(HEX[(byte >> 4) as usize] as char);
+            encoded.push(HEX[(byte & 15) as usize] as char);
+        }
+    }
+    encoded
 }
 
 pub fn percent_decode(s: &[u8]) -> Vec<u8> {
