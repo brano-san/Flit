@@ -1476,7 +1476,7 @@ impl App {
                 let mut child = path.clone();
                 while let Some(parent) = child.parent() {
                     if parent.same(&root) {
-                        if let Some(i) = v.find(child.file_name()) {
+                        if let Some(i) = v.find(child.file_name()).filter(|&i| v.listing().entries[i as usize].is_dir() && stale.last() != Some(&i)) {
                             stale.push(i);
                         }
                         break;
