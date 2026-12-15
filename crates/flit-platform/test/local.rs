@@ -1499,3 +1499,23 @@ fn worker_lost_after_partial_results_preserves_the_visible_listing() {
     assert_eq!(finished.listing.name(0), b"shown");
     assert_eq!(finished.order, partial.order);
 }
+
+#[test]
+fn dropping_a_queued_operation_releases_both_path_and_activity() {
+    let queue = Arc::new(PathQueue::default());
+    let op = FileOp::Rename { item: FsPath::parse("/tmp/a").unwrap(), name: b"b".to_vec() };
+    let job = Job::detached(flit_core::provider::Resolve::Skip);
+    let (first, blocked) = queue.reserve(&op, &job);
+    assert!(!blocked);
+    let (second, blocked) = queue.reserve(&op, &job);
+    assert!(blocked);
+    assert_eq!(queue.active.load(Ordering::Acquire), 2);
+    drop(first);
+    assert_eq!(queue.active.load(Ordering::Acquire), 1);
+    assert!(second.wait(&job));
+    let (tx, rx) = unbounded();
+    drop(rx);
+    assert!(tx.send(second).is_err());
+    assert_eq!(queue.active.load(Ordering::Acquire), 0);
+    assert!(queue.pending.lock().unwrap().is_empty());
+}
