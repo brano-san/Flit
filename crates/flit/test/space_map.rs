@@ -2,6 +2,23 @@ use super::*;
 use std::fs;
 
 #[test]
+#[ignore]
+fn repeated_space_map_kinds() {
+    let _guard = crate::IO_PROBE.lock().unwrap();
+    let mut report = Report::new();
+    let mut ids = HashMap::new();
+    let mut classify = || {
+        for i in 0..100_000 {
+            let name = [b"a.png", b"b.JPG", b"c.jpg", b"d.PNG"][i % 4];
+            assert_eq!(kind(name, &mut report.kinds, &mut ids), [3, 4, 4, 3][i % 4]);
+        }
+    };
+    classify();
+    let (calls, bytes) = crate::allocations::count(classify);
+    println!("space map kinds calls={calls} bytes={bytes}");
+}
+
+#[test]
 fn space_map_sums_nested_files_limits_tiny_tiles_and_cancels() {
     let root = std::env::temp_dir().join(format!("flit-map-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
     fs::create_dir(&root).unwrap();
