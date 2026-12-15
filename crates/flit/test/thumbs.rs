@@ -16,7 +16,7 @@ fn temp(tag: &str) -> Temp {
 }
 
 fn bytes(c: &ThumbCache) -> u64 {
-    c.segs.iter().map(|s| s.1).sum()
+    c.segs.iter().map(|s| s.len).sum()
 }
 
 fn bitmap(side: u32, seed: u8) -> Bitmap {
@@ -106,7 +106,8 @@ fn invalid_dimensions_are_discarded_before_computing_pixel_bytes() {
     fs::create_dir_all(&d.0).unwrap();
     fs::write(seg_path(&d.0, 1), header(1, u32::MAX, u32::MAX)).unwrap();
     let mut c = ThumbCache::new(d.0.clone(), 8);
-    assert_eq!(c.used(), 0);
+    assert!(c.get(1).is_none());
+    assert_eq!(c.used(), HEAD);
     let good = bitmap(64, 1);
     c.put(2, &good);
     c.release();
@@ -255,4 +256,25 @@ fn trace_segment_creation() {
         cache.put(key, &pic);
     }
     println!("files={} indexed={}", fs::read_dir(&dir.0).unwrap().count(), cache.index.len());
+}
+
+#[test]
+fn damaged_tails_count_towards_the_segment_limit() {
+    let dir = temp("tails");
+    let mut cache = ThumbCache::new(dir.0.clone(), 100);
+    let pic = bitmap(64, 1);
+    for key in 1..=17 {
+        cache.put(key, &pic);
+        if key < 17 {
+            cache.release();
+            let last = fs::read_dir(&dir.0).unwrap().map(|e| e.unwrap().path()).max().unwrap();
+            OpenOptions::new().write(true).open(last).unwrap().set_len(8 << 20).unwrap();
+        }
+    }
+    let sizes: Vec<_> = fs::read_dir(&dir.0).unwrap().map(|e| fs::metadata(e.unwrap().path()).unwrap().len()).collect();
+    let disk = sizes.iter().sum::<u64>();
+    println!("files={} disk={disk} used={}", sizes.len(), cache.used());
+    assert!(disk <= 100 << 20);
+    assert_eq!(cache.used(), disk);
+    assert!(cache.get(17).is_some());
 }

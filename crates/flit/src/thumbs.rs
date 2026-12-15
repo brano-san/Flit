@@ -19,11 +19,18 @@ struct Rec {
     h: u32,
 }
 
+#[derive(Clone, Copy)]
+struct Segment {
+    n: u32,
+    len: u64,
+    complete: bool,
+}
+
 pub struct ThumbCache {
     dir: PathBuf,
     limit: u64,
     index: FxHashMap<u64, Rec>,
-    segs: VecDeque<(u32, u64)>,
+    segs: VecDeque<Segment>,
     out: Option<File>,
     readers: FxHashMap<u32, File>,
     loaded: bool,
@@ -113,15 +120,16 @@ impl ThumbCache {
             .collect();
         nums.sort_unstable();
         for n in nums {
-            let len = self.scan(n);
-            self.segs.push_back((n, len));
+            if let Some(segment) = self.scan(n) {
+                self.segs.push_back(segment);
+            }
         }
         self.trim();
     }
 
-    fn scan(&mut self, n: u32) -> u64 {
-        let Ok(f) = File::open(seg_path(&self.dir, n)) else { return 0 };
-        let total = f.metadata().map_or(0, |m| m.len());
+    fn scan(&mut self, n: u32) -> Option<Segment> {
+        let f = open_shared(&seg_path(&self.dir, n)).ok()?;
+        let total = f.metadata().ok()?.len();
         let mut r = BufReader::new(f);
         let (mut at, mut head) = (0u64, [0u8; HEAD as usize]);
         while at + HEAD <= total && r.read_exact(&mut head).is_ok() {
@@ -138,7 +146,7 @@ impl ThumbCache {
             self.index.insert(key, Rec { seg: n, at, w, h });
             at += HEAD + len;
         }
-        at
+        Some(Segment { n, len: total, complete: at == total })
     }
 
     pub fn get(&mut self, key: u64) -> Option<Bitmap> {
@@ -177,7 +185,7 @@ impl ThumbCache {
     fn writer(&mut self) -> io::Result<(u32, u64)> {
         let seg_limit = (self.limit / SEGMENTS).max(MIN_SEGMENT);
         let last = self.segs.back().copied();
-        if let Some((n, len)) = last.filter(|&(_, len)| len < seg_limit) {
+        if let Some(Segment { n, len, .. }) = last.filter(|s| s.complete && s.len < seg_limit) {
             if self.out.is_some() || self.open(n, Some(len)).is_ok() {
                 return Ok((n, len));
             }
@@ -185,9 +193,9 @@ impl ThumbCache {
         if self.write_disabled {
             return Err(io::ErrorKind::Unsupported.into());
         }
-        let n = last.map_or(Some(1), |s| s.0.checked_add(1)).ok_or(io::ErrorKind::InvalidData)?;
+        let n = last.map_or(Some(1), |s| s.n.checked_add(1)).ok_or(io::ErrorKind::InvalidData)?;
         self.open(n, None)?;
-        self.segs.push_back((n, 0));
+        self.segs.push_back(Segment { n, len: 0, complete: true });
         Ok((n, 0))
     }
 
@@ -251,14 +259,14 @@ impl ThumbCache {
         }
         self.index.insert(key, Rec { seg: n, at, w: b.width, h: b.height });
         if let Some(s) = self.segs.back_mut() {
-            s.1 += HEAD + b.rgba.len() as u64;
+            s.len += HEAD + b.rgba.len() as u64;
         }
         self.trim();
     }
 
     fn trim(&mut self) {
-        while self.segs.iter().map(|s| s.1).sum::<u64>() > self.limit && self.segs.len() > 1 {
-            let Some((n, _)) = self.segs.pop_front() else { break };
+        while self.disk_bytes() > self.limit && (self.segs.len() > 1 || self.segs.front().is_some_and(|s| !s.complete)) {
+            let Some(Segment { n, .. }) = self.segs.pop_front() else { break };
             self.readers.remove(&n);
             let _ = fs::remove_file(seg_path(&self.dir, n));
             self.index.retain(|_, r| r.seg != n);
@@ -267,7 +275,11 @@ impl ThumbCache {
 
     pub fn used(&mut self) -> u64 {
         self.load();
-        self.segs.iter().map(|s| s.1).sum()
+        self.disk_bytes()
+    }
+
+    fn disk_bytes(&self) -> u64 {
+        self.segs.iter().map(|s| s.len).fold(0, u64::saturating_add)
     }
 
     pub fn set_limit(&mut self, limit_mb: u32) {
@@ -285,7 +297,7 @@ impl ThumbCache {
         self.load();
         self.out = None;
         self.readers.clear();
-        for (n, _) in self.segs.drain(..) {
+        for Segment { n, .. } in self.segs.drain(..) {
             let _ = fs::remove_file(seg_path(&self.dir, n));
         }
         self.index.clear();
