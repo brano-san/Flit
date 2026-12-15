@@ -32,6 +32,21 @@ impl Fs for MemFs {
 struct NoWatch;
 
 #[test]
+fn final_snapshot_releases_large_order_slack() {
+    let mut l = Listing::default();
+    let mut keys = SortKeys::new(CaseMode::Insensitive);
+    for i in 0..16_385 {
+        let name = format!("Screenshot ({}).png", i * 7919 % 100_000);
+        l.push(name.as_bytes(), Meta::default());
+        keys.push(name.as_bytes());
+    }
+    let path = FsPath::parse(r"C:\bench").unwrap();
+    let snap = snapshot(1, &path, l, keys, ViewSpec::default(), true, None, Duration::ZERO);
+    assert_eq!(snap.order.len(), 16_385);
+    assert_eq!(snap.order.capacity(), snap.order.len());
+}
+
+#[test]
 fn size_policy_distinguishes_ssd_hdd_and_mounted_network_paths() {
     struct MediaFs {
         spinning: bool,

@@ -729,8 +729,8 @@ fn folder_rank(folders: Folders, e: &Entry) -> u16 {
 }
 
 #[derive(Clone, Copy)]
-struct Item {
-    gkey: u64,
+struct Item<G> {
+    gkey: G,
     primary: u64,
     name: u64,
     name2: u64,
@@ -785,31 +785,142 @@ fn primary(l: &Listing, field: SortField, i: u32) -> u64 {
 }
 
 #[derive(Clone, Copy)]
-struct NameItem {
-    name: u64,
-    name2: u64,
+struct NameItem<const N: usize> {
+    head: u64,
+    tail: [u8; N],
     idx: u32,
-    folder: u16,
+}
+
+struct NamePrefixes {
+    at: usize,
+    skip: [usize; 256],
+}
+
+impl NamePrefixes {
+    fn split<'a>(&self, key: &'a [u8]) -> (u8, &'a [u8]) {
+        let bucket = key.get(self.at).copied().unwrap_or(0);
+        (bucket, &key[self.skip[bucket as usize]..])
+    }
+}
+
+fn common_prefix_lengths(k: &SortKeys, indices: &[u32]) -> NamePrefixes {
+    #[cfg(test)]
+    tests::PREFIX_TABLES.set(tests::PREFIX_TABLES.get() + 1);
+    let first = k.prefix[indices[0] as usize];
+    let mut differences = 0;
+    for &i in &indices[1..] {
+        differences |= first ^ k.prefix[i as usize];
+        if differences >> 56 != 0 {
+            break;
+        }
+    }
+    let at = differences.leading_zeros() as usize / 8;
+    let mut prefixes: [Option<&[u8]>; 256] = [None; 256];
+    for &i in indices {
+        let key = k.key(i);
+        let head = key.get(at).copied().unwrap_or(0);
+        let prefix = prefixes[head as usize].get_or_insert(key);
+        if (prefix.len() > at + 1 || prefix.len() > key.len()) && !key.starts_with(prefix) {
+            let len = prefix.iter().zip(key).take_while(|(a, b)| a == b).count();
+            *prefix = &prefix[..len];
+        }
+    }
+    NamePrefixes { at, skip: prefixes.map(|p| p.map_or(0, <[u8]>::len)) }
+}
+
+fn visible_indices(l: &Listing, view: &ViewSpec, out: &mut Vec<u32>) {
+    let shown = |&i: &u32| visible(l, i, view);
+    out.clear();
+    let indices = 0..l.len() as u32;
+    if l.len() < PARALLEL_SORT {
+        out.extend(indices.filter(shown));
+    } else {
+        out.par_extend(indices.into_par_iter().filter(shown));
+    }
+}
+
+fn needs_long_prefix(k: &SortKeys, indices: &[u32], prefixes: &NamePrefixes) -> bool {
+    const SHORT: usize = 6 + 4;
+    const LONG: usize = 6 + 12;
+    let mut previous: [Option<&[u8]>; 64] = [None; 64];
+    let stride = indices.len().div_ceil(128);
+    let threshold = indices.len().div_ceil(stride).div_ceil(8);
+    let mut collisions = 0;
+    for &i in indices.iter().step_by(stride) {
+        let (first, rest) = prefixes.split(k.key(i));
+        if rest.len() <= SHORT {
+            continue;
+        }
+        let sample = &rest[..rest.len().min(LONG)];
+        let slot = (first ^ rest[0]) as usize % previous.len();
+        if let Some(other) = previous[slot].replace(sample) {
+            if other[..SHORT] == sample[..SHORT] && other[SHORT..] != sample[SHORT..] {
+                collisions += 1;
+                if collisions >= threshold {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 fn sort_names(l: &Listing, k: &SortKeys, view: &ViewSpec, out: &mut Vec<u32>) {
-    let spec = view.sort;
-    let invert = |word: u64| if spec.descending { !word } else { word };
-    let item = |i: u32| NameItem { name: invert(k.prefix[i as usize]), name2: invert(key_word(k.key(i), 8)), idx: i, folder: folder_rank(spec.folders, &l.entries[i as usize]) };
-    let cmp = |a: &NameItem, b: &NameItem| {
-        (a.folder, a.name, a.name2).cmp(&(b.folder, b.name, b.name2)).then_with(|| {
+    visible_indices(l, view, out);
+    if out.len() < 2 {
+        return;
+    }
+    if out.len() <= 16 {
+        return sort_name_items::<12>(l, k, view.sort, out, None);
+    }
+    let skip = common_prefix_lengths(k, out);
+    if needs_long_prefix(k, out, &skip) {
+        sort_name_items::<12>(l, k, view.sort, out, Some(&skip));
+    } else {
+        sort_name_items::<4>(l, k, view.sort, out, Some(&skip));
+    }
+}
+
+fn sort_name_items<const N: usize>(l: &Listing, k: &SortKeys, spec: SortSpec, out: &mut Vec<u32>, prefixes: Option<&NamePrefixes>) {
+    let item = |i: u32| {
+        let key = k.key(i);
+        let (first, rest) = prefixes.map_or((0, key), |p| p.split(key));
+        let mut bytes = [0; 8];
+        bytes[1] = first;
+        let mut tail = [0; N];
+        if let Some((head, suffix)) = rest.split_first_chunk::<6>() {
+            bytes[2..].copy_from_slice(head);
+            if let Some(chunk) = suffix.first_chunk::<N>() {
+                tail = *chunk;
+            } else {
+                tail[..suffix.len()].copy_from_slice(suffix);
+            }
+        } else {
+            bytes[2..2 + rest.len()].copy_from_slice(rest);
+        }
+        let mut head = u64::from_be_bytes(bytes);
+        if spec.descending {
+            head ^= u64::MAX >> 8;
+            tail = tail.map(|byte| !byte);
+        }
+        head |= u64::from(folder_rank(spec.folders, &l.entries[i as usize])) << 56;
+        NameItem { head, tail, idx: i }
+    };
+    let cmp = |a: &NameItem<N>, b: &NameItem<N>| {
+        a.head.cmp(&b.head).then_with(|| a.tail.cmp(&b.tail)).then_with(|| {
+            #[cfg(test)]
+            tests::FULL_COMPARISONS.set(tests::FULL_COMPARISONS.get() + 1);
             let order = k.key(a.idx).cmp(k.key(b.idx)).then_with(|| l.name(a.idx).cmp(l.name(b.idx)));
             let order = if spec.descending { order.reverse() } else { order };
             order.then(a.idx.cmp(&b.idx))
         })
     };
-    let shown = |&i: &u32| visible(l, i, view);
-    let mut items: Vec<NameItem>;
-    if l.len() < PARALLEL_SORT {
-        items = (0..l.len() as u32).filter(shown).map(item).collect();
+    let mut items: Vec<NameItem<N>>;
+    if out.len() < PARALLEL_SORT {
+        items = out.iter().copied().map(item).collect();
         items.sort_unstable_by(cmp);
     } else {
-        items = (0..l.len() as u32).into_par_iter().filter(shown).map(item).collect();
+        items = out.par_iter().copied().map(item).collect();
         items.par_sort_unstable_by(cmp);
     }
     out.clear();
@@ -818,10 +929,17 @@ fn sort_names(l: &Listing, k: &SortKeys, view: &ViewSpec, out: &mut Vec<u32>) {
 
 pub fn sort(l: &Listing, k: &SortKeys, view: ViewSpec, out: &mut Vec<u32>) {
     let _s = tracing::trace_span!("sort", n = l.len()).entered();
-    let spec = view.sort;
-    if spec.field == SortField::Name && view.group.field == GroupField::None && l.saved_servers == 0 {
-        return sort_names(l, k, &view, out);
+    if view.group.field != GroupField::None || l.saved_servers != 0 {
+        sort_items(l, k, view, out, |i| group_key(l, i, &view));
+    } else if view.sort.field == SortField::Name {
+        sort_names(l, k, &view, out);
+    } else {
+        sort_items(l, k, view, out, |_| ((), true));
     }
+}
+
+fn sort_items<G: Ord + Send>(l: &Listing, k: &SortKeys, view: ViewSpec, out: &mut Vec<u32>, group_key: impl Fn(u32) -> (G, bool) + Sync) {
+    let spec = view.sort;
     let inv = |x: u64| if spec.descending { !x } else { x };
     let item = |i: u32| {
         let e = &l.entries[i as usize];
@@ -835,11 +953,11 @@ pub fn sort(l: &Listing, k: &SortKeys, view: ViewSpec, out: &mut Vec<u32>) {
             _ => true,
         };
         let group = folder_rank(spec.folders, e) << 1 | u16::from(absent(l, spec.field, i));
-        let (gkey, gexact) = group_key(l, i, &view);
+        let (gkey, gexact) = group_key(i);
         let name2 = inv(key_word(k.key(i), 8));
         Item { gkey, primary: inv(primary), name: inv(k.prefix[i as usize]), name2, idx: i, group, exact, gexact }
     };
-    let cmp = |a: &Item, b: &Item| {
+    let cmp = |a: &Item<G>, b: &Item<G>| {
         a.gkey
             .cmp(&b.gkey)
             .then_with(|| if a.gexact && b.gexact { Ordering::Equal } else { group_tail_cmp(l, &view, a.idx, b.idx) })
@@ -847,13 +965,13 @@ pub fn sort(l: &Listing, k: &SortKeys, view: ViewSpec, out: &mut Vec<u32>) {
             .then_with(|| if a.exact && b.exact { (a.name, a.name2).cmp(&(b.name, b.name2)) } else { Ordering::Equal })
             .then_with(|| item_cmp(l, k, spec, a.idx, b.idx))
     };
-    let shown = |&i: &u32| visible(l, i, &view);
-    let mut items: Vec<Item>;
-    if l.len() < PARALLEL_SORT {
-        items = (0..l.len() as u32).filter(shown).map(item).collect();
+    visible_indices(l, &view, out);
+    let mut items: Vec<Item<G>>;
+    if out.len() < PARALLEL_SORT {
+        items = out.iter().copied().map(item).collect();
         items.sort_unstable_by(cmp);
     } else {
-        items = (0..l.len() as u32).into_par_iter().filter(shown).map(item).collect();
+        items = out.par_iter().copied().map(item).collect();
         items.par_sort_unstable_by(cmp);
     }
     out.clear();

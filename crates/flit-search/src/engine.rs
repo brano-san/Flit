@@ -660,6 +660,30 @@ struct Stream {
 }
 
 impl Stream {
+    fn visit_unordered(&self, v: &VolumeIndex, order: Order, cancel: Cancel<'_>, mut visit: impl FnMut(u32)) -> Option<()> {
+        let (indices, bits, sequential) = match &self.kind {
+            Kind::List(ids) => (ids, None, false),
+            Kind::Perm(bits) => {
+                let perm = &v.perms[order as usize];
+                (perm, bits.as_deref(), v.pending() == 0 && v.len() <= perm.len().saturating_mul(2))
+            }
+        };
+        let accept = |(at, i): (usize, u32)| {
+            if at.is_multiple_of(MIN_CHUNK) && cancel() {
+                return None;
+            }
+            if (!sequential || v.listed(i)) && bits.is_none_or(|b| b.get(i as usize / 64).is_some_and(|w| w & (1 << (i % 64)) != 0)) {
+                visit(i);
+            }
+            Some(())
+        };
+        if sequential {
+            (0..v.len() as u32).enumerate().try_for_each(accept)
+        } else {
+            indices.iter().copied().enumerate().try_for_each(accept)
+        }
+    }
+
     fn peek(&mut self, v: &VolumeIndex, order: Order, descending: bool) -> Option<u32> {
         match &self.kind {
             Kind::List(l) => l.get(self.pos).copied(),
@@ -790,15 +814,22 @@ impl Engine {
                 total += count as u64;
                 if count <= SMALL || v.pending() != 0 {
                     let mut hits = Vec::with_capacity(count);
-                    hits.extend(parts.into_iter().flatten());
                     if v.pending() == 0 {
-                        hits.par_sort_unstable_by_key(|&i| rank[i as usize]);
-                    } else if count > 1 {
-                        if order == Order::Path {
-                            let ranks = v.pending_path_ranks();
-                            hits.par_sort_unstable_by_key(|&i| ranks[i as usize]);
-                        } else {
-                            hits.par_sort_unstable_by(|&a, &b| self.cmp(order, (vol, a), (vol, b)));
+                        let perm = &v.perms[order as usize];
+                        hits.extend(parts.into_iter().flatten().map(|i| rank[i as usize]));
+                        hits.par_sort_unstable();
+                        for pos in &mut hits {
+                            *pos = perm[*pos as usize];
+                        }
+                    } else {
+                        hits.extend(parts.into_iter().flatten());
+                        if count > 1 {
+                            if order == Order::Path {
+                                let ranks = v.pending_path_ranks();
+                                hits.par_sort_unstable_by_key(|&i| ranks[i as usize]);
+                            } else {
+                                hits.par_sort_unstable_by(|&a, &b| self.cmp(order, (vol, a), (vol, b)));
+                            }
                         }
                     }
                     if sort.descending {
@@ -875,32 +906,16 @@ impl Engine {
     }
 
     pub fn result_folders(&self, rs: &ResultSet, cancel: Cancel<'_>) -> Option<flit_core::query_attrs::FolderCounts> {
-        let mut counts = FxHashMap::<(usize, u32), (u32, u64)>::default();
+        let mut counts = FxHashMap::<(usize, u32), u64>::default();
         for stream in &rs.streams {
             let v = &self.volumes[stream.vol];
-            let visit = |(at, i): (usize, u32)| {
-                if at.is_multiple_of(4096) && cancel() {
-                    return None;
-                }
+            stream.visit_unordered(v, order_of(rs.sort.key), cancel, |i| {
                 let parent = v.parents[i as usize];
-                counts.entry((stream.vol, parent)).or_insert((i, 0)).1 += 1;
-                Some(())
-            };
-            match &stream.kind {
-                Kind::List(list) => list.iter().copied().enumerate().try_for_each(visit)?,
-                Kind::Perm(bits) => v.perms[order_of(rs.sort.key) as usize].iter().copied().enumerate().try_for_each(|(at, i)| {
-                    if at.is_multiple_of(4096) && cancel() {
-                        return None;
-                    }
-                    if bits.as_ref().is_none_or(|b| b.get(i as usize / 64).is_some_and(|w| w & (1 << (i % 64)) != 0)) {
-                        counts.entry((stream.vol, v.parents[i as usize])).or_insert((i, 0)).1 += 1;
-                    }
-                    Some(())
-                })?,
-            }
+                *counts.entry((stream.vol, parent)).or_default() += 1;
+            })?;
         }
         const MAX_FOLDERS: usize = 256;
-        let key = |&((vol, parent), (_, count)): &((usize, u32), (u32, u64))| (std::cmp::Reverse(count), vol, parent);
+        let key = |&((vol, parent), count): &((usize, u32), u64)| (std::cmp::Reverse(count), vol, parent);
         let mut counts: Vec<_> = counts.into_iter().collect();
         if counts.len() > MAX_FOLDERS {
             counts.select_nth_unstable_by_key(MAX_FOLDERS, key);
@@ -909,9 +924,9 @@ impl Engine {
         let mut chain = Vec::new();
         let folders = counts
             .into_iter()
-            .map(|((vol, _), (i, count))| {
+            .map(|((vol, parent), count)| {
                 let mut path = Vec::new();
-                self.volumes[vol].dir_into(i, &mut chain, &mut path);
+                self.volumes[vol].parent_path_into(parent, &mut chain, &mut path);
                 (path, count)
             })
             .collect();
@@ -922,30 +937,10 @@ impl Engine {
         let mut facets = flit_core::query_attrs::FacetCounts::default();
         for stream in &rs.streams {
             let v = &self.volumes[stream.vol];
-            let mut add = |i: u32| {
+            stream.visit_unordered(v, order_of(rs.sort.key), cancel, |i| {
                 let k = i as usize;
                 facets.add(v.name(i), Meta { size: v.sizes[k], modified: v.modified[k], attrs: v.attrs[k].bits(), created: 0 }, offset);
-            };
-            match &stream.kind {
-                Kind::List(ids) => {
-                    for (n, &i) in ids.iter().enumerate() {
-                        if n.is_multiple_of(4096) && cancel() {
-                            return None;
-                        }
-                        add(i);
-                    }
-                }
-                Kind::Perm(bits) => {
-                    for (n, &i) in v.perms[order_of(rs.sort.key) as usize].iter().enumerate() {
-                        if n.is_multiple_of(4096) && cancel() {
-                            return None;
-                        }
-                        if bits.as_ref().is_none_or(|b| b.get(i as usize / 64).is_some_and(|w| w & (1 << (i % 64)) != 0)) {
-                            add(i);
-                        }
-                    }
-                }
-            }
+            })?;
         }
         (!cancel()).then(|| facets.finish())
     }

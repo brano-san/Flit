@@ -151,7 +151,13 @@ fn typing(c: &mut Criterion) {
     let input: Vec<_> = (0..100_000).map(|i| (format!("{prefix}{:06}.txt", (i * 7919) % 100_000).encode_utf16().collect(), Meta::default())).collect();
     let build = || snapshot(path.clone(), &input, ViewSpec::default(), 1);
     bench(c, "long_prefix_snapshot_100k", build);
-    let mut view = DirView::new(build());
+    let snap = build();
+    bench(c, "long_prefix_sort_100k", || {
+        let mut order = Vec::new();
+        sort::sort(black_box(&snap.listing), &snap.keys, snap.view, &mut order);
+        order
+    });
+    let mut view = DirView::new(snap);
     bench(c, "long_prefix_typing_100k", || {
         for needle in ["99", "999", "9999", "99999"] {
             view.set_filter(black_box(needle));
@@ -177,6 +183,59 @@ fn typing(c: &mut Criterion) {
             });
         }
     }
+}
+
+fn shared_initials(c: &mut Criterion) {
+    let mut run = |label, n, name: fn(usize, usize) -> String| {
+        let mut batch = |_: &ListingBuilder<'_>| true;
+        let mut builder = ListingBuilder::new(CaseMode::Insensitive, &mut batch);
+        for i in 0..n {
+            builder.push(name(i, i * 7919 % 100_000).as_bytes(), Meta::default());
+        }
+        let sort = || {
+            let mut order = Vec::new();
+            sort::sort(black_box(&builder.listing), &builder.keys, ViewSpec::default(), &mut order);
+            order
+        };
+        if std::env::var_os("FLIT_BENCH_ALLOC").is_some() {
+            let order = sort();
+            eprintln!("order {label} {} {}", order.len(), order.capacity());
+        }
+        bench(c, label, sort);
+    };
+    for (label, n) in [("screenshot_sort_empty", 0), ("screenshot_sort_one", 1), ("screenshot_sort_eight", 8), ("screenshot_sort_16385", 16_385)] {
+        run(label, n, |_, id| format!("Screenshot ({id}).png"));
+    }
+    run("downloads_sort_100k", 100_000, |_, id| format!("Download_{id:05}.zip"));
+    run("downloads_outlier_sort_100k", 100_000, |i, id| if i == 0 { "data.csv".into() } else { format!("Download_{id:05}.zip") });
+    run("downloads_logs_sort_100k", 100_000, |i, id| if i.is_multiple_of(2) { format!("Data_log_{id:05}.csv") } else { format!("Download_{id:05}.zip") });
+    run("screenshots_scans_sort_100k", 100_000, |i, id| if i.is_multiple_of(2) { format!("Screenshot ({id}).png") } else { format!("Scan_page_{id:05}.png") });
+}
+
+fn distinct_prefixes(c: &mut Criterion) {
+    let mut batch = |_: &ListingBuilder<'_>| true;
+    let mut builder = ListingBuilder::new(CaseMode::Insensitive, &mut batch);
+    for i in 0..100_000u64 {
+        let id = i.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        builder.push(format!("{id:016x}.dat").as_bytes(), Meta::default());
+    }
+    bench(c, "random_prefix_sort_100k", || {
+        let mut order = Vec::new();
+        sort::sort(black_box(&builder.listing), &builder.keys, ViewSpec::default(), &mut order);
+        assert_eq!(order.len(), 100_000);
+        order
+    });
+    for (i, entry) in builder.listing.entries.iter_mut().enumerate() {
+        if i % 100 != 0 {
+            entry.attrs |= attr::HIDDEN;
+        }
+    }
+    bench(c, "mostly_hidden_sort_100k", || {
+        let mut order = Vec::new();
+        sort::sort(black_box(&builder.listing), &builder.keys, ViewSpec::default(), &mut order);
+        assert_eq!(order.len(), 1000);
+        order
+    });
 }
 
 fn inspector(c: &mut Criterion) {
@@ -223,5 +282,5 @@ fn tags(c: &mut Criterion) {
     bench(c, "tag_store_encode_10k", || postcard::to_stdvec(black_box(&store)).unwrap_or_else(measure::fail));
 }
 
-criterion_group!(workloads, inspector, frame::list, tags, recycle_bin, directories, typing, frame::tree, frame::changes);
+criterion_group!(workloads, inspector, frame::list, tags, recycle_bin, directories, typing, shared_initials, distinct_prefixes, frame::tree, frame::changes);
 criterion_main!(workloads);

@@ -10,6 +10,17 @@ fn volume() -> VolumeIndex {
     v
 }
 
+#[test]
+fn large_name_sort_resolves_prefix_boundaries_case_and_duplicate_ties() {
+    let mut v = volume();
+    for (i, name) in ["abcdefgh1234z", "ABCDEFGHIJKL", "abc", "abcdefgh1234a", "abcdefgh123", "abcdefgh1234", "Abcdefgh", "abcdefgh", "abcdefgh0", "abcdefgh12", "abcdefgh2", "abcdefgh1234a", "отчёт 1", "отчёт 2", "ABCDEFGH00", "abcdefgh00"].iter().enumerate()
+    {
+        v.upsert(&rec(i as u64 + 10, 5, name, false));
+    }
+    v.commit();
+    assert_eq!(v.perms[Order::Name as usize], brute(&v, Order::Name));
+}
+
 fn path(v: &VolumeIndex, id: u64) -> String {
     let mut out = Vec::new();
     v.path_into(v.lookup(id).unwrap(), false, &mut Vec::new(), &mut out);
