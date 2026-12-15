@@ -792,6 +792,8 @@ struct NameItem<const N: usize> {
 }
 
 fn common_prefix_lengths(k: &SortKeys, indices: &[u32]) -> [usize; 256] {
+    #[cfg(test)]
+    tests::PREFIX_TABLES.set(tests::PREFIX_TABLES.get() + 1);
     let mut prefixes: [Option<&[u8]>; 256] = [None; 256];
     for &i in indices {
         let key = k.key(i);
@@ -820,7 +822,7 @@ fn needs_long_prefix(k: &SortKeys, indices: &[u32], skip: &[usize; 256]) -> bool
     const SHORT: usize = 6 + 4;
     const LONG: usize = 6 + 12;
     let mut previous: [Option<&[u8]>; 64] = [None; 64];
-    let stride = indices.len().div_ceil(128).max(1);
+    let stride = indices.len().div_ceil(128);
     let threshold = indices.len().div_ceil(stride).div_ceil(8);
     let mut collisions = 0;
     for &i in indices.iter().step_by(stride) {
@@ -846,19 +848,29 @@ fn needs_long_prefix(k: &SortKeys, indices: &[u32], skip: &[usize; 256]) -> bool
 
 fn sort_names(l: &Listing, k: &SortKeys, view: &ViewSpec, out: &mut Vec<u32>) {
     visible_indices(l, view, out);
+    if out.len() < 2 {
+        return;
+    }
+    if out.len() <= 16 {
+        return sort_name_items::<12>(l, k, view.sort, out, None);
+    }
     let skip = common_prefix_lengths(k, out);
     if needs_long_prefix(k, out, &skip) {
-        sort_name_items::<12>(l, k, view.sort, out, &skip);
+        sort_name_items::<12>(l, k, view.sort, out, Some(&skip));
     } else {
-        sort_name_items::<4>(l, k, view.sort, out, &skip);
+        sort_name_items::<4>(l, k, view.sort, out, Some(&skip));
     }
 }
 
-fn sort_name_items<const N: usize>(l: &Listing, k: &SortKeys, spec: SortSpec, out: &mut Vec<u32>, skip: &[usize; 256]) {
+fn sort_name_items<const N: usize>(l: &Listing, k: &SortKeys, spec: SortSpec, out: &mut Vec<u32>, skip: Option<&[usize; 256]>) {
     let item = |i: u32| {
         let key = k.key(i);
-        let first = key.first().copied().unwrap_or(0);
-        let rest = &key[skip[first as usize]..];
+        let (first, rest) = if let Some(skip) = skip {
+            let first = key.first().copied().unwrap_or(0);
+            (first, &key[skip[first as usize]..])
+        } else {
+            (0, key)
+        };
         let mut bytes = [0; 8];
         bytes[1] = first;
         let n = rest.len().min(6);

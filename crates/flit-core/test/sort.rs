@@ -2,7 +2,38 @@ use super::*;
 use crate::listing::{ColumnValues, Meta, PropKey};
 
 thread_local! {
+    pub(super) static PREFIX_TABLES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static FULL_COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[test]
+fn eight_visible_names_avoid_prefix_table_setup() {
+    let mut l = Listing::default();
+    let mut keys = SortKeys::new(CaseMode::Insensitive);
+    for i in (0..8).rev() {
+        let name = format!("Screenshot ({i}).png");
+        l.push(name.as_bytes(), Meta::default());
+        keys.push(name.as_bytes());
+    }
+    let mut order = Vec::new();
+    PREFIX_TABLES.set(0);
+    sort(&l, &keys, ViewSpec::default(), &mut order);
+    assert_eq!(order, (0..8).rev().collect::<Vec<_>>());
+    assert_eq!(PREFIX_TABLES.get(), 0);
+}
+
+#[test]
+fn trivial_visible_orders_skip_prefix_tables() {
+    let (mut l, keys) = listing(&[("Screenshot (1).png", 0, false), ("Screenshot (2).png", 0, false)]);
+    let mut order = vec![2, 1, 0];
+    l.entries[0].attrs |= attr::HIDDEN;
+    for (attrs, expected) in [(0, &[1][..]), (attr::HIDDEN, &[][..])] {
+        l.entries[1].attrs = attrs;
+        PREFIX_TABLES.set(0);
+        sort(&l, &keys, ViewSpec::default(), &mut order);
+        assert_eq!(order, expected);
+        assert_eq!(PREFIX_TABLES.get(), 0);
+    }
 }
 
 fn check_numbered_series(name: fn(usize, usize) -> String) {
@@ -216,7 +247,8 @@ fn saved_servers_stay_first_with_no_explicit_grouping() {
 fn compact_prefixes_preserve_empty_keys_shorter_names_and_ties_in_both_directions() {
     let mut l = Listing::default();
     let mut keys = SortKeys::new(CaseMode::Insensitive);
-    for (i, name) in ["\u{301}", "а0", "а", "А", "а00", "а", "Report 012", "report 12", "Report 9", "Report 12.txt", "Report 123456789012a", "Report 123456789012b", "Report", "report"].iter().enumerate() {
+    let input = ["\u{301}", "а0", "а", "А", "а00", "а", "Report 012", "report 12", "Report 9", "Report 12.txt", "Report 123456789012a", "Report 123456789012b", "Report", "report"];
+    for (i, name) in input.iter().cycle().take(input.len() * 3).enumerate() {
         let attrs = [0, attr::DIR, attr::HIDDEN, attr::DIR | attr::HIDDEN][i % 4];
         l.push(name.as_bytes(), Meta { attrs, ..Default::default() });
         keys.push(name.as_bytes());
@@ -232,6 +264,25 @@ fn compact_prefixes_preserve_empty_keys_shorter_names_and_ties_in_both_direction
                 assert_eq!(out, expected);
             }
         }
+    }
+}
+
+#[test]
+fn extended_prefixes_resolve_long_ties_and_preserve_folder_priority() {
+    let (mut l, mut k) = listing(&[("data.csv", 0, false)]);
+    for i in 0..256 {
+        let name = format!("Download_{:05}_common_suffix_{}", i % 53, i % 3);
+        l.push(name.as_bytes(), Meta { attrs: if i % 7 == 0 { attr::DIR } else { 0 }, ..Default::default() });
+        k.push(name.as_bytes());
+    }
+    let mut order: Vec<_> = (0..l.len() as u32).collect();
+    assert!(needs_long_prefix(&k, &order, &common_prefix_lengths(&k, &order)));
+    for descending in [false, true] {
+        let view = ViewSpec { sort: SortSpec { descending, folders: Folders::Last, ..Default::default() }, ..Default::default() };
+        let mut expected = order.clone();
+        expected.sort_by(|&a, &b| cmp(&l, &k, &view, a, b));
+        sort(&l, &k, view, &mut order);
+        assert_eq!(order, expected);
     }
 }
 
