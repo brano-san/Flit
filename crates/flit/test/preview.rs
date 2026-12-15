@@ -80,6 +80,20 @@ fn inspector_source_bypasses_renderers_and_bounds_compressed_svg() {
 }
 
 #[test]
+fn source_limits_plain_files_and_rejects_binary_data_within_the_prefix() {
+    let d = temp();
+    let path = d.0.join("report.txt");
+    let mut bytes = vec![b'x'; TEXT_BYTES + 32];
+    bytes[TEXT_BYTES..].fill(0);
+    std::fs::write(&path, &bytes).unwrap();
+    let mut q = req(&d, "report.txt", false);
+    q.kind = Kind::Source;
+    assert!(matches!(load(&mut Fake, &q), Some(PreviewData::Doc(doc)) if doc.truncated && doc.text.len() == preview::TEXT_CHARS));
+    std::fs::write(path, [0, 1, 0, 2, 0, 3]).unwrap();
+    assert!(matches!(load(&mut Fake, &q), Some(PreviewData::Basic { note: Some(Note::Message(_)), .. })));
+}
+
+#[test]
 fn pretty_formats_structured_files_and_preserves_mixed_xml_content() {
     let d = temp();
     for (name, input, part) in [
