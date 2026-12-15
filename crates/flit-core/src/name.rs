@@ -119,6 +119,17 @@ pub fn fold_ext(ext: &[u8]) -> FoldedExt {
     ext.iter().map(u8::to_ascii_lowercase).collect()
 }
 
+pub fn lowercase_ext<'a>(ext: &'a str, scratch: &'a mut FoldedExt) -> Cow<'a, str> {
+    if !ext.is_ascii() {
+        return Cow::Owned(ext.to_lowercase());
+    }
+    if !ext.as_bytes().iter().any(u8::is_ascii_uppercase) {
+        return Cow::Borrowed(ext);
+    }
+    *scratch = fold_ext(ext.as_bytes());
+    String::from_utf8_lossy(scratch)
+}
+
 #[inline]
 pub fn ext_len(name: &[u8]) -> usize {
     match memrchr(b'.', name) {

@@ -624,3 +624,17 @@ fn name_scans_agree_with_the_plain_matcher_through_renames_removals_and_compacti
     assert!(v.seg_start.is_empty(), "a new entry keeps the implicit layout");
     check(&v, "appended");
 }
+
+#[test]
+fn facets_merge_case_variants_but_keep_invalid_extension_rules() {
+    let mut counts = flit_core::query_attrs::FacetCounts::default();
+    for name in ["a.ДОК".as_bytes(), "b.док".as_bytes(), b"a.JPG", b"a.Jpg", b"a.", b".jpg", b"x.\xffZ", b"y.\xffz", b"z.a;b", br#"z.a"b"#, b"x.123456789012345678901234567890123"] {
+        counts.add(name, flit_core::Meta::default(), 0);
+    }
+    for _ in 0..2 {
+        counts.add(b"folder.jpg", flit_core::Meta { attrs: flit_core::attr::DIR, ..Default::default() }, 0);
+    }
+    let facets = counts.finish();
+    assert_eq!(facets.extensions, [("jpg".into(), 3), ("/".into(), 2), ("док".into(), 2), ("�z".into(), 2), ("".into(), 1)]);
+    assert_eq!(facets.sizes[0], 11);
+}

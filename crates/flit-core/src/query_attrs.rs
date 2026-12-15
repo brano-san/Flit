@@ -207,14 +207,22 @@ pub struct FacetCounts {
 }
 
 impl FacetCounts {
+    fn add_extension(&mut self, ext: std::borrow::Cow<'_, str>) {
+        if let Some(count) = self.ext.get_mut(ext.as_ref()) {
+            *count += 1;
+        } else {
+            self.ext.insert(ext.into_owned(), 1);
+        }
+    }
+
     pub fn add(&mut self, name: &[u8], meta: crate::Meta, offset: i32) {
         if meta.attrs & crate::attr::DIR != 0 {
-            *self.ext.entry("/".into()).or_default() += 1;
+            self.add_extension("/".into());
         } else {
             let ext = &name[name.len() - crate::name::ext_len(name)..];
             let ext = String::from_utf8_lossy(ext);
             if ext.len() <= 32 && !ext.contains(['"', ';']) {
-                *self.ext.entry(ext.to_lowercase()).or_default() += 1;
+                self.add_extension(crate::name::lowercase_ext(&ext, &mut Default::default()));
             }
             let bucket = SIZE_STARTS.partition_point(|&v| v <= meta.size) - 1;
             self.sizes[bucket] += 1;

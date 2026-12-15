@@ -38,6 +38,18 @@ fn display_lossy() {
 }
 
 #[test]
+fn extension_keys_preserve_unicode_lowercasing_and_borrow_common_ascii() {
+    let mut scratch = FoldedExt::default();
+    for ext in ["", "jpg", "PDF", "Ab12", "X0123456789012345678901234567890", "İΣ", "ДОК", "�A"] {
+        let folded = lowercase_ext(ext, &mut scratch);
+        assert_eq!(folded, ext.to_lowercase());
+        if ext.is_ascii() && ext.len() <= 24 {
+            assert!(matches!(folded, std::borrow::Cow::Borrowed(_)));
+        }
+    }
+}
+
+#[test]
 fn extension() {
     assert_eq!(ext_len(b"a.txt"), 3);
     assert_eq!(ext_len(b"archive.tar.gz"), 2);

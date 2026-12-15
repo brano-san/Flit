@@ -17,14 +17,17 @@ fn kind(name: &[u8], kinds: &mut Vec<Summary>, ids: &mut HashMap<String, u16>) -
     if n > 64 {
         return 2;
     }
-    let ext = flit_core::name::display(&name[name.len() - n..]).to_lowercase();
-    if let Some(&k) = ids.get(&ext) {
+    let text = flit_core::name::display(&name[name.len() - n..]);
+    let mut scratch = Default::default();
+    let ext = flit_core::name::lowercase_ext(&text, &mut scratch);
+    if let Some(&k) = ids.get(ext.as_ref()) {
         return k;
     }
     if ids.len() >= 4096 {
         return 2;
     }
     let k = kinds.len() as u16;
+    let ext = ext.into_owned();
     ids.insert(ext.clone(), k);
     kinds.push(Summary { ext, ..Summary::default() });
     k

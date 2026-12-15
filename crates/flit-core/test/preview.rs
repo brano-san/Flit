@@ -130,6 +130,15 @@ fn rtf_handles_surrogates_and_binary() {
 }
 
 #[test]
+fn folder_summary_folds_ascii_only_and_preserves_noisy_names() {
+    let mut s = FolderSummary::default();
+    for name in ["a.ЯZ".as_bytes(), "b.яZ".as_bytes(), b"x.\xffZ", b"y.\xffz"] {
+        s.add(name, false, false, 1, 0);
+    }
+    assert_eq!(s.finish(true).types, [("�z".into(), 2), ("Яz".into(), 1), ("яz".into(), 1)]);
+}
+
+#[test]
 fn folder_summary_counts_types() {
     let mut s = FolderSummary::default();
     for (n, dir, size) in [("a.TXT", false, 10), ("b.txt", false, 5), ("c.png", false, 1), ("d", true, 0), ("e", false, 2)] {

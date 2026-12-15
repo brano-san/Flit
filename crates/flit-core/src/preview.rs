@@ -722,7 +722,13 @@ impl FolderSummary {
         self.files += 1;
         self.bytes += size;
         let ext = &name[name.len() - name::ext_len(name)..];
-        *self.counts.entry(name::display(ext).to_ascii_lowercase()).or_default() += 1;
+        let folded = name::fold_ext(ext);
+        let key = name::display(&folded);
+        if let Some(count) = self.counts.get_mut(key.as_ref()) {
+            *count += 1;
+        } else {
+            self.counts.insert(key.into_owned(), 1);
+        }
     }
 
     pub fn finish(mut self, complete: bool) -> Self {
