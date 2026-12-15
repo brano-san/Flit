@@ -37,6 +37,8 @@ struct HubHandler {
     quit: bool,
     saved: bool,
     idle_waker: Option<Win32Waker>,
+    wakes: usize,
+    frames: usize,
 }
 
 impl WindowHandler<Win32> for HubHandler {
@@ -45,8 +47,12 @@ impl WindowHandler<Win32> for HubHandler {
     fn hit_test(&mut self, _: &Win32Window, _: f32, _: f32) -> HitArea {
         HitArea::Client
     }
-    fn redraw(&mut self, _: &Win32Window) {}
-    fn woken(&mut self, _: &Win32Window) {}
+    fn redraw(&mut self, _: &Win32Window) {
+        self.frames += 1;
+    }
+    fn woken(&mut self, _: &Win32Window) {
+        self.wakes += 1;
+    }
     fn destroyed(&mut self, _: &Win32Window) {}
     fn idle(&mut self) -> flit_platform::Idle {
         if let Some(waker) = &self.idle_waker {
@@ -126,6 +132,39 @@ fn the_windowless_hub_saves_on_confirmed_end_session_before_returning() {
 
 fn test_hub() -> Shared<HubHandler> {
     Shared { handler: RefCell::default(), nodes: RefCell::default(), dead: RefCell::default(), woken: Cell::new(false), quit_requested: Cell::new(false), next_id: Cell::new(1), hinst: HINSTANCE::default(), hub: HWND::default(), wake_pending: Arc::default(), tray: None }
+}
+
+#[path = "../../../tools/measure/allocations.rs"]
+mod allocations;
+
+#[test]
+#[ignore]
+fn measure_wake_and_redraw_dispatch() {
+    for windows in [1, 6] {
+        let hub = test_hub();
+        let ctx = &hub as *const Shared<HubHandler> as *const ();
+        for id in 1..=windows {
+            let node = Rc::new(Node { window: Win32Window::new(id, hub.hub), queue: RefCell::default(), ready: Cell::new(true), shared: &hub });
+            hub.nodes.borrow_mut().push(node);
+        }
+        let first = hub.nodes.borrow()[0].clone();
+        let wake = || assert!(unsafe { hub_dispatch::<HubHandler>(ctx, WM_WAKE, WPARAM(0), LPARAM(0)) });
+        wake();
+        first.redraw_now();
+        let wakes = allocations::count(|| {
+            for _ in 0..1000 {
+                wake();
+            }
+        });
+        let frames = allocations::count(|| {
+            for _ in 0..1000 {
+                first.redraw_now();
+            }
+        });
+        assert_eq!(hub.handler.borrow().wakes, windows as usize * 1001);
+        assert_eq!(hub.handler.borrow().frames, 1001);
+        eprintln!("dispatch windows={windows} wakes={wakes:?} frames={frames:?}");
+    }
 }
 
 #[test]
