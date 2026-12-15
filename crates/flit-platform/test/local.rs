@@ -1466,3 +1466,36 @@ fn timeout_cannot_replace_a_completed_remote_listing() {
     assert!(snap.done && snap.error.is_none());
     assert_eq!(snap.listing.name(0), b"x");
 }
+
+#[cfg(panic = "unwind")]
+#[test]
+fn worker_lost_after_partial_results_preserves_the_visible_listing() {
+    struct LostAfterBatch(crossbeam_channel::Receiver<()>);
+    impl Fs for LostAfterBatch {
+        fn read_dir(&self, _: &FsPath, out: &mut ListingBuilder<'_>) -> Result<(), FsError> {
+            out.push(b"shown", Meta::default());
+            assert!(out.batch_done());
+            self.0.recv_timeout(Duration::from_secs(5)).unwrap();
+            std::panic::resume_unwind(Box::new("remote worker exited"));
+        }
+        fn seek_penalty(&self, _: &FsPath) -> Option<bool> {
+            None
+        }
+    }
+    let (release, gate) = bounded(1);
+    let (watch, _) = unbounded();
+    let (wake, woke) = unbounded();
+    let job = remote_test_job();
+    let slot = job.out.clone();
+    list_remote(Arc::new(LostAfterBatch(gate)), job, watch, Arc::new(move || wake.send(()).unwrap()), REMOTE_TIMEOUT).unwrap();
+    woke.recv_timeout(Duration::from_secs(5)).unwrap();
+    let partial = slot.take().unwrap();
+    assert!(!partial.done);
+    assert_eq!(partial.listing.name(0), b"shown");
+    release.send(()).unwrap();
+    woke.recv_timeout(Duration::from_secs(5)).unwrap();
+    let finished = slot.take().unwrap();
+    assert!(finished.done && finished.error.is_some());
+    assert_eq!(finished.listing.name(0), b"shown");
+    assert_eq!(finished.order, partial.order);
+}

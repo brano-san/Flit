@@ -770,7 +770,23 @@ fn list_remote(fs: Arc<dyn Fs>, mut job: ListJob, watch: Sender<WatchCmd>, wake:
             }
             worker_wake();
         };
-        list_with_publish(&*fs, gen, &job.path, view, case, job.tags, &job.out, &job.cancel, publish, job.picker_mime);
+        let mut partial = None;
+        let send = |snap: Arc<DirSnapshot>| {
+            if cfg!(panic = "unwind") {
+                partial = (!snap.done).then(|| snap.clone());
+            }
+            publish(snap);
+        };
+        let run = || list_with_publish(&*fs, gen, &job.path, view, case, job.tags, &job.out, &job.cancel, send, job.picker_mime);
+        if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
+            if let Some(mut snap) = partial.filter(|_| job.cancel.is_current(gen)) {
+                let listing = Arc::make_mut(&mut snap);
+                listing.done = true;
+                listing.error = Some(FsError { kind: FsErrorKind::Unavailable, code: -1 });
+                publish(snap);
+            }
+            std::panic::resume_unwind(payload);
+        }
         if let Some(dir) = arm.filter(|_| arm_cancel.is_current(gen)) {
             let (armed, _) = bounded(1);
             let _ = watch.send(WatchCmd::Arm { tab, gen, path: dir, cancel: arm_cancel, armed });
