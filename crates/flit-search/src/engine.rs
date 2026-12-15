@@ -413,6 +413,7 @@ impl<'q> Prepared<'q> {
                     Filter::Match(Scope::Path, Pattern::Text(needle)) if !needle.contains(&v.sep) => {
                         let dirs = &memo.paths[0];
                         let finder = Finder::new(needle);
+                        let mut keep = std::mem::take(&mut sc.keep);
                         let mut matches = |i: u32| {
                             if v.is_dir(i) {
                                 return dirs[i as usize].load(Relaxed) & HIT != 0;
@@ -424,7 +425,10 @@ impl<'q> Prepared<'q> {
                                 _ => self.path_state(0, v, i, dirs, false, sc) & HIT != 0,
                             }
                         };
-                        return listed.filter(|&i| matches(i) != term.negate).collect();
+                        keep.clear();
+                        keep.extend((a as u32..b as u32).map(|i| v.listed(i) && matches(i) != term.negate));
+                        sc.keep = keep;
+                        return selected(a, &sc.keep);
                     }
                     _ => {}
                 }
@@ -461,15 +465,7 @@ impl<'q> Prepared<'q> {
             sc.keep = keep;
             out
         } else {
-            let count = sc.keep.iter().filter(|&&k| k).count();
-            let mut out = vec![0u32; count + 1];
-            let mut n = 0;
-            for (j, &k) in sc.keep.iter().enumerate() {
-                out[n] = (a + j) as u32;
-                n += k as usize;
-            }
-            out.truncate(count);
-            out
+            selected(a, &sc.keep)
         }
     }
 
@@ -533,6 +529,21 @@ impl<'q> Prepared<'q> {
         }
         true
     }
+}
+
+fn selected(a: usize, keep: &[bool]) -> Vec<u32> {
+    let count = keep.iter().filter(|&&k| k).count();
+    if count == 0 {
+        return Vec::new();
+    }
+    let mut out = vec![0u32; count + 1];
+    let mut n = 0;
+    for (j, &k) in keep.iter().enumerate() {
+        out[n] = (a + j) as u32;
+        n += k as usize;
+    }
+    out.truncate(count);
+    out
 }
 
 fn segment_at(starts: &[u32], from: usize, at: u32) -> usize {
@@ -615,7 +626,7 @@ fn scan(v: &VolumeIndex, p: &Prepared<'_>, scope: &PathScope, access: Option<&dy
                 })
                 .collect()
         }
-        None => chunks(v.len(), p.tasks)
+        None => chunks(v.len(), if paths.iter().any(|states| !states.is_empty()) { p.tasks.max(v.len().div_ceil(SMALL)) } else { p.tasks })
             .par_iter()
             .map_init(Scratch::default, |sc, &(a, b)| {
                 if cancel() {
