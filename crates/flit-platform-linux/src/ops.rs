@@ -6,6 +6,7 @@ use flit_core::limits::{self, BadName};
 use flit_core::path::PathKind;
 use flit_core::provider::{Conflict, Failure, FileOp, Recover, Resolve, Stage, Template};
 use flit_core::FsPath;
+use flit_platform::transfer::{Children, Mode, Outcome as Res, Pairs};
 use flit_platform::{Fs, Job, OpOutcome, PlatformError, CANCELLED};
 use flit_proto::listing::check_name;
 use std::cell::RefCell;
@@ -19,25 +20,10 @@ use std::time::Instant;
 mod access;
 mod writeback;
 
-type Pairs = Vec<(FsPath, FsPath)>;
-
 const CHUNK: usize = 8 << 20;
 const BUFFER: usize = 1 << 20;
 const RENAME_NOREPLACE: libc::c_uint = 1;
 const NOT_LINUX: &str = "The operation names a path that is not a Linux path";
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Mode {
-    Copy,
-    Move,
-    Across,
-}
-
-enum Res {
-    Whole(FsPath),
-    Part(Pairs),
-    Nothing,
-}
 
 struct Pump<'a> {
     base: u64,
@@ -934,45 +920,44 @@ impl<'a> Engine<'a> {
             (_, false) => Res::Whole(dst),
             (_, true) => {
                 self.job.update(|p| p.items += 1);
-                let (parts, complete) = self.children(sdir, sname, src, ddir, &dname, &dst, node, mode, true);
-                match mode {
-                    Mode::Copy => Res::Whole(dst),
-                    _ if complete && unlink_at(sdir, sname, true).is_ok() => Res::Whole(dst),
-                    _ => Res::Part(parts),
-                }
+                self.children(sdir, sname, src, ddir, &dname, &dst, node, mode, true).placed(mode, dst, || unlink_at(sdir, sname, true).is_ok())
             }
         }
     }
 
     #[allow(clippy::too_many_arguments)]
     fn merge(&mut self, sdir: RawFd, sname: &CStr, src: &FsPath, ddir: RawFd, dname: &CStr, dst: &FsPath, node: &Node, mode: Mode) -> Res {
-        let (parts, complete) = self.children(sdir, sname, src, ddir, dname, dst, node, mode, false);
-        if mode != Mode::Copy && complete {
+        self.children(sdir, sname, src, ddir, dname, dst, node, mode, false).merged(mode, || {
             let _ = unlink_at(sdir, sname, true);
-        }
-        Res::Part(parts)
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn children(&mut self, sdir: RawFd, sname: &CStr, src: &FsPath, ddir: RawFd, dname: &CStr, dst: &FsPath, node: &Node, mode: Mode, fresh: bool) -> (Pairs, bool) {
+    fn children(&mut self, sdir: RawFd, sname: &CStr, src: &FsPath, ddir: RawFd, dname: &CStr, dst: &FsPath, node: &Node, mode: Mode, fresh: bool) -> Children {
+        let mut out = Children::default();
         let (sfd, dfd) = loop {
             match open_dir_at(sdir, sname).map_err(|e| (src, e)).and_then(|s| open_dir_at(ddir, dname).map(|d| (s, d)).map_err(|e| (dst, e))) {
                 Ok(fds) => break fds,
                 Err((p, e)) if self.trouble(p, &e) => {}
-                Err(_) => return (Vec::new(), false),
+                Err(_) => {
+                    out.skip();
+                    return out;
+                }
             }
         };
         let list = loop {
             match names(sfd.as_raw_fd()) {
                 Ok(l) => break l,
                 Err(e) if self.trouble(src, &e) => {}
-                Err(_) => return (Vec::new(), false),
+                Err(_) => {
+                    out.skip();
+                    return out;
+                }
             }
         };
-        let (mut out, mut complete) = (Vec::new(), true);
         for n in &list {
             if self.stopped() {
-                complete = false;
+                out.skip();
                 break;
             }
             let s = src.join(n.to_bytes());
@@ -981,44 +966,26 @@ impl<'a> Engine<'a> {
                 Err(e) if e.raw_os_error() == Some(libc::ENOENT) => continue,
                 Err(e) => {
                     self.fail(&s, &e);
-                    complete = false;
+                    out.skip();
                     continue;
                 }
             };
             if mode == Mode::Across && child.is_dir() && child.mounted_on(node.dev) {
                 self.note(format!("{}: a file system is mounted here, so it was left in place", s.display()));
-                complete = false;
+                out.skip();
                 continue;
             }
-            match self.transfer(sfd.as_raw_fd(), n, &s, dfd.as_raw_fd(), dst.join(n.to_bytes()), &child, mode) {
-                Res::Whole(d) => out.push((s, d)),
-                Res::Part(v) => {
-                    out.extend(v);
-                    complete = false;
-                }
-                Res::Nothing => complete = false,
-            }
+            let result = self.transfer(sfd.as_raw_fd(), n, &s, dfd.as_raw_fd(), dst.join(n.to_bytes()), &child, mode);
+            out.add(s, result);
         }
         if fresh && mode != Mode::Move {
             keep_meta(sfd.as_raw_fd(), dfd.as_raw_fd(), node, mode);
         }
-        (out, complete)
-    }
-
-    fn keep(&mut self, from: &FsPath, r: Res) {
-        match r {
-            Res::Whole(to) => self.done.push((from.clone(), to)),
-            Res::Part(v) => self.done.extend(v),
-            Res::Nothing => {}
-        }
+        out
     }
 
     fn keep_group(&mut self, source: &FsPath, result: Res, mode: Mode) {
-        let companions = match &result {
-            Res::Whole(target) => self.job.companion_targets(source, target),
-            _ => Vec::new(),
-        };
-        self.keep(source, result);
+        let companions = result.record_group(source, &mut self.done, self.job);
         if companions.is_empty() {
             return;
         }
@@ -1037,7 +1004,7 @@ impl<'a> Engine<'a> {
             if matches!(result, Res::Nothing) && host(&to).is_some_and(|p| std::fs::symlink_metadata(p).is_ok()) {
                 engine.note(flit_platform::companion_collision(&to));
             }
-            engine.keep(&from, result);
+            result.record(from, &mut engine.done);
         }
         if let Some(error) = engine.error() {
             self.note(error.to_string());
@@ -1291,7 +1258,7 @@ impl<'a> Engine<'a> {
                 self.skip(&node);
             } else {
                 let r = self.transfer(dfd, n, &s, root_fd, root.join(n.to_bytes()), &node, Mode::Move);
-                self.keep(&s, r);
+                r.record(s, &mut self.done);
             }
         }
     }

@@ -12,6 +12,7 @@ mod window;
 mod wsl;
 mod pace;
 pub mod conflicts;
+pub mod transfer;
 pub mod scheduler;
 
 pub use digest::{hash_file, hash_open_file, FileDigest};
