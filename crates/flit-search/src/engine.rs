@@ -790,15 +790,22 @@ impl Engine {
                 total += count as u64;
                 if count <= SMALL || v.pending() != 0 {
                     let mut hits = Vec::with_capacity(count);
-                    hits.extend(parts.into_iter().flatten());
                     if v.pending() == 0 {
-                        hits.par_sort_unstable_by_key(|&i| rank[i as usize]);
-                    } else if count > 1 {
-                        if order == Order::Path {
-                            let ranks = v.pending_path_ranks();
-                            hits.par_sort_unstable_by_key(|&i| ranks[i as usize]);
-                        } else {
-                            hits.par_sort_unstable_by(|&a, &b| self.cmp(order, (vol, a), (vol, b)));
+                        let perm = &v.perms[order as usize];
+                        hits.extend(parts.into_iter().flatten().map(|i| rank[i as usize]));
+                        hits.par_sort_unstable();
+                        for pos in &mut hits {
+                            *pos = perm[*pos as usize];
+                        }
+                    } else {
+                        hits.extend(parts.into_iter().flatten());
+                        if count > 1 {
+                            if order == Order::Path {
+                                let ranks = v.pending_path_ranks();
+                                hits.par_sort_unstable_by_key(|&i| ranks[i as usize]);
+                            } else {
+                                hits.par_sort_unstable_by(|&a, &b| self.cmp(order, (vol, a), (vol, b)));
+                            }
                         }
                     }
                     if sort.descending {
