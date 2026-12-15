@@ -340,11 +340,17 @@ impl DirView {
         let mut rows = self.shaped.take().unwrap_or_default();
         let l = &self.snap.listing;
         let sep = self.separator();
+        let nested = l.nested > 0 && self.snap.view.tree;
         if let Some(tree) = &mut self.tree {
             tree.dirty = false;
-            tree.roots.clear();
+            if nested {
+                tree.roots.clear();
+            } else {
+                tree.roots = Vec::new();
+                tree.links = Vec::new();
+            }
         }
-        let tree = self.tree.as_mut().filter(|_| l.nested > 0 && self.snap.view.tree);
+        let tree = self.tree.as_mut().filter(|_| nested);
         if self.snap.view.hide_companions && self.hidden_companions.is_none() {
             self.hidden_companions = Some(crate::companions::hidden(l, self.snap.path.case_sensitive()));
         }

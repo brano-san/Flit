@@ -543,6 +543,29 @@ fn folder_sizes_applied_in_one_batch_match_one_by_one() {
 }
 
 #[test]
+fn flat_snapshot_releases_tree_links_and_roots_even_before_a_mode_change() {
+    let mut s = snap(&[]);
+    let data = Arc::make_mut(&mut s);
+    data.listing.push(b"root", Meta { attrs: attr::DIR, ..Default::default() });
+    for i in 0..4096 {
+        data.listing.push_nested(format!("item{i}").as_bytes(), Meta::default(), 0, b"root");
+    }
+    data.view.tree = true;
+    for i in 0..data.listing.len() as u32 {
+        data.keys.push(data.listing.name(i));
+        data.order.push(i);
+    }
+    let mut v = DirView::new(s);
+    v.set_shape(Some(FxHashSet::from_iter([b"root".to_vec()])), FxHashSet::default());
+    let tree = v.tree.as_ref().unwrap();
+    assert_eq!((tree.links.len(), tree.roots.len()), (4097, 4097));
+    v.replace(snap(&["new"]));
+    let tree = v.tree.as_ref().unwrap();
+    assert_eq!((tree.links.capacity(), tree.roots.capacity()), (0, 0));
+    assert!(tree.open.contains(b"root".as_slice()));
+}
+
+#[test]
 fn tree_size_refresh_prunes_selection_by_branch_group_even_with_a_filtered_root() {
     let mut s = snap(&[]);
     let data = Arc::make_mut(&mut s);
