@@ -128,6 +128,16 @@ fn event(wd: i32, mask: u32, name: &[u8]) -> Vec<u8> {
 }
 
 #[test]
+fn directory_permissions_rescan_the_watch_while_named_attributes_stay_incremental() {
+    let (mut pending, mut overflow) = (HashMap::new(), false);
+    parse(&event(1, libc::IN_ATTRIB | libc::IN_ISDIR, b"docs"), &mut pending, &mut overflow);
+    parse(&event(2, libc::IN_ATTRIB | libc::IN_ISDIR, b""), &mut pending, &mut overflow);
+    assert!(!overflow);
+    assert!(!pending[&1].rescan && pending[&1].names == [b"docs".to_vec()]);
+    assert!(pending[&2].rescan);
+}
+
+#[test]
 fn queue_overflow_and_truncated_events_ask_for_a_full_rescan() {
     let whole = event(1, libc::IN_CREATE, b"a.txt");
     let (mut pending, mut overflow) = (HashMap::new(), false);

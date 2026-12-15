@@ -107,7 +107,7 @@ fn parse(buf: &[u8], pending: &mut HashMap<i32, Pending>, overflow: &mut bool) {
             continue;
         }
         let p = pending.entry(wd).or_default();
-        if mask & RESCAN != 0 {
+        if mask & RESCAN != 0 || (name.is_empty() && mask & libc::IN_ATTRIB != 0) {
             p.rescan = true;
         } else if !name.is_empty() && p.seen.insert(name.to_vec()) {
             p.names.push(name.to_vec());

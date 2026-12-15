@@ -258,6 +258,42 @@ fn the_watch_budget_is_a_share_of_the_inotify_limit_and_skips_hidden_folders() {
 }
 
 #[test]
+fn directory_permissions_hide_and_restore_watched_children_without_mtime_changes() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = Temp::new("watched-permissions");
+    put(&t, "docs/inside.txt", 3);
+    let docs = t.path().join("docs");
+    for path in [t.path(), &docs] {
+        std::fs::File::open(path).unwrap().set_modified(std::time::UNIX_EPOCH).unwrap();
+    }
+    let original = std::fs::metadata(&docs).unwrap();
+    let mut w = WalkIndex::with_roots(vec![("v".into(), t.path().to_path_buf(), "ext4".into())]).watching(t.path().to_path_buf(), 2);
+    let mut v = VolumeIndex::new("v", t.path().as_os_str().as_bytes(), b'/');
+    let cp = w.scan("v", &mut v).unwrap();
+    v.commit();
+    assert_eq!(size_of(&v, b"inside.txt"), 3);
+    assert_eq!(w.live.as_ref().unwrap().watched["v"].len(), 2);
+    let mut refresh = || {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while lock(&w.live.as_ref().unwrap().dirty).len() < 2 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        w.changes("v", cp, &mut v).unwrap();
+        v.commit();
+        size_of(&v, b"inside.txt")
+    };
+    std::fs::set_permissions(&docs, std::fs::Permissions::from_mode(0)).unwrap();
+    let denied = std::fs::read_dir(&docs).is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied);
+    let hidden = refresh();
+    std::fs::set_permissions(&docs, original.permissions()).unwrap();
+    if denied {
+        assert_eq!(hidden, u64::MAX);
+    }
+    assert_eq!(refresh(), 3);
+    assert_eq!(std::fs::metadata(&docs).unwrap().modified().unwrap(), original.modified().unwrap());
+}
+
+#[test]
 fn watched_folders_reach_the_index_at_once_and_hidden_ones_wait() {
     let t = Temp::new("watched");
     put(&t, "docs/a.txt", 1);
