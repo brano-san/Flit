@@ -30,7 +30,9 @@ fn noncanonical_segment_names_do_not_count_the_same_file_twice() {
     c.put(1, &bitmap(512, 7));
     let size = c.used();
     c.release();
-    fs::write(d.0.join("1.thumbs"), b"unrelated").unwrap();
+    for name in ["1.thumbs", "+0000001.thumbs", "000000001.thumbs"] {
+        fs::write(d.0.join(name), b"unrelated").unwrap();
+    }
     assert_eq!(c.used(), size);
     assert!(c.get(1).is_some());
 }
@@ -310,4 +312,22 @@ fn replacing_a_writer_path_never_credits_an_unlinked_record() {
     let mut reader = ThumbCache::new(dir.0.clone(), 8);
     assert!(reader.get(2).is_some());
     assert!(reader.get(3).is_some());
+}
+
+#[test]
+#[ignore]
+fn segment_index_allocation_probe() {
+    let dir = temp("alloc");
+    fs::create_dir_all(&dir.0).unwrap();
+    for n in 1..=8 {
+        fs::write(seg_path(&dir.0, n), [header(n.into(), 1, 1).as_slice(), &[0; 4]].concat()).unwrap();
+    }
+    for _ in 0..3 {
+        let mut cache = ThumbCache::new(dir.0.clone(), 100);
+        let (used, calls, bytes, _, peak) = crate::allocations::sample(|| cache.used());
+        println!("calls={calls} bytes={bytes} peak={peak}");
+        assert_eq!(used, 160);
+        #[cfg(windows)]
+        assert!(calls < 100);
+    }
 }

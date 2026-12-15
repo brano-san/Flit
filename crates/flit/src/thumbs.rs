@@ -133,8 +133,12 @@ impl ThumbCache {
             .flatten()
             .filter_map(|e| {
                 let name = e.file_name();
-                let n = name.to_str()?.strip_suffix(".thumbs")?.parse().ok()?;
-                (seg_path(&self.dir, n).file_name() == Some(&name) && e.file_type().ok()?.is_file()).then_some(n)
+                let digits = name.to_str()?.strip_suffix(".thumbs")?;
+                if !(8..=10).contains(&digits.len()) || digits.starts_with('+') || (digits.len() > 8 && digits.starts_with('0')) {
+                    return None;
+                }
+                let n = digits.parse().ok()?;
+                e.file_type().ok()?.is_file().then_some(n)
             })
             .collect();
         nums.sort_unstable();
