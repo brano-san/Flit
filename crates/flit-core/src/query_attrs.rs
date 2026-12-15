@@ -209,12 +209,24 @@ pub struct DateBucket {
 #[derive(Default)]
 pub struct FacetCounts {
     ext: std::collections::HashMap<String, u64>,
+    common: crate::hash::FxHashMap<[u8; 8], u64>,
     short: std::collections::HashMap<[u8; 8], u64>,
     days: crate::hash::FxHashMap<i64, u64>,
     sizes: [u64; 5],
 }
 
 impl FacetCounts {
+    fn add_short(&mut self, key: [u8; 8], count: u64) {
+        if self.short.is_empty() {
+            if self.common.len() < 32 {
+                *self.common.entry(key).or_default() += count;
+                return;
+            }
+            self.short.extend(std::mem::take(&mut self.common));
+        }
+        *self.short.entry(key).or_default() += count;
+    }
+
     fn add_extension(&mut self, bytes: &[u8]) {
         if bytes.len() < 8 && bytes.is_ascii() {
             let mut key = [0; 8];
@@ -225,7 +237,7 @@ impl FacetCounts {
                 *slot = byte.to_ascii_lowercase();
             }
             key[7] = bytes.len() as u8;
-            *self.short.entry(key).or_default() += 1;
+            self.add_short(key, 1);
             return;
         }
         let ext = String::from_utf8_lossy(bytes);
@@ -263,14 +275,15 @@ impl FacetCounts {
     }
 
     pub fn try_merge(&mut self, mut other: Self, cancel: &dyn Fn() -> bool) -> Option<()> {
-        if self.ext.len() + self.short.len() < other.ext.len() + other.short.len() {
+        let keys = |part: &Self| part.ext.len() + part.common.len() + part.short.len();
+        if keys(self) < keys(&other) {
             std::mem::swap(self, &mut other);
         }
-        for (i, (key, count)) in other.short.into_iter().enumerate() {
+        for (i, (key, count)) in other.common.into_iter().chain(other.short).enumerate() {
             if i.is_multiple_of(4096) && cancel() {
                 return None;
             }
-            *self.short.entry(key).or_default() += count;
+            self.add_short(key, count);
         }
         for (i, (ext, count)) in other.ext.into_iter().enumerate() {
             if i.is_multiple_of(4096) && cancel() {
@@ -292,7 +305,7 @@ impl FacetCounts {
 
     pub fn finish(mut self) -> Facets {
         const LIMIT: usize = 128;
-        let mut short: Vec<_> = self.short.into_iter().collect();
+        let mut short: Vec<_> = self.common.into_iter().chain(self.short).collect();
         if short.len() > LIMIT {
             short.select_nth_unstable_by_key(LIMIT, |&(key, count)| (std::cmp::Reverse(count), key));
             short.truncate(LIMIT);

@@ -19,6 +19,24 @@ fn numbered_extensions_distribute_across_short_key_buckets() {
 }
 
 #[test]
+fn merging_small_tables_promotes_all_keys_once_and_combines_repeats() {
+    let mut a = FacetCounts::default();
+    let mut b = FacetCounts::default();
+    for id in 0..24 {
+        a.add(format!("item.{id:07}").as_bytes(), Default::default(), 0);
+        b.add(format!("item.{:07}", id + 16).as_bytes(), Default::default(), 0);
+    }
+    assert_eq!((a.common.len(), b.common.len()), (24, 24));
+    a.merge(b);
+    assert!(a.common.is_empty());
+    assert_eq!(a.short.len(), 40);
+    a.add(b"item.0000023", Default::default(), 0);
+    let counts = a.finish().extensions;
+    assert_eq!(counts[0], ("0000023".into(), 3));
+    assert_eq!(counts.iter().map(|(_, n)| n).sum::<u64>(), 49);
+}
+
+#[test]
 fn merging_large_facet_tables_stops_before_consuming_all_keys() {
     for width in [7, 8] {
         let mut a = FacetCounts::default();
