@@ -732,9 +732,7 @@ impl FolderSummary {
     }
 
     pub fn finish(mut self, complete: bool) -> Self {
-        let mut types: Vec<(String, u64)> = std::mem::take(&mut self.counts).into_iter().collect();
-        types.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        types.truncate(5);
+        let types = crate::query_attrs::top_counts(std::mem::take(&mut self.counts).into_iter().collect(), 5);
         let mut entries = std::mem::take(&mut self.entries);
         entries.sort_by_cached_key(|e| (!e.dir, e.name.to_lowercase()));
         Self { types, complete, entries, ..self }

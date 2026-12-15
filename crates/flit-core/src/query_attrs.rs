@@ -176,10 +176,17 @@ impl SearchPaths {
 
 pub type FolderCounts = Vec<(Vec<u8>, u64)>;
 
-pub fn finish_folder_counts(mut counts: FolderCounts) -> FolderCounts {
+pub(crate) fn top_counts<K: Ord>(mut counts: Vec<(K, u64)>, limit: usize) -> Vec<(K, u64)> {
     counts.sort_unstable_by(|(a, x), (b, y)| y.cmp(x).then_with(|| a.cmp(b)));
-    counts.truncate(256);
+    counts.truncate(limit);
+    if counts.capacity() - counts.len() >= 1024 {
+        counts.shrink_to_fit();
+    }
     counts
+}
+
+pub fn finish_folder_counts(counts: FolderCounts) -> FolderCounts {
+    top_counts(counts, 256)
 }
 
 pub const SIZE_STARTS: [u64; 5] = [0, 1 << 10, 1 << 20, 100 << 20, 1 << 30];
@@ -234,9 +241,7 @@ impl FacetCounts {
     }
 
     pub fn finish(self) -> Facets {
-        let mut extensions: Vec<_> = self.ext.into_iter().collect();
-        extensions.sort_unstable_by(|(a, x), (b, y)| y.cmp(x).then_with(|| a.cmp(b)));
-        extensions.truncate(128);
+        let extensions = top_counts(self.ext.into_iter().collect(), 128);
         let mut dates = Vec::new();
         let mut years = std::collections::BTreeMap::<i64, u64>::new();
         if let Some(((&first, _), (&last, _))) = self.days.first_key_value().zip(self.days.last_key_value()) {

@@ -130,6 +130,30 @@ fn rtf_handles_surrogates_and_binary() {
 }
 
 #[test]
+fn capped_summaries_keep_the_top_counts_and_release_the_tail() {
+    let mut folder = FolderSummary::default();
+    let mut facets = crate::query_attrs::FacetCounts::default();
+    let mut counts = Vec::new();
+    for i in (0..4096).rev() {
+        let name = format!("file.ext{i:04}");
+        for _ in 0..=usize::from(i == 4095) {
+            folder.add(name.as_bytes(), false, false, 1, 0);
+            facets.add(name.as_bytes(), Default::default(), 0);
+        }
+        counts.push((name.into_bytes(), 1 + u64::from(i == 4095)));
+    }
+    let types = folder.finish(true).types;
+    let extensions = facets.finish().extensions;
+    let folders = crate::query_attrs::finish_folder_counts(counts);
+    assert_eq!((types.capacity(), extensions.capacity(), folders.capacity()), (5, 128, 256));
+    assert_eq!(types, extensions[..5]);
+    assert_eq!(types[0], ("ext4095".into(), 2));
+    assert_eq!(extensions[127], ("ext0126".into(), 1));
+    assert_eq!(folders[0], (b"file.ext4095".to_vec(), 2));
+    assert_eq!(folders[255], (b"file.ext0254".to_vec(), 1));
+}
+
+#[test]
 fn folder_summary_folds_ascii_only_and_preserves_noisy_names() {
     let mut s = FolderSummary::default();
     for name in ["a.ЯZ".as_bytes(), "b.яZ".as_bytes(), b"x.\xffZ", b"y.\xffz"] {
