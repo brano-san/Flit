@@ -53,34 +53,35 @@ fn a_third_job_for_one_server_does_not_take_another_servers_worker() {
     unblock.send(()).unwrap();
 }
 
+fn busy_pool() -> (Pool, Receiver<String>, Receiver<()>) {
+    let (log, logs) = unbounded();
+    let mut pool = Pool { target: 1, slow: SLOW, stalled: STALLED, report: Box::new(move |label, _| log.send(label.to_owned()).unwrap()), messages: unbounded().0, sequence: 0, lanes: HashMap::new(), worker_id: 0, workers: HashMap::new() };
+    let id = pool.new_worker().unwrap();
+    let since = Instant::now() - STALLED * 2;
+    let progress = Progress(Arc::new(Heartbeat { origin: since, millis: AtomicU64::default() }));
+    pool.workers.get_mut(&id).unwrap().running = Some(Running { key: LaneKey::Volume(vec![1]), label: "blocked", since, progress, logged: false, retiring: false });
+    let (done, completed) = unbounded();
+    pool.submit(Task { priority: Priority::Visible, label: "visible", key: LaneKey::Volume(vec![2]), limit: 1, progress: Progress::default(), work: Box::new(move || done.send(()).unwrap()) });
+    (pool, logs, completed)
+}
+
 #[test]
 fn the_scheduler_logs_a_slow_task_and_starts_a_replacement_without_repeating_it() {
-    let (log, logs) = unbounded();
-    let pool = Scheduler::start(
-        1,
-        Duration::from_millis(40),
-        Duration::from_millis(300),
-        Box::new(move |label, _| {
-            log.send(label.to_owned()).unwrap();
-        }),
-    )
-    .unwrap();
-    let (ready, started) = unbounded();
-    let (unblock, gate) = unbounded();
-    pool.schedule(Priority::Background, LaneKey::Volume(vec![1]), 1, "blocked", move |_| {
-        ready.send(()).unwrap();
-        let _ = gate.recv_timeout(DEADLINE);
-    });
-    started.recv_timeout(DEADLINE).unwrap();
-    let (done, completed) = unbounded();
-    pool.schedule(Priority::Visible, LaneKey::Volume(vec![2]), 1, "visible", move |_| {
-        done.send(()).unwrap();
-    });
-    assert_eq!(logs.recv_timeout(DEADLINE).unwrap(), "blocked");
-    assert!(completed.recv_timeout(Duration::from_millis(100)).is_err(), "logging alone must not free a worker");
+    let (mut pool, logs, completed) = busy_pool();
+    pool.stalled = STALLED * 4;
+    pool.check_slow();
+    assert_eq!(logs.try_recv().unwrap(), "blocked");
+    pool.dispatch();
+    assert!(completed.is_empty());
+    assert_eq!(pool.workers.len(), 1);
+    pool.stalled = STALLED;
+    assert!(pool.next_check().unwrap() < Instant::now());
+    pool.check_slow();
+    assert!(logs.is_empty());
+    assert!(pool.workers[&1].running.as_ref().unwrap().retiring);
+    pool.dispatch();
     completed.recv_timeout(DEADLINE).unwrap();
-    assert!(logs.try_recv().is_err());
-    unblock.send(()).unwrap();
+    assert_eq!(pool.workers.len(), 2);
 }
 
 #[test]
@@ -109,28 +110,23 @@ fn one_spinning_volume_keeps_its_slot_even_if_a_worker_stalls() {
 
 #[test]
 fn a_long_scan_that_keeps_reporting_progress_does_not_get_a_replacement() {
-    let (log, logs) = unbounded();
-    let pool = Scheduler::start(
-        1,
-        Duration::from_millis(20),
-        Duration::from_millis(200),
-        Box::new(move |label, _| {
-            log.send(label.to_owned()).unwrap();
-        }),
-    )
-    .unwrap();
-    let (unblock, gate) = unbounded();
-    pool.schedule(Priority::Visible, LaneKey::Volume(vec![1]), 1, "working", move |progress| {
-        while gate.recv_timeout(Duration::from_millis(10)).is_err_and(|e| e.is_timeout()) {
+    let (mut pool, logs, completed) = busy_pool();
+    let progress = pool.workers[&1].running.as_ref().unwrap().progress.clone();
+    std::thread::spawn(move || {
+        for _ in 0..100_000 {
             progress.record();
         }
-    });
-    let (done, completed) = unbounded();
-    pool.schedule(Priority::Background, LaneKey::Volume(vec![2]), 1, "waiting", move |_| {
-        done.send(()).unwrap();
-    });
-    assert_eq!(logs.recv_timeout(DEADLINE).unwrap(), "working");
-    assert!(completed.recv_timeout(Duration::from_millis(400)).is_err());
-    unblock.send(()).unwrap();
+    })
+    .join()
+    .unwrap();
+    pool.check_slow();
+    assert_eq!(logs.try_recv().unwrap(), "blocked");
+    assert!(pool.next_check().unwrap() > Instant::now());
+    pool.dispatch();
+    assert!(!pool.workers[&1].running.as_ref().unwrap().retiring);
+    assert_eq!(pool.workers.len(), 1);
+    assert!(completed.is_empty());
+    pool.completed(1);
+    pool.dispatch();
     completed.recv_timeout(DEADLINE).unwrap();
 }
