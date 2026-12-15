@@ -19,8 +19,8 @@ use std::time::{Duration, Instant};
 fn measure<T>(b: &mut criterion::Bencher<'_>, name: &str, mut operation: impl FnMut() -> T) {
     if std::env::var_os("FLIT_BENCH_ALLOC").is_some() {
         drop(black_box(operation()));
-        let (calls, bytes) = allocations::count(&mut operation);
-        eprintln!("allocations {name} {calls} {bytes}");
+        let (_, calls, bytes, _, peak) = allocations::sample(&mut operation);
+        eprintln!("allocations {name} {calls} {bytes} peak={peak}");
     }
     b.iter(operation);
 }
@@ -338,7 +338,65 @@ fn grouped(c: &mut Criterion) {
     }
 }
 
+fn bench_summary_edges(c: &mut Criterion) {
+    let sort = Sort { key: SortKey::Name, descending: false };
+    let clock = Clock { now: NOW, utc_offset_min: 0 };
+    for n in [10_000, 40_000] {
+        let label = format!("numbered_extensions/{n}");
+        c.bench_function(&label, |b| {
+            let names: Vec<_> = (0..n).map(|id| format!("part.{id:07}")).collect();
+            measure(b, &label, || {
+                let mut counts = flit_core::query_attrs::FacetCounts::default();
+                for name in &names {
+                    counts.add(name.as_bytes(), Default::default(), 0);
+                }
+                counts.finish()
+            });
+        });
+    }
+    let label = "numbered_extensions/engine_131072";
+    c.bench_function(label, |b| {
+        let mut v = VolumeIndex::new("C:", b"C:\\", b'\\');
+        v.upsert(&IndexRecord { id: 1, parent: 1, name: b".", size: 0, modified: 0, attrs: attr::DIR });
+        for id in 0..131_072 {
+            let name = format!("part.{id:07}");
+            v.upsert(&IndexRecord { id: id + 2, parent: 1, name: name.as_bytes(), size: 0, modified: 0, attrs: 0 });
+        }
+        v.commit();
+        let e = Engine { volumes: vec![v], version: 1 };
+        let rs = e.search(&Default::default(), sort, &|| false).unwrap_or_else(|| failed("numbered search cancelled"));
+        assert_eq!(rs.total, 131_072);
+        measure(b, label, || e.result_facets(black_box(&rs), 0, &|| false).unwrap_or_else(|| failed("facets cancelled")));
+    });
+    let mut engine = None;
+    for (text, count) in [("hita", 15_624), ("hit", 15_625)] {
+        let label = format!("folder_threshold/{text}");
+        c.bench_function(&label, |b| {
+            let e = engine.get_or_insert_with(|| {
+                let mut v = VolumeIndex::new("C:", b"C:\\", b'\\');
+                v.upsert(&IndexRecord { id: 1, parent: 1, name: b".", size: 0, modified: 0, attrs: attr::DIR });
+                for id in 0..15_625 {
+                    let dir = format!("folder{id:05}");
+                    let name = if id == 15_624 { b"hitB" } else { b"hitA" };
+                    v.upsert(&IndexRecord { id: id + 2, parent: 1, name: dir.as_bytes(), size: 0, modified: 0, attrs: attr::DIR });
+                    v.upsert(&IndexRecord { id: id + 15_627, parent: id + 2, name, size: 0, modified: 0, attrs: 0 });
+                }
+                for id in 31_252..=1_000_001 {
+                    v.upsert(&IndexRecord { id, parent: 1, name: b"other", size: 0, modified: 0, attrs: 0 });
+                }
+                v.commit();
+                Engine { volumes: vec![v], version: 1 }
+            });
+            let q = parse(text, clock).unwrap_or_else(|error| failed(&error));
+            let rs = e.search(&q, sort, &|| false).unwrap_or_else(|| failed("folder search cancelled"));
+            assert_eq!(rs.total, count);
+            measure(b, &label, || e.result_folders(black_box(&rs), &|| false).unwrap_or_else(|| failed("folders cancelled")));
+        });
+    }
+}
+
 fn benches(c: &mut Criterion) {
+    bench_summary_edges(c);
     grouped(c);
     bench_flat(c);
     bench_maintenance(c);
