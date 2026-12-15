@@ -288,6 +288,16 @@ struct Tree<'a> {
     report: &'a (dyn Fn(u32, DirStats) + Sync),
 }
 
+fn saturating_fetch_add(cell: &AtomicU64, amount: u64) -> u64 {
+    let mut current = cell.load(Ordering::Relaxed);
+    loop {
+        match cell.compare_exchange_weak(current, current.saturating_add(amount), Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(previous) => return previous,
+            Err(actual) => current = actual,
+        }
+    }
+}
+
 impl Tree<'_> {
     fn enter(&self, open: impl FnOnce() -> Option<Handle>) -> Option<Handle> {
         (self.keep_going)().then(open).flatten()
@@ -305,8 +315,8 @@ impl Tree<'_> {
                 self.partial.store(true, Ordering::Relaxed);
                 tracing::debug!(?error, "cannot finish enumerating a directory for its size");
             }
-            let previous = self.bytes.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |old| Some(old.saturating_add(counts.size)));
-            if counts.partial || previous.is_ok_and(|old| old > u64::MAX - counts.size) {
+            let previous = saturating_fetch_add(&self.bytes, counts.size);
+            if counts.partial || previous > u64::MAX - counts.size {
                 self.partial.store(true, Ordering::Relaxed);
             }
             self.files.fetch_add(u64::from(counts.files), Ordering::Relaxed);
