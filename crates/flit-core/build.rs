@@ -51,7 +51,7 @@ fn string_at(s: &str, at: &str) -> Result<(String, usize), String> {
 
 fn parse(path: &Path, prefix: &str, out: &mut Vec<(String, Entry)>) -> Result<(), String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let mut section = String::new();
+    let mut section = "";
     let mut at = format!("{}:", path.display());
     let prefix_len = at.len();
     for (n, line) in text.lines().enumerate() {
@@ -62,7 +62,7 @@ fn parse(path: &Path, prefix: &str, out: &mut Vec<(String, Entry)>) -> Result<()
             continue;
         }
         if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
-            section = name.trim().to_owned();
+            section = name.trim();
             continue;
         }
         let (key, value) = if line.starts_with('"') {
