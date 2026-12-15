@@ -1394,9 +1394,7 @@ impl App {
                 self.bin_changed();
             }
             if matches!(report.op, FileOp::EmptyBin) {
-                if let Some(job) = self.ops.jobs.list.iter_mut().find(|job| job.id == id) {
-                    job.progress.items = report.items.len() as u64;
-                }
+                self.ops.jobs.set_bin_total(id, report.items.len());
             }
         }
         self.job_done(id, error.as_deref().filter(|_| !cancelled), cancelled, now);

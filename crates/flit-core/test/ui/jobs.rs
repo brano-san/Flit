@@ -10,6 +10,12 @@ use std::thread::JoinHandle;
 const NO: Mods = Mods { ctrl: false, shift: false, alt: false };
 const SHIFT: Mods = Mods { ctrl: false, shift: true, alt: false };
 
+impl Jobs {
+    fn menu_labels(&self, row: usize) -> Vec<&'static str> {
+        self.menu_keys(row).into_iter().map(S::t).collect()
+    }
+}
+
 fn t0() -> Instant {
     Instant::now()
 }
@@ -221,12 +227,12 @@ fn the_more_menu_opens_the_destination_or_removes_the_entry() {
     app.run_action("ops.show", t0());
     let (id, ctl) = paste(&mut app);
     click(&mut app, |a| Jobs::more_rect(a.ops.jobs.r.rows[0], unscaled));
-    assert_eq!((app.ops.jobs.menu, app.job_menu_items(0)), (Some(0), vec!["Open destination", "Pause", "Cancel"]));
+    assert_eq!((app.ops.jobs.menu, app.ops.jobs.menu_labels(0)), (Some(0), vec!["Open destination", "Pause", "Cancel"]));
     click(&mut app, |a| a.ops.jobs.r.menu[2]);
     assert!(ctl.is_cancelled());
     finish(&mut app, id, None);
     click(&mut app, |a| Jobs::more_rect(a.ops.jobs.r.rows[0], unscaled));
-    assert_eq!(app.job_menu_items(0), ["Open destination", "Remove from the list"]);
+    assert_eq!(app.ops.jobs.menu_labels(0), ["Open destination", "Remove from the list"]);
     let tabs = app.tabs().len();
     click(&mut app, |a| a.ops.jobs.r.menu[0]);
     assert_eq!((app.tabs().len(), app.current_location().clone()), (tabs + 1, Location::parse(r"C:\x").unwrap()));
@@ -815,10 +821,10 @@ fn speed_limit_from_the_operations_panel_changes_only_that_copy() {
     let (id, ctl) = paste(&mut app);
     ctl.set_copy_limit_available(true);
     let (_, other) = paste(&mut app);
-    let row = app.ops.jobs.list.iter().position(|j| j.id == id).map(|k| app.ops.jobs.row_of(k)).unwrap();
+    let row = app.ops.jobs.list.iter().rev().position(|j| j.id == id).unwrap();
     let set_rate = |app: &mut App, value: &str| {
         click(app, |a| Jobs::more_rect(a.ops.jobs.r.rows[row], unscaled));
-        let option = app.job_menu_items(row).iter().position(|&s| s == "Limit speed…").expect("running copy has a speed limit");
+        let option = app.ops.jobs.menu_labels(row).iter().position(|&s| s == "Limit speed…").expect("running copy has a speed limit");
         click(app, |a| a.ops.jobs.r.menu[option]);
         app.dialogs.form.as_mut().unwrap().set_text(0, value);
         app.form_submit(0);
@@ -829,7 +835,7 @@ fn speed_limit_from_the_operations_panel_changes_only_that_copy() {
     set_rate(&mut app, "0");
     assert_eq!(ctl.copy_limit(), 0);
     finish(&mut app, id, None);
-    assert!(!app.job_menu_items(row).contains(&"Limit speed…"));
+    assert!(!app.ops.jobs.menu_labels(row).contains(&"Limit speed…"));
 }
 
 #[test]
@@ -842,7 +848,7 @@ fn a_running_operation_pauses_and_resumes_from_its_row_or_its_menu() {
     let tab = app.tab().id;
     let progress = OpProgress { stage: Stage::Running, bytes: 50, total_bytes: 200, items: 1, total_items: 4 };
     app.on_provider_event(ProviderEvent::OpProgress { tab, id: first, progress }, t0());
-    let row = app.ops.jobs.list.iter().position(|j| j.id == first).map(|k| app.ops.jobs.row_of(k)).unwrap();
+    let row = app.ops.jobs.list.iter().rev().position(|j| j.id == first).unwrap();
     let mut g = Gfx::new(Mono, 2048);
     app.frame(&mut g, t0());
     assert!(app.keeps_awake());
@@ -854,16 +860,16 @@ fn a_running_operation_pauses_and_resumes_from_its_row_or_its_menu() {
     assert_eq!(app.overall_progress().map(|p| p.1), Some(true), "the taskbar shows the paused state");
     app.frame(&mut g, t0());
     click(&mut app, |a| Jobs::more_rect(a.ops.jobs.r.rows[row], unscaled));
-    assert_eq!(app.job_menu_items(row), ["Open destination", "Resume", "Cancel", "Limit speed…"]);
+    assert_eq!(app.ops.jobs.menu_labels(row), ["Open destination", "Resume", "Cancel", "Limit speed…"]);
     click(&mut app, |a| a.ops.jobs.r.menu[1]);
     assert!(!ctl.is_paused() && !ctl.is_cancelled());
     app.pause_job(row);
     finish(&mut app, first, None);
     app.frame(&mut g, t0());
-    let done = app.ops.jobs.list.iter().position(|j| j.id == first).map(|k| app.ops.jobs.row_of(k)).unwrap();
+    let done = app.ops.jobs.list.iter().rev().position(|j| j.id == first).unwrap();
     let r = Jobs::pause_rect(app.ops.jobs.r.rows[done], unscaled);
     assert_ne!(app.jobs_hit(r.x + 2.0, r.y + 2.0), Some(Hit::OpsPause(done)), "a finished operation has nothing to pause");
-    assert!(!app.job_menu_items(done).contains(&"Resume"));
+    assert!(!app.ops.jobs.menu_labels(done).contains(&"Resume"));
 }
 
 #[test]
@@ -895,7 +901,7 @@ fn a_speed_limit_form_preserves_an_open_conflict_review() {
     let (id, ctl) = paste(&mut app);
     ctl.set_copy_limit_available(true);
     app.job_conflicts(id, vec![sizes(1, 2)]);
-    let option = app.job_menu(0).iter().position(|&s| s == S::UiJobCopyLimit).unwrap();
+    let option = app.ops.jobs.menu_keys(0).iter().position(|&s| s == S::UiJobCopyLimit).unwrap();
     app.ops.jobs.menu = Some(0);
     app.run_job_menu(option, t0());
     assert!(matches!(app.dialogs.form.as_ref().unwrap().kind, super::super::archive::Kind::CopyLimit(_)));
@@ -911,13 +917,13 @@ fn a_transfer_outside_the_flit_engine_has_no_speed_limit_controls() {
     let mut app = app_at(r"C:\x");
     let (_, ctl) = paste(&mut app);
     ctl.set_copy_limit(7);
-    assert!(!app.job_menu(0).contains(&S::UiJobCopyLimit));
+    assert!(!app.ops.jobs.menu_keys(0).contains(&S::UiJobCopyLimit));
     assert!(!app.ops.jobs.list[0].detail(false).contains("7"));
     ctl.set_copy_limit_available(true);
-    assert!(app.job_menu(0).contains(&S::UiJobCopyLimit));
+    assert!(app.ops.jobs.menu_keys(0).contains(&S::UiJobCopyLimit));
     assert!(app.ops.jobs.list[0].detail(false).contains("7"));
     ctl.set_copy_limit_available(false);
-    assert!(!app.job_menu(0).contains(&S::UiJobCopyLimit));
+    assert!(!app.ops.jobs.menu_keys(0).contains(&S::UiJobCopyLimit));
     assert!(!app.ops.jobs.list[0].detail(false).contains("7"));
 }
 
@@ -955,7 +961,7 @@ fn a_git_transfer_never_offers_a_speed_limit() {
     app.track_git_job(&job, &p(r"C:\x"), "Fetching".into());
     job.ctl.set_copy_limit_available(true);
     job.ctl.set_copy_limit(5);
-    assert!(!app.job_menu(0).contains(&S::UiJobCopyLimit));
+    assert!(!app.ops.jobs.menu_keys(0).contains(&S::UiJobCopyLimit));
     assert!(!app.ops.jobs.list[0].detail(false).contains('5'));
 }
 
@@ -1037,4 +1043,33 @@ fn tracked_file_jobs_retranslate_titles_without_the_original_operation() {
         assert_eq!(app.job_states()[0].0, expected);
     }
     crate::i18n::set_lang(original);
+}
+
+#[test]
+fn git_menu_hit_targets_follow_the_commands_before_and_after_cancellation() {
+    let mut app = app_at(r"C:\x");
+    let job = GitJob { id: app.allocate_op_id(), ctl: Default::default() };
+    app.track_git_job(&job, &p(r"C:\x"), "Fetching".into());
+    app.toggle_jobs();
+    app.ops.jobs.menu = Some(0);
+    app.layout();
+    assert_eq!(app.ops.jobs.r.menu.len(), app.ops.jobs.menu_keys(0).len());
+    app.git_job_lock(job.id, GitIndexLock { path: r"C:\x\.git\index.lock".into(), file_id: (1, 2), modified: std::time::SystemTime::UNIX_EPOCH, len: 0 });
+    app.job_done(job.id, None, true, t0());
+    assert_eq!(app.ops.jobs.r.menu.len(), app.ops.jobs.menu_keys(0).len());
+    assert_eq!(app.ops.jobs.menu_keys(0).last(), Some(&S::UiJobRemove));
+    click(&mut app, |a| a.ops.jobs.r.menu[2]);
+    assert!(app.job_states().is_empty());
+}
+
+#[test]
+fn stale_job_rows_are_ignored() {
+    let mut app = app_at(r"C:\x");
+    let (_, ctl) = paste(&mut app);
+    for row in [1, usize::MAX] {
+        app.cancel_job(row);
+        app.pause_job(row);
+        assert!(app.ops.jobs.menu_keys(row).is_empty());
+    }
+    assert!(!ctl.is_cancelled() && !ctl.is_paused());
 }

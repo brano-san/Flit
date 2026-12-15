@@ -1,6 +1,5 @@
 use super::archive::Kind;
 use super::form::{Control, Form};
-use super::jobs::JobState;
 use super::{App, Effect};
 use crate::i18n::{P, S};
 use crate::provider::Launch;
@@ -86,7 +85,7 @@ impl App {
     }
 
     pub fn file_jobs_running(&self) -> usize {
-        self.ops.jobs.list.iter().filter(|j| j.state == JobState::Running).count().max(self.ops_in_flight())
+        self.running_jobs().max(self.ops_in_flight())
     }
 
     fn busy_update(&mut self) -> Option<(&mut Form, String)> {

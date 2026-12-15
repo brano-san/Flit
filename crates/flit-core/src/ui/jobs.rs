@@ -114,14 +114,14 @@ pub enum JobState {
     Cancelled,
 }
 
-pub(super) struct Job {
-    pub id: OpId,
+struct Job {
+    id: OpId,
     kind: JobKind,
-    pub dest: Option<Location>,
-    pub ctl: OpCtl,
-    pub state: JobState,
-    pub progress: OpProgress,
-    pub asking: bool,
+    dest: Option<Location>,
+    ctl: OpCtl,
+    state: JobState,
+    progress: OpProgress,
+    asking: bool,
     erred: bool,
     created: Instant,
     started: Option<Instant>,
@@ -138,7 +138,7 @@ enum JobKind {
 
 impl Job {
     fn can_limit_speed(&self) -> bool {
-        self.state == JobState::Running && matches!(self.kind, JobKind::File(_)) && self.ctl.copy_limit_available()
+        self.can_pause() && self.ctl.copy_limit_available()
     }
 
     fn title(&self) -> String {
@@ -314,9 +314,9 @@ pub(super) enum Outcome {
 
 #[derive(Default)]
 pub(super) struct Jobs {
-    pub list: Vec<Job>,
+    list: Vec<Job>,
     pub open: bool,
-    pub menu: Option<usize>,
+    menu: Option<usize>,
     first: usize,
     unseen_failure: bool,
     r: Rects,
@@ -349,8 +349,43 @@ impl Jobs {
         self.first..self.list.len().min(self.first + MAX_ROWS)
     }
 
-    fn row_of(&self, i: usize) -> usize {
-        self.list.len() - 1 - i
+    fn at(&self, row: usize) -> Option<&Job> {
+        self.index(row).map(|i| &self.list[i])
+    }
+
+    fn index(&self, row: usize) -> Option<usize> {
+        self.list.len().checked_sub(row.checked_add(1)?)
+    }
+
+    fn menu_keys(&self, row: usize) -> smallvec::SmallVec<[S; 4]> {
+        let mut items = smallvec::SmallVec::new();
+        let Some(j) = self.at(row) else { return items };
+        if j.dest.is_some() {
+            items.push(S::UiJobOpenDestination);
+        }
+        if j.can_pause() {
+            items.push(if j.ctl.is_paused() { S::UiJobResume } else { S::UiJobPause });
+        }
+        if matches!(j.kind, JobKind::Git { lock: Some(_), .. }) {
+            items.push(S::GitLockRemove);
+        }
+        items.push(if j.state == JobState::Running { S::UiButtonCancel } else { S::UiJobRemove });
+        if j.can_limit_speed() {
+            items.push(S::UiJobCopyLimit);
+        }
+        items
+    }
+
+    fn progress(&self) -> Option<f32> {
+        let running = self.list.iter().filter(|j| j.state == JobState::Running);
+        let (sum, count) = running.fold((0.0, 0usize), |(sum, count), j| (sum + j.fraction(), count + 1));
+        (count > 0).then(|| sum / count as f32)
+    }
+
+    pub(super) fn set_bin_total(&mut self, id: OpId, items: usize) {
+        if let Some(job) = self.list.iter_mut().find(|job| job.id == id) {
+            job.progress.items = items as u64;
+        }
     }
 
     fn cancel_rect(row: Rect, s: impl Fn(f32) -> f32) -> Rect {
@@ -746,9 +781,9 @@ impl App {
     }
 
     pub fn overall_progress(&self) -> Option<(f32, bool)> {
-        let running: Vec<f32> = self.ops.jobs.list.iter().filter(|j| j.state == JobState::Running).map(Job::fraction).collect();
+        let progress = self.ops.jobs.progress()?;
         let held = !self.dialogs.asks.is_empty() || self.ops.jobs.list.iter().any(|j| j.state == JobState::Running && j.ctl.is_paused());
-        (!running.is_empty()).then(|| (running.iter().sum::<f32>() / running.len() as f32, held))
+        Some((progress, held))
     }
 
     pub fn close_window(&mut self, now: Instant) {
@@ -854,52 +889,30 @@ impl App {
     }
 
     pub fn cancel_job(&mut self, row: usize) {
-        let i = self.ops.jobs.row_of(row);
-        if let Some(j) = self.ops.jobs.list.get(i).filter(|j| j.state == JobState::Running) {
+        if let Some(j) = self.ops.jobs.at(row).filter(|j| j.state == JobState::Running) {
             j.ctl.cancel();
             self.dirty = true;
         }
     }
 
     pub fn pause_job(&mut self, row: usize) {
-        let i = self.ops.jobs.row_of(row);
-        if let Some(j) = self.ops.jobs.list.get_mut(i).filter(|j| j.can_pause()) {
+        let Some(i) = self.ops.jobs.index(row) else { return };
+        let j = &mut self.ops.jobs.list[i];
+        if j.can_pause() {
             j.ctl.pause(!j.ctl.is_paused());
             (j.mark, j.speed) = (None, 0.0);
             self.dirty = true;
         }
     }
 
-    fn job_menu(&self, row: usize) -> Vec<S> {
-        let Some(j) = self.ops.jobs.list.get(self.ops.jobs.row_of(row)) else { return Vec::new() };
-        let mut items = Vec::new();
-        if j.dest.is_some() {
-            items.push(S::UiJobOpenDestination);
-        }
-        if j.can_pause() {
-            items.push(if j.ctl.is_paused() { S::UiJobResume } else { S::UiJobPause });
-        }
-        if matches!(j.kind, JobKind::Git { lock: Some(_), .. }) {
-            items.push(S::GitLockRemove);
-        }
-        items.push(if j.state == JobState::Running { S::UiButtonCancel } else { S::UiJobRemove });
-        if j.can_limit_speed() {
-            items.push(S::UiJobCopyLimit);
-        }
-        items
-    }
-
-    fn job_menu_items(&self, row: usize) -> Vec<&'static str> {
-        self.job_menu(row).into_iter().map(S::t).collect()
-    }
-
     fn run_job_menu(&mut self, k: usize, now: Instant) {
         let Some(row) = self.ops.jobs.menu.take() else { return };
-        let item = self.job_menu(row).get(k).copied();
-        let i = self.ops.jobs.row_of(row);
+        let Some(i) = self.ops.jobs.index(row) else { return };
+        let job = &self.ops.jobs.list[i];
+        let item = self.ops.jobs.menu_keys(row).get(k).copied();
         match item {
             Some(S::UiJobOpenDestination) => {
-                if let Some(folder) = self.ops.jobs.list.get(i).and_then(|j| j.dest.clone()) {
+                if let Some(folder) = job.dest.clone() {
                     self.ops.jobs.open = false;
                     self.dispatch(vec![Route { folder, select: None }], OpenTarget::NewTab, now);
                 }
@@ -907,25 +920,22 @@ impl App {
             Some(S::UiButtonCancel) => self.cancel_job(row),
             Some(S::UiJobPause | S::UiJobResume) => self.pause_job(row),
             Some(S::GitLockRemove) => {
-                let j = &self.ops.jobs.list[i];
-                if let JobKind::Git { lock: Some(lock), .. } = &j.kind {
+                if let JobKind::Git { lock: Some(lock), .. } = &job.kind {
                     let controls = vec![Control::paragraph(crate::tr!(S::GitLockConfirm, path = lock.path.display()))];
-                    let kind = super::archive::Kind::GitRemoveIndexLock { id: j.id, lock: lock.clone() };
+                    let kind = super::archive::Kind::GitRemoveIndexLock { id: job.id, lock: lock.clone() };
                     self.open_form(Form::new(kind, S::GitLockTitle.t(), controls, vec![S::UiButtonDelete.t(), S::UiButtonCancel.t()]));
                 }
             }
             Some(S::UiJobCopyLimit) => {
-                if let Some(job) = self.ops.jobs.list.get(i) {
-                    let value = job.ctl.copy_limit().to_string();
-                    let controls = vec![Control::text(S::UiJobCopyLimitUnit.t(), &value, "")];
-                    self.open_form(Form::new(super::archive::Kind::CopyLimit(job.id), S::UiJobCopyLimitTitle.t(), controls, vec![S::ArchiveOk.t(), S::UiButtonCancel.t()]));
-                }
+                let value = job.ctl.copy_limit().to_string();
+                let controls = vec![Control::text(S::UiJobCopyLimitUnit.t(), &value, "")];
+                self.open_form(Form::new(super::archive::Kind::CopyLimit(job.id), S::UiJobCopyLimitTitle.t(), controls, vec![S::ArchiveOk.t(), S::UiButtonCancel.t()]));
             }
-            Some(_) => {
+            Some(S::UiJobRemove) => {
                 self.ops.jobs.list.remove(i);
                 self.ops.jobs.first = self.ops.jobs.first.min(self.ops.jobs.list.len().saturating_sub(MAX_ROWS));
             }
-            None => {}
+            _ => {}
         }
         self.layout();
         self.dirty = true;
@@ -1131,7 +1141,7 @@ impl App {
             j.r.rows = j.visible().map(|k| Rect::new(x + s(6.0), y + s(PANEL_HEAD) + (k - j.first) as f32 * s(ROW_H), pw - s(12.0), s(ROW_H))).collect();
             if let Some(row) = j.menu.filter(|r| j.visible().contains(r)) {
                 let more = Jobs::more_rect(j.r.rows[row - j.first], s);
-                let n = self_menu_len(j, row);
+                let n = j.menu_keys(row).len();
                 let row_height = s(MENU_ROW);
                 let mut top = more.bottom() + s(2.0);
                 if top + n as f32 * row_height > h {
@@ -1225,7 +1235,7 @@ impl App {
             if Jobs::more_rect(row, s).contains(x, y) {
                 return Some(Hit::OpsMore(i));
             }
-            let job = self.ops.jobs.list.get(self.ops.jobs.row_of(i));
+            let job = self.ops.jobs.at(i);
             let running = job.is_some_and(|j| j.state == JobState::Running);
             if running && Jobs::cancel_rect(row, s).contains(x, y) {
                 return Some(Hit::OpsCancel(i));
@@ -1289,16 +1299,15 @@ impl App {
             let c = if self.pressed == Hit::OpsButton || self.ops.jobs.open { t.button_pressed } else { super::widgets::faded(t.button_hover, lit) };
             g.dl.round_rect(r.inset(s2, 0.0), c, s4);
         }
-        let running: Vec<f32> = self.ops.jobs.list.iter().filter(|j| j.state == JobState::Running).map(Job::fraction).collect();
-        let (glyph, color) = match (running.is_empty(), self.ops.jobs.outcome()) {
+        let progress = self.ops.jobs.progress();
+        let (glyph, color) = match (progress.is_none(), self.ops.jobs.outcome()) {
             (false, _) => (G_OPS, t.accent),
             (true, Outcome::Failed) => (G_WARNING, t.error),
             (true, Outcome::Done) => (G_DONE, t.text),
             (true, Outcome::None) => (G_OPS, t.text),
         };
         centered(g, r, glyph, self.icon_font(12.0), color);
-        if !running.is_empty() {
-            let f = running.iter().sum::<f32>() / running.len() as f32;
+        if let Some(f) = progress {
             let bar = Rect::new(r.x + self.s(8.0), r.bottom() - self.s(5.0), r.w - self.s(16.0), s2.max(2.0));
             g.dl.round_rect(bar, t.separator, s2);
             g.dl.round_rect(Rect::new(bar.x, bar.y, (bar.w * f).max(s2), bar.h), t.accent, s2);
@@ -1370,7 +1379,7 @@ impl App {
         let rows = self.ops.jobs.r.rows.clone();
         for (k, &row) in rows.iter().enumerate() {
             let i = self.ops.jobs.first + k;
-            let Some(j) = self.ops.jobs.list.get(self.ops.jobs.row_of(i)) else { continue };
+            let Some(j) = self.ops.jobs.at(i) else { continue };
             let failed = matches!(j.state, JobState::Failed(_));
             if failed {
                 g.dl.round_rect(row, t.error.alpha(0x1C), s4);
@@ -1447,8 +1456,8 @@ impl App {
         }
         g.dl.set_clip(None);
         if let Some(row) = self.ops.jobs.menu {
-            let items = self.job_menu_items(row);
-            let menu = self.ops.jobs.r.menu.clone();
+            let items = self.ops.jobs.menu_keys(row).into_iter().map(S::t);
+            let menu = &self.ops.jobs.r.menu;
             if let (Some(first), Some(last)) = (menu.first(), menu.last()) {
                 let bg = Rect::new(first.x, first.y, first.w, last.bottom() - first.y);
                 super::widgets::Paint::new(g, t, self.scale).frame(bg);
@@ -1645,10 +1654,6 @@ fn review_merge(conflict: &Conflict) -> bool {
 
 fn review_folder(conflict: &Conflict) -> bool {
     conflict.from.attrs & crate::listing::attr::DIR != 0
-}
-
-fn self_menu_len(j: &Jobs, row: usize) -> usize {
-    j.list.get(j.row_of(row)).map_or(0, |job| 1 + usize::from(job.dest.is_some()) + usize::from(job.state == JobState::Running) + usize::from(job.can_limit_speed()))
 }
 
 #[cfg(test)]
