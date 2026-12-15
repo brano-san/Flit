@@ -2,7 +2,8 @@ use crate::index::{lowercase, Order, VolumeIndex, KEPT_ATTRS, MAX_DEPTH, NONE, R
 use crate::proto::{Sort, SortKey};
 use crate::query::{glob, Filter, Pattern, Query, Scope};
 use flit_core::hash::FxHashMap;
-use flit_core::{attr, query_attrs::SearchPaths, FsPath, Meta};
+use flit_core::query_attrs::{FacetCounts, SearchPaths};
+use flit_core::{attr, FsPath, Meta};
 use flit_proto::listing::EntryBatch;
 use memchr::memmem::Finder;
 use rayon::prelude::*;
@@ -659,29 +660,45 @@ struct Stream {
     pos: usize,
 }
 
-impl Stream {
-    fn visit_unordered(&self, v: &VolumeIndex, order: Order, cancel: Cancel<'_>, mut visit: impl FnMut(u32)) -> Option<()> {
-        let (indices, bits, sequential) = match &self.kind {
-            Kind::List(ids) => (ids, None, false),
-            Kind::Perm(bits) => {
-                let perm = &v.perms[order as usize];
-                (perm, bits.as_deref(), v.pending() == 0 && v.len() <= perm.len().saturating_mul(2))
-            }
-        };
+struct SummaryRows<'a> {
+    volume: &'a VolumeIndex,
+    indices: Option<&'a [u32]>,
+    bits: Option<&'a [u64]>,
+}
+
+impl SummaryRows<'_> {
+    fn len(&self) -> usize {
+        self.indices.map_or_else(|| self.volume.len(), <[u32]>::len)
+    }
+
+    fn visit(&self, range: std::ops::Range<usize>, cancel: Cancel<'_>, mut visit: impl FnMut(u32)) -> Option<()> {
         let accept = |(at, i): (usize, u32)| {
             if at.is_multiple_of(MIN_CHUNK) && cancel() {
                 return None;
             }
-            if (!sequential || v.listed(i)) && bits.is_none_or(|b| b.get(i as usize / 64).is_some_and(|w| w & (1 << (i % 64)) != 0)) {
+            if (self.indices.is_some() || self.volume.listed(i)) && self.bits.is_none_or(|b| b.get(i as usize / 64).is_some_and(|w| w & (1 << (i % 64)) != 0)) {
                 visit(i);
             }
             Some(())
         };
-        if sequential {
-            (0..v.len() as u32).enumerate().try_for_each(accept)
-        } else {
-            indices.iter().copied().enumerate().try_for_each(accept)
+        match self.indices {
+            Some(indices) => indices[range].iter().copied().enumerate().try_for_each(accept),
+            None => (range.start as u32..range.end as u32).enumerate().try_for_each(accept),
         }
+    }
+}
+
+impl Stream {
+    fn summary_rows<'a>(&'a self, volume: &'a VolumeIndex, order: Order) -> SummaryRows<'a> {
+        let (indices, bits) = match &self.kind {
+            Kind::List(ids) => (Some(ids.as_slice()), None),
+            Kind::Perm(bits) => {
+                let perm = &volume.perms[order as usize];
+                let sequential = volume.pending() == 0 && volume.len() <= perm.len().saturating_mul(2);
+                ((!sequential).then_some(perm.as_slice()), bits.as_deref())
+            }
+        };
+        SummaryRows { volume, indices, bits }
     }
 
     fn peek(&mut self, v: &VolumeIndex, order: Order, descending: bool) -> Option<u32> {
@@ -905,7 +922,8 @@ impl Engine {
         let mut counts = FxHashMap::<(usize, u32), u64>::default();
         for stream in &rs.streams {
             let v = &self.volumes[stream.vol];
-            stream.visit_unordered(v, order_of(rs.sort.key), cancel, |i| {
+            let rows = stream.summary_rows(v, order_of(rs.sort.key));
+            rows.visit(0..rows.len(), cancel, |i| {
                 let parent = v.parents[i as usize];
                 *counts.entry((stream.vol, parent)).or_default() += 1;
             })?;
@@ -930,13 +948,37 @@ impl Engine {
     }
 
     pub fn result_facets(&self, rs: &ResultSet, offset: i32, cancel: Cancel<'_>) -> Option<flit_core::query_attrs::Facets> {
-        let mut facets = flit_core::query_attrs::FacetCounts::default();
+        let mut facets = FacetCounts::default();
         for stream in &rs.streams {
             let v = &self.volumes[stream.vol];
-            stream.visit_unordered(v, order_of(rs.sort.key), cancel, |i| {
-                let k = i as usize;
-                facets.add(v.name(i), Meta { size: v.sizes[k], modified: v.modified[k], attrs: v.attrs[k].bits(), created: 0 }, offset);
-            })?;
+            let rows = stream.summary_rows(v, order_of(rs.sort.key));
+            let count = |facets: &mut FacetCounts, range| {
+                rows.visit(range, cancel, |i| {
+                    let k = i as usize;
+                    facets.add(v.name(i), Meta { size: v.sizes[k], modified: v.modified[k], attrs: v.attrs[k].bits(), created: 0 }, offset);
+                })
+            };
+            let workers = (rows.len() / SMALL).min(rayon::current_num_threads());
+            if workers < 2 {
+                count(&mut facets, 0..rows.len())?;
+            } else {
+                let step = rows.len().div_ceil(workers);
+                let parts: Option<Vec<_>> = (0..workers)
+                    .into_par_iter()
+                    .map(|worker| {
+                        let mut part = FacetCounts::default();
+                        let start = worker * step;
+                        count(&mut part, start..(start + step).min(rows.len()))?;
+                        Some(part)
+                    })
+                    .collect();
+                for part in parts? {
+                    if cancel() {
+                        return None;
+                    }
+                    facets.merge(part);
+                }
+            }
         }
         (!cancel()).then(|| facets.finish())
     }

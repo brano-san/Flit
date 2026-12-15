@@ -332,6 +332,43 @@ fn summaries_are_independent_of_storage_order_and_respect_visibility_and_cancell
 }
 
 #[test]
+fn parallel_facets_merge_before_truncating_and_stop_on_cancellation() {
+    let mut v = VolumeIndex::new("C:", b"C:\\", b'\\');
+    put(&mut v, 5, 5, ".", 0, 0, true);
+    for k in 0..2 * SMALL {
+        let name = match k % 7 {
+            0 => "folder.doc".to_owned(),
+            1 => "name.ДОК".to_owned(),
+            2 => "name.txt".to_owned(),
+            _ => format!("name.ext{}", k % 223),
+        };
+        put(&mut v, 100 + k as u64, 5, &name, 1 << (k % 40), (k % 1600) as i64 - 1000, k % 7 == 0);
+    }
+    v.remove(101);
+    v.commit();
+    let mut engine = Engine { volumes: vec![v], version: 1 };
+    engine.build_order(Order::Size);
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
+    let v = &engine.volumes[0];
+    for text in ["", "name"] {
+        let query = parse(text, clock()).unwrap();
+        let rs = engine.search(&query, Sort { key: SortKey::Size, descending: true }, &|| false).unwrap();
+        let mut counts = FacetCounts::default();
+        for &i in &v.perms[Order::Name as usize] {
+            if text.is_empty() || v.name(i).starts_with(b"name") {
+                let k = i as usize;
+                counts.add(v.name(i), Meta { size: v.sizes[k], modified: v.modified[k], attrs: v.attrs[k].bits(), created: 0 }, -60);
+            }
+        }
+        let expected = counts.finish();
+        assert_eq!(expected.extensions.len(), 128);
+        assert_eq!(pool.install(|| engine.result_facets(&rs, -60, &|| false)), Some(expected));
+        let checks = AtomicU64::new(0);
+        assert!(pool.install(|| engine.result_facets(&rs, -60, &|| checks.fetch_add(1, Relaxed) >= 3)).is_none());
+    }
+}
+
+#[test]
 fn folder_summary_keeps_only_the_highest_counts_and_earliest_ties() {
     let mut v = VolumeIndex::new("C:", b"C:\\", b'\\');
     put(&mut v, 5, 5, ".", 0, 0, true);

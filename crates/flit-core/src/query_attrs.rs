@@ -209,7 +209,7 @@ pub struct DateBucket {
 #[derive(Default)]
 pub struct FacetCounts {
     ext: std::collections::HashMap<String, u64>,
-    days: std::collections::BTreeMap<i64, u64>,
+    days: crate::hash::FxHashMap<i64, u64>,
     sizes: [u64; 5],
 }
 
@@ -240,11 +240,23 @@ impl FacetCounts {
         }
     }
 
+    pub fn merge(&mut self, other: Self) {
+        for (ext, count) in other.ext {
+            *self.ext.entry(ext).or_default() += count;
+        }
+        for (day, count) in other.days {
+            *self.days.entry(day).or_default() += count;
+        }
+        for (total, count) in self.sizes.iter_mut().zip(other.sizes) {
+            *total += count;
+        }
+    }
+
     pub fn finish(self) -> Facets {
         let extensions = top_counts(self.ext.into_iter().collect(), 128);
         let mut dates = Vec::new();
         let mut years = std::collections::BTreeMap::<i64, u64>::new();
-        if let Some(((&first, _), (&last, _))) = self.days.first_key_value().zip(self.days.last_key_value()) {
+        if let Some((&first, &last)) = self.days.keys().min().zip(self.days.keys().max()) {
             let span = last - first + 1;
             let step = (span + 47) / 48;
             for i in 0..((span + step - 1) / step) {
