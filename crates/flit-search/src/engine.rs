@@ -682,7 +682,7 @@ fn ranked_bits(parts: Vec<Vec<u32>>, rank: &[u32], n: usize, descending: bool) -
 enum Kind {
     List(Vec<u32>),
     Range(Range<usize>),
-    Masked(Vec<u64>),
+    Masked { bits: Box<[u64]>, matches: usize },
 }
 
 fn marked(bits: &[u64], i: u32) -> bool {
@@ -720,7 +720,7 @@ impl SummaryRows<'_> {
                         bounds.contains(&(self.volume.ranks[self.order as usize][i as usize] as usize))
                     }
                 }
-                Kind::Masked(bits) => (self.indices.is_some() || self.volume.listed(i)) && marked(bits, i),
+                Kind::Masked { bits, .. } => (self.indices.is_some() || self.volume.listed(i)) && marked(bits, i),
                 _ => true,
             };
             if include {
@@ -737,14 +737,20 @@ impl SummaryRows<'_> {
     fn count_parents(&self, cancel: Cancel<'_>, mut emit: impl FnMut(u32, u32)) -> Option<()> {
         let n = self.volume.len();
         let threshold = (n / 64).max(1024);
+        let mut remaining = match self.kind {
+            Kind::List(ids) => ids.len(),
+            Kind::Range(bounds) => bounds.len(),
+            Kind::Masked { matches, .. } => *matches,
+        };
         let slot = |parent: u32| (parent as usize).min(n);
         let mut sparse = FxHashMap::<u32, u32>::default();
         let mut dense = Vec::<u32>::new();
         self.visit(0..self.len(), cancel, |i| {
             let parent = self.volume.parents[i as usize];
             if dense.is_empty() {
+                remaining -= 1;
                 *sparse.entry(parent).or_default() += 1;
-                if sparse.len() == threshold {
+                if sparse.len() == threshold && remaining >= n.div_ceil(8) {
                     dense = vec![0; n + 1];
                     for (id, count) in std::mem::take(&mut sparse) {
                         dense[slot(id)] = count;
@@ -775,7 +781,7 @@ impl Stream {
         let indices = match &self.kind {
             Kind::List(ids) => Some(ids.as_slice()),
             Kind::Range(bounds) => (volume.pending() != 0 || volume.len() > bounds.len().saturating_mul(8)).then(|| perm.get(bounds.clone()).unwrap_or_default()),
-            Kind::Masked(_) => (volume.pending() != 0 || volume.len() > perm.len().saturating_mul(2)).then_some(perm.as_slice()),
+            Kind::Masked { .. } => (volume.pending() != 0 || volume.len() > perm.len().saturating_mul(2)).then_some(perm.as_slice()),
         };
         SummaryRows { volume, indices, kind: &self.kind, order }
     }
@@ -788,7 +794,7 @@ impl Stream {
                 let pos = if descending { ids.len().checked_sub(self.pos + 1)? } else { self.pos };
                 ids.get(pos).copied()
             }
-            Kind::Masked(bits) => {
+            Kind::Masked { bits, .. } => {
                 let perm = &v.perms[order as usize];
                 while self.pos < perm.len() {
                     let i = if descending { perm[perm.len() - 1 - self.pos] } else { perm[self.pos] };
@@ -821,7 +827,7 @@ impl ResultSet {
         match &stream.kind {
             Kind::List(ids) => Some((v, ids, false)),
             Kind::Range(bounds) => Some((v, v.perms[order_of(self.sort.key) as usize].get(bounds.clone())?, self.sort.descending)),
-            Kind::Masked(_) => None,
+            Kind::Masked { .. } => None,
         }
     }
 
@@ -914,7 +920,7 @@ impl Engine {
                         total += 1;
                     }
                 }
-                (Kind::Masked(bits), 0)
+                (Kind::Masked { bits: bits.into_boxed_slice(), matches: (total - before) as usize }, 0)
             } else {
                 let rank = &v.ranks[order as usize];
                 let parts = scan(v, &p, &scope, access, cancel)?;
@@ -950,7 +956,7 @@ impl Engine {
                 } else {
                     let n = v.perms[order as usize].len();
                     let (bits, pos) = ranked_bits(parts, rank, n, sort.descending);
-                    (Kind::Masked(bits), pos)
+                    (Kind::Masked { bits: bits.into_boxed_slice(), matches: count }, pos)
                 }
             };
             if total > before {

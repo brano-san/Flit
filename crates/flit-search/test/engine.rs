@@ -165,7 +165,7 @@ fn w3_review_exclusions_keep_the_permutation_and_filter_by_ancestor_and_exact_fi
     let mut q = parse("", clock()).unwrap();
     q.paths.exclude = [r"c:\PROJECTS", r"D:\backup\report.bak", r"D:\backup\not-found", r"Q:\"].map(|p| FsPath::parse(p).unwrap()).to_vec();
     let mut set = e.search(&q, sort, &|| false).unwrap();
-    assert!(set.streams.iter().all(|s| matches!(s.kind, Kind::Masked(_))));
+    assert!(set.streams.iter().all(|s| matches!(s.kind, Kind::Masked { .. })));
     let (batch, _) = e.rows(&mut set, 0, 10);
     assert_eq!(set.total, 2);
     assert_eq!(batch.entries(true).unwrap().map(|(n, _)| n).collect::<Vec<_>>(), [b"notes".as_slice(), b"backup"]);
@@ -320,7 +320,7 @@ fn summaries_are_independent_of_storage_order_and_respect_visibility_and_cancell
                 for &i in &ids {
                     bits[i as usize / 64] |= 1 << (i % 64);
                 }
-                stream.kind = Kind::Masked(bits);
+                stream.kind = Kind::Masked { bits: bits.into_boxed_slice(), matches: ids.len() };
             }
             list.kind = Kind::List(ids);
         }
@@ -381,14 +381,16 @@ fn dense_folder_counts_preserve_orphans_and_ties_across_volumes() {
         for id in 5000..5003 {
             put(&mut v, id, 9999, "match", 0, 0, false);
         }
-        put(&mut v, 6000, 1399, "match", 0, 0, false);
+        for id in 6000..6200 {
+            put(&mut v, id, 1399, "match", 0, 0, false);
+        }
         v.commit();
         engine.volumes.push(v);
     }
-    let rs = engine.search(&parse("match", clock()).unwrap(), Sort { key: SortKey::Name, descending: true }, &|| false).unwrap();
+    let rs = engine.search(&parse("match", clock()).unwrap(), Sort { key: SortKey::Name, descending: false }, &|| false).unwrap();
     let result = engine.result_folders(&rs, &|| false).unwrap();
     assert_eq!(result.len(), 256);
-    assert_eq!(result[..4], [(br"C:\".to_vec(), 3), (br"D:\".to_vec(), 3), (br"C:\dir1399".to_vec(), 2), (br"D:\dir1399".to_vec(), 2)]);
+    assert_eq!(result[..4], [(br"C:\dir1399".to_vec(), 201), (br"D:\dir1399".to_vec(), 201), (br"C:\".to_vec(), 3), (br"D:\".to_vec(), 3)]);
     assert_eq!(result[4..], (100..352).map(|id| (format!(r"D:\dir{id:04}").into_bytes(), 1)).collect::<Vec<_>>());
 }
 
@@ -473,7 +475,17 @@ fn ordered_ranges_match_full_scans_for_pages_and_summaries() {
     engine.build_order(Order::Modified);
     for volumes in [2, 1] {
         engine.volumes.truncate(volumes);
-        for (text, key) in [("report*", SortKey::Name), ("main*", SortKey::Name), ("absent*", SortKey::Name), ("ОТЧёт-*", SortKey::Name), ("отчёт*", SortKey::Name), ("dm:today", SortKey::Modified), ("dm:week", SortKey::Modified), ("dm:1601..1602", SortKey::Modified), ("dm:2024..2020", SortKey::Modified)] {
+        for (text, key) in [
+            ("report*", SortKey::Name),
+            ("main*", SortKey::Name),
+            ("absent*", SortKey::Name),
+            ("ОТЧёт-*", SortKey::Name),
+            ("отчёт*", SortKey::Name),
+            ("dm:today", SortKey::Modified),
+            ("dm:week", SortKey::Modified),
+            ("dm:1601..1602", SortKey::Modified),
+            ("dm:2024..2020", SortKey::Modified),
+        ] {
             let query = parse(text, clock()).unwrap();
             let full_scan = Query { terms: vec![crate::query::Term { negate: false, filter: Filter::Any(vec![query.clone()]) }], ..Default::default() };
             assert!(full_scan.driver().is_none());
