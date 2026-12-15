@@ -11,6 +11,27 @@ fn volume() -> VolumeIndex {
 }
 
 #[test]
+fn first_commit_reuses_pending_indices_and_accepts_changes_afterwards() {
+    let mut v = volume();
+    v.upsert(&rec(10, 5, "old", true));
+    v.upsert(&rec(11, 10, "gone", false));
+    v.upsert(&rec(12, 5, "z", false));
+    v.upsert(&rec(13, 5, "a", false));
+    v.remove(10);
+    let buffer = v.changed.as_ptr();
+    assert!(v.commit());
+    assert_eq!(v.perms[0].as_ptr(), buffer);
+    assert_eq!(v.perms[0], brute(&v, Order::Name));
+    assert_eq!(v.ranks[0], [NONE, NONE, NONE, 1, 0]);
+    assert!(!v.commit());
+    v.upsert(&rec(10, 5, "new", false));
+    v.upsert(&rec(12, 5, "b", false));
+    assert!(v.commit());
+    assert_eq!(v.perms[0], brute(&v, Order::Name));
+    assert_eq!(v.ranks[0], [NONE, NONE, NONE, 1, 0, 2]);
+}
+
+#[test]
 fn large_name_sort_resolves_prefix_boundaries_case_and_duplicate_ties() {
     let mut v = volume();
     for (i, name) in ["abcdefgh1234z", "ABCDEFGHIJKL", "abc", "abcdefgh1234a", "abcdefgh123", "abcdefgh1234", "Abcdefgh", "abcdefgh", "abcdefgh0", "abcdefgh12", "abcdefgh2", "abcdefgh1234a", "отчёт 1", "отчёт 2", "ABCDEFGH00", "abcdefgh00"].iter().enumerate()

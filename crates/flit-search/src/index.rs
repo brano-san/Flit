@@ -639,6 +639,9 @@ impl VolumeIndex {
 
     fn sort_by_name(&self, fresh: &mut Vec<u32>) {
         const KEYED: usize = if cfg!(test) { 16 } else { 1 << 20 };
+        if fresh.par_windows(2).all(|w| self.cmp_name(w[0], w[1]) == Ordering::Less) {
+            return;
+        }
         if fresh.len() < KEYED {
             return fresh.par_sort_unstable_by(|&a, &b| self.cmp_name(a, b));
         }
@@ -850,6 +853,16 @@ impl VolumeIndex {
             self.removed_now = FxHashMap::default();
             self.compact();
         }
+        if self.built == 0 && self.ranks[Order::Name as usize].is_empty() {
+            let mut names = std::mem::take(&mut self.changed);
+            self.changed_bits.fill(0);
+            names.retain(|&i| self.listed(i));
+            self.sort_by_name(&mut names);
+            self.perms[Order::Name as usize] = names;
+            self.rank_of(Order::Name);
+            self.removed_now.clear();
+            return true;
+        }
         let mut fresh = None;
         for order in [Order::Name, Order::Size, Order::Modified] {
             if !self.has_order(order) || self.order_unchanged(order) {
@@ -857,9 +870,7 @@ impl VolumeIndex {
             }
             let entries = fresh.get_or_insert_with(|| self.changed.iter().copied().filter(|&i| self.listed(i)).collect::<Vec<u32>>());
             if order == Order::Name {
-                if !entries.par_windows(2).all(|w| self.cmp_name(w[0], w[1]) == Ordering::Less) {
-                    self.sort_by_name(entries);
-                }
+                self.sort_by_name(entries);
             } else {
                 entries.par_sort_unstable_by_key(|&i| self.key(order, i));
             }
