@@ -496,6 +496,39 @@ fn operation_staging_names_never_enter_the_index() {
 }
 
 #[test]
+fn separated_renames_shift_the_middle_and_repair_both_ends() {
+    let mut v = volume();
+    let insert = |v: &mut VolumeIndex, id, key| {
+        v.upsert(&IndexRecord { size: key, modified: key as i64, ..rec(id, 5, &format!("file{key:05}"), false) });
+    };
+    for id in 100..500 {
+        insert(&mut v, id, id * 10);
+    }
+    v.commit();
+    v.remove(251);
+    v.commit();
+    let orders = [Order::Name, Order::Size, Order::Modified];
+    for order in orders {
+        v.build_order(order);
+    }
+    for base in [4201, 1001, 4300, 1500] {
+        for (n, id) in [101, 120, 142, 165].into_iter().enumerate() {
+            insert(&mut v, id, base + 91 * n as u64);
+        }
+        v.commit();
+        for order in orders {
+            let expected = brute(&v, order);
+            assert_eq!(v.perms[order as usize], expected);
+            let mut ranks = vec![NONE; v.len()];
+            for (pos, &i) in expected.iter().enumerate() {
+                ranks[i as usize] = pos as u32;
+            }
+            assert_eq!(v.ranks[order as usize], ranks);
+        }
+    }
+}
+
+#[test]
 fn path_order_survives_metadata_changes_but_tracks_moves_and_name_order() {
     let mut v = volume();
     for row in [rec(10, 5, "a", true), rec(11, 5, "b", true), rec(12, 10, "x", false), rec(13, 11, "y", false)] {
