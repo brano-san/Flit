@@ -375,14 +375,14 @@ impl Source {
         Ok(())
     }
 
-    fn run(&self) -> R<Outcome> {
+    fn run(&self, mut next_event: impl FnMut(&XCBConnection) -> R<Event>) -> R<Outcome> {
         let mut target: Option<Target> = None;
         let escape = self.escape_codes();
         let mut last = None;
         self.action.set(self.held());
         self.offer(self.action.get())?;
         loop {
-            let event = self.conn.wait_for_event()?;
+            let event = next_event(&self.conn)?;
             match event {
                 Event::Expose(e) if e.window == self.ghost => self.paint()?,
                 Event::KeyPress(k) if escape.contains(&k.detail) => {
@@ -652,13 +652,17 @@ pub fn opaque_runs(image: &Bitmap) -> Vec<Rectangle> {
 const SOLID_ALPHA: u8 = 0x60;
 
 pub fn drag(paths: Vec<FsPath>, scale: f32) -> Result<Outcome, String> {
+    drag_with_events(paths, scale, |conn| Ok(conn.wait_for_event()?))
+}
+
+fn drag_with_events(paths: Vec<FsPath>, scale: f32, next_event: impl FnMut(&XCBConnection) -> R<Event>) -> Result<Outcome, String> {
     let picture = drag_picture(&paths, scale);
     let uri_list = crate::shell::uri_list(&paths);
     let source = Source::open(uri_list.into_bytes(), &picture).map_err(|e| e.to_string())?;
     if !source.grab().map_err(|e| e.to_string())? {
         return Err("the pointer is grabbed by another client".into());
     }
-    source.run().map_err(|e| e.to_string())
+    source.run(next_event).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
