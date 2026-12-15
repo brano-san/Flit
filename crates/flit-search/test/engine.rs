@@ -302,6 +302,36 @@ fn single_volume_pages_can_be_read_out_of_order() {
 }
 
 #[test]
+fn summaries_are_independent_of_storage_order_and_respect_visibility_and_cancellation() {
+    let mut engine = sample();
+    let v = &mut engine.volumes[0];
+    v.remove(15);
+    v.commit();
+    let sort = Sort { key: SortKey::Size, descending: true };
+    for filtered in [false, true] {
+        let mut results = engine.search(&parse("", clock()).unwrap(), sort, &|| false).unwrap();
+        let mut explicit = engine.search(&parse("", clock()).unwrap(), sort, &|| false).unwrap();
+        for (stream, list) in results.streams.iter_mut().zip(&mut explicit.streams) {
+            let volume = &engine.volumes[stream.vol];
+            let mut ids = volume.perms[Order::Size as usize].clone();
+            if filtered {
+                ids.retain(|i| i % 2 == 0);
+                let mut bits = vec![0; volume.len().div_ceil(64)];
+                for &i in &ids {
+                    bits[i as usize / 64] |= 1 << (i % 64);
+                }
+                stream.kind = Kind::Perm(Some(bits));
+            }
+            list.kind = Kind::List(ids);
+        }
+        assert_eq!(engine.result_folders(&results, &|| false), engine.result_folders(&explicit, &|| false));
+        assert_eq!(engine.result_facets(&results, 180, &|| false), engine.result_facets(&explicit, 180, &|| false));
+        assert!(engine.result_folders(&results, &|| true).is_none());
+        assert!(engine.result_facets(&results, 180, &|| true).is_none());
+    }
+}
+
+#[test]
 fn folder_summary_keeps_only_the_highest_counts_and_earliest_ties() {
     let mut v = VolumeIndex::new("C:", b"C:\\", b'\\');
     put(&mut v, 5, 5, ".", 0, 0, true);
