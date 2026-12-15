@@ -44,9 +44,19 @@ impl TreeState {
     }
 
     fn close(&mut self, rel: &[u8], sep: u8, all: bool) {
-        self.open.remove(rel);
         if all {
-            self.open.retain(|k| !(k.len() > rel.len() && k.starts_with(rel) && k[rel.len()] == sep));
+            self.close_branches(|path| path.starts_with(rel) && (path.len() == rel.len() || path[rel.len()] == sep));
+        } else {
+            self.open.remove(rel);
+        }
+    }
+
+    fn close_branches(&mut self, mut matches: impl FnMut(&[u8]) -> bool) {
+        self.open.retain(|path| !matches(path));
+        for probe in &mut self.probes {
+            if probe.all && matches(&probe.rel) {
+                probe.all = false;
+            }
         }
     }
 }
@@ -176,9 +186,9 @@ impl App {
         if all && targets.len() > 4 {
             let paths: FxHashSet<_> = targets.iter().filter_map(|&i| self.rel_of(i)).collect();
             let mut lengths = None;
-            self.tab_mut().tree.open.retain(|path| {
+            self.tab_mut().tree.close_branches(|path| {
                 if paths.contains(path) {
-                    return false;
+                    return true;
                 }
                 let lengths = lengths.get_or_insert_with(|| {
                     let mut lengths: Vec<_> = paths.iter().map(Vec::len).collect();
@@ -186,7 +196,7 @@ impl App {
                     lengths.dedup();
                     lengths
                 });
-                !lengths.iter().take_while(|&&len| len < path.len()).any(|&len| path[len] == sep && paths.contains(&path[..len]))
+                lengths.iter().take_while(|&&len| len < path.len()).any(|&len| path[len] == sep && paths.contains(&path[..len]))
             });
         } else {
             for &i in &targets {
@@ -377,7 +387,10 @@ impl App {
                 v.graft_many(done.iter().map(|(rel, snap, _)| (rel.as_slice(), &snap.listing)));
             }
             let mut recursive = Vec::new();
-            for (rel, _, all) in done {
+            for (rel, snap, all) in done {
+                if snap.error.is_some() && snap.listing.is_empty() {
+                    continue;
+                }
                 if all && k == self.tabs.cur {
                     recursive.push(rel.clone());
                 }

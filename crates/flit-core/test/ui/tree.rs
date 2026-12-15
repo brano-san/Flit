@@ -372,8 +372,47 @@ fn single_empty_reply_skips_indexing_unrelated_children() {
 }
 
 #[test]
+fn failed_tree_list_can_be_retried_after_reopening() {
+    let mut app = tree_app();
+    focus(&mut app, "alpha");
+    app.tree_open(true);
+    assert_eq!(listed_deep(&mut app), Some(false));
+    let t = app.tab();
+    let probe = &t.tree.probes[0];
+    let mut reply = snapshot(probe.gen, t.location(), t.view_spec, &[], &[]);
+    reply.error = Some(crate::listing::FsError { kind: crate::listing::FsErrorKind::Unavailable, code: 0 });
+    probe.slot.publish(Arc::new(reply));
+    app.poll();
+    assert_eq!(listed_deep(&mut app), None);
+    app.tree_close(false);
+    app.tree_open(false);
+    assert_eq!(listed_deep(&mut app), Some(false));
+    answer_probes(&mut app, &[("alpha", &["ok.txt"])]);
+    assert_eq!(rows(&app), ["alpha", "ok.txt", "beta", "z.txt"]);
+}
+
+#[test]
+fn recursive_close_stops_pending_descendants_but_keeps_sibling_requests_recursive() {
+    let mut app = tree_app();
+    focus(&mut app, "alpha");
+    app.tree_open(true);
+    answer_probes(&mut app, &[("alpha", &["inner"])]);
+    focus(&mut app, "beta");
+    app.tree_open(true);
+    focus(&mut app, "alpha");
+    app.tree_close(true);
+    answer_probes(&mut app, &[(r"alpha\inner", &["hidden"]), ("beta", &["visible"])]);
+    assert_eq!(app.tab().tree.probes.len(), 1);
+    assert_eq!(app.tab().tree.probes[0].rel, br"beta\visible");
+    assert_eq!(rows(&app), ["alpha", "beta", "visible", "z.txt"]);
+    app.tree_open(true);
+    assert!(app.tab().tree.probes.iter().any(|p| p.rel == br"alpha\inner\hidden"));
+}
+
+#[test]
 fn late_recursive_replies_keep_closed_roots_closed_and_ignore_stale_generations() {
     let mut app = tree_app();
+    deliver(&mut app, &["alpha", "beta", "c", "d", "e"], &[]);
     app.run_action("select.all", Instant::now());
     app.tree_open(true);
     app.tree_close(true);
@@ -381,14 +420,15 @@ fn late_recursive_replies_keep_closed_roots_closed_and_ignore_stale_generations(
         p.slot.publish(Arc::new(snapshot(p.gen + 1, app.tab().location(), app.tab().view_spec, &["old"], &[])));
     }
     app.poll();
-    assert_eq!(app.tab().tree.probes.len(), 2);
+    assert_eq!(app.tab().tree.probes.len(), 5);
     answer_probes(&mut app, &[("alpha", &["inner"]), ("beta", &["new.txt"])]);
-    assert_eq!(rows(&app), ["alpha", "beta", "z.txt"]);
+    assert_eq!(rows(&app), ["alpha", "beta", "c", "d", "e"]);
+    assert!(app.tab().tree.probes.is_empty());
+    app.tree_open(true);
     assert_eq!(app.tab().tree.probes.len(), 1);
     assert_eq!(app.tab().tree.probes[0].rel, br"alpha\inner");
     answer_probes(&mut app, &[(r"alpha\inner", &["last.txt"])]);
-    app.tree_open(true);
-    assert_eq!(rows(&app), ["alpha", "inner", "last.txt", "beta", "new.txt", "z.txt"]);
+    assert_eq!(rows(&app), ["alpha", "inner", "last.txt", "beta", "new.txt", "c", "d", "e"]);
 }
 
 #[test]
