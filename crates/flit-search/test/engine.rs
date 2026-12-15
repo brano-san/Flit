@@ -461,16 +461,31 @@ impl Visibility for Deny {
 #[test]
 fn ordered_ranges_match_full_scans_for_pages_and_summaries() {
     let mut engine = sample();
+    for v in &mut engine.volumes {
+        put(v, 100, 5, "Отчёт-1.txt", 1, 0, false);
+        put(v, 101, 5, "отчёт-2.txt", 2, 0, false);
+        put(v, 102, 5, "ОТЧЁТ-3.txt", 3, 0, false);
+        put(v, 103, 5, "отчётный.doc", 4, 0, false);
+        v.commit();
+        v.remove(101);
+        v.commit();
+    }
+    engine.build_order(Order::Modified);
     for volumes in [2, 1] {
         engine.volumes.truncate(volumes);
-        for (text, key) in [("report*", SortKey::Name), ("main*", SortKey::Name), ("absent*", SortKey::Name), ("dm:today", SortKey::Modified), ("dm:week", SortKey::Modified), ("dm:1601..1602", SortKey::Modified), ("dm:2024..2020", SortKey::Modified)] {
+        for (text, key) in [("report*", SortKey::Name), ("main*", SortKey::Name), ("absent*", SortKey::Name), ("ОТЧёт-*", SortKey::Name), ("отчёт*", SortKey::Name), ("dm:today", SortKey::Modified), ("dm:week", SortKey::Modified), ("dm:1601..1602", SortKey::Modified), ("dm:2024..2020", SortKey::Modified)] {
             let query = parse(text, clock()).unwrap();
+            let full_scan = Query { terms: vec![crate::query::Term { negate: false, filter: Filter::Any(vec![query.clone()]) }], ..Default::default() };
+            assert!(full_scan.driver().is_none());
             for descending in [false, true] {
                 let sort = Sort { key, descending };
                 let mut actual = engine.search(&query, sort, &|| false).unwrap();
-                let mut reference = engine.search_as(&query, sort, Some(&Deny("nothing")), &|| false).unwrap();
+                let mut reference = engine.search_as(&full_scan, sort, Some(&Deny("nothing")), &|| false).unwrap();
                 assert!(actual.streams.iter().all(|s| matches!(s.kind, Kind::Range(_))));
                 assert_eq!(actual.total, reference.total, "{text}");
+                if text == "ОТЧёт-*" {
+                    assert_eq!(actual.total, 2 * volumes as u64);
+                }
                 for from in [actual.total.saturating_sub(1), 0, 1] {
                     assert_eq!(engine.rows(&mut actual, from, from + 2), engine.rows(&mut reference, from, from + 2), "{text}");
                 }
