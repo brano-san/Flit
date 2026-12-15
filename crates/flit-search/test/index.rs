@@ -250,6 +250,36 @@ fn local_reorders_keep_every_inverse_rank_across_ties_moves_and_replacements() {
 }
 
 #[test]
+fn block_moves_across_most_of_the_index_preserve_all_ranks_and_tombstones() {
+    let mut v = volume();
+    for i in 0..100 {
+        v.upsert(&rec(100 + i, 5, &format!("file{i:02}"), false));
+    }
+    v.commit();
+    v.remove(150);
+    v.commit();
+    let orders = [Order::Name, Order::Size, Order::Modified];
+    for order in orders {
+        v.build_order(order);
+    }
+    for (prefix, size) in [("file94-", 1940), ("file03-", 1030), ("zzz", 9999), ("aaa", 0)] {
+        for i in 0..5 {
+            v.upsert(&IndexRecord { size, modified: size as i64, ..rec(100 + i, 5, &format!("{prefix}{}", 4 - i), false) });
+        }
+        assert!(v.commit());
+        for order in orders {
+            let expected = brute(&v, order);
+            let mut ranks = vec![NONE; v.len()];
+            for (p, &i) in expected.iter().enumerate() {
+                ranks[i as usize] = p as u32;
+            }
+            assert_eq!(v.perms[order as usize], expected, "{order:?} {prefix}");
+            assert_eq!(v.ranks[order as usize], ranks, "{order:?} {prefix}");
+        }
+    }
+}
+
+#[test]
 fn compaction_drops_dead_names_and_bumps_the_epoch() {
     let mut v = volume();
     let long = "x".repeat(200);
