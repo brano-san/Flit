@@ -227,6 +227,10 @@ fn review_conflicts(id: ReqId, conflicts: Vec<flit_core::provider::Conflict>, ct
 }
 
 fn spawn(name: &str, body: impl FnOnce() + Send + 'static) -> bool {
+    #[cfg(test)]
+    if name == "flit-agent-sizes" && tests::REJECT_SIZE_WORKER.get() {
+        return false;
+    }
     match std::thread::Builder::new().name(name.into()).spawn(body) {
         Ok(_) => true,
         Err(e) => {
@@ -329,11 +333,15 @@ pub fn serve_with_companions(mut input: impl Read, output: impl Write + Send + '
             }
             Request::DirSizes { id, dir, items } => {
                 let cancelled = ctx.start_read(id);
+                let indices: Vec<_> = items.iter().map(|(idx, _)| *idx).collect();
                 if !spawn("flit-agent-sizes", move || {
                     sizes(&c, id, &dir, items, &cancelled);
                     c.finish(id, &cancelled);
                 }) {
                     ctx.cancel(id);
+                    for idx in indices {
+                        ctx.send(Event::DirSize { id, idx, stats: DirStats { partial: true, ..DirStats::default() } });
+                    }
                 }
             }
             Request::Op { id, op: o, policy } => {
