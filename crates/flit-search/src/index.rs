@@ -662,6 +662,9 @@ impl VolumeIndex {
 
     fn sort_by_name(&self, fresh: &mut Vec<u32>) {
         const KEYED: usize = if cfg!(test) { 16 } else { 1 << 20 };
+        if fresh.len() < KEYED.min(4096) {
+            return fresh.sort_unstable_by(|&a, &b| self.cmp_name(a, b));
+        }
         if fresh.par_windows(2).all(|w| self.cmp_name(w[0], w[1]) == Ordering::Less) {
             return;
         }
@@ -785,17 +788,23 @@ impl VolumeIndex {
         self.perms[o] = perm;
         let inserted = points.first().copied().unwrap_or(NONE) as usize;
         let range = first_dropped.min(inserted)..kept + fresh.len();
-        if range.len() > self.ranks[o].len() / 2 && !fresh.is_empty() && fresh.len() == dropped.len() && dropped.last().is_some_and(|&last| last as usize + 1 == first_dropped + fresh.len()) && points.first() == points.last() {
-            let shift = if inserted < first_dropped { fresh.len() as u32 } else { (fresh.len() as u32).wrapping_neg() };
-            let moved = range.start as u32..range.end as u32;
-            for rank in &mut self.ranks[o] {
-                if moved.contains(rank) {
-                    *rank = rank.wrapping_add(shift);
-                }
-            }
-            return inserted..inserted + fresh.len();
+        let count = fresh.len();
+        if count == 0 || count != dropped.len() || range.len() <= self.ranks[o].len() / 4 {
+            return range;
         }
-        range
+        let after_drops = dropped[count - 1] as usize + 1;
+        let last_point = points[count - 1] as usize;
+        let (old, shifted) = if inserted < first_dropped { (last_point..first_dropped, last_point + count..first_dropped + count) } else { (after_drops..inserted + count, after_drops - count..inserted) };
+        if old.len() <= self.ranks[o].len() / 4 {
+            return range;
+        }
+        let shift = (shifted.start as u32).wrapping_sub(old.start as u32);
+        let moved = old.start as u32..old.end as u32;
+        for rank in &mut self.ranks[o] {
+            *rank = rank.wrapping_add(if moved.contains(rank) { shift } else { 0 });
+        }
+        self.update_ranks(order, range.start..shifted.start);
+        shifted.end..range.end
     }
 
     fn before(&self, order: Order, a: u32, b: u32) -> bool {
@@ -810,8 +819,10 @@ impl VolumeIndex {
         let (perm, r) = (&self.perms[order as usize], &mut self.ranks[order as usize]);
         room(self.settled, r, n.saturating_sub(r.len()));
         r.resize(n, NONE);
-        for (pos, &i) in perm.iter().enumerate().take(range.end).skip(range.start) {
-            r[i as usize] = pos as u32;
+        if !range.is_empty() {
+            for (pos, &i) in range.clone().zip(&perm[range]) {
+                r[i as usize] = pos as u32;
+            }
         }
     }
 
@@ -937,9 +948,7 @@ impl VolumeIndex {
             let entries = fresh.get_or_insert_with(|| self.changed.iter().copied().filter(|&i| self.listed(i)).collect::<Vec<u32>>());
             if order == Order::Name {
                 rebuild_path = true;
-                if !entries.par_windows(2).all(|w| self.cmp_name(w[0], w[1]) == Ordering::Less) {
-                    self.sort_by_name(entries);
-                }
+                self.sort_by_name(entries);
             } else {
                 entries.par_sort_unstable_by_key(|&i| self.key(order, i));
             }

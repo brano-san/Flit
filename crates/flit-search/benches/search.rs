@@ -8,16 +8,19 @@ use flit_core::attr;
 use synthetic::{synthetic, NOW};
 use flit_search::engine::Engine;
 use flit_search::index::{IndexRecord, IndexSink, Order, VolumeIndex};
-use flit_search::proto::{Sort, SortKey};
+use flit_search::proto::{Message, Sort, SortKey};
 use flit_search::query::{parse, Clock};
+use flit_search::session::{Session, SharedIndex};
 use std::hint::black_box;
+use std::sync::atomic::AtomicU64;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 fn measure<T>(b: &mut criterion::Bencher<'_>, name: &str, mut operation: impl FnMut() -> T) {
     if std::env::var_os("FLIT_BENCH_ALLOC").is_some() {
         drop(black_box(operation()));
-        let (calls, bytes) = allocations::count(&mut operation);
-        eprintln!("allocations {name} {calls} {bytes}");
+        let (_, calls, bytes, _, peak) = allocations::sample(&mut operation);
+        eprintln!("allocations {name} {calls} {bytes} peak={peak}");
     }
     b.iter(operation);
 }
@@ -33,12 +36,14 @@ fn bench_size(c: &mut Criterion, n: usize, label: &str) {
     eprintln!("{label}: built {} entries in {:?}", v.live(), started.elapsed());
     let mut engine = Engine { volumes: vec![v], version: 1 };
     engine.build_order(Order::Size);
+    engine.build_order(Order::Modified);
     let clock = Clock { now: NOW, utc_offset_min: 0 };
     let never = || false;
     let mut g = c.benchmark_group(label);
     let queries = ["r", "re", "rep", "repo", "repor", "report", "report-12", "докум", "img_00", "*.jpg", "file1*.txt", "file123*", "ext:rs;h;cpp", "size:>32mb", "dm:2023", "report ext:pdf size:<1mb", "path:src", "regex:^img_\\d{3}5", ""];
-    for key in [SortKey::Name, SortKey::Size] {
-        for q in queries {
+    for key in [SortKey::Name, SortKey::Size, SortKey::Modified] {
+        let cases = if key == SortKey::Modified { &["", "dm:2023", "report"][..] } else { &queries[..] };
+        for &q in cases.iter().chain(["file*"].iter()) {
             let query = parse(q, clock).unwrap_or_else(|error| failed(&format!("invalid query {q:?}: {error}")));
             let sort = Sort { key, descending: false };
             g.bench_function(format!("{key:?}/{q}"), |b| {
@@ -66,6 +71,87 @@ fn bench_size(c: &mut Criterion, n: usize, label: &str) {
         });
     }
     g.finish();
+    let shared = SharedIndex::new();
+    *shared.write() = engine;
+    for refresh in [false, true] {
+        let name = if refresh { "refresh" } else { "repeat" };
+        let label = format!("{label}/session_facets_{name}");
+        let latest = Arc::new(AtomicU64::new(1));
+        let mut session = Session::new(shared.clone(), 0).with_facets(latest.clone());
+        let mut ready = false;
+        c.bench_function(&label, |b| {
+            if !ready {
+                let query = Message::Query { gen: 1, text: String::new(), sort: Sort { key: SortKey::Name, descending: false }, conditions: Vec::new(), paths: Default::default() };
+                session.handle(query, &latest, &mut drop);
+                if refresh && std::env::var_os("FLIT_BENCH_ALLOC").is_some() {
+                    let (_, _, _, retained, _) = allocations::sample(|| session.handle(Message::GetFacets { gen: 1, open: true }, &latest, &mut drop));
+                    shared.write().version += 1;
+                    let (_, calls, bytes, delta, _) = allocations::sample(|| session.handle(Message::GetRows { gen: 1, from: 0, to: 0 }, &latest, &mut drop));
+                    eprintln!("facet cache {label} retained={retained} refresh_calls={calls} refresh_bytes={bytes} refresh_delta={delta}");
+                }
+            }
+            let mut request = |changed| {
+                if changed {
+                    shared.write().version += 1;
+                    session.handle(Message::GetRows { gen: 1, from: 0, to: 64 }, &latest, &mut drop);
+                }
+                let mut result = None;
+                session.handle(Message::GetFacets { gen: 1, open: true }, &latest, &mut |m| result = Some(m));
+                let Some(Message::Facets { counts, .. }) = result else { failed("missing facets") };
+                counts
+            };
+            if !ready {
+                let expected = request(false);
+                assert_eq!(request(refresh), expected);
+                ready = true;
+            }
+            measure(b, &label, || request(refresh));
+        });
+    }
+    if n == 10_000_000 {
+        bench_moves(c, &shared.read().volumes[0], "index_10m");
+    }
+}
+
+fn bench_moves(c: &mut Criterion, v: &VolumeIndex, label: &str) {
+    for (name, block) in [("fixed_reorder_100", true), ("scattered_renames_100", false)] {
+        let label = format!("{label}/{name}");
+        let mut volume = None;
+        c.bench_function(&label, |b| {
+            let working = volume.get_or_insert_with(|| v.clone());
+            let start = v.lookup((v.live() / 5) as u64).unwrap_or_else(|| failed("missing file")) as usize;
+            let stride = if block { 1 } else { v.live() / 150 };
+            let mut rename = |last, trace| {
+                for k in 0..100 {
+                    let i = start + k * stride;
+                    let (prefix, size, modified) = if !block {
+                        (if last { "Report-2" } else { "file3" }, v.sizes[i], v.modified[i])
+                    } else if last {
+                        ("\u{10ffff}", u64::MAX, i64::MAX)
+                    } else {
+                        ("!", 0, i64::MIN)
+                    };
+                    let name = format!("{prefix}{k:02}.txt");
+                    working.upsert(&IndexRecord { id: v.ids[i], parent: if block { 101 } else { v.parent_id(i as u32) }, name: name.as_bytes(), size, modified, attrs: 0 });
+                }
+                assert!(working.commit());
+                if trace {
+                    for order in [Order::Name, Order::Size, Order::Modified] {
+                        let ranks = &working.ranks[order as usize];
+                        let positions = (0..100).map(|k| ranks[start + k * stride]);
+                        eprintln!("ranks {label} {order:?} last={last} {:?}..={:?}", positions.clone().min(), positions.max());
+                    }
+                }
+            };
+            let mut trace = std::env::var_os("FLIT_BENCH_ALLOC").is_some();
+            rename(false, trace);
+            measure(b, &label, || {
+                rename(true, trace);
+                trace = false;
+                rename(false, false);
+            });
+        });
+    }
 }
 
 #[derive(Default)]
@@ -169,22 +255,6 @@ fn bench_maintenance(c: &mut Criterion) {
             BatchSize::PerIteration,
         )
     });
-    g.bench_function("fixed_reorder_100", |b| {
-        let move_files = |working: &mut VolumeIndex, last| {
-            let (prefix, size, modified) = if last { ("\u{10ffff}", u64::MAX, i64::MAX) } else { ("!", 0, i64::MIN) };
-            for k in 0..100 {
-                let name = format!("{prefix}{k:02}.txt");
-                working.upsert(&IndexRecord { id: 200_000 + k, parent: 101, name: name.as_bytes(), size, modified, attrs: 0 });
-            }
-            black_box(working.commit());
-        };
-        let mut working = v.clone();
-        move_files(&mut working, false);
-        b.iter(|| {
-            move_files(&mut working, true);
-            move_files(&mut working, false);
-        })
-    });
     let mut bytes = Vec::new();
     flit_search::snapshot::try_save(&v, Default::default(), &mut bytes).unwrap_or_else(|_| failed("snapshot write failed"));
     if std::env::var_os("FLIT_BENCH_ALLOC").is_some() {
@@ -200,6 +270,7 @@ fn bench_maintenance(c: &mut Criterion) {
     g.sample_size(10).measurement_time(Duration::from_secs(8));
     g.bench_function("snapshot_load", |b| b.iter(|| black_box(flit_search::snapshot::load(black_box(&bytes)).unwrap_or_else(|error| failed(&error)))));
     g.finish();
+    bench_moves(c, &v, "index_1m");
 }
 
 fn flat(n: u64) -> VolumeIndex {
@@ -265,7 +336,65 @@ fn grouped(c: &mut Criterion) {
     }
 }
 
+fn bench_summary_edges(c: &mut Criterion) {
+    let sort = Sort { key: SortKey::Name, descending: false };
+    let clock = Clock { now: NOW, utc_offset_min: 0 };
+    for n in [10_000, 40_000] {
+        let label = format!("numbered_extensions/{n}");
+        c.bench_function(&label, |b| {
+            let names: Vec<_> = (0..n).map(|id| format!("part.{id:07}")).collect();
+            measure(b, &label, || {
+                let mut counts = flit_core::query_attrs::FacetCounts::default();
+                for name in &names {
+                    counts.add(name.as_bytes(), Default::default(), 0);
+                }
+                counts.finish()
+            });
+        });
+    }
+    let label = "numbered_extensions/engine_131072";
+    c.bench_function(label, |b| {
+        let mut v = VolumeIndex::new("C:", b"C:\\", b'\\');
+        v.upsert(&IndexRecord { id: 1, parent: 1, name: b".", size: 0, modified: 0, attrs: attr::DIR });
+        for id in 0..131_072 {
+            let name = format!("part.{id:07}");
+            v.upsert(&IndexRecord { id: id + 2, parent: 1, name: name.as_bytes(), size: 0, modified: 0, attrs: 0 });
+        }
+        v.commit();
+        let e = Engine { volumes: vec![v], version: 1 };
+        let rs = e.search(&Default::default(), sort, &|| false).unwrap_or_else(|| failed("numbered search cancelled"));
+        assert_eq!(rs.total, 131_072);
+        measure(b, label, || e.result_facets(black_box(&rs), 0, &|| false).unwrap_or_else(|| failed("facets cancelled")));
+    });
+    let mut engine = None;
+    for (text, count) in [("hita", 15_624), ("hit", 15_625)] {
+        let label = format!("folder_threshold/{text}");
+        c.bench_function(&label, |b| {
+            let e = engine.get_or_insert_with(|| {
+                let mut v = VolumeIndex::new("C:", b"C:\\", b'\\');
+                v.upsert(&IndexRecord { id: 1, parent: 1, name: b".", size: 0, modified: 0, attrs: attr::DIR });
+                for id in 0..15_625 {
+                    let dir = format!("folder{id:05}");
+                    let name = if id == 15_624 { b"hitB" } else { b"hitA" };
+                    v.upsert(&IndexRecord { id: id + 2, parent: 1, name: dir.as_bytes(), size: 0, modified: 0, attrs: attr::DIR });
+                    v.upsert(&IndexRecord { id: id + 15_627, parent: id + 2, name, size: 0, modified: 0, attrs: 0 });
+                }
+                for id in 31_252..=1_000_001 {
+                    v.upsert(&IndexRecord { id, parent: 1, name: b"other", size: 0, modified: 0, attrs: 0 });
+                }
+                v.commit();
+                Engine { volumes: vec![v], version: 1 }
+            });
+            let q = parse(text, clock).unwrap_or_else(|error| failed(&error));
+            let rs = e.search(&q, sort, &|| false).unwrap_or_else(|| failed("folder search cancelled"));
+            assert_eq!(rs.total, count);
+            measure(b, &label, || e.result_folders(black_box(&rs), &|| false).unwrap_or_else(|| failed("folders cancelled")));
+        });
+    }
+}
+
 fn benches(c: &mut Criterion) {
+    bench_summary_edges(c);
     grouped(c);
     bench_flat(c);
     bench_maintenance(c);

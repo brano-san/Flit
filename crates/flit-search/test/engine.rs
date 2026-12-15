@@ -165,7 +165,7 @@ fn w3_review_exclusions_keep_the_permutation_and_filter_by_ancestor_and_exact_fi
     let mut q = parse("", clock()).unwrap();
     q.paths.exclude = [r"c:\PROJECTS", r"D:\backup\report.bak", r"D:\backup\not-found", r"Q:\"].map(|p| FsPath::parse(p).unwrap()).to_vec();
     let mut set = e.search(&q, sort, &|| false).unwrap();
-    assert!(set.streams.iter().all(|s| matches!(s.kind, Kind::Perm(Some(_)))));
+    assert!(set.streams.iter().all(|s| matches!(s.kind, Kind::Masked { .. })));
     let (batch, _) = e.rows(&mut set, 0, 10);
     assert_eq!(set.total, 2);
     assert_eq!(batch.entries(true).unwrap().map(|(n, _)| n).collect::<Vec<_>>(), [b"notes".as_slice(), b"backup"]);
@@ -184,7 +184,7 @@ fn w3_review_exclusions_keep_the_permutation_and_filter_by_ancestor_and_exact_fi
     let mut q = parse("", clock()).unwrap();
     q.paths.exclude = vec![FsPath::parse(r"C:\not-found").unwrap(), FsPath::parse(r"D:\").unwrap()];
     let set = e.search(&q, sort, &|| false).unwrap();
-    assert!(matches!(&set.streams[..], [Stream { kind: Kind::Perm(None), .. }]));
+    assert!(matches!(&set.streams[..], [Stream { kind: Kind::Range(bounds), .. }] if *bounds == (0..6)));
     assert_eq!(set.total, 6);
 }
 
@@ -320,7 +320,7 @@ fn summaries_are_independent_of_storage_order_and_respect_visibility_and_cancell
                 for &i in &ids {
                     bits[i as usize / 64] |= 1 << (i % 64);
                 }
-                stream.kind = Kind::Perm(Some(bits));
+                stream.kind = Kind::Masked { bits: bits.into_boxed_slice(), matches: ids.len() };
             }
             list.kind = Kind::List(ids);
         }
@@ -329,6 +329,69 @@ fn summaries_are_independent_of_storage_order_and_respect_visibility_and_cancell
         assert!(engine.result_folders(&results, &|| true).is_none());
         assert!(engine.result_facets(&results, 180, &|| true).is_none());
     }
+}
+
+#[test]
+fn parallel_facets_merge_before_truncating_and_stop_on_cancellation() {
+    let mut v = VolumeIndex::new("C:", b"C:\\", b'\\');
+    put(&mut v, 5, 5, ".", 0, 0, true);
+    for k in 0..2 * SMALL {
+        let name = match k % 7 {
+            0 => "folder.doc".to_owned(),
+            1 => "name.ДОК".to_owned(),
+            2 => "name.txt".to_owned(),
+            _ => format!("name.ext{}", k % 223),
+        };
+        put(&mut v, 100 + k as u64, 5, &name, 1 << (k % 40), (k % 1600) as i64 - 1000, k % 7 == 0);
+    }
+    v.remove(101);
+    v.commit();
+    let mut engine = Engine { volumes: vec![v], version: 1 };
+    engine.build_order(Order::Size);
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
+    let v = &engine.volumes[0];
+    for text in ["", "name"] {
+        let query = parse(text, clock()).unwrap();
+        let rs = engine.search(&query, Sort { key: SortKey::Size, descending: true }, &|| false).unwrap();
+        let mut counts = FacetCounts::default();
+        for &i in &v.perms[Order::Name as usize] {
+            if text.is_empty() || v.name(i).starts_with(b"name") {
+                let k = i as usize;
+                counts.add(v.name(i), Meta { size: v.sizes[k], modified: v.modified[k], attrs: v.attrs[k].bits(), created: 0 }, -60);
+            }
+        }
+        let expected = counts.finish();
+        assert_eq!(expected.extensions.len(), 128);
+        assert_eq!(pool.install(|| engine.result_facets(&rs, -60, &|| false)), Some(expected));
+        let checks = AtomicU64::new(0);
+        assert!(pool.install(|| engine.result_facets(&rs, -60, &|| checks.fetch_add(1, Relaxed) >= 3)).is_none());
+    }
+}
+
+#[test]
+fn dense_folder_counts_preserve_orphans_and_ties_across_volumes() {
+    let mut engine = Engine::default();
+    for drive in ["D:", "C:"] {
+        let mut v = VolumeIndex::new(drive, format!("{drive}\\").as_bytes(), b'\\');
+        put(&mut v, 5, 5, ".", 0, 0, true);
+        for id in 100..1400 {
+            put(&mut v, id, 5, &format!("dir{id:04}"), 0, 0, true);
+            put(&mut v, id + 2000, id, "match", 0, 0, false);
+        }
+        for id in 5000..5003 {
+            put(&mut v, id, 9999, "match", 0, 0, false);
+        }
+        for id in 6000..6200 {
+            put(&mut v, id, 1399, "match", 0, 0, false);
+        }
+        v.commit();
+        engine.volumes.push(v);
+    }
+    let rs = engine.search(&parse("match", clock()).unwrap(), Sort { key: SortKey::Name, descending: false }, &|| false).unwrap();
+    let result = engine.result_folders(&rs, &|| false).unwrap();
+    assert_eq!(result.len(), 256);
+    assert_eq!(result[..4], [(br"C:\dir1399".to_vec(), 201), (br"D:\dir1399".to_vec(), 201), (br"C:\".to_vec(), 3), (br"D:\".to_vec(), 3)]);
+    assert_eq!(result[4..], (100..352).map(|id| (format!(r"D:\dir{id:04}").into_bytes(), 1)).collect::<Vec<_>>());
 }
 
 #[test]
@@ -394,6 +457,57 @@ struct Deny(&'static str);
 impl Visibility for Deny {
     fn can_list(&self, v: &VolumeIndex, dir: u32) -> bool {
         dir == crate::index::NONE || v.name(dir) != self.0.as_bytes()
+    }
+}
+
+#[test]
+fn ordered_ranges_match_full_scans_for_pages_and_summaries() {
+    let mut engine = sample();
+    for v in &mut engine.volumes {
+        put(v, 100, 5, "Отчёт-1.txt", 1, 0, false);
+        put(v, 101, 5, "отчёт-2.txt", 2, 0, false);
+        put(v, 102, 5, "ОТЧЁТ-3.txt", 3, 0, false);
+        put(v, 103, 5, "отчётный.doc", 4, 0, false);
+        v.commit();
+        v.remove(101);
+        v.commit();
+    }
+    engine.build_order(Order::Modified);
+    for volumes in [2, 1] {
+        engine.volumes.truncate(volumes);
+        for (text, key) in [
+            ("report*", SortKey::Name),
+            ("main*", SortKey::Name),
+            ("absent*", SortKey::Name),
+            ("ОТЧёт-*", SortKey::Name),
+            ("отчёт*", SortKey::Name),
+            ("dm:today", SortKey::Modified),
+            ("dm:week", SortKey::Modified),
+            ("dm:1601..1602", SortKey::Modified),
+            ("dm:2024..2020", SortKey::Modified),
+        ] {
+            let query = parse(text, clock()).unwrap();
+            let full_scan = Query { terms: vec![crate::query::Term { negate: false, filter: Filter::Any(vec![query.clone()]) }], ..Default::default() };
+            assert!(full_scan.driver().is_none());
+            for descending in [false, true] {
+                let sort = Sort { key, descending };
+                let mut actual = engine.search(&query, sort, &|| false).unwrap();
+                let mut reference = engine.search_as(&full_scan, sort, Some(&Deny("nothing")), &|| false).unwrap();
+                assert!(actual.streams.iter().all(|s| matches!(s.kind, Kind::Range(_))));
+                assert_eq!(actual.total, reference.total, "{text}");
+                if text == "ОТЧёт-*" {
+                    assert_eq!(actual.total, 2 * volumes as u64);
+                }
+                for from in [actual.total.saturating_sub(1), 0, 1] {
+                    assert_eq!(engine.rows(&mut actual, from, from + 2), engine.rows(&mut reference, from, from + 2), "{text}");
+                }
+                assert_eq!(engine.result_facets(&actual, 60, &|| false), engine.result_facets(&reference, 60, &|| false));
+                assert_eq!(engine.result_folders(&actual, &|| false), engine.result_folders(&reference, &|| false));
+                if volumes == 1 {
+                    assert!(actual.materialized() <= 1);
+                }
+            }
+        }
     }
 }
 
@@ -661,6 +775,20 @@ fn path_group_boundaries_match_materialized_rows_in_both_directions() {
             }
         }
     }
+}
+
+#[test]
+fn short_ascii_extensions_merge_with_unicode_and_keep_length_boundaries() {
+    let mut left = FacetCounts::default();
+    let mut right = FacetCounts::default();
+    for name in ["file.K", "file.1234567", "file.12345678", "file."] {
+        left.add(name.as_bytes(), Meta::default(), 0);
+    }
+    for name in ["file.K", "file.1234567", "file.12345678", "file.\0"] {
+        right.add(name.as_bytes(), Meta::default(), 0);
+    }
+    left.merge(right);
+    assert_eq!(left.finish().extensions, [("1234567".into(), 2), ("12345678".into(), 2), ("k".into(), 2), ("".into(), 1), ("\0".into(), 1)]);
 }
 
 #[test]

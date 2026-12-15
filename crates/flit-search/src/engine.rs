@@ -2,11 +2,14 @@ use crate::index::{lowercase, Order, VolumeIndex, KEPT_ATTRS, MAX_DEPTH, NONE, R
 use crate::proto::{Sort, SortKey};
 use crate::query::{glob, Filter, Pattern, Query, Scope};
 use flit_core::hash::FxHashMap;
-use flit_core::{attr, query_attrs::SearchPaths, FsPath, Meta};
+use flit_core::query_attrs::{FacetCounts, SearchPaths};
+use flit_core::{attr, FsPath, Meta};
 use flit_proto::listing::EntryBatch;
 use memchr::memmem::Finder;
 use rayon::prelude::*;
-use std::cmp::Ordering;
+use std::cmp::{Ordering, Reverse};
+use std::collections::BinaryHeap;
+use std::ops::Range;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::atomic::{AtomicU64, AtomicU8};
 use std::sync::OnceLock;
@@ -256,7 +259,7 @@ struct Prepared<'q> {
 }
 
 impl<'q> Prepared<'q> {
-    fn prefix_candidates<'v>(&self, v: &'v VolumeIndex) -> Option<(usize, &'v [u32])> {
+    fn prefix_candidates(&self, v: &VolumeIndex) -> Option<(usize, Range<usize>)> {
         if v.pending() != 0 {
             return None;
         }
@@ -269,7 +272,23 @@ impl<'q> Prepared<'q> {
         let perm = &v.perms[Order::Name as usize];
         let from = perm.partition_point(|&i| v.lower_name(i) < prefix);
         let count = perm[from..].partition_point(|&i| v.lower_name(i).starts_with(prefix));
-        Some((*k, &perm[from..from + count]))
+        Some((*k, from..from + count))
+    }
+
+    fn ordered_range(&self, v: &VolumeIndex, order: Order) -> Option<Range<usize>> {
+        let perm = &v.perms[order as usize];
+        let [term] = self.query.terms.as_slice() else {
+            return self.query.terms.is_empty().then_some(0..perm.len());
+        };
+        match (order, &term.filter) {
+            (Order::Name, Filter::Match(Scope::Name, Pattern::Glob(_))) => self.prefix_candidates(v).map(|(_, range)| range),
+            (Order::Modified, &Filter::Modified(lo, hi)) if !term.negate => {
+                let from = perm.partition_point(|&i| v.modified[i as usize] < lo);
+                let count = perm[from..].partition_point(|&i| v.modified[i as usize] < hi);
+                Some(from..from + count)
+            }
+            _ => None,
+        }
     }
 
     fn new(query: &'q Query) -> Self {
@@ -394,6 +413,7 @@ impl<'q> Prepared<'q> {
                     Filter::Match(Scope::Path, Pattern::Text(needle)) if !needle.contains(&v.sep) => {
                         let dirs = &memo.paths[0];
                         let finder = Finder::new(needle);
+                        let mut keep = std::mem::take(&mut sc.keep);
                         let mut matches = |i: u32| {
                             if v.is_dir(i) {
                                 return dirs[i as usize].load(Relaxed) & HIT != 0;
@@ -405,7 +425,10 @@ impl<'q> Prepared<'q> {
                                 _ => self.path_state(0, v, i, dirs, false, sc) & HIT != 0,
                             }
                         };
-                        return listed.filter(|&i| matches(i) != term.negate).collect();
+                        keep.clear();
+                        keep.extend((a as u32..b as u32).map(|i| v.listed(i) && matches(i) != term.negate));
+                        sc.keep = keep;
+                        return selected(a, &sc.keep);
                     }
                     _ => {}
                 }
@@ -442,15 +465,7 @@ impl<'q> Prepared<'q> {
             sc.keep = keep;
             out
         } else {
-            let count = sc.keep.iter().filter(|&&k| k).count();
-            let mut out = vec![0u32; count + 1];
-            let mut n = 0;
-            for (j, &k) in sc.keep.iter().enumerate() {
-                out[n] = (a + j) as u32;
-                n += k as usize;
-            }
-            out.truncate(count);
-            out
+            selected(a, &sc.keep)
         }
     }
 
@@ -516,6 +531,21 @@ impl<'q> Prepared<'q> {
     }
 }
 
+fn selected(a: usize, keep: &[bool]) -> Vec<u32> {
+    let count = keep.iter().filter(|&&k| k).count();
+    if count == 0 {
+        return Vec::new();
+    }
+    let mut out = vec![0u32; count + 1];
+    let mut n = 0;
+    for (j, &k) in keep.iter().enumerate() {
+        out[n] = (a + j) as u32;
+        n += k as usize;
+    }
+    out.truncate(count);
+    out
+}
+
 fn segment_at(starts: &[u32], from: usize, at: u32) -> usize {
     let mut s = from;
     for _ in 0..8 {
@@ -547,7 +577,8 @@ fn scan(v: &VolumeIndex, p: &Prepared<'_>, scope: &PathScope, access: Option<&dy
     let children = if p.query.uses(&|f| matches!(f, Filter::Children(..))) { Some(v.child_counts(cancel)?) } else { None };
     let children = children.as_deref().map_or(&[][..], Vec::as_slice);
     let memo = &FilterMemo { paths: &paths, scope, children, depth: p.query.uses(&|f| matches!(f, Filter::Depth(..))) };
-    if let Some((k, candidates)) = p.prefix_candidates(v) {
+    if let Some((k, range)) = p.prefix_candidates(v) {
+        let candidates = &v.perms[Order::Name as usize][range];
         return chunks(candidates.len(), p.tasks)
             .into_par_iter()
             .map_init(Scratch::default, |sc, (a, b)| {
@@ -595,7 +626,7 @@ fn scan(v: &VolumeIndex, p: &Prepared<'_>, scope: &PathScope, access: Option<&dy
                 })
                 .collect()
         }
-        None => chunks(v.len(), p.tasks)
+        None => chunks(v.len(), if paths.iter().any(|states| !states.is_empty()) { p.tasks.max(v.len().div_ceil(SMALL)) } else { p.tasks })
             .par_iter()
             .map_init(Scratch::default, |sc, &(a, b)| {
                 if cancel() {
@@ -650,7 +681,12 @@ fn ranked_bits(parts: Vec<Vec<u32>>, rank: &[u32], n: usize, descending: bool) -
 }
 enum Kind {
     List(Vec<u32>),
-    Perm(Option<Vec<u64>>),
+    Range(Range<usize>),
+    Masked { bits: Box<[u64]>, matches: usize },
+}
+
+fn marked(bits: &[u64], i: u32) -> bool {
+    bits.get(i as usize / 64).is_some_and(|w| w & (1 << (i % 64)) != 0)
 }
 
 struct Stream {
@@ -659,39 +695,110 @@ struct Stream {
     pos: usize,
 }
 
-impl Stream {
-    fn visit_unordered(&self, v: &VolumeIndex, order: Order, cancel: Cancel<'_>, mut visit: impl FnMut(u32)) -> Option<()> {
-        let (indices, bits, sequential) = match &self.kind {
-            Kind::List(ids) => (ids, None, false),
-            Kind::Perm(bits) => {
-                let perm = &v.perms[order as usize];
-                (perm, bits.as_deref(), v.pending() == 0 && v.len() <= perm.len().saturating_mul(2))
-            }
-        };
+struct SummaryRows<'a> {
+    volume: &'a VolumeIndex,
+    indices: Option<&'a [u32]>,
+    kind: &'a Kind,
+    order: Order,
+}
+
+impl SummaryRows<'_> {
+    fn len(&self) -> usize {
+        self.indices.map_or_else(|| self.volume.len(), <[u32]>::len)
+    }
+
+    fn visit(&self, range: Range<usize>, cancel: Cancel<'_>, mut visit: impl FnMut(u32)) -> Option<()> {
         let accept = |(at, i): (usize, u32)| {
             if at.is_multiple_of(MIN_CHUNK) && cancel() {
                 return None;
             }
-            if (!sequential || v.listed(i)) && bits.is_none_or(|b| b.get(i as usize / 64).is_some_and(|w| w & (1 << (i % 64)) != 0)) {
+            let include = match self.kind {
+                Kind::Range(bounds) if self.indices.is_none() => {
+                    if bounds.len() == self.volume.perms[self.order as usize].len() {
+                        self.volume.listed(i)
+                    } else {
+                        bounds.contains(&(self.volume.ranks[self.order as usize][i as usize] as usize))
+                    }
+                }
+                Kind::Masked { bits, .. } => (self.indices.is_some() || self.volume.listed(i)) && marked(bits, i),
+                _ => true,
+            };
+            if include {
                 visit(i);
             }
             Some(())
         };
-        if sequential {
-            (0..v.len() as u32).enumerate().try_for_each(accept)
-        } else {
-            indices.iter().copied().enumerate().try_for_each(accept)
+        match self.indices {
+            Some(indices) => indices[range].iter().copied().enumerate().try_for_each(accept),
+            None => (range.start as u32..range.end as u32).enumerate().try_for_each(accept),
         }
+    }
+
+    fn count_parents(&self, cancel: Cancel<'_>, mut emit: impl FnMut(u32, u32)) -> Option<()> {
+        let n = self.volume.len();
+        let threshold = (n / 64).max(1024);
+        let mut remaining = match self.kind {
+            Kind::List(ids) => ids.len(),
+            Kind::Range(bounds) => bounds.len(),
+            Kind::Masked { matches, .. } => *matches,
+        };
+        let slot = |parent: u32| (parent as usize).min(n);
+        let mut sparse = FxHashMap::<u32, u32>::default();
+        let mut dense = Vec::<u32>::new();
+        self.visit(0..self.len(), cancel, |i| {
+            let parent = self.volume.parents[i as usize];
+            if dense.is_empty() {
+                remaining -= 1;
+                *sparse.entry(parent).or_default() += 1;
+                if sparse.len() == threshold && remaining >= n.div_ceil(8) {
+                    dense = vec![0; n + 1];
+                    for (id, count) in std::mem::take(&mut sparse) {
+                        dense[slot(id)] = count;
+                    }
+                }
+            } else {
+                dense[slot(parent)] += 1;
+            }
+        })?;
+        for (i, count) in dense.into_iter().enumerate() {
+            if i.is_multiple_of(MIN_CHUNK) && cancel() {
+                return None;
+            }
+            if count > 0 {
+                emit(if i == n { NONE } else { i as u32 }, count);
+            }
+        }
+        for (id, count) in sparse {
+            emit(id, count);
+        }
+        Some(())
+    }
+}
+
+impl Stream {
+    fn summary_rows<'a>(&'a self, volume: &'a VolumeIndex, order: Order) -> SummaryRows<'a> {
+        let perm = &volume.perms[order as usize];
+        let indices = match &self.kind {
+            Kind::List(ids) => Some(ids.as_slice()),
+            Kind::Range(bounds) => (volume.pending() != 0 || volume.len() > bounds.len().saturating_mul(8)).then(|| perm.get(bounds.clone()).unwrap_or_default()),
+            Kind::Masked { .. } => (volume.pending() != 0 || volume.len() > perm.len().saturating_mul(2)).then_some(perm.as_slice()),
+        };
+        SummaryRows { volume, indices, kind: &self.kind, order }
     }
 
     fn peek(&mut self, v: &VolumeIndex, order: Order, descending: bool) -> Option<u32> {
         match &self.kind {
             Kind::List(l) => l.get(self.pos).copied(),
-            Kind::Perm(bits) => {
+            Kind::Range(bounds) => {
+                let ids = v.perms[order as usize].get(bounds.clone())?;
+                let pos = if descending { ids.len().checked_sub(self.pos + 1)? } else { self.pos };
+                ids.get(pos).copied()
+            }
+            Kind::Masked { bits, .. } => {
                 let perm = &v.perms[order as usize];
                 while self.pos < perm.len() {
                     let i = if descending { perm[perm.len() - 1 - self.pos] } else { perm[self.pos] };
-                    if bits.as_ref().is_none_or(|b| b.get(i as usize / 64).is_some_and(|w| w & (1 << (i % 64)) != 0)) {
+                    if marked(bits, i) {
                         return Some(i);
                     }
                     self.pos += 1;
@@ -719,8 +826,8 @@ impl ResultSet {
         let v = &e.volumes[stream.vol];
         match &stream.kind {
             Kind::List(ids) => Some((v, ids, false)),
-            Kind::Perm(None) => Some((v, &v.perms[order_of(self.sort.key) as usize], self.sort.descending)),
-            Kind::Perm(Some(_)) => None,
+            Kind::Range(bounds) => Some((v, v.perms[order_of(self.sort.key) as usize].get(bounds.clone())?, self.sort.descending)),
+            Kind::Masked { .. } => None,
         }
     }
 
@@ -796,24 +903,24 @@ impl Engine {
                 continue;
             }
             let before = total;
-            let (kind, pos) = if query.terms.is_empty() && access.is_none() && v.pending() == 0 {
+            let committed = access.is_none() && v.pending() == 0;
+            let range = if committed && scope.is_empty() { p.ordered_range(v, order) } else { None };
+            let (kind, pos) = if let Some(bounds) = range {
+                total += bounds.len() as u64;
+                (Kind::Range(bounds), 0)
+            } else if query.terms.is_empty() && committed {
                 let perm = &v.perms[order as usize];
-                if scope.is_empty() {
-                    total += perm.len() as u64;
-                    (Kind::Perm(None), 0)
-                } else {
-                    let mut bits = vec![0; v.len().div_ceil(64)];
-                    for (n, &i) in perm.iter().enumerate() {
-                        if n.is_multiple_of(MIN_CHUNK) && cancel() {
-                            return None;
-                        }
-                        if !scope.rejects(v, i) {
-                            bits[i as usize / 64] |= 1 << (i % 64);
-                            total += 1;
-                        }
+                let mut bits = vec![0; v.len().div_ceil(64)];
+                for (n, &i) in perm.iter().enumerate() {
+                    if n.is_multiple_of(MIN_CHUNK) && cancel() {
+                        return None;
                     }
-                    (Kind::Perm(Some(bits)), 0)
+                    if !scope.rejects(v, i) {
+                        bits[i as usize / 64] |= 1 << (i % 64);
+                        total += 1;
+                    }
                 }
+                (Kind::Masked { bits: bits.into_boxed_slice(), matches: (total - before) as usize }, 0)
             } else {
                 let rank = &v.ranks[order as usize];
                 let parts = scan(v, &p, &scope, access, cancel)?;
@@ -849,7 +956,7 @@ impl Engine {
                 } else {
                     let n = v.perms[order as usize].len();
                     let (bits, pos) = ranked_bits(parts, rank, n, sort.descending);
-                    (Kind::Perm(Some(bits)), pos)
+                    (Kind::Masked { bits: bits.into_boxed_slice(), matches: count }, pos)
                 }
             };
             if total > before {
@@ -902,41 +1009,66 @@ impl Engine {
     }
 
     pub fn result_folders(&self, rs: &ResultSet, cancel: Cancel<'_>) -> Option<flit_core::query_attrs::FolderCounts> {
-        let mut counts = FxHashMap::<(usize, u32), u64>::default();
+        const MAX_FOLDERS: usize = 256;
+        let mut counts = BinaryHeap::new();
         for stream in &rs.streams {
             let v = &self.volumes[stream.vol];
-            stream.visit_unordered(v, order_of(rs.sort.key), cancel, |i| {
-                let parent = v.parents[i as usize];
-                *counts.entry((stream.vol, parent)).or_default() += 1;
+            let rows = stream.summary_rows(v, order_of(rs.sort.key));
+            rows.count_parents(cancel, |parent, count| {
+                let key = (Reverse(count), stream.vol, parent);
+                if counts.len() < MAX_FOLDERS {
+                    counts.push(key);
+                } else if let Some(mut worst) = counts.peek_mut() {
+                    if key < *worst {
+                        *worst = key;
+                    }
+                }
             })?;
-        }
-        const MAX_FOLDERS: usize = 256;
-        let key = |&((vol, parent), count): &((usize, u32), u64)| (std::cmp::Reverse(count), vol, parent);
-        let mut counts: Vec<_> = counts.into_iter().collect();
-        if counts.len() > MAX_FOLDERS {
-            counts.select_nth_unstable_by_key(MAX_FOLDERS, key);
-            counts.truncate(MAX_FOLDERS);
         }
         let mut chain = Vec::new();
         let folders = counts
             .into_iter()
-            .map(|((vol, parent), count)| {
+            .map(|(Reverse(count), vol, parent)| {
                 let mut path = Vec::new();
                 self.volumes[vol].parent_path_into(parent, &mut chain, &mut path);
-                (path, count)
+                (path, u64::from(count))
             })
             .collect();
         Some(flit_core::query_attrs::finish_folder_counts(folders))
     }
 
     pub fn result_facets(&self, rs: &ResultSet, offset: i32, cancel: Cancel<'_>) -> Option<flit_core::query_attrs::Facets> {
-        let mut facets = flit_core::query_attrs::FacetCounts::default();
+        let mut facets = FacetCounts::default();
         for stream in &rs.streams {
             let v = &self.volumes[stream.vol];
-            stream.visit_unordered(v, order_of(rs.sort.key), cancel, |i| {
-                let k = i as usize;
-                facets.add(v.name(i), Meta { size: v.sizes[k], modified: v.modified[k], attrs: v.attrs[k].bits(), created: 0 }, offset);
-            })?;
+            let rows = stream.summary_rows(v, order_of(rs.sort.key));
+            let count = |facets: &mut FacetCounts, range| {
+                rows.visit(range, cancel, |i| {
+                    let k = i as usize;
+                    facets.add(v.name(i), Meta { size: v.sizes[k], modified: v.modified[k], attrs: v.attrs[k].bits(), created: 0 }, offset);
+                })
+            };
+            let workers = (rows.len() / SMALL).min(rayon::current_num_threads());
+            if workers < 2 {
+                count(&mut facets, 0..rows.len())?;
+            } else {
+                let step = rows.len().div_ceil(workers);
+                let parts: Option<Vec<_>> = (0..workers)
+                    .into_par_iter()
+                    .map(|worker| {
+                        let mut part = FacetCounts::default();
+                        let start = worker * step;
+                        count(&mut part, start..(start + step).min(rows.len()))?;
+                        Some(part)
+                    })
+                    .collect();
+                for part in parts? {
+                    if cancel() {
+                        return None;
+                    }
+                    facets.try_merge(part, cancel)?;
+                }
+            }
         }
         (!cancel()).then(|| facets.finish())
     }
