@@ -8,6 +8,21 @@ fn sorted(names: &[&str], case: CaseMode) -> Vec<String> {
 }
 
 #[test]
+fn script_weights_preserve_alphabet_order_folds_and_unassigned_slots() {
+    for (letters, lead) in [(CYRILLIC.as_slice(), CYRILLIC_LEAD), (GREEK.as_slice(), GREEK_LEAD)] {
+        for (rank, &letter) in letters.iter().enumerate() {
+            assert_eq!(script_rank(letter), Some((lead, rank as u8)));
+        }
+    }
+    for (variant, base) in [('ё', 'е'), ('ѐ', 'е'), ('ѝ', 'и'), ('ά', 'α'), ('ς', 'σ'), ('ΐ', 'ι'), ('ΰ', 'υ')] {
+        assert_eq!(script_rank(variant), script_rank(base));
+    }
+    for other in ['ѡ', 'ѧ', 'ҏ', 'ϐ', '漢'] {
+        assert_eq!(script_rank(other), None);
+    }
+}
+
+#[test]
 fn strcmplogicalw_doc_order() {
     let want = ["2string", "3string", "20string", "st2ring", "st3ring", "st20ring", "string2", "string3", "string20"];
     let mut shuffled = want;

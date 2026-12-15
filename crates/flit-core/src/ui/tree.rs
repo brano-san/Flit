@@ -103,11 +103,23 @@ impl App {
         let Some(v) = &t.view else { return Vec::new() };
         let l = v.listing();
         let mut out = Vec::new();
+        let mut wanted = FxHashSet::default();
         for i in t.selection() {
             if l.entries[i as usize].is_dir() {
                 out.push(i);
-            } else if parents {
-                out.extend(self.parent_of(i));
+            } else if parents && !l.folder(i).is_empty() {
+                wanted.insert(parent_parts(l.folder(i), v.separator()));
+            }
+        }
+        if !wanted.is_empty() {
+            for (p, entry) in l.entries.iter().enumerate() {
+                let i = p as u32;
+                if entry.is_dir() && entry.attrs & crate::listing::attr::DELETED == 0 && wanted.remove(&(l.folder(i), l.name(i))) {
+                    out.push(i);
+                    if wanted.is_empty() {
+                        break;
+                    }
+                }
             }
         }
         out.sort_unstable();
@@ -122,11 +134,7 @@ impl App {
         if folder.is_empty() {
             return None;
         }
-        let sep = v.separator();
-        let (up, name) = match folder.iter().rposition(|&b| b == sep) {
-            Some(k) => (&folder[..k], &folder[k + 1..]),
-            None => (&b""[..], folder),
-        };
+        let (up, name) = parent_parts(folder, v.separator());
         (0..l.len() as u32).find(|&p| l.entries[p as usize].attrs & (crate::listing::attr::DIR | crate::listing::attr::DELETED) == crate::listing::attr::DIR && l.name(p) == name && l.folder(p) == up)
     }
 
@@ -369,6 +377,13 @@ impl App {
                 v.hide_files = !v.hide_files;
             }
         });
+    }
+}
+
+fn parent_parts(folder: &[u8], sep: u8) -> (&[u8], &[u8]) {
+    match folder.iter().rposition(|&b| b == sep) {
+        Some(k) => (&folder[..k], &folder[k + 1..]),
+        None => (&[], folder),
     }
 }
 

@@ -32,6 +32,25 @@ fn added(name: &str) -> DirChange {
 }
 
 #[test]
+fn empty_refinement_releases_the_large_row_buffer_and_allows_retyping() {
+    let mut listing = Listing::default();
+    for i in 0..PARALLEL_FROM {
+        listing.push(format!("r{i:06}").as_bytes(), Meta::default());
+    }
+    let order: Vec<_> = (0..listing.len() as u32).collect();
+    let mut broad = NameFilter::new("r").unwrap();
+    broad.sync(&listing, &order);
+    assert_eq!(broad.rows(), order);
+    let mut empty = NameFilter::new("rx").unwrap();
+    empty.refine(broad, &listing, &order);
+    assert!(empty.rows().is_empty());
+    assert_eq!(empty.rows.capacity(), 0);
+    let mut again = NameFilter::new("r").unwrap();
+    again.sync(&listing, &order);
+    assert_eq!(again.rows(), order);
+}
+
+#[test]
 fn w3_folder_masks_include_either_extension_and_hide_drafts() {
     let mut v = DirView::new(snap(&["final.JPG", "draft.png", "cover.png", "notes.txt", "candidate.jpg.tmp"]));
     v.set_filter("*.jpg;*.png;!*draft*");
@@ -147,6 +166,22 @@ fn growing_snapshots_keep_the_filter() {
     assert_eq!(rows(&v), ["y1", "y2"]);
     v.replace(snap(&["q"]));
     assert!(rows(&v).is_empty());
+}
+
+#[test]
+fn narrowing_keeps_rows_outside_the_visible_order_ready_for_later_changes() {
+    let mut v = DirView::new(snap(&["report", "reply", "rope", "readme"]));
+    let hidden = |name: &str| DirChange { meta: Some(Meta { attrs: attr::HIDDEN, ..Default::default() }), ..added(name) };
+    v.apply_all([hidden("reply"), hidden("report")]);
+    v.set_filter("re");
+    v.set_filter("repo");
+    assert!(v.rows().is_empty());
+    v.apply_all([added("reply"), added("report")]);
+    assert_eq!(rows(&v), ["report"]);
+    v.set_filter("repor");
+    v.apply(&added("report2"));
+    v.set_filter("report2");
+    assert_eq!(rows(&v), ["report2"]);
 }
 
 #[test]

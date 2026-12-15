@@ -293,6 +293,71 @@ fn batched_diffs_match_a_full_sort() {
 }
 
 #[test]
+fn metadata_batches_refresh_totals_and_filter_membership_before_the_next_rename() {
+    let mut v = DirView::new(snap(&["a", "b", "c"]));
+    v.set_filter("size:>5");
+    assert!(v.rows().is_empty());
+    v.apply_all([change(ChangeKind::Modified, "a", 9), change(ChangeKind::Modified, "b", 7)]);
+    assert_eq!(rows(&v), ["a", "b"]);
+    v.select_all();
+    assert_eq!(v.selected_size(), 16);
+    v.apply_all([change(ChangeKind::Modified, "a", 1), change(ChangeKind::Modified, "b", 10)]);
+    assert_eq!(v.selected_size(), 10);
+    assert_eq!(v.live_size(), 12);
+    v.apply_all([change(ChangeKind::Removed, "b", 0), change(ChangeKind::Added, "d", 12)]);
+    assert_eq!(rows(&v), ["d"]);
+}
+
+#[test]
+fn single_changes_match_a_full_sort_with_groups_hidden_entries_and_shared_snapshots() {
+    let original = snap(&["файл 2", "файл 11", "beta", "alpha", "gamma", "delta"]);
+    for field in [SortField::Name, SortField::Size, SortField::Modified, SortField::Type] {
+        for group in [GroupField::None, GroupField::Name, GroupField::Size, GroupField::FolderUsage] {
+            let mut v = DirView::new(original.clone());
+            let spec = ViewSpec { sort: SortSpec { field, descending: true, ..Default::default() }, group: sort::GroupSpec { field: group, ..Default::default() }, ..Default::default() };
+            let mut order = Vec::new();
+            sort::sort(v.listing(), &v.snap.keys, spec, &mut order);
+            v.merge_order(order, spec, original.order.len());
+            v.set_filter("a");
+            v.select_all();
+            let held = v.snap().clone();
+            for (kind, name, size, attrs, label) in [
+                (ChangeKind::Modified, "beta", 50, 0, Label::Keep),
+                (ChangeKind::Modified, "gamma", 1, attr::HIDDEN, Label::Keep),
+                (ChangeKind::Modified, "файл 2", 7, 0, Label::Set("a label".into())),
+                (ChangeKind::Modified, "gamma", 7, attr::DIR, Label::Keep),
+                (ChangeKind::Added, "a3", 9, 0, Label::Keep),
+                (ChangeKind::Removed, "alpha", 0, 0, Label::Keep),
+                (ChangeKind::Modified, "файл 2", 3, 0, Label::Clear),
+            ] {
+                v.apply(&DirChange { kind, name: name.into(), label, meta: Some(Meta { attrs, size, modified: size as i64, ..Default::default() }) });
+                let mut expected = Vec::new();
+                sort::sort(v.listing(), &v.snap.keys, spec, &mut expected);
+                assert_eq!(v.snap.order, expected, "{field:?} {group:?} {name}");
+                expected.retain(|&i| v.listing().label(i).contains(&b'a') || v.listing().name(i).contains(&b'a'));
+                assert_eq!(v.rows(), expected);
+                assert_eq!(v.selected().count(), v.selected_count());
+            }
+            assert_eq!(held.listing.len(), 6);
+            assert_eq!(held.listing.entries[2].size, 4);
+        }
+    }
+}
+
+#[test]
+fn sparse_selection_keeps_index_order_across_empty_words() {
+    let mut v = DirView::new(snap(&["x"; 259]));
+    for i in [258, 0, 64, 63, 191] {
+        v.set_selected(i, true);
+    }
+    assert_eq!(v.selected().collect::<Vec<_>>(), [0, 63, 64, 191, 258]);
+    v.invert_selection();
+    assert_eq!(v.selected().count(), 254);
+    v.clear_selection();
+    assert_eq!(v.selected().next(), None);
+}
+
+#[test]
 fn selection_ops() {
     let mut v = DirView::new(snap(&["a", "b", "c", "d"]));
     v.select_rows(3, 1);

@@ -261,7 +261,7 @@ impl VolumeIndex {
         self.commit();
         self.built |= 1 << order as u8;
         self.perms[order as usize] = match order {
-            Order::Path => self.path_perm(),
+            Order::Path => self.path_perm(&self.perms[Order::Name as usize]),
             _ => {
                 let mut all: Vec<u32> = (0..self.len() as u32).filter(|&i| self.listed(i)).collect();
                 all.par_sort_unstable_by_key(|&i| self.key(order, i));
@@ -656,7 +656,20 @@ impl VolumeIndex {
         }
     }
 
-    fn merge_into(&mut self, order: Order, fresh: &[u32]) -> usize {
+    fn order_unchanged(&self, order: Order) -> bool {
+        let perm = &self.perms[order as usize];
+        let ranks = &self.ranks[order as usize];
+        self.changed.iter().all(|&i| {
+            let Some(&rank) = ranks.get(i as usize) else { return false };
+            if !self.listed(i) {
+                return rank == NONE;
+            }
+            let pos = rank as usize;
+            rank != NONE && (pos == 0 || self.before(order, perm[pos - 1], i)) && (pos + 1 == perm.len() || self.before(order, i, perm[pos + 1]))
+        })
+    }
+
+    fn merge_into(&mut self, order: Order, fresh: &[u32]) -> std::ops::Range<usize> {
         let o = order as usize;
         let mut perm = std::mem::take(&mut self.perms[o]);
         let ranks = &mut self.ranks[o];
@@ -667,30 +680,40 @@ impl VolumeIndex {
                 *r = NONE;
             }
         }
-        dropped.sort_unstable();
-        let first_dropped = dropped.first().copied().unwrap_or(usize::MAX);
-        let mut kept = first_dropped.min(perm.len());
-        for (k, &d) in dropped.iter().enumerate() {
-            let end = dropped.get(k + 1).copied().unwrap_or(perm.len());
-            perm.copy_within(d + 1..end, kept);
-            kept += end - d - 1;
-        }
-        perm.truncate(kept);
-        if perm.is_empty() {
+        if dropped.len() == perm.len() {
+            perm.clear();
             perm.extend_from_slice(fresh);
             self.perms[o] = perm;
-            return 0;
+            return 0..fresh.len();
+        }
+        dropped.sort_unstable();
+        let mut limit = perm.len();
+        if dropped.len() == fresh.len() {
+            if let (Some(&last), Some(&j)) = (dropped.last(), fresh.last()) {
+                let tail = last + 1;
+                limit = tail + perm[tail..].partition_point(|&i| self.before(order, i, j));
+            }
+        }
+        let first_dropped = dropped.first().copied().unwrap_or(usize::MAX);
+        let mut kept = first_dropped.min(limit);
+        for (k, &d) in dropped.iter().enumerate() {
+            let end = dropped.get(k + 1).copied().unwrap_or(limit);
+            perm.copy_within(d + 1..end, kept);
+            kept += end - d - 1;
         }
         let mut at = 0;
         let points: Vec<usize> = fresh
             .iter()
             .map(|&j| {
-                at += perm[at..].partition_point(|&i| self.before(order, i, j));
+                at += perm[at..kept].partition_point(|&i| self.before(order, i, j));
                 at
             })
             .collect();
-        room(self.settled, &mut perm, fresh.len());
-        perm.resize(kept + fresh.len(), 0);
+        if fresh.len() != dropped.len() {
+            perm.truncate(kept);
+            room(self.settled, &mut perm, fresh.len());
+            perm.resize(kept + fresh.len(), 0);
+        }
         let mut end = kept;
         for (k, (&j, &p)) in fresh.iter().zip(&points).enumerate().rev() {
             perm.copy_within(p..end, p + k + 1);
@@ -698,7 +721,7 @@ impl VolumeIndex {
             end = p;
         }
         self.perms[o] = perm;
-        first_dropped.min(points.first().copied().unwrap_or(usize::MAX))
+        first_dropped.min(points.first().copied().unwrap_or(usize::MAX))..kept + fresh.len()
     }
 
     fn before(&self, order: Order, a: u32, b: u32) -> bool {
@@ -708,12 +731,12 @@ impl VolumeIndex {
         }
     }
 
-    fn rank_from(&mut self, order: Order, from: usize) {
+    fn update_ranks(&mut self, order: Order, range: std::ops::Range<usize>) {
         let n = self.len();
         let (perm, r) = (&self.perms[order as usize], &mut self.ranks[order as usize]);
         room(self.settled, r, n.saturating_sub(r.len()));
         r.resize(n, NONE);
-        for (pos, &i) in perm.iter().enumerate().skip(from) {
+        for (pos, &i) in perm.iter().enumerate().take(range.end).skip(range.start) {
             r[i as usize] = pos as u32;
         }
     }
@@ -728,9 +751,18 @@ impl VolumeIndex {
         self.ranks[order as usize] = r;
     }
 
-    fn path_perm(&self) -> Vec<u32> {
+    pub(crate) fn pending_path_ranks(&self) -> Vec<u32> {
+        let mut names: Vec<_> = (0..self.len() as u32).filter(|&i| self.listed(i)).collect();
+        self.sort_by_name(&mut names);
+        let mut ranks = vec![NONE; self.len()];
+        for (pos, i) in self.path_perm(&names).into_iter().enumerate() {
+            ranks[i as usize] = pos as u32;
+        }
+        ranks
+    }
+
+    fn path_perm(&self, by_name: &[u32]) -> Vec<u32> {
         let n = self.len();
-        let by_name = &self.perms[Order::Name as usize];
         let slot = |i: u32| -> usize {
             match self.parents[i as usize] {
                 NONE => n,
@@ -789,17 +821,21 @@ impl VolumeIndex {
             self.removed_now = FxHashMap::default();
             self.compact();
         }
-        let mut fresh: Vec<u32> = self.changed.iter().copied().filter(|&i| self.listed(i)).collect();
-        if !fresh.par_windows(2).all(|w| self.cmp_name(w[0], w[1]) == Ordering::Less) {
-            self.sort_by_name(&mut fresh);
-        }
-        let from = self.merge_into(Order::Name, &fresh);
-        self.rank_from(Order::Name, from);
-        let lazy: Vec<Order> = [Order::Size, Order::Modified].into_iter().filter(|&o| self.has_order(o)).collect();
-        for order in lazy {
-            fresh.par_sort_unstable_by_key(|&i| self.key(order, i));
-            let from = self.merge_into(order, &fresh);
-            self.rank_from(order, from);
+        let mut fresh = None;
+        for order in [Order::Name, Order::Size, Order::Modified] {
+            if !self.has_order(order) || self.order_unchanged(order) {
+                continue;
+            }
+            let entries = fresh.get_or_insert_with(|| self.changed.iter().copied().filter(|&i| self.listed(i)).collect::<Vec<u32>>());
+            if order == Order::Name {
+                if !entries.par_windows(2).all(|w| self.cmp_name(w[0], w[1]) == Ordering::Less) {
+                    self.sort_by_name(entries);
+                }
+            } else {
+                entries.par_sort_unstable_by_key(|&i| self.key(order, i));
+            }
+            let range = self.merge_into(order, entries);
+            self.update_ranks(order, range);
         }
         if self.has_order(Order::Path) {
             self.built &= !(1 << Order::Path as u8);

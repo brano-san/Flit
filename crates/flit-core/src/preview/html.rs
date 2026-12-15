@@ -4,6 +4,7 @@ use encoding_rs::Encoding;
 use quick_xml::escape::resolve_html5_entity;
 use smallvec::SmallVec;
 use std::borrow::Cow;
+use std::collections::HashMap;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Summary {
@@ -289,12 +290,16 @@ fn block(name: &str) -> bool {
     )
 }
 
+const LINEAR_DEPTH: usize = 64;
+
 #[derive(Default)]
 struct Reader<'a> {
     doc: Doc,
     summary: Summary,
     style: Style,
     stack: Vec<Element<'a>>,
+    deep_tags: HashMap<String, SmallVec<[usize; 1]>>,
+    indexed: usize,
     lists: Vec<Option<i64>>,
     grid: Option<Grid>,
     link: Option<(u32, String)>,
@@ -376,6 +381,15 @@ impl<'a> Reader<'a> {
     fn pop(&mut self) {
         let Some(element) = self.stack.pop() else { return };
         let name = element.name.as_ref();
+        if self.stack.len() < self.indexed {
+            self.indexed = self.stack.len();
+            if let Some(positions) = self.deep_tags.get_mut(name) {
+                positions.pop();
+                if positions.is_empty() {
+                    self.deep_tags.remove(name);
+                }
+            }
+        }
         if block(name) {
             self.paragraph();
         }
@@ -411,8 +425,23 @@ impl<'a> Reader<'a> {
         self.style = element.previous;
     }
 
+    fn deep_match(&mut self, tags: &[&str], boundary: &[&str]) -> Option<usize> {
+        for i in self.indexed.max(LINEAR_DEPTH)..self.stack.len() {
+            let name = self.stack[i].name.as_ref();
+            if let Some(positions) = self.deep_tags.get_mut(name) {
+                positions.push(i);
+            } else {
+                self.deep_tags.insert(name.to_owned(), SmallVec::from_buf([i]));
+            }
+        }
+        self.indexed = self.stack.len();
+        tags.iter().chain(boundary).filter_map(|&name| self.deep_tags.get(name)?.last().copied()).max()
+    }
+
     fn close(&mut self, tags: &[&str], boundary: &[&str]) {
-        let at = self.stack.iter().rposition(|e| tags.contains(&e.name.as_ref()) || boundary.contains(&e.name.as_ref()));
+        let depth = self.stack.len().min(LINEAR_DEPTH);
+        let deep = (depth < self.stack.len()).then(|| self.deep_match(tags, boundary)).flatten();
+        let at = deep.or_else(|| self.stack[..depth].iter().rposition(|e| tags.contains(&e.name.as_ref()) || boundary.contains(&e.name.as_ref())));
         if let Some(index) = at.filter(|&i| tags.contains(&self.stack[i].name.as_ref())) {
             while self.stack.len() > index {
                 self.pop();

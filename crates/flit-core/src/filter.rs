@@ -1,6 +1,7 @@
 use crate::listing::{attr, Listing};
 use crate::name;
 use crate::query_attrs::{self, Clock};
+use rayon::prelude::*;
 
 const PARALLEL_FROM: usize = 1 << 15;
 const NAMES_PER_THREAD: usize = 1 << 14;
@@ -252,20 +253,37 @@ impl NameFilter {
         self.matched = self.match_range(listing, 0, prev.matched.len(), &|i| prev.matched[i]);
     }
 
-    fn match_range(&self, listing: &Listing, from: usize, to: usize, keep: &(dyn Fn(usize) -> bool + Sync)) -> Vec<bool> {
-        let one = |start: usize, end: usize| {
+    pub(crate) fn refine(&mut self, mut prev: NameFilter, listing: &Listing, order: &[u32]) {
+        if order.len() == listing.len() && prev.rows.len() < PARALLEL_FROM {
             let mut buf = String::new();
-            (start..end).map(|i| keep(i) && self.matches_entry(listing, i as u32, &mut buf)).collect::<Vec<bool>>()
-        };
-        let threads = if to - from < PARALLEL_FROM { 1 } else { std::thread::available_parallelism().map_or(1, |n| n.get()).min((to - from) / NAMES_PER_THREAD) };
-        if threads == 1 {
-            return one(from, to);
+            for &i in &prev.rows {
+                prev.matched[i as usize] = self.matches_entry(listing, i, &mut buf);
+            }
+            self.matched = prev.matched;
+        } else {
+            self.seed_from(&prev, listing);
         }
-        let chunk = (to - from).div_ceil(threads);
-        std::thread::scope(|s| {
-            let parts: Vec<_> = (from..to).step_by(chunk).map(|start| s.spawn(move || one(start, (start + chunk).min(to)))).collect();
-            parts.into_iter().flat_map(|p| p.join().unwrap_or_default()).collect()
-        })
+        self.rows = prev.rows;
+        self.rows.retain(|&i| self.matched[i as usize]);
+        if self.rows.is_empty() {
+            self.rows = Vec::new();
+        }
+    }
+
+    fn match_range(&self, listing: &Listing, from: usize, to: usize, keep: &(dyn Fn(usize) -> bool + Sync)) -> Vec<bool> {
+        let fill = |start: usize, part: &mut [bool]| {
+            let mut buf = String::new();
+            for (i, hit) in (start..).zip(part) {
+                *hit = keep(i) && self.matches_entry(listing, i as u32, &mut buf);
+            }
+        };
+        let mut hits = vec![false; to - from];
+        if let Some(pool) = (hits.len() >= PARALLEL_FROM).then(crate::sort::own_pool).flatten() {
+            pool.install(|| hits.par_chunks_mut(NAMES_PER_THREAD).enumerate().for_each(|(n, part)| fill(from + n * NAMES_PER_THREAD, part)));
+        } else {
+            fill(from, &mut hits);
+        }
+        hits
     }
 
     pub fn sync(&mut self, listing: &Listing, order: &[u32]) {

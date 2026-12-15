@@ -50,6 +50,53 @@ fn names(e: &Engine, text: &str, key: SortKey, descending: bool) -> Vec<String> 
 }
 
 #[test]
+fn prefix_search_excludes_pending_removals() {
+    let mut v = VolumeIndex::new("C:", b"C:\\", b'\\');
+    put(&mut v, 1, 1, ".", 0, 0, true);
+    put(&mut v, 2, 1, "old.txt", 1, 0, false);
+    v.commit();
+    v.remove(2);
+    let mut e = Engine { volumes: vec![v], version: 1 };
+    assert!(names(&e, "old", SortKey::Name, false).is_empty());
+    assert!(names(&e, "old*", SortKey::Name, false).is_empty());
+    assert_eq!(e.volumes[0].pending(), 1);
+    e.volumes[0].commit();
+    assert!(names(&e, "old*", SortKey::Name, false).is_empty());
+}
+
+#[test]
+fn prefix_search_finds_pending_renames_outside_the_old_interval() {
+    let mut v = VolumeIndex::new("C:", b"C:\\", b'\\');
+    put(&mut v, 1, 1, ".", 0, 0, true);
+    for (id, name) in [(2, "zzz.txt"), (3, "zzz2.txt"), (4, "zzz3.txt")] {
+        put(&mut v, id, 1, name, 1, 0, false);
+    }
+    v.commit();
+    put(&mut v, 4, 1, "new.txt", 1, 0, false);
+    let mut e = Engine { volumes: vec![v], version: 1 };
+    assert_eq!(names(&e, "new", SortKey::Name, false), [r"C:\new.txt"]);
+    assert_eq!(names(&e, "new*", SortKey::Name, false), [r"C:\new.txt"]);
+    assert_eq!(names(&e, "zzz*", SortKey::Name, false), [r"C:\zzz.txt", r"C:\zzz2.txt"]);
+    assert_eq!(e.volumes[0].pending(), 1);
+    e.volumes[0].commit();
+    assert_eq!(names(&e, "new*", SortKey::Name, false), [r"C:\new.txt"]);
+}
+
+#[test]
+fn prefix_search_includes_pending_inserts_in_the_current_order() {
+    let mut v = VolumeIndex::new("C:", b"C:\\", b'\\');
+    put(&mut v, 1, 1, ".", 0, 0, true);
+    put(&mut v, 2, 1, "prefix2", 2, 1, false);
+    v.commit();
+    let mut e = ready(Engine { volumes: vec![v], version: 1 });
+    put(&mut e.volumes[0], 3, 1, "prefix1", 1, 2, false);
+    for key in [SortKey::Name, SortKey::Modified, SortKey::Size, SortKey::Path] {
+        assert_eq!(names(&e, "prefix*", key, false), [r"C:\prefix1", r"C:\prefix2"]);
+        assert_eq!(names(&e, "prefix*", key, true), [r"C:\prefix2", r"C:\prefix1"]);
+    }
+}
+
+#[test]
 fn filters_and_sorts_across_volumes() {
     let e = sample();
     assert_eq!(names(&e, "report", SortKey::Name, false), [r"C:\Projects\report-old.txt", r"D:\backup\report.bak", r"C:\Projects\src\Report.TXT"]);
@@ -185,8 +232,10 @@ fn rows_carry_metadata_and_respect_the_window() {
 #[test]
 fn cancelled_search_returns_nothing() {
     let e = sample();
-    let q = parse("report", clock()).unwrap();
-    assert!(e.search(&q, Sort { key: SortKey::Name, descending: false }, &|| true).is_none());
+    for text in ["report", "rep*", "path:src", "ext:rs;h", "regex:^rep"] {
+        let q = parse(text, clock()).unwrap();
+        assert!(e.search(&q, Sort { key: SortKey::Name, descending: false }, &|| true).is_none());
+    }
 }
 
 #[test]
@@ -288,6 +337,12 @@ fn visibility_hides_entries_of_unlistable_folders() {
     let e = sample();
     let sort = Sort { key: SortKey::Name, descending: false };
     let deny = Deny("src");
+    for text in ["report*", "rep*txt", "r?port*", "report* !ext:zip"] {
+        let q = parse(text, clock()).unwrap();
+        let mut rs = e.search_as(&q, sort, Some(&deny), &|| false).unwrap();
+        let (batch, _) = e.rows(&mut rs, 0, 10);
+        assert!(batch.entries(true).unwrap().all(|(name, _)| name != b"Report.TXT"));
+    }
     let q = parse("report", clock()).unwrap();
     let mut rs = e.search_as(&q, sort, Some(&deny), &|| false).unwrap();
     assert_eq!(rs.total, 2, "Report.TXT lives in the hidden folder");
@@ -362,7 +417,7 @@ fn every_scan_path_agrees_with_the_plain_matcher() {
     v.commit();
     let e = ready(Engine { volumes: vec![v], version: 1 });
     let v = &e.volumes[0];
-    for text in [".", "r", "rep", "report-1", "докум", "ext:rs;h", "ext:", "ext:gz", "!ext:h", "size:>1k", "!size:<2k", "!dm:today", "rep size:<3k", "*.jpg", "img* !size:>4k", "regex:^rep\\d"] {
+    for text in [".", "r", "rep", "report-1", "докум", "ext:rs;h", "ext:", "ext:gz", "!ext:h", "size:>1k", "!size:<2k", "!dm:today", "rep size:<3k", "*.jpg", "img* !size:>4k", "ДОК*", "img_0042.jpg12*.h", "rep*", "missing*", "!rep*", "regex:^rep\\d"] {
         let q = parse(text, clock()).unwrap();
         let expected: Vec<u32> = (0..v.len() as u32)
             .filter(|&i| v.listed(i))
@@ -406,8 +461,27 @@ fn path_text_terms_agree_with_matching_the_whole_path() {
     v.commit();
     let e = ready(Engine { volumes: vec![v], version: 1 });
     let v = &e.volumes[0];
-    for text in ["path:src", "path:c:\\src", "path:\\ab\\", "path:b\\s", "path:rcab\\x", "!path:src", "path:документ\\a", "path:a b\\b", "path:\\", "path:c:\\", "path:src path:\\x", "path:zzz", "path:ab\\b\\src", "path:\\b", "path:c:\\ab\\", "!path:b\\", "path:src\\"]
-    {
+    for text in [
+        "path:src",
+        "path:c:",
+        "path:документ",
+        "path:c:\\src",
+        "path:\\ab\\",
+        "path:b\\s",
+        "path:rcab\\x",
+        "!path:src",
+        "path:документ\\a",
+        "path:a b\\b",
+        "path:\\",
+        "path:c:\\",
+        "path:src path:\\x",
+        "path:zzz",
+        "path:ab\\b\\src",
+        "path:\\b",
+        "path:c:\\ab\\",
+        "!path:b\\",
+        "path:src\\",
+    ] {
         let q = parse(text, clock()).unwrap();
         let expected: Vec<u32> = (0..v.len() as u32)
             .filter(|&i| v.listed(i))

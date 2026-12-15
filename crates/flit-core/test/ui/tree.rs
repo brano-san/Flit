@@ -97,6 +97,23 @@ fn tree_app() -> App {
 }
 
 #[test]
+fn closing_a_selection_resolves_nested_parents_once_and_keeps_equal_leaf_names_separate() {
+    let mut app = tree_app();
+    for path in ["alpha", "beta", "alpha\\same", "beta\\same"] {
+        app.tab_mut().tree.open.insert(path.as_bytes().to_vec());
+    }
+    deliver(&mut app, &["alpha", "beta"], &[("alpha", "same"), ("beta", "same"), ("alpha\\same", "a.txt"), ("alpha\\same", "b.txt"), ("beta\\same", "c.txt")]);
+    app.shape_view();
+    let v = app.tab_mut().view.as_mut().unwrap();
+    v.clear_selection();
+    for i in [3, 4, 5, 6] {
+        v.set_selected(i, true);
+    }
+    assert_eq!(app.tree_targets(false), [3]);
+    assert_eq!(app.tree_targets(true), [2, 3]);
+}
+
+#[test]
 fn opening_a_folder_in_the_tree_lists_it_and_shows_its_children_under_it() {
     let mut app = tree_app();
     app.drain_effects().for_each(drop);
