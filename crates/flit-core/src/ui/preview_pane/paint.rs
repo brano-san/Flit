@@ -256,7 +256,7 @@ impl App {
                 }
                 (blocks, None)
             }
-            Content::Folder(f) => (vec![(crate::ui::G_FILE, crate::ui::thousands(f.files), None), (crate::ui::G_FOLDER, crate::ui::thousands(f.dirs), None)], Some((P::PreviewFilterFiles, self.folder_row_count(f)))),
+            Content::Folder(f) => (vec![(crate::ui::G_FILE, crate::ui::thousands(f.files), None), (crate::ui::G_FOLDER, crate::ui::thousands(f.dirs), None)], Some((P::PreviewFilterFiles, self.preview.folder_shown))),
             _ => (Vec::new(), None),
         }
     }
@@ -824,16 +824,6 @@ impl App {
         r.h
     }
 
-    fn folder_rows<'a>(&self, f: &'a FolderSummary) -> Vec<&'a preview::FolderItem> {
-        let q = self.preview.query();
-        f.entries.iter().filter(|e| folded_contains(&e.name, &q)).collect()
-    }
-
-    fn folder_row_count(&self, f: &FolderSummary) -> usize {
-        let q = self.preview.query();
-        f.entries.iter().filter(|e| folded_contains(&e.name, &q)).count()
-    }
-
     fn draw_folder<B: TextBackend>(&mut self, g: &mut Gfx<B>, t: &Theme, f: &FolderSummary) -> f32 {
         let b = self.preview.r.body;
         let font = self.ui_font(12.5);
@@ -843,10 +833,16 @@ impl App {
         let (size_w, date_w) = (self.s(80.0), if b.w > self.s(360.0) { self.s(130.0) } else { 0.0 });
         let name_w = (b.w - size_w - date_w).max(0.0);
         let head = Rect::new(b.x, b.y, b.w, self.s(24.0));
-        let rows = self.folder_rows(f);
+        let query = self.preview.query();
+        let mut lower = String::new();
+        let mut shown = 0;
         let mut y = head.h;
         let mut text = String::new();
-        for e in &rows {
+        for e in &f.entries {
+            if !folded_contains(&e.name, &query, &mut lower) {
+                continue;
+            }
+            shown += 1;
             let top = b.y + y - self.preview.scroll;
             if top + h >= head.bottom() && top <= b.bottom() {
                 let base = (top + (h + m.ascent - m.descent) / 2.0).round();
@@ -858,9 +854,10 @@ impl App {
                     g.text(b.x + name_w, base, &text, font, t.text_dim, date_w - self.s(8.0));
                 }
                 if !e.dir {
-                    let s = self.size_text(e.size);
-                    let sw = g.measure(&s, font);
-                    g.text(b.right() - sw, base, &s, font, t.text_dim, f32::INFINITY);
+                    text.clear();
+                    format::size_in(&mut text, e.size, self.style.decimal);
+                    let sw = g.measure(&text, font);
+                    g.text(b.right() - sw, base, &text, font, t.text_dim, f32::INFINITY);
                 }
             }
             y += h;
@@ -877,7 +874,8 @@ impl App {
         let sw = g.measure(sl, hf);
         g.text(b.right() - sw, hb, sl, hf, t.text_dim, f32::INFINITY);
         g.dl.rect(Rect::new(b.x, head.bottom() - 1.0, b.w, 1.0), t.separator);
-        if rows.is_empty() {
+        self.preview.folder_shown = shown;
+        if shown == 0 {
             self.text_line(g, &mut y, S::PreviewFolderEmpty.t(), font, t.text_dim);
         }
         y
@@ -1157,7 +1155,7 @@ impl App {
     }
 }
 
-fn folded_contains(name: &str, lower_query: &str) -> bool {
+fn folded_contains(name: &str, lower_query: &str, scratch: &mut String) -> bool {
     if lower_query.is_empty() {
         return true;
     }
@@ -1165,5 +1163,5 @@ fn folded_contains(name: &str, lower_query: &str) -> bool {
         let q = lower_query.as_bytes();
         return name.as_bytes().windows(q.len()).any(|w| w.eq_ignore_ascii_case(q));
     }
-    name.to_lowercase().contains(lower_query)
+    preview::lowercase_contains(name, lower_query, scratch)
 }
