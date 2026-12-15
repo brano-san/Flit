@@ -4,11 +4,12 @@ pub mod allocations;
 mod synthetic;
 
 use flit_core::git::{self, LogParser};
-use flit_core::hash::FxHashMap;
+use flit_core::hash::{FxHashMap, FxHashSet};
 use flit_core::listing::{ChangeKind, Label};
 use flit_core::open::{OpenTarget, Route};
 use flit_core::preview::{json, FolderSummary};
 use flit_core::provider::OpCtl;
+use flit_core::query_attrs::{finish_folder_counts, FacetCounts};
 use flit_core::sort::{self, CaseMode, ViewSpec};
 use flit_core::tags::{FileKey, TagStore, Tagged, Tags};
 use flit_core::thumbs::ThumbAtlas;
@@ -157,6 +158,52 @@ fn thumbnails() {
     }
 }
 
+fn view_buffers() {
+    let Some(path) = FsPath::parse(r"C:\bench") else { std::process::exit(1) };
+    let mut accept = |_: &ListingBuilder<'_>| true;
+    let mut b = ListingBuilder::new(CaseMode::Insensitive, &mut accept);
+    for id in 0..100_000 {
+        b.push(format!("file.ext{id:05}").as_bytes(), Meta::default());
+    }
+    let mut view = ViewSpec::default();
+    view.group.field = sort::GroupField::Type;
+    let mut order = Vec::new();
+    sort::sort(&b.listing, &b.keys, view, &mut order);
+    let flat = order.clone();
+    let mut v = DirView::new(Arc::new(DirSnapshot { gen: 1, path, listing: b.listing, keys: b.keys, order, view, done: true, error: None, elapsed: Duration::ZERO }));
+    assert_eq!(v.groups().len(), 100_000);
+    let hidden = |i| FxHashSet::from_iter([flit_core::view::type_key(v.listing(), i)]);
+    let (a, b) = (hidden(1), hidden(2));
+    v.set_shape(None, a);
+    stage("switch_type", || v.set_shape(None, b));
+    assert_eq!(v.row_of(2), None);
+    assert_eq!(v.rows().len(), 99_999);
+    stage("show_types", || v.set_shape(None, FxHashSet::default()));
+    assert_eq!(v.rows().len(), 100_000);
+    assert!(sort::is_sorted(v.listing(), &v.snap().keys, &ViewSpec::default(), &flat));
+    stage("ungroup", || v.merge_order(flat, ViewSpec::default(), 100_000));
+    assert!(v.groups().is_empty());
+}
+
+fn summary_buffers() {
+    let mut preview = FolderSummary::default();
+    let mut facets = FacetCounts::default();
+    let mut folders = Vec::with_capacity(20_000);
+    for id in 0..20_000 {
+        let name = format!("report.ext{id:05}");
+        preview.add(name.as_bytes(), false, false, 1, 0);
+        facets.add(name.as_bytes(), Meta::default(), 0);
+        folders.push((name.into_bytes(), 1));
+    }
+    let types = preview.finish(true).types;
+    let extensions = facets.finish().extensions;
+    let counts = finish_folder_counts(folders);
+    assert_eq!((types.len(), extensions.len(), counts.len()), (5, 128, 256));
+    stage("drop_types", || drop(types));
+    stage("drop_extensions", || drop(extensions));
+    stage("drop_folders", || drop(counts));
+}
+
 fn git_folders() {
     let mut porcelain = String::new();
     for i in 0..100_000 {
@@ -231,6 +278,8 @@ fn metadata() {
 fn main() {
     println!("Entry={} FsPath={} Location={} DirSnapshot={} DirView={}", size_of::<Entry>(), size_of::<FsPath>(), size_of::<Location>(), size_of::<DirSnapshot>(), size_of::<DirView>());
     rayon::broadcast(|_| ());
+    view_buffers();
+    summary_buffers();
     for n in [100_000, 1_000_000] {
         println!("entries={n}");
         directory(n);
