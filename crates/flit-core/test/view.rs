@@ -141,6 +141,31 @@ fn first_addition_to_a_packed_snapshot_keeps_capacity_bounded() {
 }
 
 #[test]
+fn graft_into_a_packed_tree_reserves_the_child_name_and_parent_path() {
+    let mut s = snap(&vec!["folder0"; 10_000]);
+    let packed = Arc::make_mut(&mut s);
+    packed.view.tree = true;
+    for entry in &mut packed.listing.entries {
+        entry.attrs = attr::DIR;
+    }
+    packed.listing.shrink();
+    packed.keys.shrink();
+    packed.order.shrink_to_fit();
+    let mut view = DirView::new(s);
+    let mut child = Listing::default();
+    child.push(b"child", Meta::default());
+    let folder = vec![b'x'; 8000];
+    assert_eq!(view.graft(&folder, &child), 1);
+    let listing = view.listing();
+    assert_eq!(listing.folder(10_000), folder);
+    assert_eq!(listing.name(10_000), b"child");
+    assert_eq!(view.snap().keys.len(), listing.len());
+    assert!(listing.entries.capacity() < 12_000, "{}", listing.entries.capacity());
+    assert!(listing.names.capacity() < 90_000, "{}", listing.names.capacity());
+    assert!(view.snap().order.capacity() < 12_000);
+}
+
+#[test]
 fn diffs_keep_order_and_indices() {
     let mut v = DirView::new(snap(&["b", "d", "f"]));
     v.set_selected(1, true);

@@ -826,14 +826,17 @@ impl DirView {
             if e.attrs & (attr::DELETED | attr::NESTED) != 0 {
                 continue;
             }
-            let i = snap.listing.push_nested(child.name(k), e.meta(), e.accessed, folder);
+            let name = child.name(k);
+            reserve_change(&mut snap.listing.entries, 1);
+            reserve_change(&mut snap.listing.names, name.len() + folder.len());
+            let i = snap.listing.push_nested(name, e.meta(), e.accessed, folder);
             if let Some(mime) = child.picker_mime.get(&k) {
                 snap.listing.picker_mime.insert(i, mime.clone());
             }
             if let Some(label) = child.labeled(k) {
                 snap.listing.set_label(i, label);
             }
-            snap.keys.push(snap.listing.label(i));
+            snap.keys.push_change(snap.listing.label(i));
             if let Some(s) = child.stats(k) {
                 snap.listing.set_stats(i, s);
             }
