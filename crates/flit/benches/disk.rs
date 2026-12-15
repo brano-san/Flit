@@ -18,7 +18,7 @@ use std::path::PathBuf;
 use thumbs::ThumbCache;
 
 #[cfg(test)]
-static IO_PROBE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub static IO_PROBE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn fail<T>(error: impl std::fmt::Debug) -> T {
     eprintln!("disk benchmark failed: {error:?}");
@@ -53,6 +53,24 @@ fn process_io() -> windows::Win32::System::Threading::IO_COUNTERS {
     let mut io = Default::default();
     unsafe { GetProcessIoCounters(GetCurrentProcess(), &mut io) }.unwrap_or_else(fail);
     io
+}
+
+fn measure<T>(name: &str, probe: &mut bool, run: impl FnOnce() -> T) -> T {
+    if *probe {
+        #[cfg(windows)]
+        let before = process_io();
+        let (out, calls, bytes, _, _) = allocations::sample(run);
+        #[cfg(windows)]
+        {
+            let after = process_io();
+            eprintln!("io {name} {} {} {}", after.ReadOperationCount - before.ReadOperationCount, after.WriteOperationCount - before.WriteOperationCount, after.OtherOperationCount - before.OtherOperationCount);
+        }
+        eprintln!("allocations {name} {calls} {bytes}");
+        *probe = false;
+        out
+    } else {
+        run()
+    }
 }
 
 fn transfers(c: &mut Criterion) {
@@ -97,7 +115,7 @@ fn transfers(c: &mut Criterion) {
                         let job = Job::detached(Resolve::Replace);
                         #[cfg(target_os = "linux")]
                         let trash = flit_platform_linux::Trash::new(root.0.join("trash"), unsafe { libc::getuid() });
-                        let mut run = || {
+                        let out = measure(&name, &mut probe, || {
                             #[cfg(windows)]
                             let out = shell.file_op(&op, &job);
                             #[cfg(target_os = "linux")]
@@ -105,22 +123,7 @@ fn transfers(c: &mut Criterion) {
                             assert!(out.error.is_none(), "{:?}", out.error);
                             assert_eq!(out.items.len(), count);
                             out
-                        };
-                        let out = if probe {
-                            #[cfg(windows)]
-                            let before = process_io();
-                            let (out, calls, bytes, _, _) = allocations::sample(&mut run);
-                            #[cfg(windows)]
-                            {
-                                let after = process_io();
-                                eprintln!("io {name} {} {} {}", after.ReadOperationCount - before.ReadOperationCount, after.WriteOperationCount - before.WriteOperationCount, after.OtherOperationCount - before.OtherOperationCount);
-                            }
-                            eprintln!("allocations {name} {calls} {bytes}");
-                            probe = false;
-                            out
-                        } else {
-                            run()
-                        };
+                        });
                         (root, op, out)
                     },
                     BatchSize::PerIteration,
@@ -140,7 +143,12 @@ fn thumbnails(c: &mut Criterion) {
         }
         cache.release();
         assert_eq!(cache.get(count - 1).map(|b| b.rgba), Some(image.rgba));
-        c.bench_function(&format!("thumb_scan_{side}"), |b| b.iter(|| ThumbCache::new(dir.0.clone(), 128).used()));
+        let scan = || ThumbCache::new(dir.0.clone(), 128).used();
+        if std::env::var_os("FLIT_BENCH_ALLOC").is_some() {
+            let (calls, bytes) = allocations::count(scan);
+            eprintln!("allocations thumb_scan_{side} {calls} {bytes}");
+        }
+        c.bench_function(&format!("thumb_scan_{side}"), |b| b.iter(scan));
         c.bench_function(&format!("thumb_get_{side}"), |b| b.iter(|| cache.get(count - 1)));
     }
 }
@@ -151,10 +159,12 @@ fn preview(c: &mut Criterion) {
     fs::write(&png, b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\x10\0\0\0\x08\0\x08\x06").unwrap_or_else(fail);
     fs::File::options().write(true).open(&png).and_then(|file| file.set_len(32 << 20)).unwrap_or_else(fail);
     let path = FsPath::parse(&png.to_string_lossy()).unwrap_or_else(|| fail(png));
-    c.bench_function("preview_png_32m", |b| b.iter(|| {
-        let magic = input::signature(&path, true);
-        assert_eq!(input::dimensions(&path, &magic), Some((4096, 2048, 32)));
-    }));
+    c.bench_function("preview_png_32m", |b| {
+        b.iter(|| {
+            let magic = input::signature(&path, true);
+            assert_eq!(input::dimensions(&path, &magic), Some((4096, 2048, 32)));
+        })
+    });
     c.bench_function("preview_head_32m", |b| b.iter(|| input::head(&path, flit_core::preview::TEXT_BYTES)));
 }
 
