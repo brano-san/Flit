@@ -23,10 +23,16 @@ impl Rows {
     }
 }
 
+#[derive(Default)]
+struct Filtered {
+    matched: Option<Vec<u32>>,
+    visible: Rows,
+}
+
 pub(super) struct View {
     data: std::sync::Arc<json::Data>,
     normal: Rows,
-    filtered: Option<(Vec<u32>, Rows)>,
+    filtered: Option<Filtered>,
     pub selected: Option<u32>,
     clipped: Vec<u32>,
     top: f32,
@@ -41,18 +47,19 @@ impl View {
     }
 
     pub fn retained_bytes(&self) -> usize {
-        self.data.retained_bytes() + self.normal.retained_bytes() + self.filtered.as_ref().map_or(0, |(matched, rows)| matched.capacity() * size_of::<u32>() + rows.retained_bytes())
+        self.data.retained_bytes() + self.normal.retained_bytes() + self.filtered.as_ref().map_or(0, |f| f.matched.as_ref().map_or(0, Vec::capacity) * size_of::<u32>() + f.visible.retained_bytes())
     }
 
     pub fn rows(&self) -> &[u32] {
-        self.filtered.as_ref().map_or(&self.normal, |(_, rows)| rows).ids.as_slice()
+        self.filtered.as_ref().map_or(&self.normal, |f| &f.visible).ids.as_slice()
     }
 
     fn branch(&self, id: u32) -> bool {
         if self.data.nodes[id as usize].count == 0 {
             return false;
         }
-        self.filtered.as_ref().is_none_or(|(all, _)| {
+        self.filtered.as_ref().is_none_or(|f| {
+            let all = f.matched.as_ref().unwrap_or(&f.visible.ids);
             let at = all.partition_point(|&child| child <= id);
             all.get(at).is_some_and(|&child| self.data.nodes[child as usize].parent == id)
         })
@@ -60,7 +67,7 @@ impl View {
 
     fn expanded(&self, id: u32) -> bool {
         match &self.filtered {
-            Some((_, rows)) => !rows.toggled.contains(&id),
+            Some(f) => !f.visible.toggled.contains(&id),
             None => (self.data.nodes[id as usize].depth < 2) != self.normal.toggled.contains(&id),
         }
     }
@@ -72,7 +79,7 @@ impl View {
         }
         let was_open = self.expanded(id);
         let (all, rows) = match &mut self.filtered {
-            Some((all, rows)) => (Some(all), rows),
+            Some(f) => (Some(f.matched.get_or_insert_with(|| f.visible.ids.clone())), &mut f.visible),
             None => (None, &mut self.normal),
         };
         if !rows.toggled.remove(&id) {
@@ -165,7 +172,7 @@ impl App {
         }
         if let Content::Json(v) = &mut p.content {
             v.selected = None;
-            v.filtered = Some((rows.clone(), Rows { ids: rows, ..Default::default() }));
+            v.filtered = Some(Filtered { visible: Rows { ids: rows, ..Default::default() }, ..Default::default() });
             p.scroll = 0.0;
             self.dirty = true;
         }

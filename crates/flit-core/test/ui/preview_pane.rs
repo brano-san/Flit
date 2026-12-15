@@ -2320,6 +2320,28 @@ fn json_folding_stops_before_an_expanded_sibling() {
 }
 
 #[test]
+fn filtered_json_keeps_one_row_buffer_until_a_branch_is_collapsed() {
+    let mut a = structured("a.json", br#"{"a":[11,2],"b":[11,3]}"#, (1280, 900), 1.0);
+    let before = json_view(&a).retained_bytes();
+    a.open_inspector_filter();
+    a.inspector_insert("11");
+    let job = a.drain_effects().find_map(|e| if let Effect::FilterJson(f) = e { Some(f) } else { None }).unwrap();
+    let rows = job.run().unwrap();
+    let bytes = rows.capacity() * size_of::<u32>();
+    a.on_json_rows(job.gen, rows);
+    assert_eq!(json_view(&a).retained_bytes(), before + bytes);
+    assert_eq!(json_view(&a).rows(), [0, 1, 2, 4, 5]);
+    let gen = a.preview.gen;
+    for (id, expected) in [(1, &[0, 1, 4, 5][..]), (0, &[0]), (0, &[0, 1, 4, 5]), (1, &[0, 1, 2, 4, 5])] {
+        a.json_action(gen, id, true);
+        assert_eq!(json_view(&a).rows(), expected);
+    }
+    a.on_json_rows(job.gen, Vec::new());
+    assert!(json_view(&a).rows().is_empty());
+    assert_eq!(json_view(&a).retained_bytes(), before);
+}
+
+#[test]
 fn json_tree_click_navigation_copy_filter_and_escape() {
     let mut a = structured("a.json", br#"{"items":[{"name":"Alice","other":1},true],"end":null}"#, (1280, 900), 1.0);
     assert_eq!(json_view(&a).rows(), [0, 1, 2, 5, 6]);
