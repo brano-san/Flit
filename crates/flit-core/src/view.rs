@@ -248,16 +248,20 @@ impl DirView {
     }
 
     fn reshape(&mut self) {
-        self.shaped = None;
-        self.roots.clear();
-        self.pos.clear();
+        let mut rows = self.shaped.take().unwrap_or_default();
         let l = &self.snap.listing;
         let tree = self.tree.as_ref().filter(|_| l.nested > 0 && self.snap.view.tree);
+        if tree.is_none() {
+            self.roots = Vec::new();
+        } else {
+            self.roots.clear();
+        }
         if self.snap.view.hide_companions && self.hidden_companions.is_none() {
             self.hidden_companions = Some(crate::companions::hidden(l, self.snap.path.case_sensitive()));
         }
         let companions = self.hidden_companions.as_ref().filter(|_| self.snap.view.hide_companions);
         if tree.is_none() && self.hidden_types.is_empty() && self.pick.is_none() && companions.is_none_or(FxHashSet::is_empty) {
+            self.pos = Vec::new();
             return;
         }
         let keep = |i: u32| {
@@ -266,7 +270,7 @@ impl DirView {
                 && !companions.is_some_and(|hidden| hidden.contains(&i))
                 && self.pick.as_ref().is_none_or(|(directories, filter)| l.entries[i as usize].is_dir() || (!directories && filter.as_ref().is_none_or(|f| f.matches_with_mime(l.name(i), l.picker_mime.get(&i).map(AsRef::as_ref)))))
         };
-        let mut rows = Vec::new();
+        rows.clear();
         match tree {
             Some(open) => {
                 let sep = self.separator();
@@ -300,7 +304,14 @@ impl DirView {
             }
             None => rows.extend(self.base_rows().iter().copied().filter(|&i| keep(i))),
         }
-        self.pos = vec![u32::MAX; l.len()];
+        if rows.capacity() >= 4096 && rows.len() <= rows.capacity() / 8 {
+            rows.shrink_to_fit();
+        }
+        if self.pos.len() == l.len() {
+            self.pos.fill(u32::MAX);
+        } else {
+            self.pos = vec![u32::MAX; l.len()];
+        }
         for (r, &i) in rows.iter().enumerate() {
             self.pos[i as usize] = r as u32;
         }
@@ -404,6 +415,7 @@ impl DirView {
         let view = self.snap.view;
         let field = view.group.field;
         if field == GroupField::None && self.snap.listing.saved_servers == 0 {
+            self.groups = Vec::new();
             return;
         }
         let l = &self.snap.listing;
