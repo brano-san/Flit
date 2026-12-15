@@ -394,15 +394,14 @@ fn tree_size(root: &Path, points: &[PathBuf], keep_going: &dyn Fn() -> bool) -> 
         }
         let read = scan_with_mounts(&dir, points, false, |name, m| {
             if m.attrs & attr::DIR != 0 {
-                s.folders += 1;
+                s.folders = s.folders.saturating_add(1);
                 if m.attrs & attr::LINK == 0 {
                     stack.push(dir.join(OsStr::from_bytes(name)));
                 }
             } else {
-                s.size += m.size;
-                s.files += 1;
+                s.add(DirStats { size: m.size, files: 1, ..Default::default() });
             }
-            !(s.files + s.folders).is_multiple_of(BATCH as u32) || keep_going()
+            !s.items().is_multiple_of(BATCH as u64) || keep_going()
         });
         s.partial |= read.is_err();
     }
@@ -450,14 +449,14 @@ pub fn measure(items: &[(FsPath, Option<u64>)], keep_going: &dyn Fn() -> bool, r
         let Some(path) = host(root) else { continue };
         let node = stat(path.as_os_str().as_bytes(), false);
         if let Some(size) = size {
-            t.size += size;
-            t.on_disk += node.map_or(0, |n| n.allocated());
+            t.size = t.size.saturating_add(*size);
+            t.on_disk = t.on_disk.saturating_add(node.map_or(0, |n| n.allocated()));
             continue;
         }
         let Some(node) = node else { continue };
         if !node.is_dir() {
-            t.size += node.size;
-            t.on_disk += node.allocated();
+            t.size = t.size.saturating_add(node.size);
+            t.on_disk = t.on_disk.saturating_add(node.allocated());
             continue;
         }
         let mut stack = vec![path.as_os_str().as_bytes().to_vec()];
@@ -476,8 +475,8 @@ pub fn measure(items: &[(FsPath, Option<u64>)], keep_going: &dyn Fn() -> bool, r
                     t.folders += 1;
                 } else {
                     t.files += 1;
-                    t.size += n.size;
-                    t.on_disk += n.allocated();
+                    t.size = t.size.saturating_add(n.size);
+                    t.on_disk = t.on_disk.saturating_add(n.allocated());
                 }
                 keep_going()
             });

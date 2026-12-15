@@ -238,7 +238,7 @@ fn open_child(parent: &Handle, name: &[u16]) -> Option<Handle> {
     open_relative(parent, name, FILE_LIST_DIRECTORY.0, FILE_DIRECTORY_FILE.0 | FILE_OPEN_FOR_BACKUP_INTENT.0)
 }
 
-fn scan(dir: &Handle, keep_going: &dyn Fn() -> bool, totals: &mut (u64, u64), mut subdir: impl FnMut(&[u16])) -> Result<(), FsError> {
+fn scan(dir: &Handle, keep_going: &dyn Fn() -> bool, totals: &mut DirStats, mut subdir: impl FnMut(&[u16])) -> Result<(), FsError> {
     crate::io_priority::idle(dir.0);
     SCAN_BUFFER.with_borrow_mut(|buf| {
         let mut first = true;
@@ -254,8 +254,7 @@ fn scan(dir: &Handle, keep_going: &dyn Fn() -> bool, totals: &mut (u64, u64), mu
             first = false;
             each_entry(buf, iosb.Information, DirectoryRecord::Full, &mut |name, meta, _, _, _| {
                 if meta.attrs & attr::DIR == 0 {
-                    totals.0 += meta.size;
-                    totals.1 += 1;
+                    totals.add(DirStats { size: meta.size, files: 1, ..Default::default() });
                 } else if meta.attrs & attr::LINK == 0 {
                     subdir(name);
                 }
@@ -297,7 +296,7 @@ impl Tree<'_> {
     fn visit<'s>(&'s self, s: &rayon::Scope<'s>, dir: Option<Handle>) {
         if let Some(parent) = dir {
             let mut subdirs = Subdirs { parent, names: Vec::new(), ends: Vec::new() };
-            let mut counts = (0, 0);
+            let mut counts = DirStats::default();
             let result = scan(&subdirs.parent, self.keep_going, &mut counts, |name| {
                 subdirs.names.extend_from_slice(name);
                 subdirs.ends.push(subdirs.names.len());
@@ -306,8 +305,11 @@ impl Tree<'_> {
                 self.partial.store(true, Ordering::Relaxed);
                 tracing::debug!(?error, "cannot finish enumerating a directory for its size");
             }
-            self.bytes.fetch_add(counts.0, Ordering::Relaxed);
-            self.files.fetch_add(counts.1, Ordering::Relaxed);
+            let previous = self.bytes.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |old| Some(old.saturating_add(counts.size)));
+            if counts.partial || previous.is_ok_and(|old| old > u64::MAX - counts.size) {
+                self.partial.store(true, Ordering::Relaxed);
+            }
+            self.files.fetch_add(u64::from(counts.files), Ordering::Relaxed);
             self.folders.fetch_add(subdirs.ends.len() as u64, Ordering::Relaxed);
             self.open.fetch_add(subdirs.ends.len(), Ordering::Relaxed);
             let subdirs = Arc::new(subdirs);

@@ -796,6 +796,29 @@ fn transfer_queues_follow_the_volume_key() {
 }
 
 #[test]
+fn large_property_totals_saturate_at_cluster_and_selection_boundaries() {
+    let root = p(r"C:\r\huge");
+    let fs = MemFs(HashMap::from([(root.as_bytes().to_vec(), vec![("a", false, u64::MAX), ("b", false, 1)])]));
+    let totals = measure(&fs, &[(root, None)], &|| true, &mut |_| {});
+    assert_eq!((totals.size, totals.on_disk, totals.files), (u64::MAX, u64::MAX, 2));
+}
+
+#[test]
+fn large_property_totals_preserve_the_unpacked_size() {
+    let root = p(r"C:\r\huge.zip");
+    let fs = MemFs(HashMap::from([(root.as_bytes().to_vec(), vec![("a", false, u64::MAX), ("b", false, 1)])]));
+    let totals = measure(&fs, &[(root, None)], &|| true, &mut |_| {});
+    assert_eq!((totals.size, totals.unpacked, totals.files), (0, u64::MAX, 2));
+}
+
+#[test]
+fn large_property_totals_mark_the_folder_incomplete() {
+    let root = p(r"C:\r\huge");
+    let fs = MemFs(HashMap::from([(root.as_bytes().to_vec(), vec![("a", false, u64::MAX), ("b", false, 1)])]));
+    assert_eq!(tree_stats(&fs, &root, &|| true), DirStats { size: u64::MAX, files: 2, folders: 0, partial: true });
+}
+
+#[test]
 fn measure_counts_contents_rounds_to_clusters_and_keeps_archives_apart() {
     let mut m = fs();
     m.0.insert(p(r"C:\r\a.zip").as_bytes().to_vec(), vec![("in", true, 0), ("big", false, 1000)]);

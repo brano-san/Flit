@@ -361,11 +361,39 @@ fn link_targets_lose_their_verbatim_prefixes() {
 }
 
 #[test]
+fn large_property_totals_saturate_inside_a_directory() {
+    let t = Temp::new("max-scan");
+    t.file("x", 1);
+    let handle = Handle(open_dir(&fs_path(&t.0), FILE_LIST_DIRECTORY.0, false).unwrap());
+    let mut counts = DirStats { size: u64::MAX, ..Default::default() };
+    scan(&handle, &|| true, &mut counts, |_| unreachable!()).unwrap();
+    assert_eq!(counts, DirStats { size: u64::MAX, files: 1, folders: 0, partial: true });
+}
+
+#[test]
+fn large_property_totals_saturate_across_subdirectories() {
+    let t = Temp::new("max-tree");
+    t.file("x", 1);
+    let handle = Handle(open_dir(&fs_path(&t.0), FILE_LIST_DIRECTORY.0, false).unwrap());
+    let tree = Tree {
+        idx: 0,
+        bytes: AtomicU64::new(u64::MAX),
+        files: AtomicU64::new(0),
+        folders: AtomicU64::new(0),
+        partial: AtomicBool::new(false),
+        open: AtomicUsize::new(1),
+        keep_going: &|| true,
+        report: &|_, stats| assert_eq!(stats, DirStats { size: u64::MAX, files: 1, folders: 0, partial: true }),
+    };
+    rayon::scope(|s| tree.visit(s, Some(handle)));
+}
+
+#[test]
 fn a_failed_size_query_returns_its_ntstatus() {
-    let mut counts = (0, 0);
+    let mut counts = DirStats::default();
     let invalid = Handle(HANDLE::default());
     let error = scan(&invalid, &|| true, &mut counts, |_| panic!("invalid directory produced an entry")).unwrap_err();
     assert_eq!(error.code, STATUS_INVALID_HANDLE.0 as u32 as i64);
-    assert_eq!(counts, (0, 0));
+    assert_eq!(counts, DirStats::default());
     assert!(scan(&invalid, &|| false, &mut counts, |_| unreachable!()).is_ok());
 }

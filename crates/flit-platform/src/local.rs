@@ -966,7 +966,7 @@ fn on_disk(size: u64, cluster: u64) -> u64 {
     if cluster == 0 {
         0
     } else {
-        size.div_ceil(cluster) * cluster
+        size.div_ceil(cluster).saturating_mul(cluster)
     }
 }
 
@@ -992,9 +992,9 @@ pub fn measure<F: Fs + ?Sized>(fs: &F, items: &[(FsPath, Option<u64>)], keep_goi
         let found = flit_core::archive::split(root);
         let packed = found.is_some();
         if let Some(size) = size {
-            t.size += size;
+            t.size = t.size.saturating_add(*size);
             if found.is_none_or(|(_, inner)| inner.is_empty()) {
-                t.on_disk += on_disk(*size, cluster(root));
+                t.on_disk = t.on_disk.saturating_add(on_disk(*size, cluster(root)));
             }
             continue;
         }
@@ -1008,8 +1008,8 @@ pub fn measure<F: Fs + ?Sized>(fs: &F, items: &[(FsPath, Option<u64>)], keep_goi
             let mut b = ListingBuilder::new(CaseMode::Sensitive, &mut each_batch);
             if fs.read_dir(&dir, &mut b).is_err() {
                 if let Some(size) = (!packed && dir == *root).then(|| file_size(fs, root)).flatten() {
-                    t.size += size;
-                    t.on_disk += on_disk(size, unit);
+                    t.size = t.size.saturating_add(size);
+                    t.on_disk = t.on_disk.saturating_add(on_disk(size, unit));
                 }
                 continue;
             }
@@ -1024,10 +1024,10 @@ pub fn measure<F: Fs + ?Sized>(fs: &F, items: &[(FsPath, Option<u64>)], keep_goi
                 } else if e.attrs & attr::STREAM == 0 {
                     t.files += 1;
                     if packed {
-                        t.unpacked += e.size;
+                        t.unpacked = t.unpacked.saturating_add(e.size);
                     } else {
-                        t.size += e.size;
-                        t.on_disk += on_disk(e.size, unit);
+                        t.size = t.size.saturating_add(e.size);
+                        t.on_disk = t.on_disk.saturating_add(on_disk(e.size, unit));
                     }
                 }
             }
@@ -1091,13 +1091,12 @@ fn tree_stats<F: Fs + ?Sized>(fs: &F, root: &FsPath, keep_going: &(dyn Fn() -> b
         for i in 0..l.len() as u32 {
             let e = &l.entries[i as usize];
             if e.is_dir() {
-                s.folders += 1;
+                s.folders = s.folders.saturating_add(1);
                 if e.attrs & attr::LINK == 0 {
                     stack.push(dir.join(l.name(i)));
                 }
             } else if e.attrs & attr::STREAM == 0 {
-                s.size += e.size;
-                s.files += 1;
+                s.add(DirStats { size: e.size, files: 1, ..Default::default() });
             }
         }
     }
