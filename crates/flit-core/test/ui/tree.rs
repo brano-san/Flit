@@ -360,6 +360,18 @@ fn recursive_close_does_not_hash_every_prefix_of_an_unrelated_branch() {
 }
 
 #[test]
+fn single_empty_reply_skips_indexing_unrelated_children() {
+    let mut app = tree_app();
+    let folders: Vec<_> = (0..256).map(|i| format!("dir{i}")).collect();
+    let nested: Vec<_> = folders.iter().map(|name| (name.as_str(), "inner")).collect();
+    deliver(&mut app, &["alpha"], &nested);
+    crate::hash::HASHED_BYTES.set(0);
+    app.expand(vec![b"alpha".to_vec()], Expansion::Children);
+    assert_eq!(crate::hash::HASHED_BYTES.get(), 0);
+    assert!(app.tab().tree.probes.is_empty());
+}
+
+#[test]
 fn late_recursive_replies_keep_closed_roots_closed_and_ignore_stale_generations() {
     let mut app = tree_app();
     app.run_action("select.all", Instant::now());

@@ -287,6 +287,7 @@ impl App {
         let t = self.tab_mut();
         let deep = t.deep_loaded();
         let all = mode != Expansion::Open;
+        let single_reply = mode == Expansion::Children && roots.len() == 1;
         let mut children = None;
         let mut requests = Vec::new();
         let mut stack: Vec<_> = roots.into_iter().rev().map(|rel| (rel, mode != Expansion::Children)).collect();
@@ -298,21 +299,26 @@ impl App {
             }
             if let Some(v) = t.view.as_ref().filter(|_| all) {
                 let l = v.listing();
-                let kids = children.get_or_insert_with(|| {
-                    let mut kids = FxHashMap::<&[u8], Vec<u32>>::default();
-                    for (i, entry) in l.entries.iter().enumerate() {
-                        if entry.is_dir() && entry.attrs & crate::listing::attr::DELETED == 0 && !l.folder(i as u32).is_empty() {
-                            kids.entry(l.folder(i as u32)).or_default().push(i as u32);
+                let dirs = l.entries.iter().enumerate().filter(|(_, entry)| entry.is_dir() && entry.attrs & crate::listing::attr::DELETED == 0).map(|(i, _)| i as u32);
+                let indices = if single_reply && !open {
+                    dirs.filter(|&i| l.folder(i) == rel).collect()
+                } else {
+                    let kids = children.get_or_insert_with(|| {
+                        let mut kids = FxHashMap::<&[u8], Vec<u32>>::default();
+                        for i in dirs {
+                            let folder = l.folder(i);
+                            if !folder.is_empty() {
+                                kids.entry(folder).or_default().push(i);
+                            }
                         }
-                    }
-                    kids
-                });
-                if let Some(indices) = kids.remove(rel.as_slice()) {
-                    for i in indices.into_iter().rev() {
-                        let mut child = Vec::with_capacity(rel.len() + 1 + l.name(i).len());
-                        rel_path(l, i, v.separator(), &mut child);
-                        stack.push((child, true));
-                    }
+                        kids
+                    });
+                    kids.remove(rel.as_slice()).unwrap_or_default()
+                };
+                for i in indices.into_iter().rev() {
+                    let mut child = Vec::with_capacity(rel.len() + 1 + l.name(i).len());
+                    rel_path(l, i, v.separator(), &mut child);
+                    stack.push((child, true));
                 }
             }
             if open {
