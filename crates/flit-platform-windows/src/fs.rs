@@ -327,9 +327,9 @@ impl Tree<'_> {
     }
 }
 
-const SERIAL_BUFFERS: usize = 20;
-const READ_BUFFER: usize = 256 * 1024;
-const READ_AHEAD: usize = 4;
+const SERIAL_BUFFERS: usize = 64;
+const PARALLEL_BUFFER: usize = 1 << 20;
+const LIST_WORKERS: usize = 6;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DirectoryRecord {
@@ -426,76 +426,82 @@ pub(crate) fn operation_entry(name: &[u16], mut meta: Meta) -> Option<Meta> {
     Some(meta)
 }
 
-fn append_batch(dir: &FsPath, out: &mut ListingBuilder<'_>, buf: &[u64], used: usize, record: DirectoryRecord) -> Result<bool, FsError> {
+fn list_part(buf: &[u64], used: usize, record: DirectoryRecord, case: flit_core::sort::CaseMode, tagging: &Option<(Arc<flit_core::tags::Tags>, u32)>) -> Result<(flit_core::listing::Listing, flit_core::sort::SortKeys), FsError> {
+    let mut listing = flit_core::listing::Listing::default();
+    let mut keys = flit_core::sort::SortKeys::new(case);
     each_entry(buf, used, record, &mut |name, meta, id, accessed, _| {
         let Some(meta) = operation_entry(name, meta) else { return };
-        out.push_utf16_id(name, meta, id);
-        out.set_accessed(accessed);
-        if out.wants_streams() && meta.attrs & attr::DIR == 0 {
-            push_streams(dir, name, meta, out);
+        let i = listing.push_utf16(name, meta);
+        listing.set_accessed(i, accessed);
+        keys.push(listing.name(i));
+        if let Some((tags, volume)) = tagging {
+            listing.set_tags(i, tags.mask(flit_core::tags::FileKey { volume: *volume, id }));
         }
     })?;
-    Ok(out.batch_done())
+    Ok((listing, keys))
 }
 
-fn list_ahead(handle: &Handle, dir: &FsPath, mut record: DirectoryRecord, out: &mut ListingBuilder<'_>) -> Result<bool, FsError> {
-    let buffers = (0..READ_AHEAD).map(|_| vec![0u64; READ_BUFFER / 8]);
-    read_batches(
-        buffers,
-        move |buf| {
-            let directory = handle;
-            query_dir(directory.0, buf, false, &mut record)
-        },
-        |buf, used| append_batch(dir, out, buf, used, record),
-    )
-}
-
-fn read_batches(buffers: impl Iterator<Item = Vec<u64>> + Send, mut query: impl FnMut(&mut [u64]) -> Result<Option<usize>, FsError> + Send, append: impl FnMut(&[u64], usize) -> Result<bool, FsError>) -> Result<bool, FsError> {
-    use crossbeam_channel::bounded;
-    let stopped = AtomicBool::new(false);
-    std::thread::scope(|scope| {
-        let stopped = &stopped;
-        let (recycle, free) = bounded::<Vec<u64>>(READ_AHEAD);
-        let (send, ready) = bounded(READ_AHEAD);
-        let reader = std::thread::Builder::new().name("flit-read-dir".into()).spawn_scoped(scope, move || {
-            for mut buf in buffers.chain(free) {
-                if stopped.load(Ordering::Acquire) {
+fn list_parallel(h: HANDLE, mut record: DirectoryRecord, out: &mut ListingBuilder<'_>) -> Result<(), FsError> {
+    use std::collections::BTreeMap;
+    use std::sync::mpsc;
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, LIST_WORKERS);
+    let (case, tagging) = (out.keys.case(), out.tagging());
+    let (job_tx, job_rx) = mpsc::sync_channel::<(usize, Vec<u64>, usize)>(workers * 2);
+    let job_rx = std::sync::Mutex::new(job_rx);
+    let (done_tx, done_rx) = mpsc::channel();
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            let (job_rx, done_tx, tagging) = (&job_rx, done_tx.clone(), &tagging);
+            s.spawn(move || loop {
+                let job = job_rx.lock().unwrap_or_else(|e| e.into_inner()).recv();
+                let Ok((seq, buf, used)) = job else { return };
+                let part = list_part(&buf, used, record, case, tagging);
+                if done_tx.send((seq, buf, part)).is_err() {
+                    return;
+                }
+            });
+        }
+        drop(done_tx);
+        let mut free = Vec::new();
+        let mut ready = BTreeMap::new();
+        let (mut sent, mut next, mut reading) = (0usize, 0usize, true);
+        let mut result = Ok(());
+        while reading || next < sent {
+            while reading && sent - next < workers * 3 {
+                let mut buf = free.pop().unwrap_or_else(|| vec![0u64; PARALLEL_BUFFER / 8]);
+                match query_dir(h, &mut buf, false, &mut record) {
+                    Ok(Some(used)) => {
+                        if job_tx.send((sent, buf, used)).is_err() {
+                            reading = false;
+                        }
+                        sent += 1;
+                    }
+                    Ok(None) => reading = false,
+                    Err(e) => {
+                        result = Err(e);
+                        reading = false;
+                    }
+                }
+            }
+            if next == sent {
+                break;
+            }
+            let Ok((seq, buf, part)) = done_rx.recv() else { break };
+            free.push(buf);
+            ready.insert(seq, part?);
+            while let Some((listing, keys)) = ready.remove(&next) {
+                out.append(listing, keys);
+                next += 1;
+                if !out.batch_done() {
+                    reading = false;
+                    sent = next;
                     break;
                 }
-                match query(&mut buf) {
-                    Ok(Some(used)) => {
-                        if send.send(Ok((buf, used))).is_err() {
-                            break;
-                        }
-                    }
-                    Ok(None) => break,
-                    Err(error) => {
-                        let _ = send.send(Err(error));
-                        break;
-                    }
-                }
             }
-        });
-        if let Err(error) = reader {
-            tracing::warn!("cannot start directory reader, continuing sequentially: {error}");
-            return Ok(false);
         }
-        let mut append = append;
-        for batch in ready {
-            let (buf, used) = batch?;
-            let result = append(&buf, used);
-            if !matches!(result, Ok(true)) {
-                stopped.store(true, Ordering::Release);
-                return result.map(|_| true);
-            }
-            let _ = recycle.send(buf);
-        }
-        Ok(true)
+        drop(job_tx);
+        result
     })
-}
-
-fn should_read_ahead(reads: usize, used: usize) -> bool {
-    reads >= SERIAL_BUFFERS && used > BUFFER - 1024
 }
 
 impl NtFs {
@@ -527,18 +533,22 @@ impl NtFs {
         }
         let mut record = if dir.kind() == PathKind::Drive && out.tagging().is_none() { DirectoryRecord::Full } else { DirectoryRecord::WithId };
         let mut reads = 0;
-        let mut allow_read_ahead = !out.wants_streams();
         let result = loop {
+            if reads == SERIAL_BUFFERS && !out.wants_streams() {
+                break list_parallel(h, record, out);
+            }
             let Some(used) = query_dir(h, &mut buf, reads == 0, &mut record)? else { break Ok(()) };
             reads += 1;
-            if !append_batch(dir, out, &buf, used, record)? {
-                break Ok(());
-            }
-            if allow_read_ahead && should_read_ahead(reads, used) {
-                if list_ahead(&handle, dir, record, out)? {
-                    break Ok(());
+            each_entry(&buf, used, record, &mut |name, meta, id, accessed, _| {
+                let Some(meta) = operation_entry(name, meta) else { return };
+                out.push_utf16_id(name, meta, id);
+                out.set_accessed(accessed);
+                if out.wants_streams() && meta.attrs & attr::DIR == 0 {
+                    push_streams(dir, name, meta, out);
                 }
-                allow_read_ahead = false;
+            })?;
+            if !out.batch_done() {
+                break Ok(());
             }
         };
         LIST_BUFFER.set(buf);

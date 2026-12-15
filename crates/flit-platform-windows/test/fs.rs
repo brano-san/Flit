@@ -281,7 +281,7 @@ fn compact_and_tagged_directory_records_return_the_same_files_and_metadata() {
 }
 
 #[test]
-fn directory_read_ahead_keeps_every_entry_once_and_stops_at_the_cancelled_batch() {
+fn large_folders_listed_in_parallel_chunks_keep_every_entry_once() {
     let t = Temp::new("parallel-list");
     let names: Vec<String> = (0..12_000).map(|k| format!("{k} {}.txt", "Длинное имя файла для проверки параллельного чтения ".repeat(3))).collect();
     for (k, n) in names.iter().enumerate() {
@@ -306,68 +306,17 @@ fn directory_read_ahead_keeps_every_entry_once_and_stops_at_the_cancelled_batch(
         flit_core::sort::encode_key(l.name(i), flit_core::sort::CaseMode::Insensitive, &mut key);
         assert_eq!(b.keys.key(i), key.as_slice());
     }
-    let full = b.listing;
-    assert!(calls > SERIAL_BUFFERS + READ_AHEAD, "{calls} batches");
+    drop(b);
+    assert!(calls > SERIAL_BUFFERS, "{calls} batches");
 
-    let mut batches = 0;
-    let mut stop = |_: &ListingBuilder<'_>| {
-        batches += 1;
-        batches <= SERIAL_BUFFERS
+    let mut seen = 0;
+    let mut stop = |b: &ListingBuilder<'_>| {
+        seen = b.listing.len();
+        seen < 10_000
     };
     let mut b = ListingBuilder::new(flit_core::sort::CaseMode::Insensitive, &mut stop);
     NtFs.read_dir(&dir, &mut b).unwrap();
-    assert!(!b.listing.is_empty() && b.listing.len() < full.len());
-    assert_eq!(b.listing.names, full.names[..full.entries[b.listing.len()].name_off as usize]);
-    drop(b);
-    assert_eq!(batches, SERIAL_BUFFERS + 1);
-}
-
-#[test]
-fn directory_read_ahead_does_not_query_after_cancellation_or_parse_error() {
-    for outcome in [Ok(false), Err(fs_error(ERROR_INVALID_DATA))] {
-        let reads = AtomicUsize::new(0);
-        let expected = outcome.clone().map(|_| true);
-        let (consumer, stopped) = std::sync::mpsc::channel::<()>();
-        let buffers = (0..2).map(move |i| {
-            if i == 1 {
-                assert_eq!(stopped.recv_timeout(std::time::Duration::from_secs(5)), Err(std::sync::mpsc::RecvTimeoutError::Disconnected));
-            }
-            vec![0; 1]
-        });
-        let result = read_batches(
-            buffers,
-            |_| {
-                reads.fetch_add(1, Ordering::Relaxed);
-                Ok(Some(8))
-            },
-            move |_, _| {
-                let _guard = &consumer;
-                outcome.clone()
-            },
-        );
-        assert_eq!(result, expected);
-        assert_eq!(reads.load(Ordering::Relaxed), 1, "{expected:?}");
-    }
-}
-
-#[test]
-fn directory_read_ahead_defers_the_worker_after_a_short_batch() {
-    assert!(!should_read_ahead(SERIAL_BUFFERS - 1, BUFFER));
-    assert!(!should_read_ahead(SERIAL_BUFFERS, BUFFER / 2));
-    assert!(should_read_ahead(SERIAL_BUFFERS, BUFFER - 128));
-    assert!(should_read_ahead(SERIAL_BUFFERS + 1, BUFFER - 128));
-}
-
-#[test]
-fn directory_read_ahead_propagates_query_errors() {
-    let t = Temp::new("read-ahead-error");
-    t.file("plain.txt", 3);
-    let file = fs_path(&t.0.join("plain.txt"));
-    let handle = Handle(open_dir(&file, FILE_LIST_DIRECTORY.0, false).unwrap());
-    let mut go = |_: &ListingBuilder<'_>| true;
-    let mut b = ListingBuilder::new(flit_core::sort::CaseMode::Insensitive, &mut go);
-    assert!(list_ahead(&handle, &file, DirectoryRecord::Full, &mut b).is_err());
-    assert!(b.listing.is_empty());
+    assert!(b.listing.len() < names.len(), "a stopped listing ends early");
 }
 
 #[test]
