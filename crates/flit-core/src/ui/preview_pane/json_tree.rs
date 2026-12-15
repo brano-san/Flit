@@ -323,6 +323,7 @@ impl App {
         }
         let first = ((p.scroll - v.top) / h).floor() as usize;
         let end = (((p.scroll + b.h - v.top) / h).ceil() as usize).min(v.rows().len());
+        let mut label = String::new();
         for at in first..end {
             let id = v.rows()[at];
             let y = body.y + v.top + at as f32 * h;
@@ -344,7 +345,9 @@ impl App {
             let x = x + indent;
             let base = (y + (h + m.ascent - m.descent) * 0.5).round();
             let key = v.data.label(id);
-            let label = format!("{}: ", clipped(&key, 1024).replace(['\n', '\r', '\t'], " "));
+            label.clear();
+            label.extend(clipped(&key, 1024).chars().map(|c| if matches!(c, '\n' | '\r' | '\t') { ' ' } else { c }));
+            label.push_str(": ");
             let room = (b.right() - x).max(0.0);
             let kw = g.measure(&label, font);
             let w = kw.min(room * 0.6);
