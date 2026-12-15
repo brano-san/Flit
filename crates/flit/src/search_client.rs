@@ -135,6 +135,7 @@ fn volume(v: VolumeInfo) -> IndexVolume {
 
 pub fn to_event(msg: Message, backend: SearchBackend, note: &Option<String>) -> Option<SearchEvent> {
     Some(match msg {
+        Message::QueryDone { gen, total, .. } if total > i64::MAX as u64 => SearchEvent::QueryError { gen, message: tr!(S::SearchErrorInvalidRows, error = total) },
         Message::QueryDone { gen, total, version } => SearchEvent::Done { gen, total, version },
         Message::Groups { gen, starts } => SearchEvent::Groups { gen, starts },
         Message::Folders { gen, counts } => SearchEvent::Folders { gen, counts },
@@ -142,8 +143,8 @@ pub fn to_event(msg: Message, backend: SearchBackend, note: &Option<String>) -> 
         Message::Rows { gen, from, entries, dirs } => {
             let rows = match entries.entries(true) {
                 Ok(it) if dirs.len() == entries.len() => it.zip(dirs).map(|((name, meta), dir)| SearchRow { name: name.to_vec(), dir, meta }).collect(),
-                Ok(_) => return Some(SearchEvent::Error { message: S::SearchErrorRowsWithoutFolders.t().into() }),
-                Err(e) => return Some(SearchEvent::Error { message: tr!(S::SearchErrorInvalidRows, error = e) }),
+                Ok(_) => return Some(SearchEvent::QueryError { gen, message: S::SearchErrorRowsWithoutFolders.t().into() }),
+                Err(e) => return Some(SearchEvent::QueryError { gen, message: tr!(S::SearchErrorInvalidRows, error = e) }),
             };
             SearchEvent::Rows { gen, from, rows }
         }

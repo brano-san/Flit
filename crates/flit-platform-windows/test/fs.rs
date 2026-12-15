@@ -224,6 +224,39 @@ fn directory_query_retries_unsupported_records_only_on_the_first_compact_read() 
 }
 
 #[test]
+fn directory_records_never_deliver_half_a_utf16_unit() {
+    let mut buf = [0u64; 16];
+    let offset = offset_of!(FILE_FULL_DIR_INFORMATION, FileNameLength);
+    buf[offset / 8] = 3 << (8 * (offset % 8));
+    let mut delivered = 0;
+    for record in [DirectoryRecord::Full, DirectoryRecord::WithId] {
+        assert!(each_entry(&buf, size_of_val(&buf), record, &mut |_, _, _, _, _| delivered += 1).is_err());
+    }
+    assert_eq!(delivered, 0);
+}
+
+#[test]
+fn directory_records_stop_at_the_returned_byte_count_and_next_header() {
+    let mut buf = [0u64; 32];
+    let offset = offset_of!(FILE_FULL_DIR_INFORMATION, FileNameLength);
+    buf[offset / 8] = 2 << (8 * (offset % 8));
+    for (record, header) in [(DirectoryRecord::Full, offset_of!(FILE_FULL_DIR_INFORMATION, FileName)), (DirectoryRecord::WithId, offset_of!(FILE_ID_BOTH_DIR_INFORMATION, FileName))] {
+        let mut delivered = 0;
+        let mut visit = |_: &[u16], _: Meta, _: u64, _: i64, _: bool| delivered += 1;
+        for used in [0, header - 1, header + 1, size_of_val(&buf) + 1] {
+            assert!(each_entry(&buf, used, record, &mut visit).is_err());
+        }
+        for next in [8, 113, 512] {
+            buf[0] = next;
+            assert!(each_entry(&buf, size_of_val(&buf), record, &mut visit).is_err());
+        }
+        buf[0] = 0;
+        each_entry(&buf, header + 2, record, &mut visit).unwrap();
+        assert_eq!(delivered, 1);
+    }
+}
+
+#[test]
 fn compact_and_tagged_directory_records_return_the_same_files_and_metadata() {
     let t = Temp::new("directory-records");
     t.dir("каталог");
@@ -232,12 +265,13 @@ fn compact_and_tagged_directory_records_return_the_same_files_and_metadata() {
     let read = |mut record| {
         let h = Handle(open_dir(&fs_path(&t.0), FILE_LIST_DIRECTORY.0, false).unwrap());
         let mut buf = vec![0; BUFFER / 8];
-        assert!(query_dir(h.0, &mut buf, true, &mut record).unwrap());
+        let used = query_dir(h.0, &mut buf, true, &mut record).unwrap().unwrap();
         let mut files = std::collections::BTreeMap::new();
-        each_entry(&buf, record, &mut |name, meta, id, accessed, reparse| {
+        each_entry(&buf, used, record, &mut |name, meta, id, accessed, reparse| {
             assert_eq!(id == 0, record == DirectoryRecord::Full);
             files.insert(String::from_utf16(name).unwrap(), (meta, accessed, reparse));
-        });
+        })
+        .unwrap();
         files
     };
     let compact = read(DirectoryRecord::Full);
@@ -327,11 +361,61 @@ fn link_targets_lose_their_verbatim_prefixes() {
 }
 
 #[test]
+fn large_property_totals_saturate_inside_a_directory() {
+    let t = Temp::new("max-scan");
+    t.file("x", 1);
+    let handle = Handle(open_dir(&fs_path(&t.0), FILE_LIST_DIRECTORY.0, false).unwrap());
+    let mut counts = DirStats { size: u64::MAX, ..Default::default() };
+    scan(&handle, &|| true, &mut counts, |_| unreachable!()).unwrap();
+    assert_eq!(counts, DirStats { size: u64::MAX, files: 1, folders: 0, partial: true });
+}
+
+#[test]
+fn large_property_totals_saturate_across_subdirectories() {
+    let t = Temp::new("max-tree");
+    t.file("x", 1);
+    let handle = Handle(open_dir(&fs_path(&t.0), FILE_LIST_DIRECTORY.0, false).unwrap());
+    let tree = Tree {
+        idx: 0,
+        bytes: AtomicU64::new(u64::MAX),
+        files: AtomicU64::new(0),
+        folders: AtomicU64::new(0),
+        partial: AtomicBool::new(false),
+        open: AtomicUsize::new(1),
+        keep_going: &|| true,
+        report: &|_, stats| assert_eq!(stats, DirStats { size: u64::MAX, files: 1, folders: 0, partial: true }),
+    };
+    rayon::scope(|s| tree.visit(s, Some(handle)));
+}
+
+#[test]
 fn a_failed_size_query_returns_its_ntstatus() {
-    let mut counts = (0, 0);
+    let mut counts = DirStats::default();
     let invalid = Handle(HANDLE::default());
     let error = scan(&invalid, &|| true, &mut counts, |_| panic!("invalid directory produced an entry")).unwrap_err();
     assert_eq!(error.code, STATUS_INVALID_HANDLE.0 as u32 as i64);
-    assert_eq!(counts, (0, 0));
+    assert_eq!(counts, DirStats::default());
     assert!(scan(&invalid, &|| false, &mut counts, |_| unreachable!()).is_ok());
+}
+
+#[test]
+fn names_too_wide_for_a_listing_are_rejected_after_measuring_wtf8() {
+    for (record, header) in [(DirectoryRecord::Full, offset_of!(FILE_FULL_DIR_INFORMATION, FileName)), (DirectoryRecord::WithId, offset_of!(FILE_ID_BOTH_DIR_INFORMATION, FileName))] {
+        let units = u16::MAX as usize / 3;
+        let mut buf = vec![0u64; (header + (units + 1) * 2).div_ceil(8)];
+        let field = offset_of!(FILE_FULL_DIR_INFORMATION, FileNameLength);
+        for extra in [0, 1] {
+            let len = (units + extra) * 2;
+            buf[field / 8] = (len as u64) << (8 * (field % 8));
+            for i in 0..units + extra {
+                let at = header + i * 2;
+                let unit = if i < extra { 97 } else { 0x4e00 };
+                let shift = 8 * (at % 8);
+                buf[at / 8] = (buf[at / 8] & !(0xffff << shift)) | (unit << shift);
+            }
+            let mut delivered = 0;
+            let result = each_entry(&buf, header + len, record, &mut |_, _, _, _, _| delivered += 1);
+            assert_eq!((result.is_ok(), delivered), (extra == 0, usize::from(extra == 0)));
+        }
+    }
 }

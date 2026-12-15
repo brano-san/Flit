@@ -16,11 +16,59 @@ fn temp(tag: &str) -> Temp {
 }
 
 fn bytes(c: &ThumbCache) -> u64 {
-    c.segs.iter().map(|s| s.1).sum()
+    c.segs.iter().map(|s| s.len).sum()
 }
 
 fn bitmap(side: u32, seed: u8) -> Bitmap {
     Bitmap { width: side, height: side / 2, rgba: (0..side * side / 2 * 4).map(|k| (k as u8).wrapping_add(seed)).collect() }
+}
+
+#[test]
+fn noncanonical_segment_names_do_not_count_the_same_file_twice() {
+    let d = temp("aliases");
+    let mut c = ThumbCache::new(d.0.clone(), 1);
+    c.put(1, &bitmap(512, 7));
+    let size = c.used();
+    c.release();
+    for name in ["1.thumbs", "+0000001.thumbs", "000000001.thumbs"] {
+        fs::write(d.0.join(name), b"unrelated").unwrap();
+    }
+    assert_eq!(c.used(), size);
+    assert!(c.get(1).is_some());
+}
+
+#[test]
+fn a_stale_writer_preserves_records_appended_by_another_cache() {
+    let d = temp("stale-writer");
+    let mut first = ThumbCache::new(d.0.clone(), 8);
+    let mut second = ThumbCache::new(d.0.clone(), 8);
+    let image = bitmap(64, 1);
+    first.put(1, &image);
+    assert_eq!(second.used(), first.used());
+    first.put(2, &image);
+    second.put(3, &image);
+    second.release();
+    first.release();
+    assert!(first.get(1).is_some());
+    assert!(first.get(2).is_some());
+    assert!(first.get(3).is_some());
+}
+
+#[test]
+fn two_empty_caches_can_start_writing_without_replacing_each_other() {
+    let d = temp("parallel-writers");
+    let mut first = ThumbCache::new(d.0.clone(), 8);
+    let mut second = ThumbCache::new(d.0.clone(), 8);
+    assert_eq!(second.used(), 0);
+    for key in 1..=4 {
+        let cache = if key % 2 == 1 { &mut first } else { &mut second };
+        cache.put(key, &bitmap(64, key as u8));
+    }
+    first.release();
+    second.release();
+    for key in 1..=4 {
+        assert_eq!(first.get(key).unwrap().rgba, bitmap(64, key as u8).rgba);
+    }
 }
 
 #[test]
@@ -60,7 +108,8 @@ fn invalid_dimensions_are_discarded_before_computing_pixel_bytes() {
     fs::create_dir_all(&d.0).unwrap();
     fs::write(seg_path(&d.0, 1), header(1, u32::MAX, u32::MAX)).unwrap();
     let mut c = ThumbCache::new(d.0.clone(), 8);
-    assert_eq!(c.used(), 0);
+    assert!(c.get(1).is_none());
+    assert_eq!(c.used(), HEAD);
     let good = bitmap(64, 1);
     c.put(2, &good);
     c.release();
@@ -172,4 +221,113 @@ fn bench_thumb_cache() {
     assert!(c.get(128_000).is_some());
     eprintln!("BENCH thumb cache index rebuild of 500 thumbnails {:>8.2} ms", t.elapsed().as_secs_f64() * 1e3);
     assert!(t.elapsed() < std::time::Duration::from_millis(30), "index rebuild took {:?}", t.elapsed());
+}
+
+#[cfg(target_os = "linux")]
+thread_local! {
+    pub(super) static REFUSE_LOCK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn unsupported_locks_do_not_leave_empty_segments_or_disable_reopening() {
+    let dir = temp("no-lock");
+    let mut cache = ThumbCache::new(dir.0.clone(), 100);
+    let pic = bitmap(64, 1);
+    REFUSE_LOCK.set(true);
+    cache.put(1, &pic);
+    REFUSE_LOCK.set(false);
+    for key in 2..=16 {
+        cache.put(key, &pic);
+    }
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+    assert_eq!(cache.used(), 0);
+    cache.release();
+    cache.put(17, &pic);
+    assert!(cache.get(17).is_some());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore]
+fn trace_segment_creation() {
+    let dir = temp("trace");
+    let mut cache = ThumbCache::new(dir.0.clone(), 100);
+    let pic = bitmap(64, 1);
+    for key in 1..=16 {
+        cache.put(key, &pic);
+    }
+    println!("files={} indexed={}", fs::read_dir(&dir.0).unwrap().count(), cache.index.len());
+}
+
+#[test]
+fn damaged_tails_count_towards_the_segment_limit() {
+    let dir = temp("tails");
+    let mut cache = ThumbCache::new(dir.0.clone(), 100);
+    let pic = bitmap(64, 1);
+    for key in 1..=17 {
+        cache.put(key, &pic);
+        if key < 17 {
+            cache.release();
+            let last = fs::read_dir(&dir.0).unwrap().map(|e| e.unwrap().path()).max().unwrap();
+            OpenOptions::new().write(true).open(last).unwrap().set_len(8 << 20).unwrap();
+        }
+    }
+    let sizes: Vec<_> = fs::read_dir(&dir.0).unwrap().map(|e| fs::metadata(e.unwrap().path()).unwrap().len()).collect();
+    let disk = sizes.iter().sum::<u64>();
+    println!("files={} disk={disk} used={}", sizes.len(), cache.used());
+    assert!(disk <= 100 << 20);
+    assert_eq!(cache.used(), disk);
+    assert!(cache.get(17).is_some());
+}
+
+#[test]
+fn rotation_preserves_another_active_writer() {
+    let dir = temp("busy");
+    let mut first = ThumbCache::new(dir.0.clone(), 1);
+    let mut second = ThumbCache::new(dir.0.clone(), 1);
+    let pic = bitmap(64, 1);
+    first.put(1, &pic);
+    let big = bitmap(512, 2);
+    for key in 2..=5 {
+        second.put(key, &big);
+    }
+    first.put(6, &pic);
+    println!("writer={} present={}", first.used(), seg_path(&dir.0, 1).exists());
+    assert!(seg_path(&dir.0, 1).exists());
+    let mut reader = ThumbCache::new(dir.0.clone(), 8);
+    assert!(reader.get(6).is_some());
+}
+
+#[test]
+fn replacing_a_writer_path_never_credits_an_unlinked_record() {
+    let dir = temp("unlinked");
+    let mut first = ThumbCache::new(dir.0.clone(), 8);
+    let mut second = ThumbCache::new(dir.0.clone(), 8);
+    let pic = bitmap(64, 1);
+    first.put(1, &pic);
+    second.clear();
+    second.put(2, &pic);
+    first.put(3, &pic);
+    let mut reader = ThumbCache::new(dir.0.clone(), 8);
+    assert!(reader.get(2).is_some());
+    assert!(reader.get(3).is_some());
+}
+
+#[test]
+#[ignore]
+fn segment_index_allocation_probe() {
+    let dir = temp("alloc");
+    fs::create_dir_all(&dir.0).unwrap();
+    for n in 1..=8 {
+        fs::write(seg_path(&dir.0, n), [header(n.into(), 1, 1).as_slice(), &[0; 4]].concat()).unwrap();
+    }
+    for _ in 0..3 {
+        let mut cache = ThumbCache::new(dir.0.clone(), 100);
+        let (used, calls, bytes, _, peak) = crate::allocations::sample(|| cache.used());
+        println!("calls={calls} bytes={bytes} peak={peak}");
+        assert_eq!(used, 160);
+        #[cfg(windows)]
+        assert!(calls < 100);
+    }
 }

@@ -247,6 +247,28 @@ fn a_single_file_shows_the_shell_details_and_no_leftover_note() {
 }
 
 #[test]
+fn large_property_totals_are_safe_before_the_measurement_arrives() {
+    let mut app = app_at(r"C:\work");
+    deliver(&mut app, &[("a.txt", 0, u64::MAX), ("b.txt", 0, 5)]);
+    select(&mut app, &["a.txt", "b.txt"]);
+    app.properties_dialog();
+    assert_eq!(value(&app, S::PropertiesSize), Some(app.bytes_text(u64::MAX)));
+}
+
+#[test]
+fn large_property_totals_are_safe_when_an_archive_measurement_arrives() {
+    let mut app = app_at(r"C:\work\pack.zip");
+    deliver(&mut app, &[("a.txt", attr::ARCHIVED, 5), ("folder", attr::DIR | attr::ARCHIVED, 0)]);
+    assert!(app.archive_view().is_some());
+    select(&mut app, &["a.txt", "folder"]);
+    app.properties_dialog();
+    let (id, _) = measure(&mut app);
+    app.measured(id, Totals { size: 5, unpacked: u64::MAX, files: u64::MAX, folders: u64::MAX, ..Default::default() }, None, true);
+    assert_eq!(value(&app, S::PropertiesSize), Some(app.bytes_text(u64::MAX)));
+    assert_eq!(value(&app, S::PropertiesContains), Some(contains_text(u64::MAX, u64::MAX)));
+}
+
+#[test]
 fn an_archive_root_also_measures_its_unpacked_contents_and_shift_opens_the_shell() {
     let mut app = app_at(r"C:\work");
     deliver(&mut app, &[("pack.zip", 0, 300), ("b.txt", 0, 5)]);

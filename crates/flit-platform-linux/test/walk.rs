@@ -188,7 +188,7 @@ fn bench_walk_and_snapshot_of_four_hundred_thousand_entries() {
     let v = v.unwrap();
     eprintln!("measure: {mode} walk of {} entries median {:?}", v.live(), runs[1]);
     let mut bytes = Vec::new();
-    flit_search::snapshot::save(&v, Checkpoint::default(), &mut bytes);
+    flit_search::snapshot::try_save(&v, Checkpoint::default(), &mut bytes).unwrap();
     let start = Instant::now();
     let (back, _) = flit_search::snapshot::load(&bytes).unwrap();
     eprintln!("measure: snapshot of {} bytes loads in {:?} with {} entries", bytes.len(), start.elapsed(), back.live());

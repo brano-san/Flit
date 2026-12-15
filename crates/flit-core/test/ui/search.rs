@@ -565,6 +565,20 @@ fn live_results_stream_in_and_keep_old_rows_until_new_ones_arrive() {
 }
 
 #[test]
+fn out_of_range_pages_cannot_overwrite_search_rows() {
+    let mut app = app();
+    app.open_search();
+    let gen = gen_of(&app);
+    app.on_search_event(SearchEvent::Done { gen, total: 3, version: 1 }, t0());
+    app.on_search_event(SearchEvent::Rows { gen, from: u64::MAX, rows: page(0, 2) }, t0());
+    app.on_search_event(SearchEvent::Rows { gen, from: 2, rows: page(0, 2) }, t0());
+    assert!(app.search.rows.is_empty());
+    app.on_search_event(SearchEvent::Rows { gen, from: 2, rows: page(2, 1) }, t0());
+    assert_eq!(app.search.rows.len(), 1);
+    assert!(app.search.rows.contains_key(&2));
+}
+
+#[test]
 fn grouped_results_get_a_header_line_per_folder() {
     let mut app = app();
     app.open_search();
@@ -836,4 +850,30 @@ fn w3_sys_only_exact_saved_history_entries_can_be_opened_by_a_search_link() {
     assert!(a.open_saved_search("quarterly reports"));
     assert!(a.search_active());
     assert_eq!(a.search_text(), "quarterly reports");
+}
+
+#[test]
+fn rejected_pages_finish_the_current_request_and_allow_a_new_search() {
+    let mut a = app();
+    a.open_search();
+    let gen = gen_of(&a);
+    a.on_search_event(SearchEvent::Done { gen, total: 3, version: 1 }, t0());
+    a.request_visible_pages();
+    assert!(a.search.requested.contains(&0));
+    requests(&mut a);
+    a.on_search_event(SearchEvent::Rows { gen, from: 0, rows: page(0, 4) }, t0());
+    for _ in 0..3 {
+        a.request_visible_pages();
+    }
+    assert!(a.search.rows.is_empty());
+    assert!(a.search.requested.is_empty());
+    assert!(a.search.error.is_some());
+    assert!(requests(&mut a).is_empty());
+    a.search_query(t0());
+    let next = gen_of(&a);
+    a.on_search_event(SearchEvent::QueryError { gen, message: "old response".into() }, t0());
+    a.on_search_event(SearchEvent::Done { gen: next, total: 3, version: 1 }, t0());
+    a.request_visible_pages();
+    assert!(a.search.error.is_none());
+    assert!(a.search.requested.contains(&0));
 }

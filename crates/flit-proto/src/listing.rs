@@ -6,6 +6,9 @@ use serde::{Deserialize, Serialize};
 pub const WIRE_ATTRS: u32 = attr::DIR | attr::HIDDEN | attr::SYSTEM | attr::READONLY | attr::LINK | attr::EXEC;
 
 pub fn check_name(name: &[u8], windows_names: bool) -> Result<(), ProtoError> {
+    if name.len() > u16::MAX as usize {
+        return Err(ProtoError::Invalid("entry name is too long for a listing"));
+    }
     let forbidden = |b: u8| b == b'/' || b == 0 || (windows_names && (b == b'\\' || b == b':'));
     if name.is_empty() || name == b"." || name == b".." || name.iter().any(|&b| forbidden(b)) {
         return Err(ProtoError::Invalid("entry name is empty, a dot entry or contains a separator or NUL"));
@@ -103,6 +106,11 @@ impl EntryBatch {
 
     pub fn append_to(&self, l: &mut Listing, windows_names: bool) -> Result<(), ProtoError> {
         let entries = self.entries(windows_names)?;
+        let fits = |old: usize, extra: usize| old.checked_add(extra).is_some_and(|n| u32::try_from(n).is_ok());
+        if !fits(l.names.len(), self.names.len()) || !fits(l.entries.len(), self.entries.len()) {
+            return Err(ProtoError::Invalid("entry batch exceeds the listing capacity"));
+        }
+        self.entries.iter().try_fold(l.total, |total, e| total.checked_add(e.meta.size)).ok_or(ProtoError::Invalid("listing size overflow"))?;
         l.entries.reserve(self.entries.len());
         l.names.reserve(self.names.len());
         for (name, meta) in entries {

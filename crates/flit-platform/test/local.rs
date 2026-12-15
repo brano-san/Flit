@@ -796,6 +796,29 @@ fn transfer_queues_follow_the_volume_key() {
 }
 
 #[test]
+fn large_property_totals_saturate_at_cluster_and_selection_boundaries() {
+    let root = p(r"C:\r\huge");
+    let fs = MemFs(HashMap::from([(root.as_bytes().to_vec(), vec![("a", false, u64::MAX), ("b", false, 1)])]));
+    let totals = measure(&fs, &[(root, None)], &|| true, &mut |_| {});
+    assert_eq!((totals.size, totals.on_disk, totals.files), (u64::MAX, u64::MAX, 2));
+}
+
+#[test]
+fn large_property_totals_preserve_the_unpacked_size() {
+    let root = p(r"C:\r\huge.zip");
+    let fs = MemFs(HashMap::from([(root.as_bytes().to_vec(), vec![("a", false, u64::MAX), ("b", false, 1)])]));
+    let totals = measure(&fs, &[(root, None)], &|| true, &mut |_| {});
+    assert_eq!((totals.size, totals.unpacked, totals.files), (0, u64::MAX, 2));
+}
+
+#[test]
+fn large_property_totals_mark_the_folder_incomplete() {
+    let root = p(r"C:\r\huge");
+    let fs = MemFs(HashMap::from([(root.as_bytes().to_vec(), vec![("a", false, u64::MAX), ("b", false, 1)])]));
+    assert_eq!(tree_stats(&fs, &root, &|| true), DirStats { size: u64::MAX, files: 2, folders: 0, partial: true });
+}
+
+#[test]
 fn measure_counts_contents_rounds_to_clusters_and_keeps_archives_apart() {
     let mut m = fs();
     m.0.insert(p(r"C:\r\a.zip").as_bytes().to_vec(), vec![("in", true, 0), ("big", false, 1000)]);
@@ -983,6 +1006,67 @@ fn slow_network_discovery_publishes_to_the_ui_while_local_folders_stay_available
         app.poll();
     }
     assert_eq!(app.tab().rows(), 2);
+}
+
+#[test]
+fn rejected_remote_workers_report_a_terminal_listing_instead_of_waiting() {
+    let (events, _) = unbounded();
+    let (wake, woke) = unbounded();
+    let provider = LocalProvider::new::<_, NoWatch, NoShell>(
+        fs(),
+        1,
+        events,
+        Arc::new(move || {
+            let _ = wake.send(());
+        }),
+    )
+    .unwrap();
+    for rejected in ["flit-fs-remote", "flit-fs-remote-watchdog"] {
+        let (slot, cancel) = (Arc::new(SnapshotSlot::default()), GenToken::default());
+        cancel.set(1);
+        REFUSE_THREAD.set(rejected);
+        provider.submit(request(1, r"\\srv\share", &slot, &cancel));
+        REFUSE_THREAD.set("");
+        woke.recv_timeout(Duration::from_secs(2)).unwrap();
+        let snapshot = slot.take().unwrap();
+        assert!(snapshot.done && snapshot.error.is_some());
+        assert_eq!(snapshot.gen, 1);
+    }
+}
+
+thread_local! {
+    pub(super) static REFUSE_THREAD: std::cell::Cell<&'static str> = const { std::cell::Cell::new("") };
+}
+
+#[cfg(panic = "unwind")]
+#[test]
+fn remote_worker_lost_before_first_response_wakes_the_caller() {
+    struct LostWorker;
+    impl Fs for LostWorker {
+        fn read_dir(&self, _: &FsPath, _: &mut ListingBuilder<'_>) -> Result<(), FsError> {
+            std::panic::resume_unwind(Box::new("remote worker exited"));
+        }
+        fn seek_penalty(&self, _: &FsPath) -> Option<bool> {
+            None
+        }
+    }
+    let (events, _) = unbounded();
+    let (wake, woke) = unbounded();
+    let provider = LocalProvider::new::<_, NoWatch, NoShell>(
+        LostWorker,
+        1,
+        events,
+        Arc::new(move || {
+            let _ = wake.send(());
+        }),
+    )
+    .unwrap();
+    let (slot, cancel) = (Arc::new(SnapshotSlot::default()), GenToken::default());
+    cancel.set(1);
+    provider.submit(request(1, r"\\srv\share", &slot, &cancel));
+    woke.recv_timeout(Duration::from_secs(2)).unwrap();
+    let snapshot = slot.take().unwrap();
+    assert!(snapshot.done && snapshot.error.is_some());
 }
 
 #[test]
@@ -1348,4 +1432,70 @@ fn leaving_a_folder_stops_localized_name_lookups() {
     list(&fs, 1, &p(r"C:\"), ViewSpec::default(), CaseMode::Insensitive, Arc::default(), &slot, &fs.0, &wake, None);
     assert!(slot.take().is_none());
     assert_eq!(fs.1.load(Ordering::Relaxed), 1);
+}
+
+thread_local! {
+    pub(super) static DELAY_TIMEOUT: std::cell::Cell<Option<(Sender<()>, crossbeam_channel::Receiver<()>)>> = const { std::cell::Cell::new(None) };
+}
+
+fn remote_test_job() -> ListJob {
+    let cancel = GenToken::default();
+    cancel.set(1);
+    ListJob { tab: 1, gen: 1, path: p(r"\\srv\share"), view: ViewSpec::default(), case: CaseMode::Insensitive, out: Arc::default(), cancel, watch: None, tags: Arc::default(), picker_mime: None }
+}
+
+#[test]
+fn timeout_cannot_replace_a_completed_remote_listing() {
+    let (release, gate) = bounded(1);
+    let fs = Arc::new(HangFs(Mutex::new(Some(gate))));
+    let (started, waiting) = bounded(1);
+    let (resume, paused) = bounded(1);
+    DELAY_TIMEOUT.set(Some((started, paused)));
+    let (watch, _) = unbounded();
+    let (wake, woke) = unbounded();
+    let job = remote_test_job();
+    let slot = job.out.clone();
+    list_remote(fs, job, watch, Arc::new(move || wake.send(()).unwrap()), Duration::from_millis(10)).unwrap();
+    let limit = Duration::from_secs(5);
+    waiting.recv_timeout(limit).unwrap();
+    release.send(()).unwrap();
+    woke.recv_timeout(limit).unwrap();
+    resume.send(()).unwrap();
+    assert_eq!(woke.recv_timeout(limit), Err(crossbeam_channel::RecvTimeoutError::Disconnected));
+    let snap = slot.take().unwrap();
+    assert!(snap.done && snap.error.is_none());
+    assert_eq!(snap.listing.name(0), b"x");
+}
+
+#[cfg(panic = "unwind")]
+#[test]
+fn worker_lost_after_partial_results_preserves_the_visible_listing() {
+    struct LostAfterBatch(crossbeam_channel::Receiver<()>);
+    impl Fs for LostAfterBatch {
+        fn read_dir(&self, _: &FsPath, out: &mut ListingBuilder<'_>) -> Result<(), FsError> {
+            out.push(b"shown", Meta::default());
+            assert!(out.batch_done());
+            self.0.recv_timeout(Duration::from_secs(5)).unwrap();
+            std::panic::resume_unwind(Box::new("remote worker exited"));
+        }
+        fn seek_penalty(&self, _: &FsPath) -> Option<bool> {
+            None
+        }
+    }
+    let (release, gate) = bounded(1);
+    let (watch, _) = unbounded();
+    let (wake, woke) = unbounded();
+    let job = remote_test_job();
+    let slot = job.out.clone();
+    list_remote(Arc::new(LostAfterBatch(gate)), job, watch, Arc::new(move || wake.send(()).unwrap()), REMOTE_TIMEOUT).unwrap();
+    woke.recv_timeout(Duration::from_secs(5)).unwrap();
+    let partial = slot.take().unwrap();
+    assert!(!partial.done);
+    assert_eq!(partial.listing.name(0), b"shown");
+    release.send(()).unwrap();
+    woke.recv_timeout(Duration::from_secs(5)).unwrap();
+    let finished = slot.take().unwrap();
+    assert!(finished.done && finished.error.is_some());
+    assert_eq!(finished.listing.name(0), b"shown");
+    assert_eq!(finished.order, partial.order);
 }

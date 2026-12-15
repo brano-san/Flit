@@ -249,6 +249,40 @@ fn a_foreign_build_after_delivery_falls_back_to_the_share() {
 }
 
 #[test]
+fn queued_messages_do_not_postpone_an_expired_agent_greeting() {
+    let (tx, rx) = unbounded();
+    let local = Arc::new(Recorder::default());
+    let conn = Conn { id: 1, input: Box::new(io::sink()), frame: Vec::new(), stop: Box::new(|_| {}) };
+    let ctl = Ctl {
+        distro: "Ubuntu".into(),
+        admin: false,
+        launcher: None,
+        local: local.clone(),
+        events: unbounded().0,
+        wake: Arc::new(|| {}),
+        tx: tx.clone(),
+        timing: Timing::default(),
+        clipboard: Clipboard::default(),
+        state: State::Starting { conn, deadline: Instant::now(), delivered: false },
+        conns: 1,
+        next_id: 0,
+        queue: Vec::new(),
+        clears: HashSet::new(),
+        pending: HashMap::new(),
+        watches: HashMap::new(),
+        crashes: VecDeque::new(),
+        busy_at: Instant::now(),
+    };
+    for _ in 0..64 {
+        tx.send(Msg::Answer(0, None, None)).unwrap();
+    }
+    tx.send(Msg::Req(ProviderRequest::Watch { tab: 1, gen: 1, path: Some(unix("/home")) })).unwrap();
+    tx.send(Msg::Quit).unwrap();
+    ctl.run(rx);
+    assert!(matches!(local.0.lock().unwrap().as_slice(), [ProviderRequest::Watch { path: Some(p), .. }] if p.kind() == flit_core::path::PathKind::Unc));
+}
+
+#[test]
 fn a_silent_agent_times_out_into_the_share() {
     let mut fake = Fake::new(lister);
     fake.hang = true;

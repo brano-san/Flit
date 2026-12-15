@@ -28,7 +28,7 @@ pub struct DirWatcher {
 struct State {
     slots: HashMap<usize, Watch>,
     by_tab: HashMap<TabId, Vec<usize>>,
-    latest: HashMap<TabId, (u64, bool)>,
+    latest: HashMap<TabId, u64>,
     last_key: usize,
 }
 
@@ -91,27 +91,26 @@ impl DirWatcher {
     }
 
     pub(crate) fn watch_all(&mut self, tab: TabId, gen: u64, dirs: Option<&[FsPath]>, rescan: bool) {
-        let rank = (gen, dirs.is_none());
-        {
+        let dirs = {
             let mut st = lock(&self.state);
-            if st.latest.get(&tab).is_some_and(|&newest| newest > rank) {
+            if st.latest.get(&tab).is_some_and(|&newest| newest > gen) {
                 return;
             }
-            st.latest.insert(tab, rank);
             st.stop_tab(tab);
-        }
-        let Some(dirs) = dirs else { return };
+            let Some(dirs) = dirs else {
+                st.latest.remove(&tab);
+                return;
+            };
+            st.latest.insert(tab, gen);
+            dirs
+        };
         let opened: Vec<(&FsPath, Handle)> = dirs.iter().filter_map(|d| Some((d, Handle(open_dir(d, FILE_LIST_DIRECTORY.0, true).ok()?)))).collect();
         let mut st = lock(&self.state);
-        let current = st.latest.get(&tab) == Some(&rank);
-        if current {
-            st.stop_tab(tab);
-        }
         let mut keys = Vec::new();
         for (path, h) in opened {
             st.last_key += 1;
             let key = st.last_key;
-            if !current || unsafe { CreateIoCompletionPort(h.0, Some(self.port.0), key, 0) }.is_err() {
+            if unsafe { CreateIoCompletionPort(h.0, Some(self.port.0), key, 0) }.is_err() {
                 continue;
             }
             st.slots.insert(key, Watch { tab, gen, path: path.clone(), dir: h, ov: Box::default(), buf: vec![0u64; BUFFER / 8], closing: false, rescan, extended: true });

@@ -54,6 +54,70 @@ fn req(dir: &Dir, name: &str, details: bool) -> PreviewRequest {
 
 #[test]
 #[ignore]
+fn repeated_file_workloads_release_resources() {
+    use flit_core::ui::{App, Persisted};
+    use flit_core::{attr, sort::CaseMode, ListingBuilder, Location};
+    use flit_platform::Fs;
+    use flit_search::engine::Engine;
+    use flit_search::index::{IndexRecord, IndexSink, VolumeIndex};
+    use flit_search::proto::{Sort, SortKey};
+    use flit_search::query::{parse, Clock};
+    use std::time::Instant;
+
+    let _guard = crate::IO_PROBE.lock().unwrap();
+    let dir = temp();
+    let archive = dir.0.join("empty.zip");
+    std::fs::write(&archive, [b"PK\x05\x06".as_slice(), &[0; 18]].concat()).unwrap();
+    std::fs::write(dir.0.join("report.txt"), b"report").unwrap();
+    let mut source = req(&dir, "report.txt", false);
+    source.kind = Kind::Source;
+    let root = FsPath::parse(dir.0.to_str().unwrap()).unwrap();
+    let path = Location::parse(dir.0.to_str().unwrap()).unwrap();
+    let mut app = App::new(Persisted { path, ..Default::default() }, Vec::new(), 0, false, 1.0, (1000, 700), Instant::now());
+    app.drain_effects().for_each(drop);
+    let mut volume = VolumeIndex::new("disk", b"/", b'/');
+    volume.upsert(&IndexRecord { id: 1, parent: 1, name: b".", size: 0, modified: 0, attrs: attr::DIR });
+    volume.upsert(&IndexRecord { id: 2, parent: 1, name: b"report.txt", size: 6, modified: 0, attrs: 0 });
+    volume.commit();
+    let engine = Engine { volumes: vec![volume], version: 1 };
+    let query = parse("report", Clock { now: 0, utc_offset_min: 0 }).unwrap();
+    let image = Bitmap { width: 16, height: 16, rgba: vec![7; 1024] };
+    let mut cache = crate::thumbs::ThumbCache::new(dir.0.join("thumbs"), 8);
+    cache.put(1, &image);
+    #[cfg(windows)]
+    let fs = flit_platform_windows::NtFs;
+    #[cfg(target_os = "linux")]
+    let fs = flit_platform_linux::LinuxFs;
+    let rounds = std::env::var("FLIT_RESOURCE_ROUNDS").map_or(5, |n| n.parse::<usize>().unwrap());
+    assert!(rounds > 1);
+    for round in 0..rounds {
+        let (_, _, _, live, peak) = crate::allocations::sample(|| {
+            for _ in 0..256 {
+                let mut accept = |_: &ListingBuilder<'_>| true;
+                let mut listing = ListingBuilder::new(CaseMode::Insensitive, &mut accept);
+                fs.read_dir(&root, &mut listing).unwrap();
+                assert_eq!(listing.listing.len(), 3);
+                assert!(matches!(load(&mut Fake, &source), Some(PreviewData::Doc(doc)) if doc.text == "report"));
+                assert_eq!(cache.get(1).unwrap().rgba, image.rgba);
+                cache.release();
+                let now = Instant::now();
+                assert!(app.run_action("tab.new", now));
+                assert_eq!(app.tabs().len(), 2);
+                assert!(app.run_action("tab.close", now));
+                assert_eq!(app.tabs().len(), 1);
+                app.drain_effects().for_each(drop);
+                let mut results = engine.search(&query, Sort { key: SortKey::Name, descending: false }, &|| false).unwrap();
+                assert_eq!(engine.rows(&mut results, 0, 10).0.len(), 1);
+                assert!(flit_archive::members(&archive).unwrap().is_empty());
+            }
+        });
+        println!("round={round} live_delta={live} peak_delta={peak}");
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+}
+
+#[test]
+#[ignore]
 fn preview_io_probe() {
     let _guard = crate::IO_PROBE.lock().unwrap();
     let dir = temp();

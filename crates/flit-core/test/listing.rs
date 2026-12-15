@@ -1,6 +1,15 @@
 use super::*;
 
 #[test]
+fn directory_stats_mark_unrepresentable_byte_totals_as_partial() {
+    let mut stats = DirStats { size: u64::MAX - 1, ..Default::default() };
+    stats.add(DirStats { size: 1, ..Default::default() });
+    assert_eq!((stats.size, stats.partial), (u64::MAX, false));
+    stats.add(DirStats { size: 1, ..Default::default() });
+    assert_eq!((stats.size, stats.partial), (u64::MAX, true));
+}
+
+#[test]
 fn compact_entry() {
     assert_eq!(std::mem::size_of::<Entry>(), 48);
 }

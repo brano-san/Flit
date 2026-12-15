@@ -12,7 +12,7 @@ use flit_core::tags::{TagCell, Tags};
 use flit_core::{FsError, FsErrorKind, FsPath, Location, ProviderEvent, ProviderRequest, TabId};
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -274,6 +274,10 @@ pub struct LocalProvider {
 }
 
 fn spawn(name: String, body: impl FnOnce() + Send + 'static) -> Result<(), PlatformError> {
+    #[cfg(test)]
+    if tests::REFUSE_THREAD.get() == name {
+        return Err(PlatformError::new(-1, "thread creation refused"));
+    }
     std::thread::Builder::new().name(name.clone()).spawn(body).map(drop).map_err(|e| PlatformError::new(-1, format!("cannot start {name}: {e}")))
 }
 
@@ -716,31 +720,80 @@ pub(crate) const REMOTE_TIMEOUT: Duration = Duration::from_secs(15);
 fn list_remote(fs: Arc<dyn Fs>, mut job: ListJob, watch: Sender<WatchCmd>, wake: Wake, timeout: Duration) -> Result<(), ()> {
     let (tab, gen, cancel, out, path, view, case) = (job.tab, job.gen, job.cancel.clone(), job.out.clone(), job.path.clone(), job.view, job.case);
     let arm = job.watch.take();
-    let heard = Arc::new(AtomicBool::new(false));
+    let heard = Arc::new(Mutex::new(false));
     let (finished, done) = bounded::<()>(1);
-    let (seen, inner) = (heard.clone(), wake.clone());
-    let traced: Wake = Arc::new(move || {
-        seen.store(true, Ordering::Release);
-        inner()
-    });
-    let (arm_cancel, worker_watch) = (cancel.clone(), watch.clone());
+    let response = heard.clone();
+    let worker_wake = wake.clone();
+    let arm_cancel = cancel.clone();
+    #[cfg(test)]
+    let delay = tests::DELAY_TIMEOUT.take();
+    let report = move |error, elapsed| {
+        if !cancel.is_current(gen) {
+            return;
+        }
+        let failure = snapshot(gen, &path, Listing::default(), SortKeys::new(case), view, true, Some(error), elapsed);
+        #[cfg(test)]
+        if let Some((started, paused)) = &delay {
+            started.send(()).unwrap();
+            paused.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+        {
+            let mut heard = heard.lock().unwrap_or_else(|e| e.into_inner());
+            if *heard || !cancel.is_current(gen) {
+                return;
+            }
+            *heard = true;
+            out.publish(failure);
+        }
+        wake();
+    };
+    let failed = |e: PlatformError| {
+        tracing::warn!("cannot start network listing: {e}");
+        report(FsError { kind: FsErrorKind::Unavailable, code: e.code }, Duration::ZERO);
+    };
+    let watchdog = report.clone();
+    spawn("flit-fs-remote-watchdog".into(), move || match done.recv_timeout(timeout) {
+        Ok(()) => {}
+        Err(crossbeam_channel::RecvTimeoutError::Timeout) => watchdog(FsError::not_responding(), timeout),
+        Err(crossbeam_channel::RecvTimeoutError::Disconnected) => watchdog(FsError { kind: FsErrorKind::Unavailable, code: -1 }, Duration::ZERO),
+    })
+    .map_err(failed)?;
     spawn("flit-fs-remote".into(), move || {
-        run_list(&*fs, job, &worker_watch, &traced);
+        let publish = |snap| {
+            {
+                let mut heard = response.lock().unwrap_or_else(|e| e.into_inner());
+                if !job.cancel.is_current(gen) {
+                    return;
+                }
+                *heard = true;
+                job.out.publish(snap);
+            }
+            worker_wake();
+        };
+        let mut partial = None;
+        let send = |snap: Arc<DirSnapshot>| {
+            if cfg!(panic = "unwind") {
+                partial = (!snap.done).then(|| snap.clone());
+            }
+            publish(snap);
+        };
+        let run = || list_with_publish(&*fs, gen, &job.path, view, case, job.tags, &job.out, &job.cancel, send, job.picker_mime);
+        if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
+            if let Some(mut snap) = partial.filter(|_| job.cancel.is_current(gen)) {
+                let listing = Arc::make_mut(&mut snap);
+                listing.done = true;
+                listing.error = Some(FsError { kind: FsErrorKind::Unavailable, code: -1 });
+                publish(snap);
+            }
+            std::panic::resume_unwind(payload);
+        }
         if let Some(dir) = arm.filter(|_| arm_cancel.is_current(gen)) {
             let (armed, _) = bounded(1);
-            let _ = worker_watch.send(WatchCmd::Arm { tab, gen, path: dir, cancel: arm_cancel, armed });
+            let _ = watch.send(WatchCmd::Arm { tab, gen, path: dir, cancel: arm_cancel, armed });
         }
         let _ = finished.send(());
     })
-    .map_err(drop)?;
-    spawn("flit-fs-remote-watchdog".into(), move || {
-        let late = done.recv_timeout(timeout).is_err();
-        if late && !heard.load(Ordering::Acquire) && cancel.is_current(gen) {
-            out.publish(snapshot(gen, &path, Listing::default(), SortKeys::new(case), view, true, Some(FsError::not_responding()), timeout));
-            wake();
-        }
-    })
-    .map_err(drop)
+    .map_err(failed)
 }
 
 fn run_list<F: Fs + ?Sized>(fs: &F, job: ListJob, watch: &Sender<WatchCmd>, wake: &Wake) {
@@ -869,6 +922,15 @@ fn localize<F: Fs + ?Sized>(fs: &F, path: &FsPath, listing: &mut Listing, keys: 
 
 #[allow(clippy::too_many_arguments)]
 fn list<F: Fs + ?Sized>(fs: &F, gen: u64, path: &FsPath, view: ViewSpec, case: CaseMode, tags: Arc<Tags>, out: &SnapshotSlot, cancel: &GenToken, wake: &Wake, picker_mime: Option<PickerMime>) {
+    let publish = |snap| {
+        out.publish(snap);
+        wake();
+    };
+    list_with_publish(fs, gen, path, view, case, tags, out, cancel, publish, picker_mime);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn list_with_publish<F: Fs + ?Sized>(fs: &F, gen: u64, path: &FsPath, view: ViewSpec, case: CaseMode, tags: Arc<Tags>, out: &SnapshotSlot, cancel: &GenToken, mut publish: impl FnMut(Arc<DirSnapshot>), picker_mime: Option<PickerMime>) {
     if !cancel.is_current(gen) {
         return;
     }
@@ -906,8 +968,7 @@ fn list<F: Fs + ?Sized>(fs: &F, gen: u64, path: &FsPath, view: ViewSpec, case: C
             fill_mime(&mut listing);
             let snap = snapshot(gen, path, listing, b.keys.clone(), view, false, None, start.elapsed());
             if cancel.is_current(gen) {
-                out.publish(snap);
-                wake();
+                publish(snap);
             }
             let done = Instant::now();
             next_partial = done + PARTIAL_EVERY.max((done - began) * PARTIAL_COST_FACTOR);
@@ -941,8 +1002,7 @@ fn list<F: Fs + ?Sized>(fs: &F, gen: u64, path: &FsPath, view: ViewSpec, case: C
     if cancel.is_current(gen) {
         let snap = snapshot(gen, path, listing, keys, view, true, result.err(), start.elapsed());
         if cancel.is_current(gen) {
-            out.publish(snap);
-            wake();
+            publish(snap);
         }
     }
 }
@@ -953,7 +1013,7 @@ fn on_disk(size: u64, cluster: u64) -> u64 {
     if cluster == 0 {
         0
     } else {
-        size.div_ceil(cluster) * cluster
+        size.div_ceil(cluster).saturating_mul(cluster)
     }
 }
 
@@ -979,9 +1039,9 @@ pub fn measure<F: Fs + ?Sized>(fs: &F, items: &[(FsPath, Option<u64>)], keep_goi
         let found = flit_core::archive::split(root);
         let packed = found.is_some();
         if let Some(size) = size {
-            t.size += size;
+            t.size = t.size.saturating_add(*size);
             if found.is_none_or(|(_, inner)| inner.is_empty()) {
-                t.on_disk += on_disk(*size, cluster(root));
+                t.on_disk = t.on_disk.saturating_add(on_disk(*size, cluster(root)));
             }
             continue;
         }
@@ -995,8 +1055,8 @@ pub fn measure<F: Fs + ?Sized>(fs: &F, items: &[(FsPath, Option<u64>)], keep_goi
             let mut b = ListingBuilder::new(CaseMode::Sensitive, &mut each_batch);
             if fs.read_dir(&dir, &mut b).is_err() {
                 if let Some(size) = (!packed && dir == *root).then(|| file_size(fs, root)).flatten() {
-                    t.size += size;
-                    t.on_disk += on_disk(size, unit);
+                    t.size = t.size.saturating_add(size);
+                    t.on_disk = t.on_disk.saturating_add(on_disk(size, unit));
                 }
                 continue;
             }
@@ -1011,10 +1071,10 @@ pub fn measure<F: Fs + ?Sized>(fs: &F, items: &[(FsPath, Option<u64>)], keep_goi
                 } else if e.attrs & attr::STREAM == 0 {
                     t.files += 1;
                     if packed {
-                        t.unpacked += e.size;
+                        t.unpacked = t.unpacked.saturating_add(e.size);
                     } else {
-                        t.size += e.size;
-                        t.on_disk += on_disk(e.size, unit);
+                        t.size = t.size.saturating_add(e.size);
+                        t.on_disk = t.on_disk.saturating_add(on_disk(e.size, unit));
                     }
                 }
             }
@@ -1078,13 +1138,12 @@ fn tree_stats<F: Fs + ?Sized>(fs: &F, root: &FsPath, keep_going: &(dyn Fn() -> b
         for i in 0..l.len() as u32 {
             let e = &l.entries[i as usize];
             if e.is_dir() {
-                s.folders += 1;
+                s.folders = s.folders.saturating_add(1);
                 if e.attrs & attr::LINK == 0 {
                     stack.push(dir.join(l.name(i)));
                 }
             } else if e.attrs & attr::STREAM == 0 {
-                s.size += e.size;
-                s.files += 1;
+                s.add(DirStats { size: e.size, files: 1, ..Default::default() });
             }
         }
     }

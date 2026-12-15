@@ -38,6 +38,34 @@ fn packed_names_match_the_legacy_byte_sequence_in_both_directions() {
 }
 
 #[test]
+fn wire_names_must_fit_the_listing_without_truncation() {
+    let name = vec![b'a'; u16::MAX as usize];
+    let mut batch = EntryBatch::default();
+    batch.push(&name, Meta::default());
+    let mut listing = Listing::default();
+    batch.append_to(&mut listing, false).unwrap();
+    assert_eq!(listing.name(0), name);
+    batch.push(&[name.as_slice(), b"b"].concat(), Meta::default());
+    let decoded: EntryBatch = postcard::from_bytes(&postcard::to_stdvec(&batch).unwrap()).unwrap();
+    assert!(decoded.append_to(&mut listing, false).is_err());
+    assert!(decoded.entries(true).is_err());
+    assert_eq!(listing.len(), 1);
+    assert_eq!(listing.names, name);
+}
+
+#[test]
+fn a_batch_cannot_overflow_the_existing_listing_size() {
+    let mut listing = Listing::default();
+    listing.push(b"saved", Meta { size: 2, ..Meta::default() });
+    let mut batch = EntryBatch::default();
+    batch.push(b"first", Meta { size: 1, ..Meta::default() });
+    batch.push(b"second", Meta { size: u64::MAX - 2, ..Meta::default() });
+    assert!(batch.append_to(&mut listing, false).is_err());
+    assert_eq!(listing.len(), 1);
+    assert_eq!(listing.total, 2);
+}
+
+#[test]
 fn malformed_batches_do_not_reserve_or_append_partial_entries() {
     let mut listing = Listing::default();
     listing.push(b"saved", Meta::default());

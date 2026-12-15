@@ -148,3 +148,19 @@ required-features = ["fuzzing"]
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "snapshot"
+path = "fuzz_targets/snapshot.rs"
+required-features = ["fuzzing"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "desktop_ini"
+path = "fuzz_targets/desktop_ini.rs"
+required-features = ["fuzzing"]
+test = false
+doc = false
+bench = false

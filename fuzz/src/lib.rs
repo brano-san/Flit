@@ -39,10 +39,37 @@ pub fn transport(bytes: &[u8]) {
     let mut buffer = Vec::new();
     if let Ok(entries) = transport::read_frame_limited::<_, EntryBatch>(&mut Cursor::new(bytes), &mut buffer, MAX_FRAME) {
         let _ = entries.entries(true).map(|entries| entries.count());
-        let _ = entries.entries(false).map(|entries| entries.count());
+        let mut listing = flit_core::Listing::default();
+        if entries.append_to(&mut listing, false).is_ok() {
+            assert_eq!(listing.len(), entries.len());
+            assert_eq!(listing.names, entries.names);
+            for (i, entry) in entries.entries.iter().enumerate() {
+                assert_eq!(listing.name(i as u32).len(), entry.name_len as usize);
+            }
+        } else {
+            assert!(listing.is_empty() && listing.names.is_empty());
+        }
     }
     let _ = transport::read_frame_limited::<_, instance::Request>(&mut Cursor::new(bytes), &mut buffer, MAX_FRAME);
     let _ = transport::read_frame_limited::<_, instance::Reply>(&mut Cursor::new(bytes), &mut buffer, MAX_FRAME);
+}
+
+pub fn snapshot(bytes: &[u8]) {
+    use flit_search::snapshot::{load, try_save};
+    if let Ok((volume, cp)) = load(bytes) {
+        let mut saved = Vec::new();
+        assert!(try_save(&volume, cp, &mut saved).is_ok());
+        assert!(matches!(load(&saved), Ok((again, checkpoint)) if checkpoint == cp && again.live() == volume.live()));
+    }
+}
+
+pub fn desktop_ini(bytes: &[u8]) {
+    use flit_core::desktop_ini::{parse, FolderKind};
+    let info = parse(bytes);
+    assert_eq!(FolderKind::from_u8(info.kind as u8), info.kind);
+    if let Some(name) = info.name {
+        assert!(!name.is_empty() && name.trim() == name);
+    }
 }
 
 pub fn indexd(bytes: &[u8]) {

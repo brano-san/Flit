@@ -558,7 +558,7 @@ impl DirView {
     pub fn selected_size(&self) -> u64 {
         self.selected_size.get(|| {
             let l = self.listing();
-            self.selected().map(|i| &l.entries[i as usize]).filter(|e| !e.is_dir() || e.attrs & attr::SIZE_KNOWN != 0).map(|e| e.size).sum()
+            self.selected().map(|i| &l.entries[i as usize]).filter(|e| !e.is_dir() || e.attrs & attr::SIZE_KNOWN != 0).fold(0u64, |sum, e| sum.saturating_add(e.size))
         })
     }
 
@@ -567,7 +567,7 @@ impl DirView {
     }
 
     pub fn live_size(&self) -> u64 {
-        self.live_size.get(|| self.listing().entries.iter().filter(|e| e.attrs & attr::DELETED == 0).map(|e| e.size).sum())
+        self.live_size.get(|| self.listing().entries.iter().filter(|e| e.attrs & attr::DELETED == 0).fold(0u64, |sum, e| sum.saturating_add(e.size)))
     }
 
     fn prune(&mut self) {

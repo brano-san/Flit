@@ -113,6 +113,30 @@ fn temp_dir(tag: &str) -> (std::path::PathBuf, FsPath) {
 }
 
 #[test]
+fn closed_tabs_release_their_watch_generations_after_cancellation() {
+    let (root, dir) = temp_dir("closed-tabs");
+    let (tx, rx) = crossbeam_channel::unbounded();
+    let mut watcher = DirWatcher::new(tx, Arc::new(|| {})).unwrap();
+    for tab in 1..=128 {
+        watcher.watch(tab, 3, Some(&dir));
+        watcher.watch(tab, 2, None);
+        assert!(lock(&watcher.state).by_tab.contains_key(&tab));
+        watcher.watch(tab, 3, None);
+    }
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !lock(&watcher.state).slots.is_empty() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let state = lock(&watcher.state);
+    let retained = (state.slots.len(), state.by_tab.len(), state.latest.len());
+    drop(state);
+    drop(watcher);
+    assert!(matches!(rx.recv_timeout(Duration::from_secs(5)), Err(crossbeam_channel::RecvTimeoutError::Disconnected)));
+    std::fs::remove_dir(root).unwrap();
+    assert_eq!(retained, (0, 0, 0));
+}
+
+#[test]
 fn a_stopped_watch_lives_until_its_queued_completion_is_dequeued() {
     let (root, dir) = temp_dir("stop");
     let port = unsafe { CreateIoCompletionPort(INVALID_HANDLE_VALUE, None, 0, 1) }.unwrap();

@@ -95,7 +95,8 @@ impl DirStats {
     }
 
     pub fn add(&mut self, o: DirStats) {
-        self.size += o.size;
+        self.partial |= self.size > u64::MAX - o.size;
+        self.size = self.size.saturating_add(o.size);
         self.folders = self.folders.saturating_add(o.folders);
         self.files = self.files.saturating_add(o.files);
         self.partial |= o.partial;
@@ -266,13 +267,22 @@ impl Listing {
     }
 
     pub fn mark_deleted(&mut self, i: u32) {
-        let e = &mut self.entries[i as usize];
+        let e = &self.entries[i as usize];
         if e.attrs & attr::DELETED == 0 {
             if e.attrs & attr::NESTED == 0 {
-                self.total = self.total.saturating_sub(e.size);
+                self.replace_size(i, 0);
             }
-            e.attrs |= attr::DELETED;
+            self.entries[i as usize].attrs |= attr::DELETED;
         }
+    }
+
+    fn replace_size(&mut self, i: u32, size: u64) {
+        let old = self.entries[i as usize].size;
+        self.total = if self.total == u64::MAX && size < old {
+            self.entries.iter().enumerate().filter(|(k, e)| *k != i as usize && e.attrs & (attr::NESTED | attr::DELETED) == 0).fold(size, |sum, (_, e)| sum.saturating_add(e.size))
+        } else {
+            self.total.saturating_sub(old).saturating_add(size)
+        };
     }
 
     #[inline]
@@ -286,7 +296,7 @@ impl Listing {
         let name = &self.names[off..off + len];
         let ext_len = if meta.attrs & attr::DIR != 0 { 0 } else { name::ext_len(name) };
         if meta.attrs & attr::NESTED == 0 {
-            self.total += meta.size;
+            self.total = self.total.saturating_add(meta.size);
         }
         self.entries.push(Entry { size: meta.size, modified: meta.modified, created: meta.created, accessed: 0, name_off: off as u32, attrs: meta.attrs, name_len: len as u16, ext_len: ext_len as u16, tags: 0 });
         (self.entries.len() - 1) as u32
@@ -310,10 +320,10 @@ impl Listing {
                 *stats = 0;
             }
         }
-        let e = &mut self.entries[i as usize];
-        if e.attrs & (attr::NESTED | attr::DELETED) == 0 {
-            self.total = self.total.saturating_sub(e.size) + m.size;
+        if self.entries[i as usize].attrs & (attr::NESTED | attr::DELETED) == 0 {
+            self.replace_size(i, m.size);
         }
+        let e = &mut self.entries[i as usize];
         let nested = e.attrs & attr::NESTED;
         e.set_meta(Meta { attrs: m.attrs | nested, ..m });
     }
@@ -324,7 +334,7 @@ impl Listing {
 
     pub fn append(&mut self, part: Listing) {
         let base = self.names.len() as u32;
-        self.total += part.total;
+        self.total = self.total.saturating_add(part.total);
         self.nested += part.nested;
         self.names.extend_from_slice(&part.names);
         self.entries.extend(part.entries.into_iter().map(|mut e| {

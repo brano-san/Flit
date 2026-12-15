@@ -247,6 +247,14 @@ fn fs_path(p: &Path) -> FsPath {
 }
 
 #[test]
+fn large_property_totals_saturate_for_a_selection() {
+    let t = Temp::new("max-selection");
+    let items = [(fs_path(&t.path().join("a")), Some(u64::MAX)), (fs_path(&t.path().join("b")), Some(1))];
+    let totals = LinuxFs.measure(&items, &|| true, &mut |_| {});
+    assert_eq!(totals.size, u64::MAX);
+}
+
+#[test]
 fn size_on_disk_counts_the_blocks_files_really_take() {
     use std::os::unix::fs::MetadataExt;
     let t = Temp::new("on-disk");
