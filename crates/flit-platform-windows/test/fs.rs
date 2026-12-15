@@ -177,6 +177,29 @@ fn names_the_file_system_of_a_path() {
 }
 
 #[test]
+fn compact_and_tagged_directory_records_return_the_same_files_and_metadata() {
+    let t = Temp::new("directory-records");
+    t.dir("каталог");
+    t.file("é😀.txt", 183);
+    t.file(".hidden", 17);
+    let read = |record| {
+        let h = Handle(open_dir(&fs_path(&t.0), FILE_LIST_DIRECTORY.0, false).unwrap());
+        let mut buf = vec![0; BUFFER / 8];
+        assert!(query_dir(h.0, &mut buf, true, record).unwrap());
+        let mut files = std::collections::BTreeMap::new();
+        each_entry(&buf, record, &mut |name, meta, id, accessed, reparse| {
+            assert_eq!(id == 0, record == DirectoryRecord::Full);
+            files.insert(String::from_utf16(name).unwrap(), (meta, accessed, reparse));
+        });
+        files
+    };
+    let compact = read(DirectoryRecord::Full);
+    assert_eq!(compact.len(), 3);
+    assert_eq!(compact["é😀.txt"].0.size, 183);
+    assert_eq!(compact, read(DirectoryRecord::WithId));
+}
+
+#[test]
 fn large_folders_listed_in_parallel_chunks_keep_every_entry_once() {
     let t = Temp::new("parallel-list");
     let names: Vec<String> = (0..12_000).map(|k| format!("{k} {}.txt", "Длинное имя файла для проверки параллельного чтения ".repeat(3))).collect();
