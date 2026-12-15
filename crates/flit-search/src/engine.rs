@@ -714,6 +714,16 @@ impl ResultSet {
         self.rows.len()
     }
 
+    fn direct<'a>(&'a self, e: &'a Engine) -> Option<(&'a VolumeIndex, &'a [u32], bool)> {
+        let [stream] = &self.streams[..] else { return None };
+        let v = &e.volumes[stream.vol];
+        match &stream.kind {
+            Kind::List(ids) => Some((v, ids, false)),
+            Kind::Perm(None) => Some((v, &v.perms[order_of(self.sort.key) as usize], self.sort.descending)),
+            Kind::Perm(Some(_)) => None,
+        }
+    }
+
     fn ensure(&mut self, e: &Engine, to: usize) {
         let order = order_of(self.sort.key);
         let desc = self.sort.descending;
@@ -873,30 +883,13 @@ impl Engine {
             dirs.push(dir);
         };
         let (from, to) = (from as usize, to as usize);
-        let direct = if let [stream] = &rs.streams[..] {
-            let volume = &self.volumes[stream.vol];
-            match &stream.kind {
-                Kind::List(ids) => Some((volume, &ids[from..to], false)),
-                Kind::Perm(None) => {
-                    let perm = &volume.perms[order_of(rs.sort.key) as usize];
-                    let to = to.min(perm.len());
-                    let from = from.min(to);
-                    if rs.sort.descending {
-                        Some((volume, &perm[perm.len() - to..perm.len() - from], true))
-                    } else {
-                        Some((volume, &perm[from..to], false))
-                    }
-                }
-                Kind::Perm(Some(_)) => None,
-            }
-        } else {
-            None
-        };
-        if let Some((volume, ids, reverse)) = direct {
+        if let Some((volume, ids, reverse)) = rs.direct(self) {
+            let to = to.min(ids.len());
+            let from = from.min(to);
             if reverse {
-                ids.iter().rev().for_each(|&i| push(volume, i));
+                ids[ids.len() - to..ids.len() - from].iter().rev().for_each(|&i| push(volume, i));
             } else {
-                ids.iter().for_each(|&i| push(volume, i));
+                ids[from..to].iter().for_each(|&i| push(volume, i));
             }
         } else {
             rs.ensure(self, to);
@@ -952,10 +945,20 @@ impl Engine {
         if rs.sort.key != SortKey::Path || rs.total > MAX_GROUPED || rs.total == 0 {
             return None;
         }
-        rs.ensure(self, rs.total as usize);
-        let parent = |&(vol, i): &(u32, u32)| (vol, self.volumes[vol as usize].parents[i as usize]);
         let mut starts = vec![0];
-        starts.extend(rs.rows.windows(2).enumerate().filter(|(_, w)| parent(&w[0]) != parent(&w[1])).map(|(k, _)| k as u64 + 1));
+        if let Some((v, ids, reverse)) = rs.direct(self) {
+            let gaps = ids.windows(2).enumerate().filter(|(_, w)| v.parents[w[0] as usize] != v.parents[w[1] as usize]);
+            if reverse {
+                starts.extend(gaps.rev().map(|(k, _)| (ids.len() - k - 1) as u64));
+            } else {
+                starts.extend(gaps.map(|(k, _)| k as u64 + 1));
+            }
+        } else {
+            rs.rows.reserve_exact((rs.total as usize).saturating_sub(rs.rows.len()));
+            rs.ensure(self, rs.total as usize);
+            let parent = |&(vol, i): &(u32, u32)| (vol, self.volumes[vol as usize].parents[i as usize]);
+            starts.extend(rs.rows.windows(2).enumerate().filter(|(_, w)| parent(&w[0]) != parent(&w[1])).map(|(k, _)| k as u64 + 1));
+        }
         Some(starts)
     }
 

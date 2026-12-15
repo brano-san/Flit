@@ -638,3 +638,27 @@ fn child_counts_include_uncommitted_moves_and_do_not_leak_into_clones() {
     e.volumes[0].commit();
     assert_eq!(names(&e, "empty:true", SortKey::Name, false), [r"C:\Projects\src"]);
 }
+
+#[test]
+fn path_group_boundaries_match_materialized_rows_in_both_directions() {
+    let mut e = sample();
+    for volumes in [2, 1] {
+        e.volumes.truncate(volumes);
+        for text in ["", "report", "r"] {
+            for descending in [false, true] {
+                let query = parse(text, clock()).unwrap();
+                let sort = Sort { key: SortKey::Path, descending };
+                let mut rs = e.search(&query, sort, &|| false).unwrap();
+                let groups = e.groups(&mut rs).unwrap();
+                if volumes == 1 {
+                    assert_eq!(rs.materialized(), 1);
+                }
+                let (_, dirs) = e.rows(&mut rs, 0, MAX_ROWS);
+                let mut expected = vec![0];
+                expected.extend(dirs.windows(2).enumerate().filter(|(_, w)| w[0] != w[1]).map(|(k, _)| k as u64 + 1));
+                assert_eq!(groups, expected, "{volumes}, {text}, {descending}");
+                assert_eq!(e.groups(&mut rs).unwrap(), expected);
+            }
+        }
+    }
+}
