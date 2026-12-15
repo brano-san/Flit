@@ -282,7 +282,7 @@ fn directory_permissions_hide_and_restore_watched_children_without_mtime_changes
         v.commit();
         size_of(&v, b"inside.txt")
     };
-    std::fs::set_permissions(&docs, std::fs::Permissions::from_mode(0)).unwrap();
+    std::fs::set_permissions(&docs, std::fs::Permissions::from_mode(0o000)).unwrap();
     let denied = std::fs::read_dir(&docs).is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied);
     let hidden = refresh();
     std::fs::set_permissions(&docs, original.permissions()).unwrap();
