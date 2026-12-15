@@ -548,20 +548,57 @@ fn folder_sizes_applied_in_one_batch_match_one_by_one() {
     assert_eq!(batch.rows(), expected.as_slice());
 }
 
-#[test]
-fn flat_snapshot_releases_tree_links_and_roots_even_before_a_mode_change() {
+fn nested_snapshot(children: usize, group: GroupField) -> Arc<DirSnapshot> {
     let mut s = snap(&[]);
     let data = Arc::make_mut(&mut s);
     data.listing.push(b"root", Meta { attrs: attr::DIR, ..Default::default() });
-    for i in 0..4096 {
+    for i in 0..children {
         data.listing.push_nested(format!("item{i}").as_bytes(), Meta::default(), 0, b"root");
     }
     data.view.tree = true;
+    data.view.group.field = group;
     for i in 0..data.listing.len() as u32 {
         data.keys.push(data.listing.name(i));
         data.order.push(i);
     }
-    let mut v = DirView::new(s);
+    s
+}
+
+#[test]
+fn small_nested_replacement_releases_spare_tree_storage_but_collapse_keeps_it() {
+    let mut v = DirView::new(nested_snapshot(4096, GroupField::Size));
+    let open = || Some(FxHashSet::from_iter([b"root".to_vec()]));
+    let capacity = |v: &DirView| {
+        let tree = v.tree.as_ref().unwrap();
+        (tree.links.capacity(), tree.roots.capacity())
+    };
+    v.set_shape(open(), FxHashSet::default());
+    let large = capacity(&v);
+    assert!(large.0 >= 4097 && large.1 >= 4097);
+    v.set_shape(Some(FxHashSet::default()), FxHashSet::default());
+    assert_eq!(capacity(&v), large);
+    v.set_shape(open(), FxHashSet::default());
+    v.replace(nested_snapshot(1, GroupField::Size));
+    assert_eq!(v.rows(), [0, 1]);
+    let small = capacity(&v);
+    assert!(small.0 < 4096 && small.1 < 4096, "{small:?}");
+}
+
+#[test]
+fn ungrouped_tree_does_not_store_a_second_row_array_for_group_roots() {
+    let mut v = DirView::new(nested_snapshot(4096, GroupField::None));
+    v.set_shape(Some(FxHashSet::from_iter([b"root".to_vec()])), FxHashSet::default());
+    assert_eq!(v.rows().len(), 4097);
+    assert_eq!(v.tree.as_ref().unwrap().roots.capacity(), 0);
+    v.replace(nested_snapshot(4096, GroupField::Size));
+    assert_eq!(v.tree.as_ref().unwrap().roots.len(), 4097);
+    v.replace(nested_snapshot(4096, GroupField::None));
+    assert_eq!(v.tree.as_ref().unwrap().roots.capacity(), 0);
+}
+
+#[test]
+fn flat_snapshot_releases_tree_links_and_roots_even_before_a_mode_change() {
+    let mut v = DirView::new(nested_snapshot(4096, GroupField::Size));
     v.set_shape(Some(FxHashSet::from_iter([b"root".to_vec()])), FxHashSet::default());
     let tree = v.tree.as_ref().unwrap();
     assert_eq!((tree.links.len(), tree.roots.len()), (4097, 4097));

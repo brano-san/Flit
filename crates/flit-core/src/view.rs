@@ -144,6 +144,14 @@ struct TreeLink {
     child: u32,
 }
 
+fn clear_for_order<T>(buffer: &mut Vec<T>, len: usize) {
+    if buffer.capacity() >= 4096 && len <= buffer.capacity() / 8 {
+        *buffer = Vec::new();
+    } else {
+        buffer.clear();
+    }
+}
+
 impl TreeRows {
     fn build_links(&mut self, l: &Listing, order: &[u32], sep: u8) {
         let mut heads = FxHashMap::default();
@@ -161,10 +169,12 @@ impl TreeRows {
         }
     }
 
-    fn collect(&mut self, l: &Listing, order: &[u32], sep: u8, rows: &mut Vec<u32>, keep: impl Fn(u32) -> bool) {
+    fn collect(&mut self, l: &Listing, order: &[u32], sep: u8, rows: &mut Vec<u32>, grouped: bool, keep: impl Fn(u32) -> bool) {
         if self.open.is_empty() {
             rows.extend(order.iter().copied().filter(|&i| l.folder(i).is_empty() && keep(i)));
-            self.roots.extend_from_slice(rows);
+            if grouped {
+                self.roots.extend_from_slice(rows);
+            }
             return;
         }
         if self.links.is_empty() {
@@ -182,7 +192,9 @@ impl TreeRows {
             let branch = if root == u32::MAX { i } else { root };
             if keep(i) {
                 rows.push(i);
-                self.roots.push(branch);
+                if grouped {
+                    self.roots.push(branch);
+                }
             }
             if link.child != u32::MAX && self.open.contains(l.folder(order[link.child as usize])) {
                 if link.next != u32::MAX {
@@ -336,17 +348,19 @@ impl DirView {
         Counts { dirs: (packed >> 32) as usize, files: (packed & 0xFFFF_FFFF) as usize }
     }
 
-    fn reshape(&mut self) {
+    fn reshape(&mut self, grouped: bool) {
         let mut rows = self.shaped.take().unwrap_or_default();
         let l = &self.snap.listing;
         let sep = self.separator();
         let nested = l.nested > 0 && self.snap.view.tree;
         if let Some(tree) = &mut self.tree {
             tree.dirty = false;
-            if nested {
-                tree.roots.clear();
+            if nested && grouped {
+                clear_for_order(&mut tree.roots, self.snap.order.len());
             } else {
                 tree.roots = Vec::new();
+            }
+            if !nested {
                 tree.links = Vec::new();
             }
         }
@@ -367,7 +381,7 @@ impl DirView {
         };
         rows.clear();
         match tree {
-            Some(tree) => tree.collect(l, &self.snap.order, sep, &mut rows, keep),
+            Some(tree) => tree.collect(l, &self.snap.order, sep, &mut rows, grouped, keep),
             None => rows.extend(self.base_rows().iter().copied().filter(|&i| keep(i))),
         }
         if rows.capacity() >= 4096 && rows.len() <= rows.capacity() / 8 {
@@ -471,7 +485,7 @@ impl DirView {
 
     fn regroup(&mut self) {
         if let Some(tree) = &mut self.tree {
-            tree.links.clear();
+            clear_for_order(&mut tree.links, self.snap.order.len());
         }
         self.regroup_rows();
     }
@@ -483,10 +497,11 @@ impl DirView {
         self.all.clear();
         self.groups.clear();
         self.shown = None;
-        self.reshape();
         let view = self.snap.view;
         let field = view.group.field;
-        if field == GroupField::None && self.snap.listing.saved_servers == 0 {
+        let grouped = field != GroupField::None || self.snap.listing.saved_servers != 0;
+        self.reshape(grouped);
+        if !grouped {
             self.groups = Vec::new();
             return;
         }
