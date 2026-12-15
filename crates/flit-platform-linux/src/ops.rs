@@ -9,12 +9,13 @@ use flit_core::FsPath;
 use flit_platform::transfer::{Children, Mode, Outcome as Res, Pairs};
 use flit_platform::{Fs, Job, OpOutcome, PlatformError, CANCELLED};
 use flit_proto::listing::check_name;
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::ffi::{CStr, CString};
 use std::io::{self, Write};
 use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
+use std::rc::Rc;
 use std::time::Instant;
 
 mod access;
@@ -39,8 +40,31 @@ struct Tally {
     bytes: u64,
 }
 
-struct Top {
+struct Parent {
     dir: OwnedFd,
+    dev: OnceCell<u64>,
+}
+
+impl AsRawFd for Parent {
+    fn as_raw_fd(&self) -> RawFd {
+        self.dir.as_raw_fd()
+    }
+}
+
+impl Parent {
+    fn device(&self) -> io::Result<u64> {
+        if let Some(&dev) = self.dev.get() {
+            return Ok(dev);
+        }
+        let dev = node_at(self.as_raw_fd(), c".", false)?.dev;
+        Ok(*self.dev.get_or_init(|| dev))
+    }
+}
+
+type LastParent = Option<(FsPath, Rc<Parent>)>;
+
+struct Top {
+    dir: Rc<Parent>,
     name: CString,
     node: Node,
     parent_dev: u64,
@@ -312,11 +336,14 @@ fn free_space(fd: RawFd) -> Option<u64> {
 }
 
 fn top(p: &FsPath) -> io::Result<Top> {
-    let parent = p.parent().filter(|_| !p.is_root() && p.kind() == PathKind::Unix).ok_or_else(|| errno(libc::EINVAL))?;
-    let dir = open_dir(host(&parent).ok_or_else(|| errno(libc::EINVAL))?)?;
+    batch_top(p, &mut None)
+}
+
+fn batch_top(p: &FsPath, last: &mut LastParent) -> io::Result<Top> {
+    let dir = batch_parent(p, false, last)?;
     let name = cstring(p.file_name())?;
     let node = node_at(dir.as_raw_fd(), &name, false)?;
-    let parent_dev = node_at(dir.as_raw_fd(), c".", false)?.dev;
+    let parent_dev = dir.device()?;
     Ok(Top { dir, name, node, parent_dev })
 }
 
@@ -328,16 +355,29 @@ fn deletable_instead(item: &FsPath, e: &io::Error) -> bool {
     !matches!(e.raw_os_error(), Some(libc::ENOENT | libc::EINVAL | libc::EROFS)) && top(item).is_ok_and(|t| !t.node.mounted_on(t.parent_dev))
 }
 
-fn open_parent(to: &FsPath, create: bool) -> io::Result<OwnedFd> {
-    let parent = to.parent().filter(|_| !to.is_root()).ok_or_else(|| errno(libc::EINVAL))?;
+fn open_parent(to: &FsPath, create: bool) -> io::Result<Rc<Parent>> {
+    batch_parent(to, create, &mut None)
+}
+
+fn batch_parent(to: &FsPath, create: bool, last: &mut LastParent) -> io::Result<Rc<Parent>> {
+    let parent = to.parent().filter(|_| !to.is_root() && to.kind() == PathKind::Unix).ok_or_else(|| errno(libc::EINVAL))?;
+    if let Some((path, dir)) = last {
+        if *path == parent {
+            return Ok(dir.clone());
+        }
+    }
+    *last = None;
     let dir = host(&parent).ok_or_else(|| errno(libc::EINVAL))?;
-    match open_dir(dir) {
+    let dir = match open_dir(dir) {
         Err(e) if create && e.raw_os_error() == Some(libc::ENOENT) => {
             std::fs::create_dir_all(dir)?;
             open_dir(dir)
         }
         r => r,
-    }
+    }?;
+    let opened = Rc::new(Parent { dir, dev: OnceCell::new() });
+    *last = Some((parent, opened.clone()));
+    Ok(opened)
 }
 
 struct Engine<'a> {
@@ -452,18 +492,23 @@ impl<'a> Engine<'a> {
         });
     }
 
-    fn tops(&mut self, items: &[FsPath]) -> Vec<Option<Top>> {
+    fn tops<'b>(&mut self, items: impl IntoIterator<Item = &'b FsPath>) -> Vec<Option<Top>> {
+        let mut last = None;
         items
-            .iter()
+            .into_iter()
             .map(|p| loop {
-                match top(p) {
+                match batch_top(p, &mut last) {
                     Ok(t) => break Some(t),
                     Err(e) if e.raw_os_error() == Some(libc::ENOENT) => {
                         self.note(format!("{}: the item no longer exists", p.display()));
                         break None;
                     }
-                    Err(e) if self.trouble(p, &e) => {}
-                    Err(_) => break None,
+                    Err(e) => {
+                        last = None;
+                        if !self.trouble(p, &e) {
+                            break None;
+                        }
+                    }
                 }
             })
             .collect()
@@ -519,22 +564,20 @@ impl<'a> Engine<'a> {
         }
     }
 
-    fn fat_safe_dst(&mut self, dir: RawFd, dst: &FsPath) -> Option<FsPath> {
-        let fs = self.dest_fs(dir)?;
-        (limits::windows_names(&fs) && limits::bad_name(dst.file_name()).is_some()).then(|| sibling(dst, &limits::fat_safe(dst.file_name())))
-    }
-
     fn bad_name_at(&mut self, dir: RawFd, name: &[u8]) -> Option<BadName> {
         let fs = self.dest_fs(dir)?;
         limits::windows_names(&fs).then(|| limits::bad_name(name)).flatten()
     }
 
-    fn fits(&mut self, ddir: RawFd, src: &FsPath, dst: &FsPath, node: &Node) -> bool {
+    fn fits(&mut self, ddir: RawFd, src: &FsPath, dst: &mut FsPath, node: &Node) -> bool {
         let Some(fs) = self.dest_fs(ddir) else { return true };
-        if let Some(bad) = limits::windows_names(&fs).then(|| limits::bad_name(dst.file_name())).flatten() {
-            self.note(limits::bad_name_error(dst, bad));
-            self.skip(node);
-            return false;
+        if limits::windows_names(&fs) && limits::bad_name(dst.file_name()).is_some() {
+            *dst = sibling(dst, &limits::fat_safe(dst.file_name()));
+            if let Some(bad) = limits::bad_name(dst.file_name()) {
+                self.note(limits::bad_name_error(dst, bad));
+                self.skip(node);
+                return false;
+            }
         }
         let Some(limit) = limits::max_file_size(&fs).filter(|&l| node.kind() == libc::S_IFREG && limits::exceeds(node.size, Some(l))) else { return true };
         let unasked = self.job.ctl().policy().is_some();
@@ -837,10 +880,7 @@ impl<'a> Engine<'a> {
             self.note(format!("{}: the destination folder is inside the source folder", src.display()));
             return Res::Nothing;
         }
-        if let Some(safe) = (mode != Mode::Move).then(|| self.fat_safe_dst(ddir, &dst)).flatten() {
-            dst = safe;
-        }
-        if mode != Mode::Move && !self.fits(ddir, src, &dst, node) {
+        if mode != Mode::Move && !self.fits(ddir, src, &mut dst, node) {
             return Res::Nothing;
         }
         let group = self.job.has_companions(src);
@@ -1044,15 +1084,15 @@ impl<'a> Engine<'a> {
 
     fn moves(&mut self, pairs: &[(FsPath, FsPath)], make_parents: bool) -> Vec<Option<FsPath>> {
         self.preparing();
-        let froms: Vec<FsPath> = pairs.iter().map(|(f, _)| f.clone()).collect();
-        let tops = self.tops(&froms);
+        let tops = self.tops(pairs.iter().map(|(from, _)| from));
+        let mut last = None;
         let mut dests = Vec::with_capacity(pairs.len());
         let mut total = Tally::default();
         let mut far: Vec<(u64, usize, u64)> = Vec::new();
         for ((_, to), t) in pairs.iter().zip(&tops) {
             let fd = match t {
                 Some(_) => loop {
-                    match open_parent(to, make_parents) {
+                    match batch_parent(to, make_parents, &mut last) {
                         Ok(fd) => break Some(fd),
                         Err(e) if self.trouble(to, &e) => {}
                         Err(_) => break None,
@@ -1061,7 +1101,7 @@ impl<'a> Engine<'a> {
                 None => None,
             };
             if let (Some(t), Some(fd)) = (t, &fd) {
-                match node_at(fd.as_raw_fd(), c".", false).map(|d| d.dev).ok().filter(|&dev| dev != t.node.dev) {
+                match fd.device().ok().filter(|&dev| dev != t.node.dev) {
                     Some(dev) => {
                         let mut moved = Tally::default();
                         self.tally(t.dir.as_raw_fd(), &t.name, &t.node, false, &mut moved);
