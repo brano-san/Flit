@@ -197,23 +197,48 @@ fn skip_to(src: &mut impl BufRead, byte: u8) -> Option<()> {
     }
 }
 
-fn read_until(src: &mut impl BufRead, byte: u8, cap: usize, out: &mut Vec<u8>) -> Option<bool> {
+fn skip_comment(src: &mut impl BufRead) -> Option<()> {
+    let mut previous = [0; 2];
     loop {
         let buf = src.fill_buf().ok()?;
         if buf.is_empty() {
-            return Some(false);
+            return None;
+        }
+        for (i, &b) in buf.iter().enumerate() {
+            if b == b'>' && previous == *b"--" {
+                src.consume(i + 1);
+                return Some(());
+            }
+            previous = [previous[1], b];
+        }
+        let n = buf.len();
+        src.consume(n);
+    }
+}
+
+enum ReadEnd {
+    Delimiter,
+    Limit,
+    Eof,
+}
+
+fn read_until(src: &mut impl BufRead, byte: u8, cap: usize, out: &mut Vec<u8>) -> Option<ReadEnd> {
+    loop {
+        let buf = src.fill_buf().ok()?;
+        if buf.is_empty() {
+            return Some(ReadEnd::Eof);
         }
         let (take, found) = match buf.iter().position(|&b| b == byte) {
             Some(at) => (at, true),
             None => (buf.len(), false),
         };
         if out.len().saturating_add(take) > cap {
-            return None;
+            return Some(ReadEnd::Limit);
         }
         out.extend_from_slice(buf.get(..take).unwrap_or(&[]));
         src.consume(if found { take + 1 } else { take });
         if found {
-            return Some(true);
+            return Some(ReadEnd::Delimiter);
         }
     }
 }
@@ -244,19 +269,34 @@ fn find_binary(src: &mut impl BufRead, id: &str, encoding: &'static Encoding) ->
     loop {
         skip_to(src, b'<')?;
         let ahead = src.fill_buf().ok()?;
+        if ahead.first() == Some(&b'!') {
+            let mut prefix = [0; 3];
+            src.read_exact(&mut prefix).ok()?;
+            if prefix == *b"!--" {
+                skip_comment(src)?;
+            }
+            continue;
+        }
         let probe = ahead.get(..ahead.len().min(24)).unwrap_or(&[]);
         if probe.len() >= 24 && !probe.windows(6).any(|w| w.eq_ignore_ascii_case(b"binary")) {
             continue;
         }
         tag.clear();
-        if !read_until(src, b'>', MAX_TAG, &mut tag)? {
-            return None;
+        match read_until(src, b'>', MAX_TAG, &mut tag)? {
+            ReadEnd::Eof => return None,
+            ReadEnd::Limit => {
+                skip_to(src, b'>')?;
+                continue;
+            }
+            ReadEnd::Delimiter => {}
         }
         if tag.last() == Some(&b'/') || binary_id(&tag, encoding).as_deref() != Some(id) {
             continue;
         }
         let mut data = Vec::new();
-        read_until(src, b'<', cap, &mut data)?;
+        if matches!(read_until(src, b'<', cap, &mut data)?, ReadEnd::Limit) {
+            return None;
+        }
         return base64(&data);
     }
 }

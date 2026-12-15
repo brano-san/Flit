@@ -97,6 +97,43 @@ fn fbz_and_utf8_files_go_through_the_file_entry_point() {
 }
 
 #[test]
+fn long_markup_at_buffer_boundaries_keeps_the_fb2_and_fbz_cover() {
+    let mut missing = Vec::new();
+    let xml = fb2(0, true).replace("windows-1251", "utf-8");
+    let (before, after) = xml.split_once("</section>").unwrap();
+    for offset in [8167, 8168, 8180, 8191, 8192, 65524, 65536, 73716] {
+        let padding = "x".repeat(offset - before.len() - "<p></p>".len());
+        let book = format!("{before}<p>{padding}</p><!--{}--></section>{after}", "z".repeat(5000));
+        let plain = read_stream(Cursor::new(book.as_bytes())).unwrap();
+        let mut zip = Zipped::open(Cursor::new(zip_of(&[("book.fb2", book.as_bytes())]))).unwrap();
+        let zipped = read_zipped(&mut zip).unwrap();
+        for (format, found) in [("fb2", plain), ("fbz", zipped)] {
+            if cover_size(&found) != Some((6, 9)) {
+                missing.push((format, offset));
+            }
+        }
+    }
+    assert!(missing.is_empty(), "{missing:?}");
+}
+
+#[test]
+fn oversized_unrelated_tags_do_not_end_the_cover_search() {
+    let xml = fb2(0, true).replace("windows-1251", "utf-8");
+    let book = xml.replace("</section>", &format!(r#"<p id="binary-{}">more</p></section>"#, "a".repeat(MAX_TAG)));
+    let found = read_stream(Cursor::new(book.as_bytes())).unwrap();
+    assert_eq!(cover_size(&found), Some((6, 9)));
+}
+
+#[test]
+fn cover_search_ignores_binary_examples_inside_split_comments() {
+    let markup = format!(r#"<!--{} > <binary id="photo">AAAA</binary> --><binary id="photo">aGk=</binary>"#, "x".repeat(5000));
+    for capacity in [1, 2, 3, 7, 24, 8192] {
+        let mut reader = BufReader::with_capacity(capacity, markup.as_bytes());
+        assert_eq!(find_binary(&mut reader, "photo", UTF_8).as_deref(), Some(&b"hi"[..]), "{capacity}");
+    }
+}
+
+#[test]
 fn books_without_coverpage_skip_the_binaries() {
     let f = read_stream(Cursor::new(cp1251(&fb2(5, false)))).unwrap();
     assert!(f.cover.is_none());
