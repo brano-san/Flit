@@ -986,6 +986,36 @@ fn slow_network_discovery_publishes_to_the_ui_while_local_folders_stay_available
 }
 
 #[test]
+fn rejected_remote_workers_report_a_terminal_listing_instead_of_waiting() {
+    let (events, _) = unbounded();
+    let (wake, woke) = unbounded();
+    let provider = LocalProvider::new::<_, NoWatch, NoShell>(
+        fs(),
+        1,
+        events,
+        Arc::new(move || {
+            let _ = wake.send(());
+        }),
+    )
+    .unwrap();
+    for rejected in ["flit-fs-remote", "flit-fs-remote-watchdog"] {
+        let (slot, cancel) = (Arc::new(SnapshotSlot::default()), GenToken::default());
+        cancel.set(1);
+        REFUSE_THREAD.set(rejected);
+        provider.submit(request(1, r"\\srv\share", &slot, &cancel));
+        REFUSE_THREAD.set("");
+        woke.recv_timeout(Duration::from_secs(2)).unwrap();
+        let snapshot = slot.take().unwrap();
+        assert!(snapshot.done && snapshot.error.is_some());
+        assert_eq!(snapshot.gen, 1);
+    }
+}
+
+thread_local! {
+    pub(super) static REFUSE_THREAD: std::cell::Cell<&'static str> = const { std::cell::Cell::new("") };
+}
+
+#[test]
 fn a_silent_share_reports_not_responding_until_it_answers() {
     let (release, gate) = bounded::<()>(0);
     let fs: Arc<dyn Fs> = Arc::new(HangFs(Mutex::new(Some(gate))));

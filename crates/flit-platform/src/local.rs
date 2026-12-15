@@ -274,6 +274,10 @@ pub struct LocalProvider {
 }
 
 fn spawn(name: String, body: impl FnOnce() + Send + 'static) -> Result<(), PlatformError> {
+    #[cfg(test)]
+    if tests::REFUSE_THREAD.get() == name {
+        return Err(PlatformError::new(-1, "thread creation refused"));
+    }
     std::thread::Builder::new().name(name.clone()).spawn(body).map(drop).map_err(|e| PlatformError::new(-1, format!("cannot start {name}: {e}")))
 }
 
@@ -723,24 +727,33 @@ fn list_remote(fs: Arc<dyn Fs>, mut job: ListJob, watch: Sender<WatchCmd>, wake:
         seen.store(true, Ordering::Release);
         inner()
     });
-    let (arm_cancel, worker_watch) = (cancel.clone(), watch.clone());
+    let arm_cancel = cancel.clone();
+    let report = move |error, elapsed| {
+        if !heard.load(Ordering::Acquire) && cancel.is_current(gen) {
+            out.publish(snapshot(gen, &path, Listing::default(), SortKeys::new(case), view, true, Some(error), elapsed));
+            wake();
+        }
+    };
+    let failed = |e: PlatformError| {
+        tracing::warn!("cannot start network listing: {e}");
+        report(FsError { kind: FsErrorKind::Unavailable, code: e.code }, Duration::ZERO);
+    };
+    let timed_out = report.clone();
+    spawn("flit-fs-remote-watchdog".into(), move || {
+        if matches!(done.recv_timeout(timeout), Err(crossbeam_channel::RecvTimeoutError::Timeout)) {
+            timed_out(FsError::not_responding(), timeout);
+        }
+    })
+    .map_err(failed)?;
     spawn("flit-fs-remote".into(), move || {
-        run_list(&*fs, job, &worker_watch, &traced);
+        run_list(&*fs, job, &watch, &traced);
         if let Some(dir) = arm.filter(|_| arm_cancel.is_current(gen)) {
             let (armed, _) = bounded(1);
-            let _ = worker_watch.send(WatchCmd::Arm { tab, gen, path: dir, cancel: arm_cancel, armed });
+            let _ = watch.send(WatchCmd::Arm { tab, gen, path: dir, cancel: arm_cancel, armed });
         }
         let _ = finished.send(());
     })
-    .map_err(drop)?;
-    spawn("flit-fs-remote-watchdog".into(), move || {
-        let late = done.recv_timeout(timeout).is_err();
-        if late && !heard.load(Ordering::Acquire) && cancel.is_current(gen) {
-            out.publish(snapshot(gen, &path, Listing::default(), SortKeys::new(case), view, true, Some(FsError::not_responding()), timeout));
-            wake();
-        }
-    })
-    .map_err(drop)
+    .map_err(failed)
 }
 
 fn run_list<F: Fs + ?Sized>(fs: &F, job: ListJob, watch: &Sender<WatchCmd>, wake: &Wake) {
