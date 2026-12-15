@@ -265,8 +265,9 @@ impl NameFilter {
         }
         self.rows = prev.rows;
         self.rows.retain(|&i| self.matched[i as usize]);
-        if self.rows.is_empty() {
-            self.rows = Vec::new();
+        let capacity = self.rows.capacity();
+        if self.rows.is_empty() || (capacity >= PARALLEL_FROM && self.rows.len() <= capacity / 8) {
+            self.rows.shrink_to_fit();
         }
     }
 

@@ -32,7 +32,7 @@ fn added(name: &str) -> DirChange {
 }
 
 #[test]
-fn empty_refinement_releases_the_large_row_buffer_and_allows_retyping() {
+fn sparse_and_empty_refinements_release_the_large_row_buffer_and_allow_retyping() {
     let mut listing = Listing::default();
     for i in 0..PARALLEL_FROM {
         listing.push(format!("r{i:06}").as_bytes(), Meta::default());
@@ -41,13 +41,26 @@ fn empty_refinement_releases_the_large_row_buffer_and_allows_retyping() {
     let mut broad = NameFilter::new("r").unwrap();
     broad.sync(&listing, &order);
     assert_eq!(broad.rows(), order);
-    let mut empty = NameFilter::new("rx").unwrap();
-    empty.refine(broad, &listing, &order);
+    let mut single = NameFilter::new("r000000").unwrap();
+    single.refine(broad, &listing, &order);
+    assert_eq!(single.rows(), [0]);
+    assert_eq!(single.rows.capacity(), 1);
+    let mut empty = NameFilter::new("r000000x").unwrap();
+    empty.refine(single, &listing, &order);
     assert!(empty.rows().is_empty());
     assert_eq!(empty.rows.capacity(), 0);
     let mut again = NameFilter::new("r").unwrap();
     again.sync(&listing, &order);
     assert_eq!(again.rows(), order);
+    let mut empty = NameFilter::new("rx").unwrap();
+    empty.refine(again, &listing, &order);
+    assert_eq!(empty.rows.capacity(), 0);
+
+    let mut view = DirView::new(snap(&["r000000", "r000001"]));
+    for (query, expected) in [("r", 2), ("r000000", 1), ("r000000x", 0), ("r000000", 1), ("r", 2), ("rx", 0), ("", 2)] {
+        view.set_filter(query);
+        assert_eq!(view.rows().len(), expected, "{query}");
+    }
 }
 
 #[test]
