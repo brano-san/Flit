@@ -668,17 +668,20 @@ impl Stream {
                 (perm, bits.as_deref(), v.pending() == 0 && v.len() <= perm.len().saturating_mul(2))
             }
         };
-        let n = if sequential { v.len() } else { indices.len() };
-        for at in 0..n {
+        let accept = |(at, i): (usize, u32)| {
             if at.is_multiple_of(MIN_CHUNK) && cancel() {
                 return None;
             }
-            let i = if sequential { at as u32 } else { indices[at] };
             if (!sequential || v.listed(i)) && bits.is_none_or(|b| b.get(i as usize / 64).is_some_and(|w| w & (1 << (i % 64)) != 0)) {
                 visit(i);
             }
+            Some(())
+        };
+        if sequential {
+            (0..v.len() as u32).enumerate().try_for_each(accept)
+        } else {
+            indices.iter().copied().enumerate().try_for_each(accept)
         }
-        Some(())
     }
 
     fn peek(&mut self, v: &VolumeIndex, order: Order, descending: bool) -> Option<u32> {
