@@ -100,7 +100,7 @@ fn tree_app() -> App {
 fn closing_a_selection_resolves_nested_parents_once_and_keeps_equal_leaf_names_separate() {
     let mut app = tree_app();
     for path in ["alpha", "beta", "alpha\\same", "beta\\same"] {
-        app.tab_mut().tree.open.insert(path.as_bytes().to_vec());
+        app.tab_mut().open_paths_mut().insert(path.as_bytes().to_vec());
     }
     deliver(&mut app, &["alpha", "beta"], &[("alpha", "same"), ("beta", "same"), ("alpha\\same", "a.txt"), ("alpha\\same", "b.txt"), ("beta\\same", "c.txt")]);
     app.shape_view();
@@ -180,7 +180,7 @@ fn open_all_expands_every_level_and_close_all_folds_them() {
     focus(&mut app, "alpha");
     assert!(app.run_action("tree.close_all", Instant::now()));
     assert_eq!(rows(&app), ["alpha", "beta", "z.txt"]);
-    assert!(app.tab().tree.open.is_empty());
+    assert!(app.tab().open_paths().is_empty());
 }
 
 #[test]
@@ -330,23 +330,51 @@ fn recursive_open_upgrades_pending_lists_and_waits_for_each_final_reply() {
 }
 
 #[test]
+fn tree_keeps_open_paths_across_layout_and_refresh_and_rebuilds_child_order() {
+    let mut app = tree_app();
+    let initial = [("alpha", "a.txt"), ("beta", "b.txt")];
+    deliver(&mut app, &["alpha", "beta"], &initial);
+    focus(&mut app, "alpha");
+    app.tree_open(false);
+    assert_eq!(rows(&app), ["alpha", "a.txt", "beta"]);
+    let address = app.tab().open_paths().get(b"alpha".as_slice()).unwrap().as_ptr();
+    app.set_layout(LayoutMode::Details);
+    resort(&mut app);
+    assert_eq!(app.tab().view.as_ref().unwrap().tree_open(), None);
+    app.set_layout(LayoutMode::Tree);
+    resort(&mut app);
+    assert_eq!(rows(&app), ["alpha", "a.txt", "beta"]);
+    assert_eq!(app.tab().open_paths().get(b"alpha".as_slice()).unwrap().as_ptr(), address);
+    deliver(&mut app, &["alpha", "beta"], &[("beta", "a.txt"), ("alpha", "b.txt")]);
+    assert_eq!(rows(&app), ["alpha", "b.txt", "beta"]);
+    assert!(app.run_action("nav.refresh", Instant::now()));
+    deliver(&mut app, &["alpha", "beta"], &initial);
+    assert_eq!(rows(&app), ["alpha", "a.txt", "beta"]);
+    assert_eq!(app.tab().open_paths().get(b"alpha".as_slice()).unwrap().as_ptr(), address);
+    assert!(app.run_action("nav.up", Instant::now()));
+    deliver(&mut app, &["alpha", "beta"], &initial);
+    assert_eq!(rows(&app), ["alpha", "beta"]);
+    assert!(app.tab().open_paths().is_empty());
+}
+
+#[test]
 fn recursive_close_does_not_hash_every_prefix_of_an_unrelated_branch() {
     for selected in [2, 10] {
         let mut app = tree_app();
         let names = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"];
         deliver(&mut app, &names[..selected], &[]);
-        let tree = &mut app.tab_mut().tree;
+        let open = app.tab_mut().open_paths_mut();
         let mut path = b"z".to_vec();
         for _ in 0..256 {
-            tree.open.insert(path.clone());
+            open.insert(path.clone());
             path.extend_from_slice(br"\z");
         }
-        let bytes = tree.open.iter().map(Vec::len).sum::<usize>();
+        let bytes = open.iter().map(Vec::len).sum::<usize>();
         for name in &names[..selected] {
-            tree.open.insert(name.as_bytes().to_vec());
-            tree.open.insert(format!(r"{name}\sub").into_bytes());
+            open.insert(name.as_bytes().to_vec());
+            open.insert(format!(r"{name}\sub").into_bytes());
         }
-        tree.open.insert(b"alphabet".to_vec());
+        open.insert(b"alphabet".to_vec());
         app.shape_view();
         app.run_action("select.all", Instant::now());
         assert_eq!(app.tree_targets(true).len(), selected);
@@ -354,8 +382,8 @@ fn recursive_close_does_not_hash_every_prefix_of_an_unrelated_branch() {
         app.tree_close(true);
         let hashed = crate::hash::HASHED_BYTES.get();
         assert!(hashed < 8 * bytes, "{selected} targets, {hashed} bytes hashed for {bytes} path bytes");
-        assert_eq!(app.tab().tree.open.len(), 257);
-        assert!(app.tab().tree.open.contains(b"alphabet".as_slice()));
+        assert_eq!(app.tab().open_paths().len(), 257);
+        assert!(app.tab().open_paths().contains(b"alphabet".as_slice()));
     }
 }
 
@@ -383,14 +411,14 @@ fn polling_one_leaf_does_not_rehash_all_open_paths() {
     assert_eq!(t.tree.probes.len(), 256);
     let p = &t.tree.probes[0];
     p.slot.publish(Arc::new(snapshot(p.gen, t.location(), t.view_spec, &[], &[])));
-    let path_bytes = t.tree.open.iter().map(Vec::len).sum::<usize>();
+    let path_bytes = t.open_paths().iter().map(Vec::len).sum::<usize>();
     crate::hash::HASHED_BYTES.set(0);
     assert!(app.poll_tree());
     let hashed = crate::hash::HASHED_BYTES.get();
     assert!(hashed < path_bytes, "{hashed} bytes hashed for {path_bytes} path bytes");
     let t = app.tab();
     assert_eq!(t.tree.probes.len(), 255);
-    assert_eq!(t.view.as_ref().unwrap().tree_open(), Some(&t.tree.open));
+    assert_eq!(t.view.as_ref().unwrap().tree_open().unwrap().len(), 256);
 }
 
 #[test]
@@ -457,11 +485,11 @@ fn late_recursive_replies_keep_closed_roots_closed_and_ignore_stale_generations(
 fn recursive_close_of_multiple_paths_respects_component_boundaries() {
     let mut app = tree_app();
     for path in ["alpha", "alpha\\same", "alphabet", "alphabet\\same", "beta", "beta\\other", "beta\\other\\deep"] {
-        app.tab_mut().tree.open.insert(path.as_bytes().to_vec());
+        app.tab_mut().open_paths_mut().insert(path.as_bytes().to_vec());
     }
     app.run_action("select.all", Instant::now());
     app.tree_close(true);
-    assert_eq!(app.tab().tree.open, FxHashSet::from_iter([b"alphabet".to_vec(), br"alphabet\same".to_vec()]));
+    assert_eq!(app.tab().open_paths(), &FxHashSet::from_iter([b"alphabet".to_vec(), br"alphabet\same".to_vec()]));
 }
 
 #[test]
@@ -483,7 +511,7 @@ fn recursive_open_traverses_a_deep_loaded_tree_without_listing_it_again() {
     assert_eq!(app.shown_rows(), 513);
     app.run_action("select.all", Instant::now());
     app.tree_open(true);
-    assert_eq!(app.tab().tree.open.len(), 513);
+    assert_eq!(app.tab().open_paths().len(), 513);
     assert!(app.tab().tree.probes.is_empty());
     app.tree_close(true);
     assert_eq!(app.shown_rows(), 1);

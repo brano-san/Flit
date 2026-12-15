@@ -130,6 +130,72 @@ impl NameIndex {
     }
 }
 
+#[derive(Default)]
+struct TreeRows {
+    open: FxHashSet<Vec<u8>>,
+    roots: Vec<u32>,
+    links: Vec<TreeLink>,
+    first: u32,
+    dirty: bool,
+}
+
+struct TreeLink {
+    next: u32,
+    child: u32,
+}
+
+impl TreeRows {
+    fn build_links(&mut self, l: &Listing, order: &[u32], sep: u8) {
+        let mut heads = FxHashMap::default();
+        self.links.resize_with(order.len(), || TreeLink { next: u32::MAX, child: u32::MAX });
+        for (at, &i) in order.iter().enumerate().rev() {
+            self.links[at].next = heads.insert(l.folder(i), at as u32).unwrap_or(u32::MAX);
+        }
+        self.first = heads.get(&b""[..]).copied().unwrap_or(u32::MAX);
+        let mut path = Vec::new();
+        for (link, &i) in self.links.iter_mut().zip(order) {
+            if l.entries[i as usize].is_dir() {
+                rel_path(l, i, sep, &mut path);
+                link.child = heads.get(path.as_slice()).copied().unwrap_or(u32::MAX);
+            }
+        }
+    }
+
+    fn collect(&mut self, l: &Listing, order: &[u32], sep: u8, rows: &mut Vec<u32>, keep: impl Fn(u32) -> bool) {
+        if self.open.is_empty() {
+            rows.extend(order.iter().copied().filter(|&i| l.folder(i).is_empty() && keep(i)));
+            self.roots.extend_from_slice(rows);
+            return;
+        }
+        if self.links.is_empty() {
+            self.build_links(l, order, sep);
+        }
+        let mut stack = Vec::new();
+        let (mut at, mut root) = (self.first, u32::MAX);
+        loop {
+            let Some(link) = self.links.get(at as usize) else {
+                let Some(parent) = stack.pop() else { break };
+                (at, root) = parent;
+                continue;
+            };
+            let i = order[at as usize];
+            let branch = if root == u32::MAX { i } else { root };
+            if keep(i) {
+                rows.push(i);
+                self.roots.push(branch);
+            }
+            if link.child != u32::MAX && self.open.contains(l.folder(order[link.child as usize])) {
+                if link.next != u32::MAX {
+                    stack.push((link.next, root));
+                }
+                (at, root) = (link.child, branch);
+            } else {
+                at = link.next;
+            }
+        }
+    }
+}
+
 pub struct DirView {
     snap: Arc<DirSnapshot>,
     sel: Vec<u64>,
@@ -143,11 +209,10 @@ pub struct DirView {
     groups: Vec<Group>,
     collapsed: FxHashSet<u64>,
     shown: Option<Vec<u32>>,
-    tree: Option<FxHashSet<Vec<u8>>>,
+    tree: Option<Box<TreeRows>>,
     hidden_types: FxHashSet<u64>,
     hidden_companions: Option<FxHashSet<u32>>,
     shaped: Option<Vec<u32>>,
-    roots: Vec<u32>,
     pos: Vec<u32>,
     dirs: Memo,
     selected_size: Memo,
@@ -175,7 +240,6 @@ impl DirView {
             hidden_types: FxHashSet::default(),
             hidden_companions: None,
             shaped: None,
-            roots: Vec::new(),
             pos: Vec::new(),
             dirs: Memo::default(),
             selected_size: Memo::default(),
@@ -188,17 +252,42 @@ impl DirView {
     }
 
     pub fn set_shape(&mut self, tree: Option<FxHashSet<Vec<u8>>>, hidden_types: FxHashSet<u64>) {
-        if self.tree == tree && self.hidden_types == hidden_types {
+        if self.tree_open() == tree.as_ref() && self.hidden_types == hidden_types && !self.tree.as_ref().is_some_and(|t| t.dirty) {
             return;
         }
-        self.tree = tree;
+        if let Some(open) = tree {
+            self.tree.get_or_insert_with(Default::default).open = open;
+        } else {
+            self.tree = None;
+        }
         self.hidden_types = hidden_types;
-        self.regroup();
+        self.regroup_rows();
         self.prune();
     }
 
     pub fn tree_open(&self) -> Option<&FxHashSet<Vec<u8>>> {
-        self.tree.as_ref()
+        self.tree.as_ref().map(|tree| &tree.open)
+    }
+
+    pub(crate) fn tree_open_mut(&mut self) -> Option<&mut FxHashSet<Vec<u8>>> {
+        let tree = self.tree.as_mut()?;
+        tree.dirty = true;
+        Some(&mut tree.open)
+    }
+
+    pub(crate) fn apply_shape(&mut self, enabled: bool, saved: &mut FxHashSet<Vec<u8>>, hidden_types: &FxHashSet<u64>) {
+        if enabled != self.tree.is_some() {
+            if enabled {
+                self.tree = Some(Box::new(TreeRows { open: std::mem::take(saved), ..Default::default() }));
+            } else if let Some(tree) = self.tree.take() {
+                *saved = tree.open;
+            }
+        } else if !self.tree.as_ref().is_some_and(|t| t.dirty) && self.hidden_types == *hidden_types {
+            return;
+        }
+        self.hidden_types.clone_from(hidden_types);
+        self.regroup_rows();
+        self.prune();
     }
 
     pub fn type_hidden(&self, key: u64) -> bool {
@@ -250,12 +339,12 @@ impl DirView {
     fn reshape(&mut self) {
         let mut rows = self.shaped.take().unwrap_or_default();
         let l = &self.snap.listing;
-        let tree = self.tree.as_ref().filter(|_| l.nested > 0 && self.snap.view.tree);
-        if tree.is_none() {
-            self.roots = Vec::new();
-        } else {
-            self.roots.clear();
+        let sep = self.separator();
+        if let Some(tree) = &mut self.tree {
+            tree.dirty = false;
+            tree.roots.clear();
         }
+        let tree = self.tree.as_mut().filter(|_| l.nested > 0 && self.snap.view.tree);
         if self.snap.view.hide_companions && self.hidden_companions.is_none() {
             self.hidden_companions = Some(crate::companions::hidden(l, self.snap.path.case_sensitive()));
         }
@@ -272,36 +361,7 @@ impl DirView {
         };
         rows.clear();
         match tree {
-            Some(open) => {
-                let sep = self.separator();
-                let mut kids: FxHashMap<&[u8], Vec<u32>> = FxHashMap::default();
-                for &i in &self.snap.order {
-                    kids.entry(l.folder(i)).or_default().push(i);
-                }
-                let mut path = Vec::new();
-                let mut stack: Vec<(&[u32], usize, u32)> = vec![(kids.get(&b""[..]).map_or(&[][..], |v| v.as_slice()), 0, u32::MAX)];
-                while let Some(top) = stack.last_mut() {
-                    let (list, at, root) = *top;
-                    let Some(&i) = list.get(at) else {
-                        stack.pop();
-                        continue;
-                    };
-                    top.1 += 1;
-                    let root = if root == u32::MAX { i } else { root };
-                    if keep(i) {
-                        rows.push(i);
-                        self.roots.push(root);
-                    }
-                    if l.entries[i as usize].is_dir() {
-                        rel_path(l, i, sep, &mut path);
-                        if open.contains(&path) {
-                            if let Some(children) = kids.get(path.as_slice()) {
-                                stack.push((children.as_slice(), 0, root));
-                            }
-                        }
-                    }
-                }
-            }
+            Some(tree) => tree.collect(l, &self.snap.order, sep, &mut rows, keep),
             None => rows.extend(self.base_rows().iter().copied().filter(|&i| keep(i))),
         }
         if rows.capacity() >= 4096 && rows.len() <= rows.capacity() / 8 {
@@ -404,6 +464,13 @@ impl DirView {
     }
 
     fn regroup(&mut self) {
+        if let Some(tree) = &mut self.tree {
+            tree.links.clear();
+        }
+        self.regroup_rows();
+    }
+
+    fn regroup_rows(&mut self) {
         self.dirs.clear();
         self.sizes_changed();
         self.shown_dirs.clear();
@@ -423,7 +490,7 @@ impl DirView {
             (None, Some(f)) => f.rows(),
             (None, None) => &self.snap.order,
         };
-        let keys = if self.roots.len() == base.len() { self.roots.as_slice() } else { base };
+        let keys = self.tree.as_ref().filter(|tree| tree.roots.len() == base.len()).map_or(base, |tree| tree.roots.as_slice());
         let fold = !self.collapsed.is_empty();
         let mut shown = Vec::new();
         let mut r = 0;
@@ -476,7 +543,7 @@ impl DirView {
 
     pub(crate) fn is_visible(&self, i: u32) -> bool {
         let (l, v) = (&self.snap.listing, &self.snap.view);
-        let root = || self.pos.get(i as usize).and_then(|&r| self.roots.get(r as usize)).copied().unwrap_or(i);
+        let root = || self.tree.as_ref().and_then(|tree| tree.roots.get(*self.pos.get(i as usize)? as usize)).copied().unwrap_or(i);
         (i as usize) < l.len()
             && sort::visible(l, i, v)
             && self.filter.as_ref().is_none_or(|f| f.matched(i))
