@@ -460,6 +460,18 @@ fn archive_preview_uses_basic_details_for_time_size_and_password_limits() {
 }
 
 #[test]
+fn jpeg_dimensions_can_follow_the_short_image_signature() {
+    let dir = temp();
+    let jpeg = include_bytes!("fixtures/raw-preview.jpg");
+    std::fs::write(dir.0.join("photo.jpg"), jpeg).unwrap();
+    let request = req(&dir, "photo.jpg", false);
+    let signature = input::signature(&request.path, true);
+    assert!(flit_fileinfo::picture::dimensions(&signature).is_none());
+    let expected = flit_fileinfo::picture::dimensions(jpeg).unwrap();
+    assert_eq!(input::dimensions(&request.path, &signature), Some(expected));
+}
+
+#[test]
 fn rich_picture_facts_use_original_header_and_obey_cancellation() {
     use flit_core::i18n::S;
     let d = temp();
