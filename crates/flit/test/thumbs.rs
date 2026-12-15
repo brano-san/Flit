@@ -278,3 +278,36 @@ fn damaged_tails_count_towards_the_segment_limit() {
     assert_eq!(cache.used(), disk);
     assert!(cache.get(17).is_some());
 }
+
+#[test]
+fn rotation_preserves_another_active_writer() {
+    let dir = temp("busy");
+    let mut first = ThumbCache::new(dir.0.clone(), 1);
+    let mut second = ThumbCache::new(dir.0.clone(), 1);
+    let pic = bitmap(64, 1);
+    first.put(1, &pic);
+    let big = bitmap(512, 2);
+    for key in 2..=5 {
+        second.put(key, &big);
+    }
+    first.put(6, &pic);
+    println!("writer={} present={}", first.used(), seg_path(&dir.0, 1).exists());
+    assert!(seg_path(&dir.0, 1).exists());
+    let mut reader = ThumbCache::new(dir.0.clone(), 8);
+    assert!(reader.get(6).is_some());
+}
+
+#[test]
+fn replacing_a_writer_path_never_credits_an_unlinked_record() {
+    let dir = temp("unlinked");
+    let mut first = ThumbCache::new(dir.0.clone(), 8);
+    let mut second = ThumbCache::new(dir.0.clone(), 8);
+    let pic = bitmap(64, 1);
+    first.put(1, &pic);
+    second.clear();
+    second.put(2, &pic);
+    first.put(3, &pic);
+    let mut reader = ThumbCache::new(dir.0.clone(), 8);
+    assert!(reader.get(2).is_some());
+    assert!(reader.get(3).is_some());
+}
