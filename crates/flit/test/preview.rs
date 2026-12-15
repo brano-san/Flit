@@ -88,7 +88,9 @@ fn repeated_file_workloads_release_resources() {
     let fs = flit_platform_windows::NtFs;
     #[cfg(target_os = "linux")]
     let fs = flit_platform_linux::LinuxFs;
-    for round in 0..=4 {
+    let rounds = std::env::var("FLIT_RESOURCE_ROUNDS").map_or(5, |n| n.parse::<usize>().unwrap());
+    assert!(rounds > 1);
+    for round in 0..rounds {
         let (_, _, _, live, peak) = crate::allocations::sample(|| {
             for _ in 0..256 {
                 let mut accept = |_: &ListingBuilder<'_>| true;
