@@ -151,6 +151,28 @@ fn a_folder_of_umlaut_and_yo_names_lists_them_in_alphabet_order_with_folders_fir
 }
 
 #[test]
+fn temporary_sort_records_only_pay_for_the_requested_keys() {
+    assert_eq!(size_of::<NameItem>(), 16);
+    assert_eq!(size_of::<Item<()>>(), 32);
+    assert_eq!(size_of::<Item<u64>>(), 40);
+}
+
+#[test]
+fn saved_servers_stay_first_with_no_explicit_grouping() {
+    let (mut l, k) = listing(&[("z", 1, false), ("a", 9, false), ("b", 7, false)]);
+    l.saved_servers = 1;
+    for field in [SortField::Name, SortField::Size] {
+        for descending in [false, true] {
+            let view = ViewSpec { sort: SortSpec { field, descending, ..Default::default() }, ..Default::default() };
+            let mut out = Vec::new();
+            sort(&l, &k, view, &mut out);
+            assert_eq!(out[0], 0);
+            assert!(is_sorted(&l, &k, &view, &out));
+        }
+    }
+}
+
+#[test]
 fn compact_prefixes_preserve_empty_keys_shorter_names_and_ties_in_both_directions() {
     let mut l = Listing::default();
     let mut keys = SortKeys::new(CaseMode::Insensitive);

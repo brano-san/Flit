@@ -729,8 +729,8 @@ fn folder_rank(folders: Folders, e: &Entry) -> u16 {
 }
 
 #[derive(Clone, Copy)]
-struct Item {
-    gkey: u64,
+struct Item<G> {
+    gkey: G,
     primary: u64,
     name: u64,
     name2: u64,
@@ -858,10 +858,17 @@ fn sort_names(l: &Listing, k: &SortKeys, view: &ViewSpec, out: &mut Vec<u32>) {
 
 pub fn sort(l: &Listing, k: &SortKeys, view: ViewSpec, out: &mut Vec<u32>) {
     let _s = tracing::trace_span!("sort", n = l.len()).entered();
-    let spec = view.sort;
-    if spec.field == SortField::Name && view.group.field == GroupField::None && l.saved_servers == 0 {
-        return sort_names(l, k, &view, out);
+    if view.group.field != GroupField::None || l.saved_servers != 0 {
+        sort_items(l, k, view, out, |i| group_key(l, i, &view));
+    } else if view.sort.field == SortField::Name {
+        sort_names(l, k, &view, out);
+    } else {
+        sort_items(l, k, view, out, |_| ((), true));
     }
+}
+
+fn sort_items<G: Ord + Send>(l: &Listing, k: &SortKeys, view: ViewSpec, out: &mut Vec<u32>, group_key: impl Fn(u32) -> (G, bool) + Sync) {
+    let spec = view.sort;
     let inv = |x: u64| if spec.descending { !x } else { x };
     let item = |i: u32| {
         let e = &l.entries[i as usize];
@@ -875,11 +882,11 @@ pub fn sort(l: &Listing, k: &SortKeys, view: ViewSpec, out: &mut Vec<u32>) {
             _ => true,
         };
         let group = folder_rank(spec.folders, e) << 1 | u16::from(absent(l, spec.field, i));
-        let (gkey, gexact) = group_key(l, i, &view);
+        let (gkey, gexact) = group_key(i);
         let name2 = inv(key_word(k.key(i), 8));
         Item { gkey, primary: inv(primary), name: inv(k.prefix[i as usize]), name2, idx: i, group, exact, gexact }
     };
-    let cmp = |a: &Item, b: &Item| {
+    let cmp = |a: &Item<G>, b: &Item<G>| {
         a.gkey
             .cmp(&b.gkey)
             .then_with(|| if a.gexact && b.gexact { Ordering::Equal } else { group_tail_cmp(l, &view, a.idx, b.idx) })
@@ -888,7 +895,7 @@ pub fn sort(l: &Listing, k: &SortKeys, view: ViewSpec, out: &mut Vec<u32>) {
             .then_with(|| item_cmp(l, k, spec, a.idx, b.idx))
     };
     visible_indices(l, &view, out);
-    let mut items: Vec<Item>;
+    let mut items: Vec<Item<G>>;
     if out.len() < PARALLEL_SORT {
         items = out.iter().copied().map(item).collect();
         items.sort_unstable_by(cmp);
