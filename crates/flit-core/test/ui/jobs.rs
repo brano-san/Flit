@@ -293,6 +293,8 @@ fn closing_the_window_cancels_its_operations() {
 
 #[test]
 fn titles_name_the_operation_and_its_items() {
+    let job_title = |op: &FileOp| FileJob::describe(&ProviderId::Local, op).map(|(job, _)| job.title());
+    let job_dest = |provider: &ProviderId, op: &FileOp| FileJob::describe(provider, op).and_then(|(_, dest)| dest);
     let items = vec![p(r"C:\a\one.txt"), p(r"C:\a\two.txt")];
     assert_eq!(job_title(&FileOp::Copy { items: items[..1].to_vec(), dest: p(r"D:\b") }).unwrap(), "Copying \u{201C}one.txt\u{201D} to \u{201C}b\u{201D}");
     assert_eq!(job_title(&FileOp::Trash(items.clone())).unwrap(), "Moving 2 items to the Recycle Bin");
@@ -1021,4 +1023,18 @@ fn review_short_second_paste_does_not_hide_the_running_transfer() {
     assert!(a.job_notice().is_some(), "missing progress hint");
     finish(&mut a, long, None);
     assert!(a.job_notice().is_none());
+}
+
+#[test]
+fn tracked_file_jobs_retranslate_titles_without_the_original_operation() {
+    let mut app = app_at(r"C:\x");
+    let id = app.allocate_op_id();
+    app.track_job(id, &ProviderId::Local, &FileOp::Copy { items: vec![p(r"C:\one"), p(r"C:\two")], dest: p(r"C:\out") }, &OpCtl::default());
+    let original = crate::i18n::lang();
+    for lang in crate::i18n::Lang::ALL {
+        crate::i18n::set_lang(lang);
+        let expected = crate::tr!(S::UiJobTitleCopying, what = crate::trn!(P::DetailsCountItems, 2), dest = quoted(&p(r"C:\out")));
+        assert_eq!(app.job_states()[0].0, expected);
+    }
+    crate::i18n::set_lang(original);
 }

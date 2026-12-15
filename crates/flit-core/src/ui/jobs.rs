@@ -1,6 +1,9 @@
+mod summary;
+
+use summary::FileJob;
 use super::form::{Control, Form};
 use super::{centered, App, Hit, Route};
-use crate::archive::{self, ArchiveOp};
+use crate::archive;
 use crate::fmt as format;
 use crate::i18n::{P, S};
 use crate::input::{Key, Mods};
@@ -114,7 +117,6 @@ pub enum JobState {
 pub(super) struct Job {
     pub id: OpId,
     kind: JobKind,
-    wsl: bool,
     pub dest: Option<Location>,
     pub ctl: OpCtl,
     pub state: JobState,
@@ -130,7 +132,7 @@ pub(super) struct Job {
 }
 
 enum JobKind {
-    File(FileOp),
+    File(FileJob),
     Git { title: String, phase: Option<GitPhase>, lock: Option<GitIndexLock>, lock_error: Option<String> },
 }
 
@@ -140,10 +142,9 @@ impl Job {
     }
 
     fn title(&self) -> String {
-        match (&self.kind, self.wsl) {
-            (JobKind::File(FileOp::Trash(items)), true) => crate::tr!(S::UiJobTitleTrashingLinux, what = count(items)),
-            (JobKind::File(op), _) => job_title(op).unwrap_or_default(),
-            (JobKind::Git { title, .. }, _) => title.clone(),
+        match &self.kind {
+            JobKind::File(job) => job.title(),
+            JobKind::Git { title, .. } => title.clone(),
         }
     }
 
@@ -247,7 +248,7 @@ impl Job {
             JobState::Cancelled if matches!(self.kind, JobKind::Git { .. }) => s.push_str(S::GitOpCancelled.t()),
             JobState::Cancelled => s.push_str(S::UiJobCancelledDetail.t()),
         }
-        if matches!(self.kind, JobKind::File(FileOp::EmptyBin)) && self.finished.is_some() {
+        if matches!(&self.kind, JobKind::File(job) if job.empties_bin()) && self.finished.is_some() {
             s.push_str(" · ");
             crate::trn_into!(&mut s, P::DetailsCountItems, self.progress.items);
         }
@@ -377,66 +378,6 @@ fn quoted(p: &FsPath) -> String {
     crate::tr!(S::UiQuoted, name = crate::redact::passwords(&name::display(p.file_name())))
 }
 
-fn count(items: &[FsPath]) -> String {
-    match items {
-        [one] => quoted(one),
-        many => crate::trn!(P::DetailsCountItems, many.len()),
-    }
-}
-
-fn count_pairs(pairs: &[(FsPath, FsPath)], pick: impl Fn(&(FsPath, FsPath)) -> &FsPath) -> String {
-    match pairs {
-        [one] => quoted(pick(one)),
-        many => crate::trn!(P::DetailsCountItems, many.len()),
-    }
-}
-
-fn job_title(op: &FileOp) -> Option<String> {
-    Some(match op {
-        FileOp::Link { dest, .. } if dest.kind() == crate::path::PathKind::Unix => return None,
-        FileOp::Copy { items, dest } => crate::tr!(S::UiJobTitleCopying, what = count(items), dest = quoted(dest)),
-        FileOp::Move { items, dest } => crate::tr!(S::UiJobTitleMoving, what = count(items), dest = quoted(dest)),
-        FileOp::MoveTo(pairs) => {
-            let renames = pairs.iter().all(|(a, b)| a.parent() == b.parent());
-            crate::tr!(if renames { S::UiJobTitleRenaming } else { S::UiJobTitleMovingItems }, what = count_pairs(pairs, |p| &p.0))
-        }
-        FileOp::Paste { dest } | FileOp::PasteLink { dest } | FileOp::PasteLinkAs { dest, .. } | FileOp::Link { dest, .. } | FileOp::LinkAs { dest, .. } | FileOp::PasteDropped { dest, .. } => crate::tr!(S::UiJobTitlePasting, dest = quoted(dest)),
-        FileOp::Trash(items) => crate::tr!(S::UiJobTitleTrashing, what = count(items)),
-        FileOp::Delete(items) => crate::tr!(S::UiJobTitleDeleting, what = count(items)),
-        FileOp::Flatten(dirs) => crate::tr!(S::UiJobTitleFlattening, what = count(dirs)),
-        FileOp::Restore(pairs) => crate::tr!(S::UiJobTitleRestoring, what = count_pairs(pairs, |p| &p.1)),
-        FileOp::Purge(pairs) => crate::tr!(S::UiJobTitlePurging, what = count_pairs(pairs, |p| &p.1)),
-        FileOp::EmptyBin => S::UiJobTitleEmptying.t().into(),
-        FileOp::Archive(ArchiveOp::Compress { items, archive, .. }) => crate::tr!(S::UiJobTitleCompressing, what = count(items), dest = quoted(archive)),
-        FileOp::Archive(ArchiveOp::Extract { archives, .. }) => crate::tr!(S::UiJobTitleExtracting, what = count(archives)),
-        FileOp::Archive(ArchiveOp::Open { item }) => crate::tr!(S::UiJobTitleOpening, what = quoted(item)),
-        FileOp::Segments { source, part_size, .. } => crate::tr!(if part_size.is_some() { S::SegmentsSplitting } else { S::SegmentsJoining }, what = quoted(source)),
-        FileOp::Dedup { keep, .. } => crate::tr!(S::DedupReplacing, what = quoted(keep)),
-        FileOp::RestoreDedup { keep, .. } => crate::tr!(S::DedupRestoring, what = quoted(keep)),
-        FileOp::InstallFonts(fonts) => crate::tr!(S::OpsExtraInstallingFonts, what = count(fonts)),
-        FileOp::SetAccess { items, .. } => crate::tr!(S::PermissionsChanging, what = count(items)),
-        FileOp::SetAttributes { items, .. } => crate::tr!(S::PropertiesChanging, what = count(items)),
-        FileOp::GrantAccess(dir) => crate::tr!(S::ErrorsFsGranting, what = quoted(dir)),
-        FileOp::Access(changes) => crate::tr!(S::PermissionsChanging, what = count(&changes.iter().map(|c| c.item.clone()).collect::<Vec<_>>())),
-        FileOp::Rename { .. } | FileOp::NewFolder { .. } | FileOp::NewFile { .. } | FileOp::NewStream { .. } | FileOp::FolderIcon { .. } | FileOp::LockScreen(_) => return None,
-    })
-}
-
-fn job_dest(provider: &ProviderId, op: &FileOp) -> Option<Location> {
-    let path = match op {
-        FileOp::Copy { dest, .. } | FileOp::Move { dest, .. } | FileOp::Paste { dest } | FileOp::PasteLink { dest } | FileOp::PasteLinkAs { dest, .. } | FileOp::Link { dest, .. } | FileOp::LinkAs { dest, .. } | FileOp::PasteDropped { dest, .. } => dest.clone(),
-        FileOp::MoveTo(pairs) => pairs.first()?.1.parent()?,
-        FileOp::Segments { dest, .. } => dest.clone(),
-        FileOp::Restore(pairs) => pairs.first()?.1.parent()?,
-        FileOp::Flatten(dirs) => dirs.first()?.clone(),
-        FileOp::Trash(_) if provider == &ProviderId::Local => return Some(Location::recycle_bin()),
-        FileOp::Archive(ArchiveOp::Compress { archive, .. }) => archive.parent()?,
-        FileOp::Archive(ArchiveOp::Extract { archives, dest, .. }) => dest.clone().or_else(|| archives.first()?.parent())?,
-        _ => return None,
-    };
-    Some(Location::on(provider, path))
-}
-
 fn confirm_text(op: &FileOp) -> (&'static str, String) {
     let names = |v: Vec<&FsPath>| match v.as_slice() {
         [one] => crate::tr!(S::UiConfirmDeleteOne, name = quoted(one)),
@@ -469,16 +410,6 @@ fn meta_line(label: S, m: &crate::listing::Meta, offset: i32, style: &format::St
     }
 }
 
-fn failure_title(op: Option<&FileOp>, name: String) -> String {
-    let key = match op {
-        Some(FileOp::Copy { .. } | FileOp::Paste { .. } | FileOp::PasteDropped { .. }) => S::UiFailureCopy,
-        Some(FileOp::Move { .. } | FileOp::MoveTo(_) | FileOp::Restore(_) | FileOp::Flatten(_)) => S::UiFailureMove,
-        Some(FileOp::Delete(_) | FileOp::Purge(_) | FileOp::EmptyBin) => S::UiFailureDelete,
-        _ => S::UiFailureOther,
-    };
-    crate::tr!(key, name = name)
-}
-
 fn two_rows<'a, B: TextBackend>(g: &mut Gfx<B>, text: &'a str, font: FontStyle, width: f32) -> Vec<&'a str> {
     let rows = super::settings_page::wrap(g, text, font, width);
     match rows.get(1) {
@@ -493,24 +424,19 @@ fn can_delete_instead(ask: &Ask) -> bool {
 
 impl App {
     pub(super) fn track_job(&mut self, id: OpId, provider: &ProviderId, op: &FileOp, ctl: &OpCtl) {
-        if job_title(op).is_none() {
-            return;
+        if let Some((summary, dest)) = FileJob::describe(provider, op) {
+            self.track_job_kind(id, JobKind::File(summary), dest, ctl);
         }
-        let mut summary = op.clone();
-        if let FileOp::PasteDropped { data, .. } = &mut summary {
-            *data = None;
-        }
-        self.track_job_kind(id, JobKind::File(summary), matches!(provider, ProviderId::Wsl(_)), job_dest(provider, op), ctl);
     }
 
     pub(super) fn track_git_job(&mut self, job: &GitJob, dir: &FsPath, title: String) {
-        self.track_job_kind(job.id, JobKind::Git { title, phase: None, lock: None, lock_error: None }, false, Some(Location::from_local(dir.clone())), &job.ctl);
+        self.track_job_kind(job.id, JobKind::Git { title, phase: None, lock: None, lock_error: None }, Some(Location::from_local(dir.clone())), &job.ctl);
     }
 
-    fn track_job_kind(&mut self, id: OpId, kind: JobKind, wsl: bool, dest: Option<Location>, ctl: &OpCtl) {
+    fn track_job_kind(&mut self, id: OpId, kind: JobKind, dest: Option<Location>, ctl: &OpCtl) {
         let created = Instant::now();
         let started = matches!(kind, JobKind::Git { .. }).then_some(created);
-        let job = Job { id, kind, wsl, dest, ctl: ctl.clone(), state: JobState::Running, progress: OpProgress::default(), asking: false, erred: false, created, started, finished: None, mark: None, speed: 0.0, samples: VecDeque::new() };
+        let job = Job { id, kind, dest, ctl: ctl.clone(), state: JobState::Running, progress: OpProgress::default(), asking: false, erred: false, created, started, finished: None, mark: None, speed: 0.0, samples: VecDeque::new() };
         if let Some(k) = self.ops.jobs.list.iter().position(|j| j.state != JobState::Running).filter(|_| self.ops.jobs.list.len() >= MAX_JOBS) {
             self.ops.jobs.list.remove(k);
         }
@@ -1570,13 +1496,13 @@ impl App {
                 (S::UiConflictTitle.t().into(), lines)
             }
             Some(Ask::Failure { id, failure: f }) => {
-                let op = self.ops.jobs.list.iter().find(|j| j.id == *id).and_then(|j| match &j.kind {
-                    JobKind::File(op) => Some(op),
-                    JobKind::Git { .. } => None,
+                let key = self.ops.jobs.list.iter().find(|j| j.id == *id).map_or(S::UiFailureOther, |j| match &j.kind {
+                    JobKind::File(job) => job.failure,
+                    JobKind::Git { .. } => S::UiFailureOther,
                 });
                 let folder = f.path.parent().map(|p| p.display().into_owned()).unwrap_or_default();
                 let hint = if f.fatal { S::UiFailureFullHint.t().to_owned() } else { crate::tr!(S::UiFailureWhere, folder = folder) };
-                let title = if f.fatal { S::UiFailureFullTitle.t().to_owned() } else { failure_title(op, quoted(&f.path)) };
+                let title = if f.fatal { S::UiFailureFullTitle.t().to_owned() } else { crate::tr!(key, name = quoted(&f.path)) };
                 (title, vec![crate::redact::passwords(&crate::i18n::localize(&f.error.message)).into_owned(), hint])
             }
             Some(Ask::Confirm(op, provider)) => {
