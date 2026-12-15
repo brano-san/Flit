@@ -785,9 +785,9 @@ fn primary(l: &Listing, field: SortField, i: u32) -> u64 {
 }
 
 #[derive(Clone, Copy)]
-struct NameItem {
+struct NameItem<const N: usize> {
     head: u64,
-    tail: u32,
+    tail: [u8; N],
     idx: u32,
 }
 
@@ -816,10 +816,45 @@ fn visible_indices(l: &Listing, view: &ViewSpec, out: &mut Vec<u32>) {
     }
 }
 
+fn needs_long_prefix(k: &SortKeys, indices: &[u32], skip: &[usize; 256]) -> bool {
+    const SHORT: usize = 6 + 4;
+    const LONG: usize = 6 + 12;
+    let mut previous: [Option<&[u8]>; 64] = [None; 64];
+    let stride = indices.len().div_ceil(128).max(1);
+    let threshold = indices.len().div_ceil(stride).div_ceil(8);
+    let mut collisions = 0;
+    for &i in indices.iter().step_by(stride) {
+        let key = k.key(i);
+        let first = key.first().copied().unwrap_or(0);
+        let rest = &key[skip[first as usize]..];
+        if rest.len() <= SHORT {
+            continue;
+        }
+        let sample = &rest[..rest.len().min(LONG)];
+        let slot = (first ^ rest[0]) as usize % previous.len();
+        if let Some(other) = previous[slot].replace(sample) {
+            if other[..SHORT] == sample[..SHORT] && other[SHORT..] != sample[SHORT..] {
+                collisions += 1;
+                if collisions >= threshold {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 fn sort_names(l: &Listing, k: &SortKeys, view: &ViewSpec, out: &mut Vec<u32>) {
-    let spec = view.sort;
     visible_indices(l, view, out);
     let skip = common_prefix_lengths(k, out);
+    if needs_long_prefix(k, out, &skip) {
+        sort_name_items::<12>(l, k, view.sort, out, &skip);
+    } else {
+        sort_name_items::<4>(l, k, view.sort, out, &skip);
+    }
+}
+
+fn sort_name_items<const N: usize>(l: &Listing, k: &SortKeys, spec: SortSpec, out: &mut Vec<u32>, skip: &[usize; 256]) {
     let item = |i: u32| {
         let key = k.key(i);
         let first = key.first().copied().unwrap_or(0);
@@ -829,22 +864,28 @@ fn sort_names(l: &Listing, k: &SortKeys, view: &ViewSpec, out: &mut Vec<u32>) {
         let n = rest.len().min(6);
         bytes[2..2 + n].copy_from_slice(&rest[..n]);
         let mut head = u64::from_be_bytes(bytes);
-        let mut tail = (key_word(rest, 6) >> 32) as u32;
+        let mut tail = [0; N];
+        if let Some(suffix) = rest.get(6..) {
+            let n = suffix.len().min(N);
+            tail[..n].copy_from_slice(&suffix[..n]);
+        }
         if spec.descending {
             head ^= u64::MAX >> 8;
-            tail = !tail;
+            tail = tail.map(|byte| !byte);
         }
         head |= u64::from(folder_rank(spec.folders, &l.entries[i as usize])) << 56;
         NameItem { head, tail, idx: i }
     };
-    let cmp = |a: &NameItem, b: &NameItem| {
-        (a.head, a.tail).cmp(&(b.head, b.tail)).then_with(|| {
+    let cmp = |a: &NameItem<N>, b: &NameItem<N>| {
+        a.head.cmp(&b.head).then_with(|| a.tail.cmp(&b.tail)).then_with(|| {
+            #[cfg(test)]
+            tests::FULL_COMPARISONS.set(tests::FULL_COMPARISONS.get() + 1);
             let order = k.key(a.idx).cmp(k.key(b.idx)).then_with(|| l.name(a.idx).cmp(l.name(b.idx)));
             let order = if spec.descending { order.reverse() } else { order };
             order.then(a.idx.cmp(&b.idx))
         })
     };
-    let mut items: Vec<NameItem>;
+    let mut items: Vec<NameItem<N>>;
     if out.len() < PARALLEL_SORT {
         items = out.iter().copied().map(item).collect();
         items.sort_unstable_by(cmp);

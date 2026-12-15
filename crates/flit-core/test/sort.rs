@@ -1,6 +1,45 @@
 use super::*;
 use crate::listing::{ColumnValues, Meta, PropKey};
 
+thread_local! {
+    pub(super) static FULL_COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn check_numbered_series(name: fn(usize, usize) -> String) {
+    let mut l = Listing::default();
+    let mut keys = SortKeys::new(CaseMode::Insensitive);
+    for i in 0..100_000 {
+        let name = name(i, i * 7919 % 100_000);
+        l.push(name.as_bytes(), Meta::default());
+        keys.push(name.as_bytes());
+    }
+    let mut out = Vec::new();
+    let v = ViewSpec::default();
+    let full = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap().install(|| {
+        FULL_COMPARISONS.set(0);
+        sort(&l, &keys, v, &mut out);
+        FULL_COMPARISONS.get()
+    });
+    assert_eq!(out.len(), l.len());
+    assert!(is_sorted(&l, &keys, &v, &out));
+    assert_eq!(full, 0);
+}
+
+#[test]
+fn numbered_downloads_keep_distinguishing_digits_with_an_outlier() {
+    check_numbered_series(|i, id| if i == 0 { "data.csv".into() } else { format!("Download_{id:05}.zip") });
+}
+
+#[test]
+fn numbered_downloads_and_logs_keep_distinguishing_digits() {
+    check_numbered_series(|i, id| if i.is_multiple_of(2) { format!("Data_log_{id:05}.csv") } else { format!("Download_{id:05}.zip") });
+}
+
+#[test]
+fn numbered_screenshots_and_scans_keep_distinguishing_digits() {
+    check_numbered_series(|i, id| if i.is_multiple_of(2) { format!("Screenshot ({id}).png") } else { format!("Scan_page_{id:05}.png") });
+}
+
 fn sorted(names: &[&str], case: CaseMode) -> Vec<String> {
     let mut v: Vec<&str> = names.to_vec();
     v.sort_by(|a, b| natural_cmp(a.as_bytes(), b.as_bytes(), case));
@@ -152,7 +191,8 @@ fn a_folder_of_umlaut_and_yo_names_lists_them_in_alphabet_order_with_folders_fir
 
 #[test]
 fn temporary_sort_records_only_pay_for_the_requested_keys() {
-    assert_eq!(size_of::<NameItem>(), 16);
+    assert_eq!(size_of::<NameItem<4>>(), 16);
+    assert_eq!(size_of::<NameItem<12>>(), 24);
     assert_eq!(size_of::<Item<()>>(), 32);
     assert_eq!(size_of::<Item<u64>>(), 40);
 }
