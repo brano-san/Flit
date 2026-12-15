@@ -4,6 +4,12 @@ use crate::listing::Meta;
 use crate::sort::{CaseMode, SortField, SortKeys, SortSpec};
 use std::time::Duration;
 
+impl DirView {
+    pub(crate) fn shown_counts_cached(&self) -> bool {
+        self.shown_dirs.0.load(Ordering::Relaxed) != STALE
+    }
+}
+
 pub(crate) fn snap(names: &[&str]) -> Arc<DirSnapshot> {
     let mut listing = Listing::default();
     let mut keys = SortKeys::new(CaseMode::Insensitive);

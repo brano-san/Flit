@@ -100,7 +100,7 @@ fn tree_app() -> App {
 fn closing_a_selection_resolves_nested_parents_once_and_keeps_equal_leaf_names_separate() {
     let mut app = tree_app();
     for path in ["alpha", "beta", "alpha\\same", "beta\\same"] {
-        app.tab_mut().open_paths_mut().insert(path.as_bytes().to_vec());
+        app.tab_mut().open_branch(path.as_bytes().to_vec());
     }
     deliver(&mut app, &["alpha", "beta"], &[("alpha", "same"), ("beta", "same"), ("alpha\\same", "a.txt"), ("alpha\\same", "b.txt"), ("beta\\same", "c.txt")]);
     app.shape_view();
@@ -363,18 +363,18 @@ fn recursive_close_does_not_hash_every_prefix_of_an_unrelated_branch() {
         let mut app = tree_app();
         let names = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"];
         deliver(&mut app, &names[..selected], &[]);
-        let open = app.tab_mut().open_paths_mut();
+        let tab = app.tab_mut();
         let mut path = b"z".to_vec();
         for _ in 0..256 {
-            open.insert(path.clone());
+            tab.open_branch(path.clone());
             path.extend_from_slice(br"\z");
         }
-        let bytes = open.iter().map(Vec::len).sum::<usize>();
+        let bytes = tab.open_paths().iter().map(Vec::len).sum::<usize>();
         for name in &names[..selected] {
-            open.insert(name.as_bytes().to_vec());
-            open.insert(format!(r"{name}\sub").into_bytes());
+            tab.open_branch(name.as_bytes().to_vec());
+            tab.open_branch(format!(r"{name}\sub").into_bytes());
         }
-        open.insert(b"alphabet".to_vec());
+        tab.open_branch(b"alphabet".to_vec());
         app.shape_view();
         app.run_action("select.all", Instant::now());
         assert_eq!(app.tree_targets(true).len(), selected);
@@ -442,6 +442,28 @@ fn failed_tree_list_can_be_retried_after_reopening() {
 }
 
 #[test]
+fn redundant_tree_actions_keep_cached_counts_and_stop_pending_recursion() {
+    let mut app = tree_app();
+    deliver(&mut app, &["alpha", "beta"], &[("beta", "b.txt")]);
+    focus(&mut app, "alpha");
+    app.tree_open(true);
+    app.tree_close(false);
+    assert!(app.tab().tree.probes[0].all);
+    let view = app.tab().view.as_ref().unwrap();
+    assert_eq!(view.shown_counts().dirs, 2);
+    assert!(app.tree_key(false, Mods { shift: true, ..Default::default() }));
+    assert!(!app.tab().tree.probes[0].all);
+    assert!(app.tab().view.as_ref().unwrap().shown_counts_cached());
+    app.tree_close(false);
+    assert!(app.tab().view.as_ref().unwrap().shown_counts_cached());
+    app.tree_open(true);
+    app.tab().view.as_ref().unwrap().shown_counts();
+    app.tree_open(true);
+    assert!(app.tab().view.as_ref().unwrap().shown_counts_cached());
+    assert!(app.tab().tree.probes[0].all);
+}
+
+#[test]
 fn recursive_close_stops_pending_descendants_but_keeps_sibling_requests_recursive() {
     let mut app = tree_app();
     focus(&mut app, "alpha");
@@ -487,10 +509,9 @@ fn closing_many_roots_compares_full_paths_on_hash_collisions() {
     assert_eq!(hash(a.as_bytes()), hash(b.as_bytes()));
     let mut app = tree_app();
     deliver(&mut app, &[a, "a", "b", "c", "d"], &[]);
-    let open = app.tab_mut().open_paths_mut();
     for path in [a, b] {
-        open.insert(path.as_bytes().to_vec());
-        open.insert(format!(r"{path}\sub").into_bytes());
+        app.tab_mut().open_branch(path.as_bytes().to_vec());
+        app.tab_mut().open_branch(format!(r"{path}\sub").into_bytes());
     }
     app.run_action("select.all", Instant::now());
     app.tree_close(true);
@@ -501,7 +522,7 @@ fn closing_many_roots_compares_full_paths_on_hash_collisions() {
 fn recursive_close_of_multiple_paths_respects_component_boundaries() {
     let mut app = tree_app();
     for path in ["alpha", "alpha\\same", "alphabet", "alphabet\\same", "beta", "beta\\other", "beta\\other\\deep"] {
-        app.tab_mut().open_paths_mut().insert(path.as_bytes().to_vec());
+        app.tab_mut().open_branch(path.as_bytes().to_vec());
     }
     app.run_action("select.all", Instant::now());
     app.tree_close(true);

@@ -50,13 +50,24 @@ impl Tab {
         self.view.as_ref().and_then(|v| v.tree_open()).unwrap_or(&self.tree.saved_open)
     }
 
-    fn open_paths_mut(&mut self) -> &mut FxHashSet<Vec<u8>> {
-        self.view.as_mut().and_then(|v| v.tree_open_mut()).unwrap_or(&mut self.tree.saved_open)
+    fn edit_open_paths(&mut self, edit: impl FnOnce(&mut FxHashSet<Vec<u8>>) -> bool) {
+        if let Some(view) = self.view.as_mut().filter(|v| v.tree_open().is_some()) {
+            view.edit_tree_paths(edit);
+        } else {
+            edit(&mut self.tree.saved_open);
+        }
+    }
+
+    fn open_branch(&mut self, rel: Vec<u8>) {
+        self.edit_open_paths(|paths| paths.insert(rel));
     }
 
     pub(super) fn save_tree_paths(&mut self) {
-        if let Some(paths) = self.view.as_mut().and_then(|v| v.tree_open_mut()) {
-            self.tree.saved_open = std::mem::take(paths);
+        if let Some(view) = &mut self.view {
+            view.edit_tree_paths(|paths| {
+                self.tree.saved_open = std::mem::take(paths);
+                !self.tree.saved_open.is_empty()
+            });
         }
     }
 
@@ -64,12 +75,16 @@ impl Tab {
         if all {
             self.close_branches(|path| path.starts_with(rel) && (path.len() == rel.len() || path[rel.len()] == sep));
         } else {
-            self.open_paths_mut().remove(rel);
+            self.edit_open_paths(|paths| paths.remove(rel));
         }
     }
 
     fn close_branches(&mut self, mut matches: impl FnMut(&[u8]) -> bool) {
-        self.open_paths_mut().retain(|path| !matches(path));
+        self.edit_open_paths(|paths| {
+            let before = paths.len();
+            paths.retain(|path| !matches(path));
+            paths.len() != before
+        });
         for probe in &mut self.tree.probes {
             if probe.all && matches(&probe.rel) {
                 probe.all = false;
@@ -343,7 +358,7 @@ impl App {
         let mut stack: Vec<_> = roots.into_iter().rev().map(|rel| (rel, mode != Expansion::Children)).collect();
         while let Some((rel, open)) = stack.pop() {
             if open && !deep && !t.tree.loaded.contains(&rel) {
-                t.open_paths_mut().insert(rel.clone());
+                t.open_branch(rel.clone());
                 requests.push(rel);
                 continue;
             }
@@ -372,7 +387,7 @@ impl App {
                 }
             }
             if open {
-                t.open_paths_mut().insert(rel);
+                t.open_branch(rel);
             }
         }
         if requests.is_empty() {

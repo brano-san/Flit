@@ -269,10 +269,10 @@ impl DirView {
         self.tree.as_ref().map(|tree| &tree.open)
     }
 
-    pub(crate) fn tree_open_mut(&mut self) -> Option<&mut FxHashSet<Vec<u8>>> {
-        let tree = self.tree.as_mut()?;
-        tree.dirty = true;
-        Some(&mut tree.open)
+    pub(crate) fn edit_tree_paths(&mut self, edit: impl FnOnce(&mut FxHashSet<Vec<u8>>) -> bool) {
+        if let Some(tree) = &mut self.tree {
+            tree.dirty |= edit(&mut tree.open);
+        }
     }
 
     pub(crate) fn apply_shape(&mut self, enabled: bool, saved: &mut FxHashSet<Vec<u8>>, hidden_types: &FxHashSet<u64>) {
