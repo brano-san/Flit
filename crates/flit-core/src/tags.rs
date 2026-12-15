@@ -45,8 +45,15 @@ pub fn remove_bit(mask: u32, k: usize) -> u32 {
     low | high
 }
 
-pub fn bits(mask: u32) -> impl Iterator<Item = usize> {
-    (0..MAX_TAGS).filter(move |&k| mask & (1 << k) != 0)
+pub fn bits(mut mask: u32) -> impl Iterator<Item = usize> {
+    std::iter::from_fn(move || {
+        if mask == 0 {
+            return None;
+        }
+        let bit = mask.trailing_zeros();
+        mask &= mask - 1;
+        Some(bit as usize)
+    })
 }
 
 pub fn find(tags: &[Tag], name: &str) -> Option<usize> {
@@ -178,6 +185,7 @@ pub struct Tags {
     pub defs: Vec<Tag>,
     masks: FxHashMap<FileKey, u32>,
     low_ids: Vec<u64>,
+    counts: [usize; MAX_TAGS],
     pub files: Vec<TaggedFile>,
 }
 
@@ -190,15 +198,19 @@ impl Tags {
         let masks: FxHashMap<FileKey, u32> = store.files.iter().map(|(k, f)| (*k, f.mask)).collect();
         let mut low_ids: Vec<u64> = masks.keys().map(|k| low_id(k.volume, k.id as u32)).collect();
         low_ids.sort_unstable();
+        let mut counts = [0; MAX_TAGS];
         let files = store
             .files
             .iter()
             .map(|(k, f)| {
+                for bit in bits(f.mask) {
+                    counts[bit] += 1;
+                }
                 let (meta, present) = seen.get(k).copied().unwrap_or((Meta::default(), true));
                 TaggedFile { path: f.path.clone(), mask: f.mask, meta, present: present && !crate::recycle::in_bin(&f.path) }
             })
             .collect();
-        Self { version, defs: store.tags.clone(), masks, low_ids, files }
+        Self { version, defs: store.tags.clone(), masks, low_ids, counts, files }
     }
 
     #[inline]
@@ -219,7 +231,7 @@ impl Tags {
     }
 
     pub fn count(&self, k: usize) -> usize {
-        self.masks.values().filter(|&&m| m & (1 << k) != 0).count()
+        self.counts.get(k).copied().unwrap_or(0)
     }
 }
 
