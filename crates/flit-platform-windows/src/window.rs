@@ -874,12 +874,17 @@ type HubDispatch = unsafe fn(*const (), u32, WPARAM, LPARAM) -> bool;
 
 thread_local! {
     static HUB: Cell<Option<(*const (), HubDispatch)>> = const { Cell::new(None) };
+    static DEFERRED_WAKE: Cell<Option<HWND>> = const { Cell::new(None) };
     static HUB_QUIT: Cell<bool> = const { Cell::new(false) };
 }
 
 unsafe extern "system" fn hub_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match HUB.get() {
         Some((ctx, dispatch)) if dispatch(ctx, msg, wp, lp) => LRESULT(0),
+        None if msg == WM_WAKE => {
+            DEFERRED_WAKE.set(Some(hwnd));
+            LRESULT(0)
+        }
         None if msg == WM_OPEN_WINDOW => {
             drop(Box::from_raw(lp.0 as *mut WindowOptions));
             LRESULT(0)
@@ -1039,6 +1044,9 @@ unsafe fn pump(msg: &mut MSG) -> bool {
 }
 
 unsafe fn message_loop<H: WindowHandler<Win32>>(sh: &Shared<H>) -> Result<(), PlatformError> {
+    if DEFERRED_WAKE.take() == Some(sh.hub) {
+        PostMessageW(Some(sh.hub), WM_WAKE, WPARAM(0), LPARAM(0)).map_err(err)?;
+    }
     let mut msg = MSG::default();
     loop {
         if !pump(&mut msg) && sh.nodes().is_empty() {

@@ -82,7 +82,7 @@ fn list_columns_give_group_headers_one_slot_and_start_each_group_in_a_new_column
 #[test]
 fn millions_of_rows_keep_even_spacing_and_the_last_rows_stay_visible() {
     let rows = 3_000_000;
-    let mut f = Flow { p: FlowParams { across: false, per: 1, cell: (500.0, 19.0), head: 19.0 }, spans: Vec::new(), end: 0.0 };
+    let mut f = Flow::new(FlowParams { across: false, per: 1, cell: (500.0, 19.0), head: 19.0 }, None);
     f.push(Span { line: 0, rows, head: false, at: 0.0 });
     let first = rows - 40;
     let scroll = f.cell(first).y;

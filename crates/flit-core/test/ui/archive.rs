@@ -21,6 +21,14 @@ fn p(s: &str) -> FsPath {
     FsPath::parse(s).unwrap()
 }
 
+#[test]
+fn archive_detection_in_layout_matches_the_first_split_without_checking_root_names() {
+    for path in [r"C:\", r"C:\src\.git\logs", r"C:\notes.docx\word", r"C:\a.ZIP\b.7z\c", r"\\host\share.zip\docs", r"\\host\share\file.XLSX", r"\\?\C:\nested\file.tar.gz", "/tmp/.data/files", "/tmp/a.tar.zst/docs"] {
+        let path = p(path);
+        assert_eq!(archive_in_path(&path), archive::split(&path).is_some(), "{path:?}");
+    }
+}
+
 fn system_app_at(path: &str) -> App {
     App::new(Persisted { path: Location::parse(path).unwrap(), ..Default::default() }, Vec::new(), 0, false, 1.0, (1000, 700), t0())
 }

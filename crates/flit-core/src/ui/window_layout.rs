@@ -93,7 +93,7 @@ impl App {
         self.layout_look();
         let now = self.clock();
         let animate = self.animations && !matches!(self.drag, Drag::ColSep { .. });
-        let shown = self.tab_mut().motion.column_widths(kinds, widths.ordered(kinds).into_iter().map(|c| (c, if widths.shown(c) { s(widths.width(c)) } else { 0.0 })), animate, now);
+        let shown = self.tab_mut().motion.column_widths(kinds, &widths, sc, animate, now);
         self.motion |= shown.1;
         let l = &mut self.layout;
         l.columns.clear();

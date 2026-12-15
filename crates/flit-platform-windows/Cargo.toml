@@ -98,7 +98,12 @@ workspace = true
 features = ["Win32_Storage_Xps"]
 
 [target.'cfg(windows)'.dev-dependencies]
+criterion.workspace = true
 proptest.workspace = true
+
+[[bench]]
+name = "directwrite"
+harness = false
 
 [lints]
 workspace = true

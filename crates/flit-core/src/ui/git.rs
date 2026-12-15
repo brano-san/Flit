@@ -56,8 +56,9 @@ impl Tab {
 
 impl App {
     pub(super) fn git_sequence(&self) -> Option<Sequence> {
+        let sequence = self.git_info().filter(|g| g.root.is_some())?.sequence?;
         git_dir(self.tab().location())?;
-        self.git_info().filter(|g| g.root.is_some())?.sequence
+        Some(sequence)
     }
 
     pub(super) fn git_bar_labels(&self) -> Option<[String; 4]> {

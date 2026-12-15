@@ -574,23 +574,31 @@ pub(super) struct TreeFold {
 
 pub(super) const RESIZE: Duration = Duration::from_millis(140);
 
+type ColumnWidths = smallvec::SmallVec<[(super::Column, f32); 32]>;
+
 impl TabMotion {
-    pub fn column_widths(&mut self, kinds: &[super::Column], targets: impl Iterator<Item = (super::Column, f32)>, animate: bool, now: Instant) -> (Vec<(super::Column, f32)>, bool) {
-        if self.kinds != kinds {
-            self.kinds = kinds.to_vec();
-            self.widths.clear();
+    pub fn column_widths(&mut self, kinds: &'static [super::Column], columns: &Columns, scale: f32, animate: bool, now: Instant) -> (ColumnWidths, bool) {
+        let width = |c| if columns.shown(c) { (columns.width(c) * scale).round() } else { 0.0 };
+        if self.kinds != kinds || self.order != columns.order {
+            if self.kinds != kinds {
+                self.kinds = kinds;
+                self.widths.clear();
+            }
+            self.order = columns.order;
+            self.widths = columns
+                .ordered(kinds)
+                .into_iter()
+                .map(|c| {
+                    let tween = self.widths.iter().find(|x| x.0 == c).map_or_else(|| super::widgets::Tween::at(width(c)), |x| x.1);
+                    (c, tween)
+                })
+                .collect();
         }
         let mut moving = false;
-        let mut out = Vec::new();
-        for (c, w) in targets {
-            let k = match self.widths.iter().position(|x| x.0 == c) {
-                Some(k) => k,
-                None => {
-                    self.widths.push((c, super::widgets::Tween::at(w)));
-                    self.widths.len() - 1
-                }
-            };
-            let tw = &mut self.widths[k].1;
+        let mut out = ColumnWidths::new();
+        for (c, tw) in &mut self.widths {
+            let c = *c;
+            let w = width(c);
             moving |= tw.aim(w, animate, now, RESIZE);
             let v = tw.value(now, RESIZE).round();
             if c == super::Column::Name || v >= 1.0 {
@@ -606,8 +614,9 @@ pub(super) struct TabMotion {
     pub sort: Option<crate::sort::SortField>,
     pub sort_turn: super::widgets::Tween,
     pub sort_born: Option<Instant>,
-    pub widths: Vec<(super::Column, super::widgets::Tween)>,
-    pub kinds: Vec<super::Column>,
+    widths: Vec<(super::Column, super::widgets::Tween)>,
+    kinds: &'static [super::Column],
+    order: [u8; super::ORDERED],
     pub fold: Option<TreeFold>,
     pub fold_parent: Option<u32>,
 }

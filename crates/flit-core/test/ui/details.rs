@@ -1364,6 +1364,30 @@ fn a_header_click_or_a_small_wobble_still_sorts_and_name_stays_first() {
 }
 
 #[test]
+fn column_changes_preserve_the_width_animation_only_for_the_same_kind_of_listing() {
+    let mut tab = crate::ui::tab::TabMotion::default();
+    let now = Instant::now();
+    let mut cols = Columns::default();
+    let initial = cols.width(Column::Type);
+    tab.column_widths(&COLUMNS, &cols, 1.0, true, now);
+    cols.set_width(Column::Type, initial + 50.0);
+    assert!(tab.column_widths(&COLUMNS, &cols, 1.0, true, now).1);
+    cols.place(Column::Size, &COLUMNS, 1);
+    let midway = now + crate::ui::tab::RESIZE / 2;
+    let (shown, moving) = tab.column_widths(&COLUMNS, &cols, 1.0, true, midway);
+    assert!(moving);
+    assert_eq!(shown[1].0, Column::Size);
+    let w = shown.iter().find(|c| c.0 == Column::Type).unwrap().1;
+    assert!(initial < w && w < initial + 50.0);
+    let (shown, moving) = tab.column_widths(&COMPUTER_COLUMNS, &cols, 1.5, true, midway);
+    assert!(!moving);
+    assert!(shown.contains(&(Column::Type, ((initial + 50.0) * 1.5).round())));
+    cols.toggle(Column::Type);
+    let (shown, _) = tab.column_widths(&COMPUTER_COLUMNS, &cols, 1.5, false, midway);
+    assert!(!shown.iter().any(|c| c.0 == Column::Type));
+}
+
+#[test]
 fn placing_a_column_keeps_hidden_columns_and_name_where_they_were() {
     let kinds = [Column::Name, Column::Type, Column::Modified, Column::Size, Column::Created];
     let mut c = Columns::default();

@@ -49,14 +49,36 @@ fn the_interface_font_is_chosen_from_the_installed_families_and_falls_back() {
 }
 
 #[test]
+fn mixed_runs_keep_byte_clusters_and_do_not_leak_into_the_next_layout() {
+    let mut t = DWriteText::new().unwrap();
+    let style = FontStyle::new(FontFamily::Ui, 13.0, false);
+    let mut out = ShapedText::default();
+    let label = "Отчёт 2026 שלום 📁.pdf";
+    t.shape(label, style, &mut out);
+    assert!(out.glyphs.iter().all(|g| label.is_char_boundary(g.cluster as usize)));
+    assert!(out.glyphs.iter().any(|g| g.cluster as usize == label.find(".pdf").unwrap()));
+    assert!(out.glyphs.iter().any(|g| g.cluster as usize == label.find('ש').unwrap()));
+    let positions = |s: &ShapedText| s.glyphs.iter().map(|g| (g.font, g.id, g.x, g.y, g.cluster)).collect::<Vec<_>>();
+    let before = positions(&out);
+    let width = out.width;
+    t.shape("A", FontStyle::new(FontFamily::Mono, 24.0, true), &mut out);
+    assert_eq!(out.glyphs.len(), 1);
+    t.shape("", style, &mut out);
+    assert!(out.glyphs.is_empty());
+    t.shape(label, style, &mut out);
+    assert_eq!(positions(&out), before);
+    assert_eq!(out.width, width);
+}
+
+#[test]
 fn reshaping_reuses_font_faces() {
     let mut t = DWriteText::new().unwrap();
     let style = FontStyle::new(FontFamily::Ui, 13.0, false);
     let mut s = ShapedText::default();
     t.shape("Hello, мир 你好", style, &mut s);
-    let faces = t.faces.len();
+    let faces = t.collector.shaping.borrow().faces.len();
     for _ in 0..50 {
         t.shape("Hello, мир 你好", style, &mut s);
     }
-    assert_eq!(t.faces.len(), faces);
+    assert_eq!(t.collector.shaping.borrow().faces.len(), faces);
 }

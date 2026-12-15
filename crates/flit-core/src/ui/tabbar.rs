@@ -227,7 +227,8 @@ impl Strip {
         let first = will.clone().find(|t| t.1.w > 0.0).map(|t| t.0);
         let scrolled = std::mem::replace(&mut lane.first, first) != first;
         let changed = scrolled || !lane.targets.iter().copied().eq(will.map(|d| d.0));
-        lane.targets = targets.iter().filter_map(|(p, _)| matches!(p, Part::Tab(_)).then_some(*p)).collect();
+        lane.targets.clear();
+        lane.targets.extend(targets.iter().filter_map(|(p, _)| matches!(p, Part::Tab(_)).then_some(*p)));
         if lane.tick + 1 >= self.tick && changed {
             for (part, r, range) in &lane.drawn {
                 if matches!(part, Part::Tab(_)) && r.w > 0.0 && !range.is_empty() && !targets.iter().any(|t| t.0 == *part) {

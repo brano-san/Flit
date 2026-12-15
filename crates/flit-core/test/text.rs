@@ -40,6 +40,25 @@ fn caches_glyphs_and_ellipsizes() {
 }
 
 #[test]
+fn cached_glyph_bounds_follow_the_baseline_and_atlas_reset() {
+    let mut g = Gfx::new(Mono, 128);
+    g.begin(Color::default());
+    g.text(2.25, 10.1, "a", style(), Color::default(), 100.0);
+    g.text(-3.75, 22.8, "a", style(), Color::default(), 100.0);
+    let first = g.dl.instances[0];
+    let second = g.dl.instances[1];
+    assert_eq!(g.uploads.rects.len(), 1);
+    assert_eq!(first.rect, [3.0, 3.0, 6.0, 8.0]);
+    assert_eq!(second.rect, [-3.0, 16.0, 6.0, 8.0]);
+    assert_eq!(first.uv, second.uv);
+    g.reset_atlas();
+    g.begin(Color::default());
+    g.text(2.25, 10.1, "ba", style(), Color::default(), 100.0);
+    assert_ne!(g.dl.instances[1].uv, first.uv);
+    assert_eq!(g.dl.instances[1].uv, uv(g.uploads.rects[1].0, 128));
+}
+
+#[test]
 fn caret_math() {
     let mut g = Gfx::new(Mono, 256);
     assert_eq!(g.caret_x("hello", style(), 0), 0.0);
