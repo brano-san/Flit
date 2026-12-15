@@ -209,12 +209,31 @@ pub struct DateBucket {
 #[derive(Default)]
 pub struct FacetCounts {
     ext: std::collections::HashMap<String, u64>,
+    short: crate::hash::FxHashMap<[u8; 8], u64>,
     days: crate::hash::FxHashMap<i64, u64>,
     sizes: [u64; 5],
 }
 
 impl FacetCounts {
-    fn add_extension(&mut self, ext: std::borrow::Cow<'_, str>) {
+    fn add_extension(&mut self, bytes: &[u8]) {
+        if bytes.len() < 8 && bytes.is_ascii() {
+            let mut key = [0; 8];
+            for (slot, &byte) in key.iter_mut().zip(bytes) {
+                if matches!(byte, b'"' | b';') {
+                    return;
+                }
+                *slot = byte.to_ascii_lowercase();
+            }
+            key[7] = bytes.len() as u8;
+            *self.short.entry(key).or_default() += 1;
+            return;
+        }
+        let ext = String::from_utf8_lossy(bytes);
+        if ext.len() > 32 || ext.contains(['"', ';']) {
+            return;
+        }
+        let mut scratch = Default::default();
+        let ext = crate::name::lowercase_ext(&ext, &mut scratch);
         if let Some(count) = self.ext.get_mut(ext.as_ref()) {
             *count += 1;
         } else {
@@ -224,13 +243,9 @@ impl FacetCounts {
 
     pub fn add(&mut self, name: &[u8], meta: crate::Meta, offset: i32) {
         if meta.attrs & crate::attr::DIR != 0 {
-            self.add_extension("/".into());
+            self.add_extension(b"/");
         } else {
-            let ext = &name[name.len() - crate::name::ext_len(name)..];
-            let ext = String::from_utf8_lossy(ext);
-            if ext.len() <= 32 && !ext.contains(['"', ';']) {
-                self.add_extension(crate::name::lowercase_ext(&ext, &mut Default::default()));
-            }
+            self.add_extension(&name[name.len() - crate::name::ext_len(name)..]);
             let bucket = SIZE_STARTS.partition_point(|&v| v <= meta.size) - 1;
             self.sizes[bucket] += 1;
         }
@@ -240,7 +255,13 @@ impl FacetCounts {
         }
     }
 
-    pub fn merge(&mut self, other: Self) {
+    pub fn merge(&mut self, mut other: Self) {
+        if self.ext.len() + self.short.len() < other.ext.len() + other.short.len() {
+            std::mem::swap(self, &mut other);
+        }
+        for (key, count) in other.short {
+            *self.short.entry(key).or_default() += count;
+        }
         for (ext, count) in other.ext {
             *self.ext.entry(ext).or_default() += count;
         }
@@ -252,7 +273,11 @@ impl FacetCounts {
         }
     }
 
-    pub fn finish(self) -> Facets {
+    pub fn finish(mut self) -> Facets {
+        for (key, count) in self.short {
+            let ext = String::from_utf8_lossy(&key[..key[7] as usize]);
+            *self.ext.entry(ext.into_owned()).or_default() += count;
+        }
         let extensions = top_counts(self.ext.into_iter().collect(), 128);
         let mut dates = Vec::new();
         let mut years = std::collections::BTreeMap::<i64, u64>::new();

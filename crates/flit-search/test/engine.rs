@@ -725,6 +725,20 @@ fn path_group_boundaries_match_materialized_rows_in_both_directions() {
 }
 
 #[test]
+fn short_ascii_extensions_merge_with_unicode_and_keep_length_boundaries() {
+    let mut left = FacetCounts::default();
+    let mut right = FacetCounts::default();
+    for name in ["file.K", "file.1234567", "file.12345678", "file."] {
+        left.add(name.as_bytes(), Meta::default(), 0);
+    }
+    for name in ["file.K", "file.1234567", "file.12345678", "file.\0"] {
+        right.add(name.as_bytes(), Meta::default(), 0);
+    }
+    left.merge(right);
+    assert_eq!(left.finish().extensions, [("1234567".into(), 2), ("12345678".into(), 2), ("k".into(), 2), ("".into(), 1), ("\0".into(), 1)]);
+}
+
+#[test]
 fn facets_merge_case_variants_but_keep_invalid_extension_rules() {
     let mut counts = flit_core::query_attrs::FacetCounts::default();
     for name in ["a.ДОК".as_bytes(), "b.док".as_bytes(), b"a.JPG", b"a.Jpg", b"a.", b".jpg", b"x.\xffZ", b"y.\xffz", b"z.a;b", br#"z.a"b"#, b"x.123456789012345678901234567890123"] {
