@@ -388,7 +388,11 @@ impl VolumeIndex {
     }
 
     pub fn dir_into(&self, i: u32, chain: &mut Vec<u32>, out: &mut Vec<u8>) {
-        match self.parents[i as usize] {
+        self.parent_path_into(self.parents[i as usize], chain, out);
+    }
+
+    pub(crate) fn parent_path_into(&self, parent: u32, chain: &mut Vec<u32>, out: &mut Vec<u8>) {
+        match parent {
             NONE => out.extend_from_slice(&self.root),
             p => self.path_into(p, false, chain, out),
         }

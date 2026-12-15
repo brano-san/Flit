@@ -903,16 +903,16 @@ impl Engine {
     }
 
     pub fn result_folders(&self, rs: &ResultSet, cancel: Cancel<'_>) -> Option<flit_core::query_attrs::FolderCounts> {
-        let mut counts = FxHashMap::<(usize, u32), (u32, u64)>::default();
+        let mut counts = FxHashMap::<(usize, u32), u64>::default();
         for stream in &rs.streams {
             let v = &self.volumes[stream.vol];
             stream.visit_unordered(v, order_of(rs.sort.key), cancel, |i| {
                 let parent = v.parents[i as usize];
-                counts.entry((stream.vol, parent)).or_insert((i, 0)).1 += 1;
+                *counts.entry((stream.vol, parent)).or_default() += 1;
             })?;
         }
         const MAX_FOLDERS: usize = 256;
-        let key = |&((vol, parent), (_, count)): &((usize, u32), (u32, u64))| (std::cmp::Reverse(count), vol, parent);
+        let key = |&((vol, parent), count): &((usize, u32), u64)| (std::cmp::Reverse(count), vol, parent);
         let mut counts: Vec<_> = counts.into_iter().collect();
         if counts.len() > MAX_FOLDERS {
             counts.select_nth_unstable_by_key(MAX_FOLDERS, key);
@@ -921,9 +921,9 @@ impl Engine {
         let mut chain = Vec::new();
         let folders = counts
             .into_iter()
-            .map(|((vol, _), (i, count))| {
+            .map(|((vol, parent), count)| {
                 let mut path = Vec::new();
-                self.volumes[vol].dir_into(i, &mut chain, &mut path);
+                self.volumes[vol].parent_path_into(parent, &mut chain, &mut path);
                 (path, count)
             })
             .collect();
