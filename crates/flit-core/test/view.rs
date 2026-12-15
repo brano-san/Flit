@@ -553,3 +553,24 @@ fn size_updates_keep_filtered_selection_and_refresh_totals() {
     assert_eq!(held.listing.total, 0);
     assert_eq!(v.listing().total, 24);
 }
+
+#[test]
+fn stable_metadata_updates_preserve_selection_and_refresh_size_and_filter_state() {
+    let mut v = DirView::new(snap(&["file1", "file2", "other"]));
+    v.set_filter("file size:>1");
+    v.select_all();
+    let held = v.snap.clone();
+    v.focus = Some(0);
+    v.anchor = Some(1);
+    let revision = v.selection_rev();
+    assert_eq!((v.selected_size(), v.live_size()), (10, 15));
+    v.apply(&change(ChangeKind::Modified, "file1", 42));
+    assert_eq!((v.selected_size(), v.live_size()), (47, 52));
+    assert_eq!(v.selection_rev(), revision);
+    assert_eq!((v.focus, v.anchor), (Some(0), Some(1)));
+    assert_eq!(held.listing.entries[0].size, 5);
+    v.apply_all([change(ChangeKind::Modified, "file1", 0), change(ChangeKind::Modified, "file2", 7)]);
+    assert_eq!(rows(&v), ["file2"]);
+    assert_eq!((v.selected_count(), v.focus, v.anchor), (1, None, Some(1)));
+    assert_eq!((v.selected_size(), v.live_size()), (7, 12));
+}

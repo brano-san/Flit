@@ -394,8 +394,7 @@ impl DirView {
 
     fn regroup(&mut self) {
         self.dirs.clear();
-        self.selected_size.clear();
-        self.live_size.clear();
+        self.sizes_changed();
         self.shown_dirs.clear();
         self.all.clear();
         self.groups.clear();
@@ -669,12 +668,15 @@ impl DirView {
             self.hidden_companions = None;
         }
         if !touched.is_empty() {
-            if let Some(f) = &mut self.filter {
-                f.refresh_entries(&self.snap.listing, &touched, relabeled);
-            }
-            if incremental && touched.len() == 1 {
+            let membership_changed = self.filter.as_mut().is_some_and(|f| f.refresh_entries(&self.snap.listing, &touched, relabeled));
+            if incremental && stable && !relabeled && !companions_changed {
+                if !membership_changed {
+                    self.sizes_changed();
+                    return false;
+                }
+            } else if incremental && touched.len() == 1 {
                 self.reposition(touched[0], old_row);
-            } else if !incremental || !stable || relabeled || companions_changed {
+            } else {
                 self.reorder(touched);
             }
             self.rows_changed();
@@ -823,9 +825,13 @@ impl DirView {
             self.rows_changed();
             self.prune();
         } else {
-            self.selected_size.clear();
-            self.live_size.clear();
+            self.sizes_changed();
         }
+    }
+
+    fn sizes_changed(&self) {
+        self.selected_size.clear();
+        self.live_size.clear();
     }
 
     pub fn graft(&mut self, folder: &[u8], child: &Listing) -> usize {
