@@ -1,5 +1,7 @@
-#[path = "../../../tools/measure/bench.rs"]
-mod measure;
+mod measure {
+    include!("../../../tools/measure/bench.rs");
+    pub(super) use allocations::sample;
+}
 #[path = "workloads/frame.rs"]
 mod frame;
 
@@ -238,7 +240,35 @@ fn distinct_prefixes(c: &mut Criterion) {
     });
 }
 
+fn long_json_fields(c: &mut Criterion) {
+    let mib = 1 << 20;
+    for name in ["long_tail", "mixed_chunks", "long_ascii", "growing"] {
+        let mut job = None;
+        c.bench_function(name, |b| {
+            let filter = job.get_or_insert_with(|| {
+                let text = match name {
+                    "long_tail" => format!(r#""{}Д""#, "X".repeat(4 * mib)),
+                    "mixed_chunks" => format!("[{}]", vec![format!(r#""{}Д""#, "X".repeat(4096)); 1024].join(",")),
+                    "long_ascii" => format!(r#""{}""#, "X".repeat(4 * mib)),
+                    _ => format!(r#"["{}X","{}"]"#, "X".repeat(3 * mib), "X".repeat(3 * mib)),
+                };
+                let tree = json::parse(text.as_bytes(), b"json", || true).unwrap_or_else(measure::fail);
+                let filter = json::Filter { gen: 0, cancel: Default::default(), data: tree.data, query: "missing".into() };
+                assert!(filter.run().is_some_and(|rows| rows.is_empty()));
+                filter
+            });
+            let run = || black_box(&*filter).run().ok_or("cancelled JSON filter").unwrap_or_else(measure::fail);
+            if std::env::var_os("FLIT_BENCH_ALLOC").is_some() {
+                let (_, calls, bytes, _, peak) = measure::sample(run);
+                eprintln!("allocations {name} {calls} {bytes} peak={peak}");
+            }
+            b.iter(run);
+        });
+    }
+}
+
 fn inspector(c: &mut Criterion) {
+    long_json_fields(c);
     let record = r#"{"name":"Документ","id":123,"tags":["photo","work"],"meta":{"pending":false,"size":128}}"#;
     let data = format!("[{}]", vec![record; 10_000].join(","));
     let parse = || json::parse(black_box(data.as_bytes()), b"json", || true).unwrap_or_else(measure::fail);
