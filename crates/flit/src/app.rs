@@ -1,3 +1,7 @@
+mod replies;
+mod workers;
+
+use workers::{batched, folder_batches, locked, Cache, Done, PreviewJob, ShellJob, SortJob, ThumbJob, Visible, Workers};
 use crate::jumps::{self, JumpList};
 use crate::metrics::{Metrics, Step};
 use crate::places::{worth_keeping, KeptIcon, KeptIcons, PlacesWorker, Reply, ICONS_FILE, PLACES_FILE};
@@ -10,14 +14,11 @@ use crate::thumbs::ThumbCache;
 use crate::update::{self, UpdateWorker};
 use flit_core::update::{UpdateEvent, UpdateRequest};
 use crossbeam_channel::{unbounded, Receiver, Sender};
-use flit_core::desktop_ini;
 use flit_core::i18n::S;
 use flit_core::input::Event;
-use flit_core::listing::{DirSnapshot, DirStats};
+use flit_core::listing::DirStats;
 use flit_core::open::{self, Open, OpenTarget, Route};
 use flit_core::path::PathKind;
-use flit_core::preview::{PreviewData, PreviewRequest};
-use flit_core::sort::{self, ViewSpec};
 use flit_core::tags::TagRequest;
 use flit_core::text::Gfx;
 use flit_core::ui::{About, App, DragEvent, Effect, IconRequest, IconResult, MovedTab, NavState, Persisted, SettingsCmd, Startup, Typed, Value, WindowCmd, WindowSession};
@@ -25,7 +26,7 @@ use flit_core::{FsPath, Location, ProviderEvent, ProviderId, ProviderRequest, Ta
 use flit_platform::*;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -33,18 +34,11 @@ const HARDWARE_WAIT: Duration = Duration::from_secs(3);
 const ATLAS: u32 = 2048;
 const OPS_GRACE: Duration = Duration::from_secs(2);
 const ACTIVATION_WAIT: Duration = Duration::from_secs(2);
-const ICON_REFRESH_DELAY: Duration = Duration::from_secs(2);
 const FS_THREADS: usize = 4;
-const SHELL_THREADS: usize = 4;
-const THUMB_THREADS: usize = 3;
-const PREVIEW_THREADS: usize = 2;
-const BACKDROP_PX: u32 = 2560;
-const ICON_MARGIN: u32 = 32;
 const ADMIN_PASSWORD_WAIT: Duration = Duration::from_secs(300);
 const ADMIN_IDLE: Duration = Duration::from_secs(10);
 const TAB_STRIDE: TabId = 1 << 32;
 
-type SizeBatch = (TabId, u64, Vec<(u32, DirStats)>);
 const TORN_GRAB: (f32, f32) = (60.0, 18.0);
 
 mod agents {
@@ -55,183 +49,6 @@ type Ws<P> = <P as WindowPlatform>::WindowSystem;
 type Win<P> = <Ws<P> as WindowSystem>::Window;
 type Device<P> = <<P as WindowPlatform>::Renderer as Renderer>::Device;
 
-#[derive(Default)]
-struct Rows {
-    gen: AtomicU64,
-    first: AtomicU32,
-    last: AtomicU32,
-}
-
-fn within(req: &IconRequest, (gen, first, last): (u64, u32, u32)) -> bool {
-    req.gen == gen && req.row + ICON_MARGIN >= first && req.row <= last + ICON_MARGIN
-}
-
-impl Rows {
-    fn wants(&self, req: &IconRequest) -> bool {
-        within(req, (self.gen.load(Ordering::Relaxed), self.first.load(Ordering::Relaxed), self.last.load(Ordering::Relaxed)))
-    }
-
-    fn store(&self, (gen, first, last): (u64, u32, u32)) {
-        self.gen.store(gen, Ordering::Relaxed);
-        self.first.store(first, Ordering::Relaxed);
-        self.last.store(last, Ordering::Relaxed);
-    }
-}
-
-#[derive(Default)]
-struct Visible {
-    closed: std::sync::atomic::AtomicBool,
-    pane: Rows,
-    parked: Mutex<Vec<(u64, u32, u32)>>,
-    content: Mutex<Vec<u64>>,
-    overlays: crate::overlays::Shown,
-}
-
-impl Visible {
-    fn wants(&self, req: &IconRequest) -> bool {
-        if self.closed.load(Ordering::Relaxed) {
-            return false;
-        }
-        if req.kind == flit_core::ui::IconKind::Content {
-            return self.content.lock().is_ok_and(|keys| keys.contains(&req.key));
-        }
-        req.gen == 0 || self.pane.wants(req) || self.parked.lock().is_ok_and(|p| p.iter().any(|&r| within(req, r)))
-    }
-}
-
-const FOLDER_BATCH: usize = 100;
-
-fn batched<S: Shell>(req: &IconRequest) -> bool {
-    S::BATCHES_FOLDER_ICONS && req.kind == flit_core::ui::IconKind::CustomFolder
-}
-
-fn folder_batches(reqs: Vec<IconRequest>) -> Vec<Vec<IconRequest>> {
-    let mut out: Vec<Vec<IconRequest>> = Vec::new();
-    for req in reqs {
-        match out.last_mut() {
-            Some(last) if last.len() < FOLDER_BATCH => last.push(req),
-            _ => out.push(vec![req]),
-        }
-    }
-    out
-}
-
-fn icon_result<S: Shell>(shell: &mut S, req: &IconRequest) -> IconResult {
-    match shell.shared_icon(req) {
-        (Some(image), Some(share)) => IconResult::Shared(share, image),
-        (Some(image), None) => IconResult::Ready(image),
-        (None, _) => IconResult::Failed,
-    }
-}
-
-fn action_icon_valid<S: Shell>(shell: &mut S, path: &FsPath) -> bool {
-    let file = std_path(path);
-    let Some(ext) = file.extension().and_then(|ext| ext.to_str()) else { return false };
-    if !file.is_file() {
-        return false;
-    }
-    if flit_core::preview::IMAGES.iter().any(|e| ext.eq_ignore_ascii_case(e)) {
-        return shell.preview_image(path, 32).is_some();
-    }
-    flit_core::ui::ICON_FILES.iter().any(|e| ext.eq_ignore_ascii_case(e)) && crate::preview::icon_container(path, ext) && shell.icon(&IconRequest { key: 0, path: path.clone(), kind: flit_core::ui::IconKind::File, size: 32, gen: 0, row: 0 }).is_some()
-}
-
-fn batch_icons<S: Shell>(shell: &mut S, window: WindowId, reqs: Vec<IconRequest>, visible: &Visible) -> Vec<Done> {
-    let (wanted, skipped): (Vec<IconRequest>, Vec<IconRequest>) = reqs.into_iter().partition(|r| visible.wants(r));
-    if !wanted.is_empty() {
-        shell.prepare_icons(&wanted);
-    }
-    let mut out: Vec<Done> = skipped.into_iter().map(|req| Done::Icon { window, req, result: IconResult::Skipped }).collect();
-    out.extend(wanted.into_iter().map(|req| {
-        let result = if visible.wants(&req) { icon_result(shell, &req) } else { IconResult::Skipped };
-        Done::Icon { window, req, result }
-    }));
-    out
-}
-
-enum ShellJob {
-    Icon { window: WindowId, req: IconRequest, visible: Arc<Visible> },
-    Icons { window: WindowId, reqs: Vec<IconRequest>, visible: Arc<Visible> },
-    TypeName(Vec<u8>),
-    FolderLabels(Vec<FsPath>),
-    LinkChoices { window: WindowId, generation: u64, items: Option<Vec<FsPath>>, dest: FsPath },
-}
-
-struct ThumbJob {
-    window: WindowId,
-    req: IconRequest,
-    visible: Arc<Visible>,
-}
-
-type Cache = Option<Arc<Mutex<ThumbCache>>>;
-
-fn locked(c: &Mutex<ThumbCache>) -> std::sync::MutexGuard<'_, ThumbCache> {
-    c.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-fn thumbnail<S: Shell>(shell: &mut S, cache: Option<&Mutex<ThumbCache>>, req: &IconRequest, current: &dyn Fn() -> bool, visible: &Visible) -> IconResult {
-    if !current() {
-        return IconResult::Skipped;
-    }
-    if let Some(b) = cache.and_then(|c| locked(c).get(req.key)) {
-        return IconResult::Ready(b);
-    }
-    match crate::preview::thumbnail(shell, req, current) {
-        Some(b) => {
-            if let Some(c) = cache {
-                let mut cache = locked(c);
-                if !visible.closed.load(Ordering::Relaxed) {
-                    cache.put(req.key, &b);
-                }
-            }
-            IconResult::Ready(b)
-        }
-        None if !current() => IconResult::Skipped,
-        None => IconResult::Failed,
-    }
-}
-
-enum SortJob {
-    Rows { window: WindowId, tab: TabId, gen: u64, snap: Arc<DirSnapshot>, view: ViewSpec },
-    Pictures { window: WindowId, tab: TabId, ask: u64, snap: Arc<DirSnapshot>, cancel: flit_core::provider::GenToken },
-}
-
-enum PreviewJob {
-    FilterJson { window: WindowId, filter: flit_core::preview::json::Filter },
-    Load { window: WindowId, req: PreviewRequest },
-    Pretty { window: WindowId, req: PreviewRequest },
-    Facts { window: WindowId, req: PreviewRequest },
-    PdfPage { window: WindowId, req: PreviewRequest, page: u32, tile: Option<flit_core::preview::pdf::Tile> },
-    QuickView { window: WindowId, path: FsPath },
-    Backdrop { window: WindowId, gen: u64, path: FsPath },
-    Browse { window: WindowId, exts: &'static [&'static str], folder: bool, start: Option<FsPath> },
-    BrowseActionIcon { window: WindowId, request: u64, exts: &'static [&'static str], start: Option<FsPath> },
-    CheckActionIcon { window: WindowId, request: u64, path: FsPath },
-    ColumnProps { window: WindowId, tab: TabId, gen: u64, ask: u64, dir: FsPath, names: Vec<(Vec<u8>, bool)>, system: bool, portable: bool },
-}
-
-enum Done {
-    Icon { window: WindowId, req: IconRequest, result: IconResult },
-    Refreshed { req: IconRequest, image: flit_core::ui::Bitmap },
-    Thumb { window: WindowId, key: u64, result: IconResult },
-    Overlays { window: WindowId, reply: flit_core::ui::OverlayReply },
-    TypeName(Vec<u8>, Option<String>),
-    FolderLabels,
-    LinkChoices { window: WindowId, generation: u64, choices: flit_core::provider::LinkChoices },
-    Sorted { window: WindowId, tab: TabId, gen: u64, view: ViewSpec, base_len: usize, order: Vec<u32>, ms: f64 },
-    PictureShare { window: WindowId, tab: TabId, ask: u64, share: flit_core::ui::PictureShare },
-    Preview { window: WindowId, gen: u64, data: PreviewData },
-    JsonRows { window: WindowId, gen: u64, rows: Vec<u32> },
-    Pretty { window: WindowId, gen: u64, result: Result<flit_core::preview::Doc, flit_core::preview::PrettyError> },
-    PdfPage { window: WindowId, gen: u64, page: u32, image: Option<flit_core::ui::Bitmap> },
-    QuickView { window: WindowId, shown: bool },
-    Backdrop { window: WindowId, gen: u64, image: Option<flit_core::ui::Bitmap> },
-    Browsed { window: WindowId, path: Option<FsPath> },
-    ActionIconBrowsed { window: WindowId, request: u64, path: Option<FsPath> },
-    ActionIconChecked { window: WindowId, request: u64, valid: bool },
-    ColumnProps { window: WindowId, tab: TabId, gen: u64, ask: u64, rows: Vec<(Vec<u8>, flit_core::listing::ColumnValues)> },
-}
-
 fn tools(app: &App) -> Tools {
     let mut tools = Tools::new(app.search_history().to_vec());
     tools.commands = app.command_usage();
@@ -240,163 +57,6 @@ fn tools(app: &App) -> Tools {
 
 fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> Result<(), PlatformError> {
     std::thread::Builder::new().name(name.into()).spawn(f).map(drop).map_err(|e| PlatformError::new(-1, format!("cannot start {name}: {e}")))
-}
-
-type Workers = (Sender<ShellJob>, Sender<ThumbJob>, Sender<SortJob>, Sender<PreviewJob>, crate::overlays::Overlays, Receiver<Done>);
-
-fn start_workers<P: ShellPlatform + FilePlatform + 'static>(wake: Wake, cache: Cache, refresh: Vec<IconRequest>) -> Result<Workers, PlatformError> {
-    let (done_tx, done) = unbounded();
-    if !refresh.is_empty() {
-        let (tx, refresh_wake) = (done_tx.clone(), wake.clone());
-        spawn("flit-icon-refresh", move || {
-            std::thread::sleep(ICON_REFRESH_DELAY);
-            let Ok(mut shell) = P::Shell::new() else { return };
-            let fresh: Vec<Done> = refresh.into_iter().filter_map(|req| shell.icon(&req).map(|image| Done::Refreshed { req, image })).collect();
-            if !fresh.is_empty() && fresh.into_iter().all(|d| tx.send(d).is_ok()) {
-                refresh_wake();
-            }
-        })?;
-    }
-    let (preview_tx, preview_rx) = unbounded::<PreviewJob>();
-    for k in 0..PREVIEW_THREADS {
-        let (rx, tx, wake) = (preview_rx.clone(), done_tx.clone(), wake.clone());
-        spawn(&format!("flit-preview-{k}"), move || {
-            let Ok(mut shell) = P::Shell::new() else { return };
-            for job in rx {
-                let done = match job {
-                    PreviewJob::Load { window, req } => match crate::preview::load(&mut shell, &req) {
-                        Some(data) => Done::Preview { window, gen: req.gen, data },
-                        None => continue,
-                    },
-                    PreviewJob::Facts { window, req } => match crate::preview::facts(&mut shell, &req) {
-                        Some(data) => Done::Preview { window, gen: req.gen, data },
-                        None => continue,
-                    },
-                    PreviewJob::FilterJson { window, filter } => match filter.run() {
-                        Some(rows) => Done::JsonRows { window, gen: filter.gen, rows },
-                        None => continue,
-                    },
-                    PreviewJob::Pretty { window, req } => match crate::preview::pretty::load(&req) {
-                        Some(result) => Done::Pretty { window, gen: req.gen, result },
-                        None => continue,
-                    },
-                    PreviewJob::PdfPage { window, req, page, tile } => {
-                        let image = shell.pdf_page(&req, page, tile);
-                        if !req.cancel.is_current(req.gen) {
-                            continue;
-                        }
-                        Done::PdfPage { window, gen: req.gen, page, image }
-                    }
-                    PreviewJob::QuickView { window, path } => Done::QuickView { window, shown: shell.quick_view(&path) },
-                    PreviewJob::ColumnProps { window, tab, gen, ask, dir, names, system, portable } => {
-                        let rows = names
-                            .into_iter()
-                            .map(|(n, probe)| {
-                                let item = dir.join(&n);
-                                let mut values = if system { shell.column_props(&item) } else { flit_core::listing::ColumnValues::default() };
-                                values.elf = probe && crate::preview::is_elf_program(&item);
-                                if portable {
-                                    values.text.resize(flit_core::listing::SHELL_PROPS.len(), String::new());
-                                    if let Ok(meta) = crate::portable_meta::read(&item) {
-                                        values.text.extend([meta.display_rating(), meta.comment, meta.tags.join(", ")]);
-                                    }
-                                }
-                                (n, values)
-                            })
-                            .collect();
-                        Done::ColumnProps { window, tab, gen, ask, rows }
-                    }
-                    PreviewJob::Backdrop { window, gen, path } => Done::Backdrop { window, gen, image: shell.preview_image(&path, BACKDROP_PX) },
-                    PreviewJob::Browse { window, exts, folder, start } => Done::Browsed { window, path: shell.browse(exts, folder, start.as_ref()) },
-                    PreviewJob::BrowseActionIcon { window, request, exts, start } => Done::ActionIconBrowsed { window, request, path: shell.browse(exts, false, start.as_ref()) },
-                    PreviewJob::CheckActionIcon { window, request, path } => Done::ActionIconChecked { window, request, valid: action_icon_valid(&mut shell, &path) },
-                };
-                if tx.send(done).is_err() {
-                    return;
-                }
-                wake();
-            }
-        })?;
-    }
-    let (thumb_tx, thumb_rx) = unbounded::<ThumbJob>();
-    for k in 0..THUMB_THREADS {
-        let (rx, tx, wake, cache) = (thumb_rx.clone(), done_tx.clone(), wake.clone(), cache.clone());
-        spawn(&format!("flit-thumb-{k}"), move || {
-            let Ok(mut shell) = P::Shell::new() else { return };
-            for ThumbJob { window, req, visible } in rx {
-                let result = thumbnail(&mut shell, cache.as_deref(), &req, &|| visible.wants(&req), &visible);
-                if tx.send(Done::Thumb { window, key: req.key, result }).is_err() {
-                    return;
-                }
-                wake();
-            }
-        })?;
-    }
-    let (shell_tx, shell_rx) = unbounded::<ShellJob>();
-    for k in 0..SHELL_THREADS {
-        let (rx, tx, wake) = (shell_rx.clone(), done_tx.clone(), wake.clone());
-        spawn(&format!("flit-shell-{k}"), move || {
-            let Ok(mut shell) = P::Shell::new() else { return };
-            if !cfg!(windows) || k == 0 {
-                let _ = shell.icon(&IconRequest { key: 0, kind: flit_core::ui::IconKind::Place, path: P::home(), size: 16, gen: 0, row: 0 });
-            }
-            for job in rx {
-                let done = match job {
-                    ShellJob::Icon { window, req, visible } => {
-                        let result = if !visible.wants(&req) { IconResult::Skipped } else { icon_result(&mut shell, &req) };
-                        vec![Done::Icon { window, req, result }]
-                    }
-                    ShellJob::Icons { window, reqs, visible } => batch_icons(&mut shell, window, reqs, &visible),
-                    ShellJob::TypeName(ext) => {
-                        let name = shell.type_name(&ext);
-                        vec![Done::TypeName(ext, name)]
-                    }
-                    ShellJob::FolderLabels(paths) => {
-                        let fs = P::fs();
-                        for path in paths {
-                            if !desktop_ini::known(&path) && !fs.remote(&path) {
-                                desktop_ini::remember(&path, fs.localized_name(&path).as_deref());
-                            }
-                        }
-                        vec![Done::FolderLabels]
-                    }
-                    ShellJob::LinkChoices { window, generation, items, dest } => vec![Done::LinkChoices { window, generation, choices: shell.link_choices(items.as_deref(), &dest) }],
-                };
-                if done.into_iter().any(|d| tx.send(d).is_err()) {
-                    return;
-                }
-                wake();
-            }
-        })?;
-    }
-    let (overlay_tx, overlay_wake) = (done_tx.clone(), wake.clone());
-    let overlays = crate::overlays::Overlays::start::<P::Shell>(Arc::new(move |window, reply| {
-        if overlay_tx.send(Done::Overlays { window, reply }).is_ok() {
-            overlay_wake();
-        }
-    }));
-    let (sort_tx, sort_rx) = unbounded::<SortJob>();
-    spawn("flit-sort", move || {
-        for job in sort_rx {
-            let done = match job {
-                SortJob::Rows { window, tab, gen, snap, view } => {
-                    let t = Instant::now();
-                    let mut order = Vec::new();
-                    sort::sort(&snap.listing, &snap.keys, view, &mut order);
-                    Done::Sorted { window, tab, gen, view, base_len: snap.listing.len(), order, ms: t.elapsed().as_secs_f64() * 1e3 }
-                }
-                SortJob::Pictures { window, tab, ask, snap, cancel } => {
-                    let Some(share) = flit_core::ui::count_pictures(&snap.listing, &cancel, ask) else { continue };
-                    Done::PictureShare { window, tab, ask, share }
-                }
-            };
-            if done_tx.send(done).is_err() {
-                return;
-            }
-            wake();
-        }
-    })?;
-    Ok((shell_tx, thumb_tx, sort_tx, preview_tx, overlays, done))
 }
 
 struct WinState<P: Platform> {
@@ -457,13 +117,7 @@ struct Handler<P: Platform> {
     opens: Receiver<Open>,
     sink: OpenSink,
     queued_opens: Vec<Open>,
-    shell: Sender<ShellJob>,
-    overlays: crate::overlays::Overlays,
-    thumbs: Sender<ThumbJob>,
-    thumb_cache: Cache,
-    sorter: Sender<SortJob>,
-    previews: Sender<PreviewJob>,
-    done: Receiver<Done>,
+    workers: Workers,
     saved: Saved,
     command_usage: Arc<Mutex<flit_core::ui::CommandUsage>>,
     metrics: Option<Metrics>,
@@ -669,7 +323,7 @@ impl<P: Platform> Handler<P> {
             })
             .collect();
         if !paths.is_empty() {
-            let _ = self.shell.send(ShellJob::FolderLabels(paths));
+            self.workers.shell(ShellJob::FolderLabels(paths));
         }
         app
     }
@@ -798,13 +452,6 @@ impl<P: Platform> Handler<P> {
         }
     }
 
-    fn kept_icon(&mut self, req: &IconRequest, image: flit_core::ui::Bitmap) {
-        self.kept.keep(req, &image);
-        for st in self.windows.values_mut() {
-            st.app.on_icon(&mut st.gfx, req.key, IconResult::Ready(image.clone()));
-        }
-    }
-
     fn submit_admin(&mut self, req: ProviderRequest) {
         if self.admin.is_none() {
             let timing = Timing { hello: ADMIN_PASSWORD_WAIT, idle: ADMIN_IDLE, max_crashes: usize::MAX, ..Timing::default() };
@@ -871,6 +518,12 @@ impl<P: Platform> Handler<P> {
         }
     }
 
+    fn with_window(&mut self, id: WindowId, apply: impl FnOnce(&mut WinState<P>)) {
+        if let Some(st) = self.windows.get_mut(&id) {
+            apply(st);
+        }
+    }
+
     fn window_of_tab(&self, tab: TabId) -> Option<WindowId> {
         let base = tab / TAB_STRIDE * TAB_STRIDE;
         self.windows.iter().find(|(_, w)| w.app.tabs().first().is_some_and(|t| t.id / TAB_STRIDE * TAB_STRIDE == base)).map(|(&id, _)| id)
@@ -898,35 +551,27 @@ impl<P: Platform> Handler<P> {
                         window.close();
                     }
                 }
-                Effect::Resort { tab, gen, snap, view } => {
-                    let _ = self.sorter.send(SortJob::Rows { window: id, tab, gen, snap, view });
-                }
-                Effect::ViewPictures { tab, ask, snap, cancel } => {
-                    let _ = self.sorter.send(SortJob::Pictures { window: id, tab, ask, snap, cancel });
-                }
+                Effect::Resort { tab, gen, snap, view } => self.workers.sort(SortJob::Rows { window: id, tab, gen, snap, view }),
+                Effect::ViewPictures { tab, ask, snap, cancel } => self.workers.sort(SortJob::Pictures { window: id, tab, ask, snap, cancel }),
                 Effect::Icon(req) => {
                     let visible = self.windows[&id].visible.clone();
-                    let _ = self.shell.send(ShellJob::Icon { window: id, req, visible });
+                    self.workers.shell(ShellJob::Icon { window: id, req, visible });
                 }
                 Effect::Thumbnail(req) => {
                     let visible = self.windows[&id].visible.clone();
-                    let _ = self.thumbs.send(ThumbJob { window: id, req, visible });
+                    let _ = self.workers.thumbs.send(ThumbJob { window: id, req, visible });
                 }
                 Effect::Overlays(batch) => {
                     let shown = self.windows[&id].visible.overlays.clone();
-                    self.overlays.send(crate::overlays::Job { window: id, batch, shown });
+                    self.workers.overlays.send(crate::overlays::Job { window: id, batch, shown });
                 }
                 Effect::ClearThumbnails => {
-                    if let Some(c) = &self.thumb_cache {
+                    if let Some(c) = &self.workers.thumb_cache {
                         locked(c).clear();
                     }
                 }
-                Effect::TypeName(ext) => {
-                    let _ = self.shell.send(ShellJob::TypeName(ext));
-                }
-                Effect::LinkChoices { generation, items, dest } => {
-                    let _ = self.shell.send(ShellJob::LinkChoices { window: id, generation, items, dest });
-                }
+                Effect::TypeName(ext) => self.workers.shell(ShellJob::TypeName(ext)),
+                Effect::LinkChoices { generation, items, dest } => self.workers.shell(ShellJob::LinkChoices { window: id, generation, items, dest }),
                 Effect::SetClipboard(text) if !text.is_empty() => window.set_clipboard_text(&text),
                 Effect::SetClipboard(_) => {}
                 Effect::SetClipboardImage(image) => window.set_clipboard_image(&image),
@@ -1009,27 +654,13 @@ impl<P: Platform> Handler<P> {
                     }
                     self.search.submit(id, req);
                 }
-                Effect::Preview(req) => {
-                    let _ = self.previews.send(PreviewJob::Load { window: id, req });
-                }
-                Effect::PreviewFacts(req) => {
-                    let _ = self.previews.send(PreviewJob::Facts { window: id, req });
-                }
-                Effect::FilterJson(filter) => {
-                    let _ = self.previews.send(PreviewJob::FilterJson { window: id, filter });
-                }
-                Effect::PrettyPreview(req) => {
-                    let _ = self.previews.send(PreviewJob::Pretty { window: id, req });
-                }
-                Effect::PreviewPdfPage { req, page, tile } => {
-                    let _ = self.previews.send(PreviewJob::PdfPage { window: id, req, page, tile });
-                }
-                Effect::QuickView(path) => {
-                    let _ = self.previews.send(PreviewJob::QuickView { window: id, path });
-                }
-                Effect::Backdrop { gen, path } => {
-                    let _ = self.previews.send(PreviewJob::Backdrop { window: id, gen, path });
-                }
+                Effect::Preview(req) => self.workers.preview(PreviewJob::Load { window: id, req }),
+                Effect::PreviewFacts(req) => self.workers.preview(PreviewJob::Facts { window: id, req }),
+                Effect::FilterJson(filter) => self.workers.preview(PreviewJob::FilterJson { window: id, filter }),
+                Effect::PrettyPreview(req) => self.workers.preview(PreviewJob::Pretty { window: id, req }),
+                Effect::PreviewPdfPage { req, page, tile } => self.workers.preview(PreviewJob::PdfPage { window: id, req, page, tile }),
+                Effect::QuickView(path) => self.workers.preview(PreviewJob::QuickView { window: id, path }),
+                Effect::Backdrop { gen, path } => self.workers.preview(PreviewJob::Backdrop { window: id, gen, path }),
                 Effect::Host(cmd) => window.host(cmd),
                 effect @ (Effect::NewWindow(_) | Effect::NewNetworkWindow(_)) => {
                     let connect = matches!(effect, Effect::NewNetworkWindow(_));
@@ -1078,9 +709,7 @@ impl<P: Platform> Handler<P> {
                 Effect::Share(paths) => window.share(paths),
                 Effect::SetVolumeLabel { drive, label } => window.set_volume_label(drive, label),
                 Effect::StartDrag(paths) => window.start_drag(paths),
-                Effect::ShellProps { tab, gen, ask, dir, names, shell, portable } => {
-                    let _ = self.previews.send(PreviewJob::ColumnProps { window: id, tab, gen, ask, dir, names, system: shell, portable });
-                }
+                Effect::ShellProps { tab, gen, ask, dir, names, shell, portable } => self.workers.preview(PreviewJob::ColumnProps { window: id, tab, gen, ask, dir, names, system: shell, portable }),
                 Effect::PortableMetadata { id: request, req } => self.settings.send(Job::Portable(id, request, req)),
                 Effect::SpaceMap { id: request, path, ctl } => self.settings.send(Job::SpaceMap(id, request, path, ctl)),
                 Effect::DiskChanges { id: request, request: req } => self.settings.send(Job::DiskChanges(id, request, req)),
@@ -1140,21 +769,15 @@ impl<P: Platform> Handler<P> {
                         st.app.set_fonts(fonts);
                     }
                 }
-                Effect::Settings(SettingsCmd::Browse { exts, folder, start }) => {
-                    let _ = self.previews.send(PreviewJob::Browse { window: id, exts, folder, start });
-                }
-                Effect::Settings(SettingsCmd::BrowseActionIcon { request, exts, start }) => {
-                    let _ = self.previews.send(PreviewJob::BrowseActionIcon { window: id, request, exts, start });
-                }
-                Effect::Settings(SettingsCmd::CheckActionIcon { request, path }) => {
-                    let _ = self.previews.send(PreviewJob::CheckActionIcon { window: id, request, path });
-                }
+                Effect::Settings(SettingsCmd::Browse { exts, folder, start }) => self.workers.preview(PreviewJob::Browse { window: id, exts, folder, start }),
+                Effect::Settings(SettingsCmd::BrowseActionIcon { request, exts, start }) => self.workers.preview(PreviewJob::BrowseActionIcon { window: id, request, exts, start }),
+                Effect::Settings(SettingsCmd::CheckActionIcon { request, path }) => self.workers.preview(PreviewJob::CheckActionIcon { window: id, request, path }),
                 Effect::Update(req) => self.update_request(id, req),
             }
         }
         if let Some(st) = self.windows.get(&id).filter(|_| !folders.is_empty()) {
             for reqs in folder_batches(folders) {
-                let _ = self.shell.send(ShellJob::Icons { window: id, reqs, visible: st.visible.clone() });
+                self.workers.shell(ShellJob::Icons { window: id, reqs, visible: st.visible.clone() });
             }
         }
         self.sync_settings(id);
@@ -1465,234 +1088,6 @@ impl<P: Platform> Handler<P> {
         self.follow_quick_sync();
         self.sync_tray();
         (self.wake)();
-    }
-
-    fn drain(&mut self) {
-        let now = Instant::now();
-        let mut sizes: Option<SizeBatch> = None;
-        let mut bin_changed = false;
-        loop {
-            let ev = self.events.try_recv().ok();
-            if let (Some(ProviderEvent::DirSize { tab, gen, idx, stats }), Some((batch_tab, batch_gen, items))) = (&ev, &mut sizes) {
-                if tab == batch_tab && gen == batch_gen {
-                    items.push((*idx, *stats));
-                    continue;
-                }
-            }
-            if let Some((tab, gen, items)) = sizes.take() {
-                self.dispatch(ProviderEvent::DirSizeBatch { tab, gen, items }, now);
-            }
-            match ev {
-                Some(ProviderEvent::DirSize { tab, gen, idx, stats }) => sizes = Some((tab, gen, vec![(idx, stats)])),
-                Some(ProviderEvent::Rescan { tab: LocalProvider::BIN_WATCH, gen: 0 }) => {
-                    for app in self.windows.values_mut().map(|st| &mut st.app).chain(self.pending.iter_mut()) {
-                        app.bin_changed();
-                    }
-                }
-                Some(ProviderEvent::Rescan { tab: LocalProvider::BIN_WATCH, .. }) => bin_changed = true,
-                Some(ev) => self.dispatch(ev, now),
-                None => break,
-            }
-        }
-        if bin_changed {
-            self.local.bin_changed();
-        }
-        self.drain_done(now);
-    }
-
-    fn dispatch(&mut self, ev: ProviderEvent, now: Instant) {
-        match &ev {
-            ProviderEvent::OpDone { error: Some(e), .. } => tracing::warn!("operation failed: {}", flit_core::redact::passwords(&e.to_string())),
-            ProviderEvent::Hashed { result: Err(e), .. } => tracing::warn!("hashing failed: {}", flit_core::redact::passwords(e)),
-            ProviderEvent::Denied { error, .. } => tracing::warn!("{}", flit_core::redact::passwords(error)),
-            _ => {}
-        }
-        let target = match &ev {
-            ProviderEvent::NetworkDiscovery { tab, .. } => self.window_of_tab(*tab),
-            ProviderEvent::Changes { tab, .. } | ProviderEvent::Rescan { tab, .. } | ProviderEvent::DirSize { tab, .. } | ProviderEvent::DirSizeBatch { tab, .. } | ProviderEvent::SizesSkipped { tab, .. } => self.window_of_tab(*tab),
-            ProviderEvent::OpDone { tab, .. } | ProviderEvent::Untrashable { tab, .. } | ProviderEvent::Denied { tab, .. } => self.window_of_tab(*tab).or(self.active),
-            ProviderEvent::Navigate { tab, .. }
-            | ProviderEvent::SavedServerConnected { tab, .. }
-            | ProviderEvent::WrongPassphrase { tab, .. }
-            | ProviderEvent::NetworkConnected { tab, .. }
-            | ProviderEvent::Reveal { tab, .. }
-            | ProviderEvent::OpProgress { tab, .. }
-            | ProviderEvent::OpConflict { tab, .. }
-            | ProviderEvent::OpConflicts { tab, .. }
-            | ProviderEvent::OpFailure { tab, .. }
-            | ProviderEvent::Hashed { tab, .. }
-            | ProviderEvent::Measured { tab, .. }
-            | ProviderEvent::Status { tab, .. }
-            | ProviderEvent::OpNotice { tab, .. }
-            | ProviderEvent::Access { tab, .. }
-            | ProviderEvent::NotExecutable { tab, .. }
-            | ProviderEvent::OpenAsk { tab, .. }
-            | ProviderEvent::Unwatched { tab, .. }
-            | ProviderEvent::MountAsk { tab, .. }
-            | ProviderEvent::MountAskDone { tab, .. } => self.window_of_tab(*tab),
-        };
-        if let Some(st) = target.and_then(|id| self.windows.get_mut(&id)) {
-            st.app.on_provider_event(ev, now);
-        }
-    }
-
-    fn drain_done(&mut self, now: Instant) {
-        while let Ok(done) = self.done.try_recv() {
-            match done {
-                Done::FolderLabels => {
-                    for app in self.windows.values_mut().map(|st| &mut st.app).chain(self.pending.iter_mut()) {
-                        app.refresh_folder_labels();
-                    }
-                }
-                Done::Icon { req, result: IconResult::Ready(image), .. } if worth_keeping(&req) => self.kept_icon(&req, image),
-                Done::Refreshed { req, image } => self.kept_icon(&req, image),
-                Done::Icon { window, req, result } => {
-                    if let Some(st) = self.windows.get_mut(&window) {
-                        st.app.on_icon(&mut st.gfx, req.key, result);
-                    }
-                }
-                Done::Thumb { window, key, result } => {
-                    if let Some(st) = self.windows.get_mut(&window) {
-                        st.app.on_thumb(&mut st.gfx, key, result);
-                    }
-                }
-                Done::Overlays { window, reply } => {
-                    if let Some(st) = self.windows.get_mut(&window) {
-                        st.app.on_overlays(&mut st.gfx, reply);
-                    }
-                }
-                Done::TypeName(ext, name) => {
-                    for st in self.windows.values_mut() {
-                        st.app.on_type_name(ext.clone(), name.clone());
-                    }
-                }
-                Done::LinkChoices { window, generation, choices } => {
-                    if let Some(st) = self.windows.get_mut(&window) {
-                        st.app.on_event(&Event::LinkChoices { generation, choices }, Instant::now());
-                    }
-                }
-                Done::Preview { window, gen, data } => {
-                    if let Some(st) = self.windows.get_mut(&window) {
-                        st.app.on_preview(gen, data);
-                    }
-                }
-                Done::JsonRows { window, gen, rows } => {
-                    if let Some(st) = self.windows.get_mut(&window) {
-                        st.app.on_json_rows(gen, rows);
-                    }
-                }
-                Done::Pretty { window, gen, result } => {
-                    if let Some(st) = self.windows.get_mut(&window) {
-                        st.app.on_pretty(gen, result);
-                    }
-                }
-                Done::PdfPage { window, gen, page, image } => {
-                    if let Some(st) = self.windows.get_mut(&window) {
-                        st.app.on_pdf_page(&mut st.gfx, gen, page, image);
-                    }
-                }
-                Done::ColumnProps { window, tab, gen, ask, rows } => {
-                    if let Some(st) = self.windows.get_mut(&window) {
-                        st.app.on_shell_props(tab, gen, ask, rows);
-                    }
-                }
-                Done::QuickView { window, shown } => {
-                    if let Some(st) = self.windows.get_mut(&window) {
-                        st.app.on_quick_view(shown);
-                    }
-                }
-                Done::Backdrop { window, gen, image } => {
-                    if let Some(st) = self.windows.get_mut(&window) {
-                        st.app.on_backdrop(gen, image);
-                    }
-                }
-                Done::Browsed { window, path } => {
-                    if let Some(st) = self.windows.get_mut(&window) {
-                        st.app.on_browsed(path);
-                    }
-                }
-                Done::ActionIconBrowsed { window, request, path } => {
-                    if let Some(st) = self.windows.get_mut(&window) {
-                        st.app.on_action_icon_browsed(request, path);
-                    }
-                }
-                Done::ActionIconChecked { window, request, valid } => {
-                    if let Some(st) = self.windows.get_mut(&window) {
-                        st.app.on_action_icon_checked(request, valid);
-                    }
-                }
-                Done::Sorted { window, tab, gen, view, base_len, order, ms } => {
-                    if let Some(st) = self.windows.get_mut(&window) {
-                        st.app.on_resorted(tab, gen, view, base_len, order);
-                    }
-                    if let Some(m) = &mut self.metrics {
-                        m.on_sorted(ms);
-                    }
-                }
-                Done::PictureShare { window, tab, ask, share } => {
-                    if let Some(st) = self.windows.get_mut(&window) {
-                        st.app.on_picture_share(tab, ask, share);
-                    }
-                }
-            }
-        }
-        self.take_opens();
-        while let Ok((window, ev)) = self.tags.events.try_recv() {
-            let wanted = |id: &WindowId| window.is_none_or(|w| w == *id);
-            for (_, st) in self.windows.iter_mut().filter(|(id, _)| wanted(id)) {
-                st.app.on_tags(ev.clone(), now);
-            }
-            for app in self.pending.iter_mut().filter(|_| window.is_none()) {
-                app.on_tags(ev.clone(), now);
-            }
-        }
-        while let Ok(ev) = self.git.events.try_recv() {
-            let base = ev.tab() / TAB_STRIDE * TAB_STRIDE;
-            let owns = |app: &App| app.tabs().first().is_some_and(|t| t.id / TAB_STRIDE * TAB_STRIDE == base);
-            let target = self.windows.values_mut().map(|st| &mut st.app).chain(self.pending.iter_mut()).find(|app| owns(app));
-            if let Some(app) = target {
-                app.on_git(ev);
-            }
-        }
-        while let Ok((window, ev)) = self.search.events.try_recv() {
-            if let Some(st) = self.windows.get_mut(&window) {
-                st.app.on_search_event(ev, now);
-            }
-        }
-        for change in self.quick.poll() {
-            let Some(list) = flit_core::quick_sync::apply_incoming(&self.saved.nav.pinned, &change) else { continue };
-            for app in self.windows.values_mut().map(|st| &mut st.app).chain(self.pending.iter_mut()) {
-                app.set_pinned(list.clone());
-            }
-            self.saved.nav.pinned = list;
-            self.sync_tray();
-        }
-        for reply in self.places.poll() {
-            match reply {
-                Reply::Places(places) => {
-                    self.distros = Some(places.wsl.clone());
-                    for st in self.windows.values_mut() {
-                        st.app.set_places(places.clone());
-                    }
-                }
-                Reply::Failed(message) => {
-                    tracing::warn!("library: {message}");
-                    if let Some(st) = self.active.and_then(|id| self.windows.get_mut(&id)) {
-                        st.app.library_failed(&message);
-                    }
-                }
-                Reply::Missing(gone) => {
-                    for st in self.windows.values_mut() {
-                        st.app.forget_missing(&gone);
-                    }
-                }
-                Reply::Pin(folders, files) => {
-                    if let Some(st) = self.active.and_then(|id| self.windows.get_mut(&id)) {
-                        st.app.pin_entries(folders, files);
-                    }
-                }
-            }
-        }
     }
 
     fn take_opens(&mut self) {
@@ -2076,7 +1471,7 @@ impl<P: Platform> WindowHandler<Ws<P>> for Handler<P> {
                 if let Some(path) = state::file::<P>() {
                     self.settings.send(Job::SaveState(path, Box::new(self.saved.clone())));
                 }
-                if let Some(cache) = self.thumb_cache.clone() {
+                if let Some(cache) = self.workers.thumb_cache.clone() {
                     let _ = spawn("flit-release-thumbs", move || locked(&cache).release());
                 }
             }
@@ -2300,7 +1695,7 @@ pub fn run<P: Platform>(open: Open, instance: Option<P::Instance>, metrics: Opti
     let thumb_cache: Cache = P::cache_dir().filter(|_| !picking).map(|d| Arc::new(Mutex::new(ThumbCache::new(d.join("thumbs"), saved.persisted.prefs.thumb_cache_mb))));
     let kept = KeptIcons::load(P::cache_dir().filter(|_| !picking).map(|d| d.join(ICONS_FILE)));
     let refresh = kept.kept.iter().map(KeptIcon::request).collect();
-    let (shell, thumbs, sorter, previews, overlays, done) = start_workers::<P>(wake.clone(), thumb_cache.clone(), refresh)?;
+    let workers = workers::start::<P>(wake.clone(), thumb_cache, refresh)?;
     let tags = TagWorker::start::<P>(local.tags().clone(), wake.clone())?;
     let fs_path = |p: PathBuf| FsPath::parse(&p.to_string_lossy());
     let pseudo = flit_core::i18n::lang() == flit_core::i18n::Lang::Pseudo;
@@ -2308,7 +1703,7 @@ pub fn run<P: Platform>(open: Open, instance: Option<P::Instance>, metrics: Opti
     let capture = std::env::var_os("FLIT_HIDDEN_CAPTURE").is_some();
     let integrate = !headless && !capture;
     let about = About { file: settings_file.clone().and_then(fs_path), logs: P::state_dir().map(|d| d.join("logs")).and_then(fs_path), store_managed: update::store_managed(), system_integration_unavailable: !integrate, ..Default::default() };
-    let settings = Settings::start::<P>(settings_file.filter(|_| !picking && metrics.is_none() && !pseudo), settings_text, thumb_cache.clone(), integrate, wake.clone());
+    let settings = Settings::start::<P>(settings_file.filter(|_| !picking && metrics.is_none() && !pseudo), settings_text, workers.thumb_cache.clone(), integrate, wake.clone());
     let search = SearchClient::start::<P>(wake.clone(), P::utc_offset_minutes(), local.tags().clone())?;
     let open = if activated { opens.recv_timeout(ACTIVATION_WAIT).unwrap_or(open) } else { open };
     let unix = P::caps().unix_paths;
@@ -2351,13 +1746,7 @@ pub fn run<P: Platform>(open: Open, instance: Option<P::Instance>, metrics: Opti
         opens,
         sink,
         queued_opens: queued,
-        shell,
-        overlays,
-        thumbs,
-        thumb_cache,
-        sorter,
-        previews,
-        done,
+        workers,
         saved: saved.clone(),
         command_usage: Arc::new(Mutex::new(saved.tools.commands.clone().sanitized())),
         metrics: metrics.map(|m| Metrics::new(m, started, P::refresh_period())),
@@ -2426,10 +1815,6 @@ pub fn run<P: Platform>(open: Open, instance: Option<P::Instance>, metrics: Opti
     }
     ws.run((!background).then_some(WindowOptions { title, placement, dark, server_decorations }), tray, h)
 }
-
-#[cfg(test)]
-#[path = "../test/icon_visibility.rs"]
-mod icon_visibility_tests;
 
 #[cfg(test)]
 #[path = "../test/bookmarks.rs"]
