@@ -124,3 +124,27 @@ required-features = ["fuzzing"]
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "preview_json"
+path = "fuzz_targets/preview_json.rs"
+required-features = ["fuzzing"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "preview_html"
+path = "fuzz_targets/preview_html.rs"
+required-features = ["fuzzing"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "preview_text"
+path = "fuzz_targets/preview_text.rs"
+required-features = ["fuzzing"]
+test = false
+doc = false
+bench = false

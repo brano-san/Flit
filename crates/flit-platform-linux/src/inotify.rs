@@ -30,6 +30,7 @@ struct Watches<K> {
 }
 
 pub struct Notify<K> {
+    _keep_alive: io::PipeWriter,
     fd: Arc<File>,
     watches: Arc<Mutex<Watches<K>>>,
 }
@@ -58,8 +59,9 @@ impl<K: Clone + Eq + Hash + Send + 'static> Notify<K> {
         let fd = Arc::new(File::from(unsafe { OwnedFd::from_raw_fd(fd) }));
         let watches = Arc::new(Mutex::new(Watches { dirs: HashMap::new(), keys: HashMap::new() }));
         let (rfd, rw) = (fd.clone(), watches.clone());
-        std::thread::Builder::new().name("flit-inotify".into()).spawn(move || read_loop(&rfd, &rw, window, &emit))?;
-        Ok(Self { fd, watches })
+        let (shutdown, keep_alive) = io::pipe()?;
+        std::thread::Builder::new().name("flit-inotify".into()).spawn(move || read_loop(&rfd, shutdown, &rw, window, &emit))?;
+        Ok(Self { _keep_alive: keep_alive, fd, watches })
     }
 
     pub fn watch(&self, key: K, dir: &Path) -> io::Result<()> {
@@ -124,12 +126,15 @@ fn launcher_label(dir: &Path, name: &[u8], meta: &flit_core::listing::Meta, laun
 }
 
 fn flush<K: Clone>(watches: &Mutex<Watches<K>>, pending: HashMap<i32, Pending>, overflow: bool, emit: &dyn Fn(K, Notice)) {
+    if overflow {
+        let keys: Vec<_> = lock(watches).keys.keys().cloned().collect();
+        for key in keys {
+            emit(key, Notice::Rescan);
+        }
+        return;
+    }
     let targets: Vec<(PathBuf, Vec<K>, Pending)> = {
         let w = lock(watches);
-        if overflow {
-            w.dirs.values().flat_map(|(_, keys)| keys.iter().cloned()).for_each(|k| emit(k, Notice::Rescan));
-            return;
-        }
         pending.into_iter().filter_map(|(wd, p)| w.dirs.get(&wd).map(|(d, k)| (d.clone(), k.clone(), p))).collect()
     };
     for (dir, keys, p) in targets {
@@ -156,16 +161,19 @@ fn flush<K: Clone>(watches: &Mutex<Watches<K>>, pending: HashMap<i32, Pending>, 
     }
 }
 
-fn read_loop<K: Clone>(mut fd: &File, watches: &Mutex<Watches<K>>, window: Duration, emit: &dyn Fn(K, Notice)) {
+fn read_loop<K: Clone>(mut fd: &File, shutdown: io::PipeReader, watches: &Mutex<Watches<K>>, window: Duration, emit: &dyn Fn(K, Notice)) {
     let mut buf = vec![0u8; 64 << 10];
     let mut pending = HashMap::new();
     let mut overflow = false;
     let mut deadline: Option<Instant> = None;
+    let mut fds = [fd.as_raw_fd(), shutdown.as_raw_fd()].map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 });
     loop {
         let timeout = deadline.map_or(-1, |d| d.saturating_duration_since(Instant::now()).as_micros().div_ceil(1000) as i32);
-        let mut pfd = libc::pollfd { fd: fd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-        let ready = unsafe { libc::poll(&mut pfd, 1, timeout) };
+        let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) };
         if ready > 0 {
+            if fds[1].revents != 0 || fds[0].revents & libc::POLLIN == 0 {
+                return;
+            }
             let n = match fd.read(&mut buf) {
                 Ok(0) => return,
                 Ok(n) => n,

@@ -41,6 +41,16 @@ fn western_and_asian_names_are_recognized() {
 }
 
 #[test]
+fn component_limits_count_windows_code_units_and_unix_bytes() {
+    assert!(safe_component(&"я".repeat(128), true));
+    assert!(!safe_component(&"я".repeat(128), false));
+    assert!(safe_component(&format!("{}я", "📁".repeat(127)), true));
+    assert!(!safe_component(&"📁".repeat(128), true));
+    assert!(!safe_component(&"a".repeat(256), true));
+    assert!(!safe_component(&format!("NUL.{}", "я".repeat(128)), true));
+}
+
+#[test]
 fn unsafe_entry_names_are_rejected() {
     for bad in ["../evil.txt", "a/../../evil", "/etc/passwd", "\\\\server\\share\\x", "C:/Windows/x.dll", "c:x", "file.txt:stream", "CON", "dir/nul.txt", "COM1.log", "LPT9", "COM¹", "aux .txt", "trailing.", "space ", "a/b./c", "ctl\u{1}x", "q?.txt", "", "./", "a/<b>"]
     {

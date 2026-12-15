@@ -9,6 +9,10 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
+thread_local! {
+    pub(super) static DIRECTORY_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 struct Temp(PathBuf);
 
 impl Temp {
@@ -185,6 +189,32 @@ pub fn raw_zip(entries: &[(&[u8], &[u8], u16)]) -> Vec<u8> {
 }
 
 #[test]
+fn incomplete_zip_directory_fields_are_not_accepted_as_valid_entries() {
+    let t = Temp::new("short-fields");
+    for (name, field) in [("extra.zip", 30), ("comment.zip", 32)] {
+        let mut zip = raw_zip(&[(b"note", b"one", 0)]);
+        let cd = zip.windows(4).position(|w| w == 0x0201_4b50u32.to_le_bytes()).unwrap();
+        zip[cd + field..cd + field + 2].copy_from_slice(&1u16.to_le_bytes());
+        t.write(name, &zip);
+        assert!(names(&t.fs(name)).is_err(), "{name}");
+    }
+}
+
+#[test]
+fn short_archive_content_never_replaces_an_existing_file() {
+    let t = Temp::new("short-data");
+    let mut zip = raw_zip(&[(b"note", b"new", 0)]);
+    let cd = zip.windows(4).position(|w| w == 0x0201_4b50u32.to_le_bytes()).unwrap();
+    zip[cd + 24..cd + 28].copy_from_slice(&4u32.to_le_bytes());
+    t.write("short.zip", &zip);
+    t.write("out/note", b"old");
+    let result = extract(&t.fs("short.zip"), &t.fs("out"), Place::Here);
+    assert_eq!(t.read("out/note"), b"old");
+    assert!(result.error.is_some());
+    assert_eq!(fs::read_dir(t.path("out")).unwrap().count(), 1);
+}
+
+#[test]
 fn zip_listing_handles_entries_separated_by_a_full_zip_comment() {
     let t = Temp::new("large-zip-comment");
     let mut zip = raw_zip(&[(b"Photos/one", b"xy", 0), (b"photos/two", b"z", 0)]);
@@ -231,6 +261,102 @@ fn hostile_names_never_leave_the_target() {
         }
     }
     assert_eq!(all.len(), if cfg!(windows) { 2 } else { 6 }, "Linux also extracts C:/Windows/evil.dll as a folder named C: {all:?}");
+}
+
+#[test]
+fn extraction_keeps_preexisting_staging_files_on_a_name_collision() {
+    let t = Temp::new("occupied");
+    t.write("data.zip", &raw_zip(&[(b"note", b"new", 0)]));
+    t.write("data.rar", &raw_rar(&[("note", b"new", false)]));
+    t.write("extra", b"more");
+    t.write("out/data.zip", &raw_zip(&[(b"note", b"old", 0)]));
+    t.write("out/note", b"old");
+    let first = extract::next_part() + 1;
+    let occupied: Vec<_> = (first..first + 32).map(|id| format!("out/~{}-{id}.flit-part", std::process::id())).collect();
+    for path in &occupied {
+        t.write(path, b"busy");
+    }
+    let zip = extract(&t.fs("data.zip"), &t.fs("out"), Place::Here);
+    let rar = extract(&t.fs("data.rar"), &t.fs("out"), Place::Here);
+    let _ = run(FileOp::Copy { items: vec![t.fs("extra")], dest: t.fs("out/data.zip") }, Resolve::Replace);
+    assert_eq!(occupied.iter().filter(|path| fs::read(t.path(path)).is_ok_and(|data| data == b"busy")).count(), occupied.len());
+    for path in occupied {
+        assert_eq!(t.read(&path), b"busy");
+    }
+    assert_eq!(t.read("out/note"), if zip.error.is_some() && rar.error.is_some() { b"old" } else { b"new" });
+}
+
+#[test]
+fn nested_extraction_checks_each_directory_once() {
+    let t = Temp::new("prefix");
+    let mut checks = Vec::new();
+    for (depth, step) in [(8, 1), (32, 1), (64, 1), (16, 4)] {
+        let paths: Vec<_> = (step..=depth).step_by(step).map(|i| "d/".repeat(i)).collect();
+        let entries: Vec<_> = paths.iter().map(|name| (name.as_bytes(), b"".as_slice(), 0)).collect();
+        let name = format!("nested-{depth}.zip");
+        let dest = format!("out-{depth}");
+        t.write(&name, &raw_zip(&entries));
+        fs::create_dir(t.path(&dest)).unwrap();
+        let (archive, dir) = (t.fs(&name), t.fs(&dest));
+        DIRECTORY_CHECKS.set(0);
+        let result = extract(&archive, &dir, Place::Here);
+        assert!(result.error.is_none(), "{:?}", result.error);
+        checks.push(DIRECTORY_CHECKS.get());
+        assert!(t.path(&dest).join("d/".repeat(depth)).is_dir());
+    }
+    assert_eq!(checks, [8, 32, 64, 16]);
+}
+
+#[test]
+fn extraction_keeps_directory_links_intact_and_skips_their_contents() {
+    let t = Temp::new("linked-directory");
+    t.write("data.zip", &raw_zip(&[(b"sub/folder/note", b"new", 0)]));
+    t.write("out/existing/folder/note", b"old");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(t.path("out/existing"), t.path("out/sub")).unwrap();
+    #[cfg(windows)]
+    if let Err(e) = std::os::windows::fs::symlink_dir(t.path("out/existing"), t.path("out/sub")) {
+        if e.raw_os_error() == Some(1314) {
+            return;
+        }
+        panic!("{e}");
+    }
+    let out = extract(&t.fs("data.zip"), &t.fs("out"), Place::Here);
+    assert_eq!(t.read("out/existing/folder/note"), b"old");
+    assert!(out.error.is_some());
+    assert!(t.path("out/sub").is_symlink());
+    t.write("sub.zip", &raw_zip(&[(b"folder/note", b"new", 0)]));
+    let out = extract(&t.fs("sub.zip"), &t.fs("out"), Place::OwnFolder);
+    assert_eq!(t.read("out/existing/folder/note"), b"old");
+    assert!(out.error.is_some());
+}
+
+#[test]
+#[cfg(windows)]
+fn automatic_folders_accept_long_windows_unicode_stems() {
+    let t = Temp::new("unicode-stem");
+    let data = raw_zip(&[(b"a", b"one", 0), (b"b", b"two", 0)]);
+    for len in [127, 128] {
+        let stem = "я".repeat(len);
+        let name = format!("{stem}.zip");
+        t.write(&name, &data);
+        for (dir, place) in [("own", Place::OwnFolder), ("smart", Place::Smart)] {
+            let result = extract(&t.fs(&name), &t.fs(dir), place);
+            assert!(result.error.is_none(), "{dir} {len}: {:?}", result.error);
+            assert_eq!(t.read(&format!("{dir}/{stem}/a")), b"one");
+            assert_eq!(t.read(&format!("{dir}/{stem}/b")), b"two");
+        }
+    }
+}
+
+#[test]
+fn an_automatic_extraction_folder_must_be_a_child_of_the_destination() {
+    let t = Temp::new("automatic");
+    t.write("...zip", &raw_zip(&[(b"note", b"new", 0)]));
+    fs::create_dir_all(t.path("out")).unwrap();
+    let out = extract(&t.fs("...zip"), &t.fs("out"), Place::OwnFolder);
+    assert!(out.error.is_some());
+    assert!(!t.path("note").exists());
 }
 
 #[test]

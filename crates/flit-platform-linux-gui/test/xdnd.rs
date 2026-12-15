@@ -4,6 +4,38 @@ use x11rb::protocol::xtest::ConnectionExt as _;
 
 static POINTER_USERS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+#[test]
+fn missing_displays_do_not_pin_xlib() {
+    if std::env::var_os("FLIT_TEST_XLIB_CHILD").is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", "xdnd::tests::missing_displays_do_not_pin_xlib", "--nocapture"]).env("FLIT_TEST_XLIB_CHILD", "1").status().unwrap();
+        assert!(status.success());
+        return;
+    }
+    let open = |flags| unsafe { libc::dlopen(c"libX11.so.6".as_ptr(), libc::RTLD_LAZY | flags) };
+    let loaded = || {
+        let handle = open(libc::RTLD_NOLOAD);
+        if handle.is_null() {
+            return false;
+        }
+        assert_eq!(unsafe { libc::dlclose(handle) }, 0);
+        true
+    };
+    if loaded() {
+        eprintln!("Xlib is already in use");
+        return;
+    }
+    let handle = open(0);
+    if handle.is_null() {
+        eprintln!("Xlib is unavailable");
+        return;
+    }
+    for _ in 0..16 {
+        release_pointer_of(std::ptr::null_mut());
+    }
+    assert_eq!(unsafe { libc::dlclose(handle) }, 0);
+    assert!(!loaded());
+}
+
 struct Dropped {
     data: Vec<u8>,
     entered: bool,

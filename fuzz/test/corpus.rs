@@ -8,6 +8,21 @@ use std::path::Path;
 
 type Target = (&'static str, fn(&[u8]));
 
+#[test]
+fn preview_seeds_include_rendered_tables_and_decoded_values() {
+    use flit_core::preview::{self, Kind};
+    let tree = preview::json::parse(include_bytes!("../corpus/preview_json/tree"), b"json", || true).unwrap();
+    assert_eq!(tree.data.path(3), "$.items[0].name");
+    assert_eq!(tree.data.value(3), "café");
+    let html = preview::html::build(include_bytes!("../corpus/preview_html/table"), false, || true).unwrap();
+    assert_eq!(html.tables[0].rows.len(), 2);
+    assert_eq!(html.html.unwrap().title, "A & B");
+    let csv = preview::build_file(Kind::Text, b"csv", include_bytes!("../corpus/preview_text/csv"));
+    assert_eq!(csv.tables[0].rows.len(), 3);
+    assert!(preview::build(Kind::Rtf, include_bytes!("../corpus/preview_text/rtf")).text.contains("Café"));
+    assert_eq!(preview::build(Kind::Markdown, include_bytes!("../corpus/preview_text/markdown")).tables.len(), 1);
+}
+
 const TARGETS: &[Target] = &[
     ("ntfs", ntfs),
     ("transport", transport),
@@ -21,6 +36,9 @@ const TARGETS: &[Target] = &[
     ("split_crc", split_crc),
     ("git_porcelain", git_porcelain),
     ("flit_link", flit_link),
+    ("preview_json", preview_json),
+    ("preview_html", preview_html),
+    ("preview_text", preview_text),
 ];
 
 #[test]

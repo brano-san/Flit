@@ -5,7 +5,7 @@ use flit_core::FsPath;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use windows::core::{w, Interface, BSTR, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, RPC_E_CALL_CANCELED, WPARAM};
@@ -38,22 +38,24 @@ const WATCH_EVERY: Duration = Duration::from_millis(250);
 const ANSWER_MS: u32 = 200;
 const UNLOAD_WAIT: Duration = Duration::from_secs(2);
 
-enum Job {
-    Show { parent: isize, host: isize, gen: u64, what: Hosted, path: FsPath, volume: f32, bg: u32 },
-    Place { parent: isize },
-    Media { parent: isize, cmd: MediaCmd },
-    Close { parent: isize },
-    Release { paths: Vec<FsPath>, ticket: u64 },
-    Silent { parent: isize, gen: u64, clsid: String, ended: bool },
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+struct Registration {
+    hwnd: isize,
+    id: u64,
 }
 
-impl Job {
-    fn parent(&self) -> isize {
-        match self {
-            Job::Show { parent, .. } | Job::Place { parent } | Job::Media { parent, .. } | Job::Close { parent } | Job::Silent { parent, .. } => *parent,
-            Job::Release { .. } => 0,
-        }
-    }
+struct Inbox {
+    owner: Registration,
+    events: Vec<HostEvent>,
+}
+
+enum Job {
+    Show { parent: Registration, host: isize, gen: u64, what: Hosted, path: FsPath, volume: f32, bg: u32 },
+    Place { parent: Registration },
+    Media { parent: Registration, cmd: MediaCmd },
+    Close { parent: Registration },
+    Release { paths: Vec<FsPath>, ticket: u64 },
+    Silent { parent: Registration, gen: u64, clsid: String, ended: bool },
 }
 
 struct Session {
@@ -77,7 +79,7 @@ enum OpenError {
 }
 
 struct Watched {
-    parent: isize,
+    parent: Registration,
     gen: u64,
     host: isize,
     clsid: String,
@@ -85,7 +87,7 @@ struct Watched {
     reported: bool,
 }
 
-static EVENTS: Mutex<Vec<(isize, HostEvent)>> = Mutex::new(Vec::new());
+static EVENTS: LazyLock<Mutex<HashMap<isize, Inbox>>> = LazyLock::new(Default::default);
 static QUEUE: Mutex<VecDeque<Job>> = Mutex::new(VecDeque::new());
 static WORKER: OnceLock<isize> = OnceLock::new();
 static WORKER_THREAD: AtomicU32 = AtomicU32::new(0);
@@ -96,24 +98,31 @@ static WATCHED: Mutex<Vec<Watched>> = Mutex::new(Vec::new());
 static CALL: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
 
 thread_local! {
-    static HOSTS: RefCell<HashMap<isize, isize>> = RefCell::default();
-    static SESSIONS: RefCell<HashMap<isize, Session>> = RefCell::default();
+    static HOSTS: RefCell<HashMap<isize, (HWND, Registration)>> = RefCell::default();
+    static SESSIONS: RefCell<HashMap<Registration, Session>> = RefCell::default();
     static BUSY: Cell<bool> = const { Cell::new(false) };
     static MF: Cell<bool> = const { Cell::new(false) };
 }
 
-fn post(parent: isize, ev: HostEvent) {
-    EVENTS.lock().unwrap_or_else(|e| e.into_inner()).push((parent, ev));
+fn listen(hwnd: isize) -> Registration {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let mut events = EVENTS.lock().unwrap_or_else(|e| e.into_inner());
+    events.entry(hwnd).or_insert_with(|| Inbox { owner: Registration { hwnd, id: NEXT.fetch_add(1, Ordering::Relaxed) }, events: Vec::new() }).owner
+}
+
+fn post(parent: Registration, ev: HostEvent) {
+    {
+        let mut events = EVENTS.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(inbox) = events.get_mut(&parent.hwnd).filter(|inbox| inbox.owner == parent) else { return };
+        inbox.events.push(ev);
+    }
     unsafe {
-        let _ = PostMessageW(Some(HWND(parent as _)), WM_HOSTED, WPARAM(0), LPARAM(0));
+        let _ = PostMessageW(Some(HWND(parent.hwnd as _)), WM_HOSTED, WPARAM(0), LPARAM(0));
     }
 }
 
 pub(crate) fn take(parent: HWND) -> Vec<HostEvent> {
-    let mut all = EVENTS.lock().unwrap_or_else(|e| e.into_inner());
-    let (mine, rest): (Vec<_>, Vec<_>) = all.drain(..).partition(|(p, _)| *p == parent.0 as isize);
-    *all = rest;
-    mine.into_iter().map(|(_, e)| e).collect()
+    EVENTS.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&(parent.0 as isize)).map(|inbox| std::mem::take(&mut inbox.events)).unwrap_or_default()
 }
 
 fn send(job: Job) {
@@ -156,9 +165,9 @@ pub(crate) fn release(paths: Vec<FsPath>) {
 }
 
 fn released(paths: &[FsPath], ticket: u64) {
-    let gone: Vec<(isize, Session)> = SESSIONS.with(|all| {
+    let gone: Vec<_> = SESSIONS.with(|all| {
         let mut all = all.borrow_mut();
-        let hit: Vec<isize> = all.iter().filter(|(_, s)| touches(paths, &s.path)).map(|(&p, _)| p).collect();
+        let hit: Vec<_> = all.iter().filter(|(_, s)| touches(paths, &s.path)).map(|(&p, _)| p).collect();
         hit.into_iter().filter_map(|p| all.remove(&p).map(|s| (p, s))).collect()
     });
     for (parent, s) in gone {
@@ -253,9 +262,9 @@ fn overdue(silent_since: &mut Option<Instant>, silent: bool, now: Instant, limit
     now.duration_since(*silent_since.get_or_insert(now)) >= limit
 }
 
-fn silent_handlers(now: Instant) -> Vec<(isize, u64, String, Vec<u32>)> {
-    let shown: Vec<(isize, u64, isize)> = WATCHED.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|w| !w.reported).map(|w| (w.parent, w.gen, w.host)).collect();
-    let probed: Vec<(isize, u64, Vec<u32>)> = shown.into_iter().map(|(parent, gen, host)| (parent, gen, unsafe { silent_owners(HWND(host as _)) })).collect();
+fn silent_handlers(now: Instant) -> Vec<(Registration, u64, String, Vec<u32>)> {
+    let shown: Vec<_> = WATCHED.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|w| !w.reported).map(|w| (w.parent, w.gen, w.host)).collect();
+    let probed: Vec<_> = shown.into_iter().map(|(parent, gen, host)| (parent, gen, unsafe { silent_owners(HWND(host as _)) })).collect();
     let mut watched = WATCHED.lock().unwrap_or_else(|e| e.into_inner());
     let mut found = Vec::new();
     for (parent, gen, pids) in probed {
@@ -346,11 +355,11 @@ unsafe fn stage_window(rc: &RECT, bg: u32) -> windows::core::Result<HWND> {
     Ok(stage)
 }
 
-fn host_window(parent: HWND, bg: u32) -> Option<HWND> {
+fn host_window(parent: HWND, bg: u32) -> Option<(HWND, Registration)> {
     host_class();
     let key = parent.0 as isize;
-    let hwnd = match HOSTS.with(|h| h.borrow().get(&key).copied()) {
-        Some(h) => HWND(h as _),
+    let (hwnd, owner) = match existing(parent) {
+        Some(host) => host,
         None => unsafe {
             let style = WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS;
             let h = match CreateWindowExW(WS_EX_NOPARENTNOTIFY, HOST_CLASS, PCWSTR::null(), style, 0, 0, 0, 0, Some(parent), None, Some(hinst()), None) {
@@ -360,12 +369,13 @@ fn host_window(parent: HWND, bg: u32) -> Option<HWND> {
                     return None;
                 }
             };
-            HOSTS.with(|m| m.borrow_mut().insert(key, h.0 as isize));
-            h
+            let host = (h, listen(key));
+            HOSTS.with(|m| m.borrow_mut().insert(key, host));
+            host
         },
     };
     unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, (bg & 0x00FF_FFFF) as isize) };
-    Some(hwnd)
+    Some((hwnd, owner))
 }
 
 fn place(host: HWND, rect: Option<Rect>) {
@@ -381,15 +391,14 @@ fn place(host: HWND, rect: Option<Rect>) {
     }
 }
 
-fn existing(parent: HWND) -> Option<HWND> {
-    HOSTS.with(|h| h.borrow().get(&(parent.0 as isize)).map(|&h| HWND(h as _)))
+fn existing(parent: HWND) -> Option<(HWND, Registration)> {
+    HOSTS.with(|h| h.borrow().get(&(parent.0 as isize)).copied())
 }
 
 pub(crate) fn command(parent: HWND, cmd: HostCmd) {
-    let key = parent.0 as isize;
     match cmd {
         HostCmd::Show { gen, what, path, rect, volume, bg } => match host_window(parent, bg) {
-            Some(host) => {
+            Some((host, key)) => {
                 place(host, None);
                 if let Some(r) = rect {
                     unsafe {
@@ -398,31 +407,35 @@ pub(crate) fn command(parent: HWND, cmd: HostCmd) {
                 }
                 send(Job::Show { parent: key, host: host.0 as isize, gen, what, path, volume, bg });
             }
-            None => post(key, HostEvent::Failed { gen, message: "Cannot create the preview window".into() }),
+            None => post(listen(parent.0 as isize), HostEvent::Failed { gen, message: "Cannot create the preview window".into() }),
         },
         HostCmd::Place(rect) => {
-            if let Some(host) = existing(parent) {
+            if let Some((host, key)) = existing(parent) {
                 place(host, rect);
                 if rect.is_some() {
                     send(Job::Place { parent: key });
                 }
             }
         }
-        HostCmd::Media(cmd) => send(Job::Media { parent: key, cmd }),
-        HostCmd::Close => {
-            if let Some(host) = existing(parent) {
-                place(host, None);
+        HostCmd::Media(cmd) => {
+            if let Some((_, key)) = existing(parent) {
+                send(Job::Media { parent: key, cmd });
             }
-            send(Job::Close { parent: key });
+        }
+        HostCmd::Close => {
+            if let Some((host, key)) = existing(parent) {
+                place(host, None);
+                send(Job::Close { parent: key });
+            }
         }
     }
 }
 
 pub(crate) fn forget(parent: HWND) {
-    if HOSTS.with(|h| h.borrow_mut().remove(&(parent.0 as isize))).is_some() {
-        send(Job::Close { parent: parent.0 as isize });
+    EVENTS.lock().unwrap_or_else(|e| e.into_inner()).remove(&(parent.0 as isize));
+    if let Some((_, key)) = HOSTS.with(|h| h.borrow_mut().remove(&(parent.0 as isize))) {
+        send(Job::Close { parent: key });
     }
-    take(parent);
 }
 
 #[implement(IMFMediaEngineNotify)]
@@ -646,7 +659,7 @@ fn abandon(s: Session) {
     }
 }
 
-fn silenced(parent: isize, gen: u64, clsid: &str, ended: bool) {
+fn silenced(parent: Registration, gen: u64, clsid: &str, ended: bool) {
     let found = SESSIONS.with(|all| {
         let mut all = all.borrow_mut();
         if all.get(&parent).is_some_and(|s| s.gen == gen) {
@@ -665,7 +678,7 @@ fn silenced(parent: isize, gen: u64, clsid: &str, ended: bool) {
     post(parent, HostEvent::Hung { gen, handler: crate::prevguard::name(clsid) });
 }
 
-unsafe fn show(parent: isize, host: HWND, gen: u64, what: Hosted, path: &FsPath, volume: f32, bg: u32) {
+unsafe fn show(parent: Registration, host: HWND, gen: u64, what: Hosted, path: &FsPath, volume: f32, bg: u32) {
     if let Some(old) = SESSIONS.with(|s| s.borrow_mut().remove(&parent)) {
         close(old);
     }
@@ -818,10 +831,10 @@ unsafe fn process(worker: HWND) {
         if batch.is_empty() {
             break;
         }
-        let mut last: HashMap<isize, usize> = HashMap::new();
+        let mut last = HashMap::new();
         for (i, j) in batch.iter().enumerate() {
-            if matches!(j, Job::Show { .. } | Job::Close { .. }) {
-                last.insert(j.parent(), i);
+            if let Job::Show { parent, .. } | Job::Close { parent } = j {
+                last.insert(*parent, i);
             }
         }
         for (i, job) in batch.into_iter().enumerate() {

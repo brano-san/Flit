@@ -7,6 +7,40 @@ fn notify() -> (Notify<u32>, Receiver<(u32, Notice)>) {
     (Notify::new(move |k, n| tx.send((k, n)).unwrap()).unwrap(), rx)
 }
 
+#[test]
+fn dropping_idle_and_active_watchers_releases_readers_and_descriptors() {
+    let dir = Temp::new("notify-drop");
+    let mut resources = Vec::new();
+    for key in 0..16 {
+        let (watcher, receiver) = notify();
+        if key % 2 == 0 {
+            watcher.watch(key, dir.path()).unwrap();
+        }
+        resources.push((Arc::downgrade(&watcher.fd), receiver));
+    }
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while resources.iter().any(|(fd, rx)| fd.strong_count() != 0 || !matches!(rx.try_recv(), Err(crossbeam_channel::TryRecvError::Disconnected))) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let descriptors = resources.iter().filter(|(fd, _)| fd.strong_count() != 0).count();
+    let readers = resources.iter().filter(|(_, rx)| !matches!(rx.try_recv(), Err(crossbeam_channel::TryRecvError::Disconnected))).count();
+    assert_eq!((descriptors, readers), (0, 0));
+}
+
+#[test]
+fn overflow_rescans_allow_callbacks_to_change_subscriptions() {
+    let dir = Temp::new("notify-rescan");
+    let (watcher, _rx) = notify();
+    watcher.watch(1, dir.path()).unwrap();
+    watcher.watch(2, dir.path()).unwrap();
+    flush(&watcher.watches, HashMap::new(), true, &|key, notice| {
+        assert!(matches!(notice, Notice::Rescan));
+        assert!(watcher.watches.try_lock().is_ok());
+        assert!(watcher.unwatch(&key));
+    });
+    assert!(lock(&watcher.watches).keys.is_empty());
+}
+
 fn settle(rx: &Receiver<(u32, Notice)>, key: u32) -> (HashMap<Vec<u8>, DirChange>, bool) {
     let mut last = HashMap::new();
     let mut rescan = false;

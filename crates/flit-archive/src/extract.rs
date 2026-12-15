@@ -68,6 +68,27 @@ fn existing_ancestor(p: &Path) -> Option<&Path> {
     p.ancestors().find(|a| a.exists())
 }
 
+fn directory_exists(path: &Path) -> io::Result<bool> {
+    #[cfg(test)]
+    crate::tests::DIRECTORY_CHECKS.with(|count| count.set(count.get() + 1));
+    let meta = match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        result => result?,
+    };
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+    }
+    if !meta.is_dir() {
+        return Err(io::ErrorKind::NotADirectory.into());
+    }
+    Ok(true)
+}
+
 struct Plan<'a> {
     archive: &'a FsPath,
     index: &'a Index,
@@ -76,8 +97,8 @@ struct Plan<'a> {
 }
 
 impl Plan<'_> {
-    fn declared(&self) -> u64 {
-        self.steps.iter().map(|&(i, _)| self.index.items[i].size).sum()
+    fn declared(&self) -> Option<u64> {
+        self.steps.iter().try_fold(0u64, |total, &(i, _)| total.checked_add(self.index.items[i].size))
     }
 }
 
@@ -111,9 +132,32 @@ impl Out<'_> {
         (rel, p, f)
     }
 
+    fn ensure_dir(&mut self, dir: &Path) -> Result<(), PlatformError> {
+        if dir == self.target || self.made.contains(dir) {
+            return Ok(());
+        }
+        let mut parents = Vec::new();
+        let mut path = dir;
+        loop {
+            let Some(parent) = path.parent().filter(|_| path.file_name().is_some()) else { return Err(io_error(io::ErrorKind::InvalidInput.into())) };
+            if parent == self.target || self.made.contains(parent) {
+                break;
+            }
+            parents.push(parent);
+            path = parent;
+        }
+        for path in parents.into_iter().rev().chain([dir]) {
+            if !directory_exists(path).map_err(io_error)? {
+                fs::create_dir(path).map_err(io_error)?;
+            }
+            self.made.insert(path.to_owned());
+        }
+        Ok(())
+    }
+
     fn dir(&mut self, rel: &str) -> Result<(), PlatformError> {
         let (_, p, _) = self.dest(rel);
-        fs::create_dir_all(&p).map_err(io_error)?;
+        self.ensure_dir(&p)?;
         self.job.update(|pr| pr.items += 1);
         Ok(())
     }
@@ -121,10 +165,7 @@ impl Out<'_> {
     fn prepare(&mut self, item: &Item, rel: &str) -> Result<Option<(PathBuf, bool)>, PlatformError> {
         let (rel, dest, dest_fs) = self.dest(rel);
         let parent = dest.parent().map(Path::to_path_buf).unwrap_or_else(|| self.target.clone());
-        if !self.made.contains(&parent) {
-            fs::create_dir_all(&parent).map_err(io_error)?;
-            self.made.insert(parent.clone());
-        }
+        self.ensure_dir(&parent)?;
         let Some(existing) = meta_of(&dest) else { return Ok(Some((dest, true))) };
         if existing.attrs & attr::DIR != 0 {
             self.skipped.push(rel);
@@ -145,7 +186,7 @@ impl Out<'_> {
                 self.skipped.push(rel);
                 self.job.update(|p| {
                     p.items += 1;
-                    p.bytes += item.size;
+                    p.bytes = p.bytes.saturating_add(item.size);
                 });
                 Ok(None)
             }
@@ -173,12 +214,12 @@ impl Out<'_> {
     fn file(&mut self, item: &Item, rel: &str, declared: bool, reader: &mut dyn Read, read_failure: fn(io::Error) -> PlatformError) -> Result<(), PlatformError> {
         let Some((dest, fresh)) = self.prepare(item, rel)? else { return Ok(()) };
         let part = if fresh && declared && item.size <= DIRECT { dest.clone() } else { Self::part(&dest) };
-        let result = self.write(&part, item, declared, reader, read_failure);
+        let file = File::create_new(&part).map_err(io_error)?;
+        let result = self.write(file, item, declared, reader, read_failure);
         self.commit(&part, &dest, result)
     }
 
-    fn write(&mut self, part: &Path, item: &Item, declared: bool, reader: &mut dyn Read, read_failure: fn(io::Error) -> PlatformError) -> Result<(), PlatformError> {
-        let mut f = File::create_new(part).map_err(io_error)?;
+    fn write(&mut self, mut f: File, item: &Item, declared: bool, reader: &mut dyn Read, read_failure: fn(io::Error) -> PlatformError) -> Result<(), PlatformError> {
         let mut buf = vec![0u8; CHUNK];
         let mut total = 0u64;
         loop {
@@ -200,7 +241,10 @@ impl Out<'_> {
                 return Err(bomb());
             }
             f.write_all(&buf[..n]).map_err(io_error)?;
-            self.job.update(|p| p.bytes += n as u64);
+            self.job.update(|p| p.bytes = p.bytes.saturating_add(n as u64));
+        }
+        if declared && total != item.size {
+            return Err(read_failure(io::ErrorKind::UnexpectedEof.into()));
         }
         stamp(&f, item.modified);
         Ok(())
@@ -372,6 +416,7 @@ fn rar(plan: &Plan<'_>, out: &mut Out<'_>, by_ordinal: &HashMap<usize, (usize, &
                 match out.prepare(item, rel)? {
                     Some((dest, _)) => {
                         let part = Out::part(&dest);
+                        File::create_new(&part).map_err(io_error)?;
                         let (next, result) = match header.extract_to(&part) {
                             Ok(next) => (next, File::options().write(true).open(&part).map(|f| stamp(&f, item.modified)).map_err(io_error)),
                             Err(e) => {
@@ -380,7 +425,7 @@ fn rar(plan: &Plan<'_>, out: &mut Out<'_>, by_ordinal: &HashMap<usize, (usize, &
                             }
                         };
                         if result.is_ok() {
-                            out.job.update(|p| p.bytes += item.size);
+                            out.job.update(|p| p.bytes = p.bytes.saturating_add(item.size));
                         }
                         out.commit(&part, &dest, result)?;
                         next
@@ -410,7 +455,7 @@ fn no_space(need: u64, free: u64) -> PlatformError {
 }
 
 fn check(plan: &Plan<'_>, env: &Env<'_>) -> Result<(u64, u64), PlatformError> {
-    let declared = plan.declared();
+    let declared = plan.declared().ok_or_else(bomb)?;
     if plan.index.declared && declared > BOMB_FLOOR && declared / plan.index.packed.max(1) > BOMB_RATIO {
         return Err(bomb());
     }
@@ -465,17 +510,25 @@ pub fn archives(list: &[FsPath], dest: Option<&FsPath>, place: Place, job: &Job,
             Place::OwnFolder => true,
             Place::Smart => roots_of(&index) > 1,
         };
-        let target = if own { base.join(archive::stem(a.file_name())) } else { base };
+        let target = if own {
+            let stem = archive::stem(a.file_name());
+            if matches!(stem, b"" | b"." | b"..") || cfg!(windows) && !crate::names::safe_component(&flit_core::name::display(stem), true) {
+                return Err((Vec::new(), named(a, io_error(io::ErrorKind::InvalidInput.into()))));
+            }
+            base.join(stem)
+        } else {
+            base
+        };
         work.push((a, index, target, own));
     }
     job.update(|p| {
         p.stage = Stage::Running;
         p.total_items = work.iter().map(|(_, i, ..)| i.items.len() as u64).sum();
-        p.total_bytes = work.iter().map(|(_, i, ..)| i.items.iter().map(|x| x.size).sum::<u64>()).sum();
+        p.total_bytes = work.iter().flat_map(|(_, i, ..)| &i.items).fold(0u64, |total, item| total.saturating_add(item.size));
     });
     let mut done = Vec::new();
     for (a, index, target, own) in &work {
-        let fresh = *own && !std_path(target).exists();
+        let fresh = *own && !directory_exists(&std_path(target)).map_err(|e| (done.clone(), named(a, io_error(e))))?;
         let plan = Plan { archive: a, index, steps: index.items.iter().enumerate().map(|(i, it)| (i, it.path.clone())).collect(), target: target.clone() };
         let result = run(&plan, job, env);
         let created = match &result {
@@ -520,15 +573,19 @@ pub fn entries(archive: &FsPath, items: &[FsPath], dest: &FsPath, job: &Job, env
         sources.insert(inner[cut..].to_owned(), item.clone());
     }
     steps.sort_by_key(|&(i, _)| index.items[i].ordinal);
+    let plan = Plan { archive, index: &index, steps, target: dest.clone() };
     job.update(|p| {
         p.stage = Stage::Running;
-        p.total_items = steps.len() as u64;
-        p.total_bytes = steps.iter().map(|&(i, _)| index.items[i].size).sum();
+        p.total_items = plan.steps.len() as u64;
+        p.total_bytes = plan.declared().unwrap_or(u64::MAX);
     });
-    let plan = Plan { archive, index: &index, steps, target: dest.clone() };
     let pairs = |c: Vec<(String, String)>| c.into_iter().map(|(old, new)| (sources.get(&old).cloned().unwrap_or_else(|| archive.clone()), dest.join(new.as_bytes()))).collect::<Pairs>();
     match run(&plan, job, env) {
         Ok(c) => Ok(pairs(c)),
         Err((c, e)) => Err((pairs(c), e)),
     }
 }
+
+#[cfg(test)]
+#[path = "../test/extract.rs"]
+mod tests;

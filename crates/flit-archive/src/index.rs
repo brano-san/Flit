@@ -54,7 +54,7 @@ pub fn unix_ticks(secs: i64) -> i64 {
     if secs <= 0 {
         0
     } else {
-        (secs + UNIX_EPOCH_SECS) * TICKS_PER_SEC
+        secs.checked_add(UNIX_EPOCH_SECS).and_then(|s| s.checked_mul(TICKS_PER_SEC)).unwrap_or(0)
     }
 }
 
@@ -143,10 +143,10 @@ pub(crate) fn zip_entries(f: &mut (impl Read + Seek), len: u64, offset_min: i32)
         let mut size = size32 as u64;
         let (nlen, xlen, clen) = (le16(&header, 28) as usize, le16(&header, 30) as usize, le16(&header, 32) as usize);
         let ext = le32(&header, 38);
-        remaining = remaining.checked_sub(nlen).ok_or_else(bad)?;
+        remaining = remaining.checked_sub(nlen + xlen + clen).ok_or_else(bad)?;
         let mut name = vec![0; nlen];
         cd.read_exact(&mut name).map_err(io_error)?;
-        extra.resize(if xlen <= remaining { xlen } else { 0 }, 0);
+        extra.resize(xlen, 0);
         cd.read_exact(&mut extra).map_err(io_error)?;
         let (mut utf8, mut modified, mut unicode_name) = (flags & 0x800 != 0, 0i64, None);
         let mut q = 0usize;
@@ -176,10 +176,7 @@ pub(crate) fn zip_entries(f: &mut (impl Read + Seek), len: u64, offset_min: i32)
         }
         let mode = (made_by == 3 && ext >> 16 != 0).then_some((ext >> 16) as u16 & 0o7777);
         out.push(Raw { name, utf8, size, modified, dir, link, mode });
-        remaining = remaining.saturating_sub(xlen);
-        let skip = clen.min(remaining);
-        cd.seek_relative(skip as i64).map_err(io_error)?;
-        remaining -= skip;
+        cd.seek_relative(clen as i64).map_err(io_error)?;
     }
     if out.len() < count as usize && count != 0xFFFF {
         return Err(bad());

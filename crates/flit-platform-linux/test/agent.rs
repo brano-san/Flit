@@ -8,6 +8,10 @@ use std::collections::HashMap;
 use std::io::PipeWriter;
 use std::path::Path;
 
+thread_local! {
+    pub(super) static REJECT_SIZE_WORKER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 struct Client {
     to: PipeWriter,
     from: Receiver<Event>,
@@ -65,6 +69,35 @@ fn fs_path(p: &Path) -> FsPath {
 }
 
 #[test]
+fn read_cancellation_only_removes_the_matching_worker() {
+    let (events, _rx) = unbounded();
+    let ctx = Ctx { events, reads: Arc::default(), ops: Arc::default(), trash: Arc::new(None), lang: Arc::default() };
+    let first = ctx.start_read(1);
+    ctx.cancel(1);
+    assert!(first.load(Ordering::Relaxed));
+    let second = ctx.start_read(1);
+    assert!(!ctx.finish(1, &first));
+    assert!(ctx.finish(1, &second));
+    for id in 1..=1024 {
+        ctx.cancel(id);
+    }
+    assert!(ctx.reads.lock().unwrap().is_empty());
+}
+
+#[test]
+fn late_cancellations_do_not_accumulate_or_cancel_new_requests() {
+    let t = Temp::new("agent-late-cancel");
+    t.file("first", 1);
+    let mut client = Client::start(None);
+    assert_eq!(client.list(1, t.path()).0.len(), 1);
+    for id in 1..=1024 {
+        client.send(Request::Cancel { id });
+    }
+    t.file("second", 2);
+    assert_eq!(client.list(1, t.path()).0[b"second".as_slice()].size, 2);
+}
+
+#[test]
 fn lists_exact_linux_names_with_metadata() {
     let t = Temp::new("agent-list");
     t.file("a:b", 4);
@@ -119,6 +152,63 @@ fn stat_watch_and_cancel() {
     assert!(matches!(c.next(), Event::Stat { id: 5, .. }));
     t.file("later", 1);
     assert!(c.from.recv_timeout(Duration::from_millis(300)).is_err());
+}
+
+#[test]
+fn rejected_size_worker_completes_every_index_and_allows_idle_shutdown() {
+    use flit_core::provider::GenToken;
+    use flit_core::{ProviderEvent, ProviderRequest};
+    use flit_platform::{AgentLauncher, AgentProcess, Clipboard, Provider, Timing, WslProvider};
+
+    struct Launcher(Sender<Duration>);
+
+    impl AgentLauncher for Launcher {
+        fn build(&self) -> &str {
+            "test-build"
+        }
+
+        fn launch(&self) -> io::Result<AgentProcess> {
+            let (req_r, req_w) = io::pipe()?;
+            let (ev_r, ev_w) = io::pipe()?;
+            let build = self.build().to_owned();
+            let stopped = self.0.clone();
+            std::thread::spawn(move || {
+                REJECT_SIZE_WORKER.set(true);
+                serve(req_r, ev_w, build, None).unwrap();
+            });
+            Ok(AgentProcess {
+                input: Box::new(req_w),
+                output: Box::new(ev_r),
+                stop: Box::new(move |grace| {
+                    let _ = stopped.send(grace);
+                }),
+            })
+        }
+
+        fn deliver(&self) -> io::Result<()> {
+            panic!("unexpected agent delivery")
+        }
+    }
+
+    struct Local;
+    impl Provider for Local {
+        fn submit(&self, _: ProviderRequest) {
+            panic!("unexpected fallback")
+        }
+    }
+
+    let (stop, stopped) = unbounded();
+    let (tx, events) = unbounded();
+    let timing = Timing { idle: Duration::from_millis(50), ..Timing::default() };
+    let client = WslProvider::new("Ubuntu".into(), Some(Box::new(Launcher(stop))), Arc::new(Local), tx, Arc::new(|| {}), timing, Clipboard::default()).unwrap();
+    let cancel = GenToken::default();
+    cancel.set(7);
+    client.submit(ProviderRequest::DirSizes { tab: 1, gen: 7, dir: FsPath::parse("/").unwrap(), items: vec![(3, b"one".to_vec()), (42, b"two".to_vec())], cancel, allowed: [true; 3] });
+    for wanted in [3, 42] {
+        let event = events.recv_timeout(Duration::from_secs(5)).expect("folder size reply");
+        assert!(matches!(event, ProviderEvent::DirSize { tab: 1, gen: 7, idx, stats: DirStats { partial: true, .. } } if idx == wanted));
+    }
+    assert_eq!(stopped.recv_timeout(Duration::from_secs(5)).unwrap(), timing.stop_grace);
 }
 
 #[test]
@@ -257,6 +347,7 @@ fn shutdown_eof_and_garbage_end_the_session() {
     let mut c = Client::start(None);
     c.send(Request::Shutdown);
     assert!(c.done.recv_timeout(Duration::from_secs(5)).unwrap().is_ok());
+    assert!(matches!(c.from.recv_timeout(Duration::from_secs(5)), Err(crossbeam_channel::RecvTimeoutError::Disconnected)));
     let c = Client::start(None);
     drop(c.to);
     assert!(c.done.recv_timeout(Duration::from_secs(5)).unwrap().is_ok());

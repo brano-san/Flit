@@ -221,7 +221,7 @@ unsafe fn first_window_frame(hwnd: HWND) -> Vec<u8> {
 
 unsafe fn legacy_window_frame(path: &FsPath, rect: Option<Rect>) -> Vec<u8> {
     let window = TestWindow::new();
-    let child = host_window(window.0, 0).unwrap();
+    let (child, _) = host_window(window.0, 0).unwrap();
     place(child, rect);
     let player = TestEngine(create_engine(Some(child), true, None).unwrap());
     load_media(&player.0, path, 0.0).unwrap();
@@ -287,7 +287,7 @@ fn hosted_preview_matches_reference_and_releases_the_playing_file() {
             command(hwnd, HostCmd::Show { gen: 1, what: Hosted::Media { video: true }, path: path.clone(), rect, volume: 0.0, bg: 0 });
             wait_event(hwnd, clip, |ev| matches!(ev, HostEvent::Media { duration, .. } if duration > 0.0));
             command(hwnd, HostCmd::Place(rect));
-            let child = existing(hwnd).unwrap();
+            let (child, _) = existing(hwnd).unwrap();
             let frame = first_window_frame(child);
             if clip == "sdr" {
                 compare_bytes(clip, &frame, &legacy_window_frame(&path, rect));
@@ -331,7 +331,7 @@ fn a_failed_video_effect_reopens_once_and_restores_playback() {
     unsafe {
         let _thread = MediaThread::start();
         let window = TestWindow::new();
-        let host = host_window(window.0, 0).unwrap();
+        let (host, _) = host_window(window.0, 0).unwrap();
         place(host, Some(Rect::new(0.0, 0.0, 320.0, 180.0)));
         let copy = ClipCopy::new(&fixture("hdr10"));
         let path = FsPath::parse(&copy.0.to_string_lossy()).unwrap();
