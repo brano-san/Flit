@@ -93,6 +93,19 @@ fn linux_fs_lists_in_batches_and_reports_errors() {
 }
 
 #[test]
+fn folder_sizes_finish_when_worker_threads_are_unavailable() {
+    const CHILD: &str = "FLIT_TEST_NO_SIZE_THREADS";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", "fs::tests::folder_sizes_finish_when_worker_threads_are_unavailable", "--nocapture"]).env(CHILD, "1").status().unwrap();
+        assert!(status.success());
+        return;
+    }
+    let limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NPROC, &limit) }, 0);
+    folder_sizes_skip_links_and_honour_cancellation();
+}
+
+#[test]
 fn folder_sizes_skip_links_and_honour_cancellation() {
     let t = Temp::new("sizes");
     let outside = Temp::new("sizes-outside");

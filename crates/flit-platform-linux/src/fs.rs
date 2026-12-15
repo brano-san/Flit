@@ -481,20 +481,24 @@ pub fn measure(items: &[(FsPath, Option<u64>)], keep_going: &dyn Fn() -> bool, r
 pub fn dir_sizes(dir: &Path, items: &[(u32, PathBuf)], keep_going: &(dyn Fn() -> bool + Sync), report: &(dyn Fn(u32, DirStats) + Sync)) {
     let points = crate::mounts::read_remote_points();
     let next = AtomicUsize::new(0);
-    let workers = std::thread::available_parallelism().map_or(4, |n| n.get()).min(items.len()).max(1);
+    let workers = std::thread::available_parallelism().map_or(4, |n| n.get()).min(items.len());
+    let work = || {
+        while let Some((idx, name)) = items.get(next.fetch_add(1, Ordering::Relaxed)) {
+            if !keep_going() {
+                return;
+            }
+            let stats = tree_size(&dir.join(name), &points, keep_going);
+            if keep_going() {
+                report(*idx, stats);
+            }
+        }
+    };
     std::thread::scope(|s| {
         for _ in 0..workers {
-            s.spawn(|| {
-                while let Some((idx, name)) = items.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    if !keep_going() {
-                        return;
-                    }
-                    let stats = tree_size(&dir.join(name), &points, keep_going);
-                    if keep_going() {
-                        report(*idx, stats);
-                    }
-                }
-            });
+            if std::thread::Builder::new().spawn_scoped(s, work).is_err() {
+                work();
+                break;
+            }
         }
     });
 }
