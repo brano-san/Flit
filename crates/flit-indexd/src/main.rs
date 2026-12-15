@@ -90,39 +90,42 @@ fn body<P: IndexPlatform>() -> Result<(), PlatformError> {
     )
 }
 
-fn query<P: IndexPlatform>(text: &str) -> Result<(), String> {
+fn query<P: IndexPlatform>(text: &str) -> Result<(), Box<dyn std::error::Error>> {
     use flit_platform::Duplex;
-    use flit_proto::transport::{handshake, read_frame, write_frame, Hello, Protocol};
+    use flit_proto::transport::{handshake, write_frame, Hello, Protocol};
     use flit_search::proto::{Message, Sort, SortKey, VERSION};
-    let mut conn = P::Service::connect().map_err(|e| e.to_string())?;
+    let mut conn = P::Service::connect()?;
     conn.set_read_timeout(Some(Duration::from_secs(10)));
-    handshake(&mut conn, &Hello::new(Protocol::Index, VERSION)).map_err(|e| e.to_string())?;
+    handshake(&mut conn, &Hello::new(Protocol::Index, VERSION))?;
     let started = std::time::Instant::now();
-    write_frame(&mut conn, &Message::Query { gen: 1, text: text.into(), conditions: Vec::new(), sort: Sort { key: SortKey::Name, descending: false }, paths: Default::default() }).map_err(|e| e.to_string())?;
+    write_frame(&mut conn, &Message::Query { gen: 1, text: text.into(), conditions: Vec::new(), sort: Sort { key: SortKey::Name, descending: false }, paths: Default::default() })?;
+    print_results(&mut conn, &mut std::io::stdout().lock(), started)
+}
+
+fn print_results(reader: &mut impl std::io::Read, out: &mut impl std::io::Write, started: std::time::Instant) -> Result<(), Box<dyn std::error::Error>> {
+    use flit_proto::{read_frame, ProtoError};
+    use flit_search::proto::Message;
     let mut buf = Vec::new();
     loop {
-        match read_frame::<_, Message>(&mut conn, &mut buf).map_err(|e| e.to_string())? {
+        match read_frame::<_, Message>(reader, &mut buf)? {
             Message::QueryDone { total, .. } => {
-                println!("{total} results in {:.1} ms", started.elapsed().as_secs_f64() * 1e3);
+                writeln!(out, "{total} results in {:.1} ms", started.elapsed().as_secs_f64() * 1e3)?;
                 if total == 0 {
                     return Ok(());
                 }
             }
             Message::Rows { entries, dirs, .. } => {
-                for ((name, meta), dir) in entries.entries(true).map_err(|e| e.to_string())?.zip(dirs) {
+                if entries.len() != dirs.len() {
+                    return Err(ProtoError::Invalid("search entries and directories do not match").into());
+                }
+                for ((name, meta), dir) in entries.entries(cfg!(windows))?.zip(dirs) {
                     let dir = String::from_utf8_lossy(&dir);
-                    let sep = if dir.ends_with(['\\', '/']) {
-                        ""
-                    } else if cfg!(windows) {
-                        "\\"
-                    } else {
-                        "/"
-                    };
-                    println!("{:>12}  {dir}{sep}{}", meta.size, String::from_utf8_lossy(name));
+                    let sep = if dir.ends_with(std::path::is_separator) { "" } else { std::path::MAIN_SEPARATOR_STR };
+                    writeln!(out, "{:>12}  {dir}{sep}{}", meta.size, String::from_utf8_lossy(name))?;
                 }
                 return Ok(());
             }
-            Message::Error { message } => return Err(message),
+            Message::Error { message } => return Err(message.into()),
             _ => {}
         }
     }
@@ -176,3 +179,7 @@ fn main() {
 #[cfg(test)]
 #[path = "../test/units.rs"]
 mod units;
+
+#[cfg(test)]
+#[path = "../test/query.rs"]
+mod query_tests;
