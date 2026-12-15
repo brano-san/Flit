@@ -4,7 +4,6 @@ use std::path::Path;
 
 const LANGS: [&str; 7] = ["en", "ru", "de", "fr", "es", "uk", "zh-CN"];
 
-#[derive(Clone)]
 enum Entry {
     One(String),
     Forms(Vec<String>),
@@ -53,8 +52,11 @@ fn string_at(s: &str, at: &str) -> Result<(String, usize), String> {
 fn parse(path: &Path, prefix: &str, out: &mut Vec<(String, Entry)>) -> Result<(), String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut section = String::new();
+    let mut at = format!("{}:", path.display());
+    let prefix_len = at.len();
     for (n, line) in text.lines().enumerate() {
-        let at = format!("{}:{}", path.display(), n + 1);
+        at.truncate(prefix_len);
+        let _ = write!(at, "{}", n + 1);
         let line = line.trim();
         if line.is_empty() {
             continue;
@@ -75,7 +77,7 @@ fn parse(path: &Path, prefix: &str, out: &mut Vec<(String, Entry)>) -> Result<()
         if key.is_empty() || !key.split('.').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')) {
             return Err(format!("{at}: bad key {key}"));
         }
-        let full = [prefix, section.as_str(), key].iter().filter(|p| !p.is_empty()).copied().collect::<Vec<_>>().join(".");
+        let full = if section.is_empty() { format!("{prefix}.{key}") } else { format!("{prefix}.{section}.{key}") };
         let value = value.trim();
         let entry = if let Some(list) = value.strip_prefix('[') {
             let mut rest = list.trim_start();
@@ -114,7 +116,6 @@ fn load(dir: &Path) -> Result<Vec<(String, Entry)>, String> {
     files.sort();
     let mut out = Vec::new();
     for f in files {
-        println!("cargo:rerun-if-changed={}", f.display());
         let stem = f.file_stem().and_then(|s| s.to_str()).ok_or_else(|| format!("{}: invalid catalog name", f.display()))?;
         parse(&f, stem, &mut out)?;
     }
@@ -122,34 +123,31 @@ fn load(dir: &Path) -> Result<Vec<(String, Entry)>, String> {
 }
 
 fn ident(key: &str) -> String {
-    key.split(['.', '_'])
-        .map(|p| {
-            let mut c = p.chars();
-            c.next().map(|f| f.to_ascii_uppercase().to_string() + c.as_str()).unwrap_or_default()
-        })
-        .collect()
+    let mut name = String::with_capacity(key.len());
+    for mut part in key.split(['.', '_']).map(str::chars) {
+        if let Some(first) = part.next() {
+            name.push(first.to_ascii_uppercase());
+            name.push_str(part.as_str());
+        }
+    }
+    name
 }
 
 fn lit(s: &str) -> String {
-    format!("{s:?}")
+    let mut literal = String::with_capacity(s.len() + 2);
+    let _ = write!(literal, "{s:?}");
+    literal
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let manifest = std::env::var_os("CARGO_MANIFEST_DIR").ok_or("missing CARGO_MANIFEST_DIR")?;
     let root = Path::new(&manifest).join("lang");
     println!("cargo:rerun-if-changed={}", root.display());
-    let langs: Vec<_> = LANGS
-        .iter()
-        .map(|l| {
-            let dir = root.join(l);
-            println!("cargo:rerun-if-changed={}", dir.display());
-            load(&dir)
-        })
-        .collect::<Result<_, _>>()?;
+    let langs: Vec<_> = LANGS.iter().map(|l| load(&root.join(l))).collect::<Result<_, _>>()?;
     let source = &langs[0];
     let mut seen = BTreeMap::new();
     for (k, _) in source {
-        if let Some(prev) = seen.insert(ident(k), k.clone()) {
+        if let Some(prev) = seen.insert(ident(k), k) {
             return Err(format!("keys {prev} and {k} map to the same name").into());
         }
     }
@@ -176,16 +174,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut extra = Vec::new();
     let mut mismatched = Vec::new();
     for (li, lang) in langs.iter().enumerate() {
-        let map: BTreeMap<&str, &Entry> = lang.iter().map(|(k, e)| (k.as_str(), e)).collect();
-        for (k, _) in lang {
-            if !source.iter().any(|(s, _)| s == k) {
-                extra.push(format!("{}:{k}", LANGS[li]));
-            }
-        }
-        let mut row = Vec::new();
+        let mut map: BTreeMap<&str, &Entry> = lang.iter().map(|(k, e)| (k.as_str(), e)).collect();
+        let mut row = Vec::with_capacity(singles.len());
         for (k, e) in &singles {
             let Entry::One(en) = e else { unreachable!() };
-            row.push(match map.get(k.as_str()) {
+            row.push(match map.remove(k.as_str()) {
                 Some(Entry::One(t)) => lit(t),
                 Some(Entry::Forms(_)) => {
                     mismatched.push(format!("{}:{k}", LANGS[li]));
@@ -198,23 +191,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             });
         }
         s_tables.push(format!("[{}]", row.join(", ")));
-        let mut row = Vec::new();
+        let mut row = Vec::with_capacity(plurals.len());
         for (k, e) in &plurals {
             let Entry::Forms(en) = e else { unreachable!() };
-            let forms = match map.get(k.as_str()) {
-                Some(Entry::Forms(t)) => t.clone(),
+            let forms = match map.remove(k.as_str()) {
+                Some(Entry::Forms(t)) => t,
                 Some(Entry::One(_)) => {
                     mismatched.push(format!("{}:{k}", LANGS[li]));
-                    en.clone()
+                    en
                 }
                 None => {
                     missing.push(format!("{}:{k}", LANGS[li]));
-                    en.clone()
+                    en
                 }
             };
             row.push(format!("&[{}]", forms.iter().map(|f| lit(f)).collect::<Vec<_>>().join(", ")));
         }
         p_tables.push(format!("[{}]", row.join(", ")));
+        if !map.is_empty() {
+            extra.extend(lang.iter().filter(|(k, _)| map.contains_key(k.as_str())).map(|(k, _)| format!("{}:{k}", LANGS[li])));
+        }
     }
     let _ = writeln!(code, "static S_TABLE: [[&str; {}]; {}] = [{}];", singles.len(), LANGS.len(), s_tables.join(", "));
     let _ = writeln!(code, "static P_TABLE: [[&[&str]; {}]; {}] = [{}];", plurals.len(), LANGS.len(), p_tables.join(", "));
