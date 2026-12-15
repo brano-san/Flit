@@ -7,6 +7,7 @@ use std::sync::atomic::Ordering::Relaxed;
 
 const MAGIC: &[u8; 8] = b"FLITIDX\0";
 const VERSION: u32 = 2;
+const HEADER_FIXED: usize = MAGIC.len() + 4 + 8 + 8 + 2 + 2 + 1 + 8;
 const RECORD_FIXED: usize = 8 + 8 + 8 + 8 + 4 + 2;
 
 const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
@@ -21,7 +22,6 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 
 const K: u64 = 0x9e37_79b9_7f4a_7c15;
 const LANES: [u64; 4] = [K, K ^ 1, K ^ 2, K ^ 3];
-const CHUNK: usize = 1 << 20;
 
 fn mix_blocks(lanes: &mut [u64; 4], bytes: &[u8]) {
     for block in bytes.chunks_exact(32) {
@@ -46,56 +46,6 @@ fn words(bytes: &[u8]) -> u64 {
     fold_lanes(&lanes, &bytes[whole..], bytes.len() as u64)
 }
 
-struct Summed<W: Write> {
-    w: W,
-    buf: Vec<u8>,
-    lanes: [u64; 4],
-    len: u64,
-}
-
-impl<W: Write> Summed<W> {
-    fn put(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.buf.extend_from_slice(bytes);
-        if self.buf.len() >= CHUNK {
-            self.drain()?;
-        }
-        Ok(())
-    }
-
-    fn drain(&mut self) -> io::Result<()> {
-        let whole = self.buf.len() / 32 * 32;
-        mix_blocks(&mut self.lanes, &self.buf[..whole]);
-        self.w.write_all(&self.buf[..whole])?;
-        self.len += whole as u64;
-        self.buf.drain(..whole);
-        Ok(())
-    }
-
-    fn put_large(&mut self, bytes: &[u8]) -> io::Result<()> {
-        let head = ((32 - self.buf.len() % 32) % 32).min(bytes.len());
-        self.buf.extend_from_slice(&bytes[..head]);
-        let rest = &bytes[head..];
-        if rest.is_empty() {
-            return Ok(());
-        }
-        self.drain()?;
-        let whole = rest.len() / 32 * 32;
-        mix_blocks(&mut self.lanes, &rest[..whole]);
-        self.w.write_all(&rest[..whole])?;
-        self.len += whole as u64;
-        self.buf.extend_from_slice(&rest[whole..]);
-        Ok(())
-    }
-
-    fn finish(mut self) -> io::Result<W> {
-        self.drain()?;
-        let sum = fold_lanes(&self.lanes, &self.buf, self.len + self.buf.len() as u64);
-        self.w.write_all(&self.buf)?;
-        self.w.write_all(&sum.to_le_bytes())?;
-        Ok(self.w)
-    }
-}
-
 #[cfg(test)]
 fn checksum(version: u32, body: &[u8]) -> u64 {
     if version == 1 {
@@ -109,9 +59,9 @@ pub fn file_name(volume: &str) -> String {
     format!("{:016x}.idx", fnv1a(volume.as_bytes()))
 }
 
-fn put_bytes<W: Write>(out: &mut Summed<W>, bytes: &[u8]) -> io::Result<()> {
-    out.put(&(bytes.len() as u16).to_le_bytes())?;
-    out.put(bytes)
+fn put_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
+    out.extend_from_slice(&(bytes.len() as u16).to_le_bytes());
+    out.extend_from_slice(bytes);
 }
 
 pub fn save(v: &VolumeIndex, cp: Checkpoint, out: &mut Vec<u8>) {
@@ -119,22 +69,36 @@ pub fn save(v: &VolumeIndex, cp: Checkpoint, out: &mut Vec<u8>) {
     let _ = save_to(v, cp, out);
 }
 
-pub fn save_to<W: Write>(v: &VolumeIndex, cp: Checkpoint, w: W) -> io::Result<W> {
-    let mut out = Summed { w, buf: Vec::with_capacity(128), lanes: LANES, len: 0 };
-    out.put(MAGIC)?;
-    out.put(&VERSION.to_le_bytes())?;
-    out.put(&cp.journal.to_le_bytes())?;
-    out.put(&cp.next.to_le_bytes())?;
-    put_bytes(&mut out, v.id.as_bytes())?;
-    put_bytes(&mut out, &v.root)?;
-    out.put(&[v.sep])?;
-    let alive = |i: u32| v.attrs[i as usize].bits() & attr::DELETED == 0;
-    let count = (0..v.len() as u32).filter(|&i| alive(i)).count();
-    let roots: Vec<u32> = (0..v.len() as u32).filter(|&i| alive(i) && v.attrs[i as usize].bits() & ROOT != 0).collect();
+pub fn save_to<W: Write>(v: &VolumeIndex, cp: Checkpoint, mut w: W) -> io::Result<W> {
+    let mut header = Vec::with_capacity(HEADER_FIXED + v.id.len() + v.root.len());
+    header.extend_from_slice(MAGIC);
+    header.extend_from_slice(&VERSION.to_le_bytes());
+    header.extend_from_slice(&cp.journal.to_le_bytes());
+    header.extend_from_slice(&cp.next.to_le_bytes());
+    put_bytes(&mut header, v.id.as_bytes());
+    put_bytes(&mut header, &v.root);
+    header.push(v.sep);
+    let mut count = 0usize;
+    let mut roots = Vec::new();
+    for (i, attrs) in v.attrs.iter().enumerate() {
+        let bits = attrs.bits();
+        if bits & attr::DELETED == 0 {
+            count += 1;
+            if bits & ROOT != 0 {
+                roots.push(i as u32);
+            }
+        }
+    }
+    header.extend_from_slice(&(count as u64).to_le_bytes());
+    let mut sum = Sum::new(VERSION);
+    let mut write = |bytes: &[u8]| {
+        sum.feed(bytes);
+        w.write_all(bytes)
+    };
+    write(&header)?;
     let by_name = &v.perms[Order::Name as usize];
-    out.put(&(count as u64).to_le_bytes())?;
     if v.pending() == 0 && roots.len() + by_name.len() == count {
-        put_records(&mut out, roots.len() + by_name.len(), |p, buf| {
+        put_records(&mut write, count, |p, buf| {
             let (a, b) = (p * BATCH, (p + 1) * BATCH);
             let r = roots.len();
             let named = &by_name[a.saturating_sub(r).min(by_name.len())..b.saturating_sub(r).min(by_name.len())];
@@ -143,18 +107,21 @@ pub fn save_to<W: Write>(v: &VolumeIndex, cp: Checkpoint, w: W) -> io::Result<W>
             }
         })?;
     } else {
-        put_records(&mut out, v.len(), |p, buf| {
-            for i in (p * BATCH..((p + 1) * BATCH).min(v.len())).map(|i| i as u32).filter(|&i| alive(i)) {
-                put_record(buf, v, i);
+        put_records(&mut write, v.len(), |p, buf| {
+            for i in p * BATCH..((p + 1) * BATCH).min(v.len()) {
+                if v.attrs[i].bits() & attr::DELETED == 0 {
+                    put_record(buf, v, i as u32);
+                }
             }
         })?;
     }
-    out.finish()
+    w.write_all(&sum.value().to_le_bytes())?;
+    Ok(w)
 }
 
 const BATCH: usize = if cfg!(test) { 1 << 9 } else { 1 << 13 };
 
-fn put_records<W: Write, F>(out: &mut Summed<W>, records: usize, encode: F) -> io::Result<()>
+fn put_records<F>(write: &mut impl FnMut(&[u8]) -> io::Result<()>, records: usize, encode: F) -> io::Result<()>
 where
     F: Fn(usize, &mut Vec<u8>) + Sync,
 {
@@ -165,10 +132,11 @@ where
         bufs.resize_with((start + wave).min(pieces) - start, Vec::new);
         bufs.par_iter_mut().enumerate().for_each(|(k, buf)| {
             buf.clear();
+            buf.reserve_exact((records - (start + k) * BATCH).min(BATCH) * RECORD_FIXED);
             encode(start + k, buf);
         });
         for buf in &bufs {
-            out.put_large(buf)?;
+            write(buf)?;
         }
     }
     Ok(())

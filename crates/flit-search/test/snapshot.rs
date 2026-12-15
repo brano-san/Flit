@@ -101,9 +101,34 @@ fn snapshots_larger_than_one_write_chunk_stream_with_the_same_checksum() {
     assert!(buf.len() > 3 << 20);
     let body = &buf[..buf.len() - 8];
     assert_eq!(buf[buf.len() - 8..], checksum(VERSION, body).to_le_bytes());
+    let mut writer = Writes::default();
+    save_to(&v, Checkpoint { journal: 3, next: 4 }, &mut writer).unwrap();
+    assert_eq!(writer.bytes, buf);
+    assert_eq!(writer.calls, (v.live() + 1).div_ceil(BATCH) + 2);
+    let mut short = Writes { limit: Some(19), ..Default::default() };
+    save_to(&v, Checkpoint { journal: 3, next: 4 }, &mut short).unwrap();
+    assert_eq!(short.bytes, buf);
     let (back, cp) = load(&buf).unwrap();
     assert_eq!((cp.journal, cp.next), (3, 4));
     assert_eq!(rows(&back), rows(&v));
+}
+
+#[derive(Default)]
+struct Writes {
+    bytes: Vec<u8>,
+    calls: usize,
+    limit: Option<usize>,
+}
+
+impl Write for Writes {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.calls += 1;
+        self.bytes.write(&data[..data.len().min(self.limit.unwrap_or(usize::MAX))])
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 fn same_index(a: &VolumeIndex, b: &VolumeIndex) {
