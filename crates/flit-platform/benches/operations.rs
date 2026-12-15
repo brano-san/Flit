@@ -34,6 +34,8 @@ fn operations(c: &mut Criterion) {
     measure::bench(c, "copy_conflicts_4096", || conflicts::collect(&Files(true), black_box(&op), &ctl));
     measure::bench(c, "copy_missing_4096", || conflicts::collect(&Files(false), black_box(&op), &ctl));
     let FileOp::Copy { items, dest } = &op else { unreachable!() };
+    measure::bench(c, "copy_clone_4096", || black_box(items).clone());
+    measure::bench(c, "copy_join_4096", || black_box(items).iter().map(|source| dest.join(source.file_name())).collect::<Vec<_>>());
     let paths = || black_box(items).iter().rev().map(|source| (source.clone(), dest.join(source.file_name()))).collect::<Vec<_>>();
     measure::bench(c, "copy_paths_4096", paths);
     let pairs = paths();
