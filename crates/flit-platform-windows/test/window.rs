@@ -36,6 +36,7 @@ fn a_window_rect_larger_than_its_monitor_is_cut_down_to_it() {
 struct HubHandler {
     quit: bool,
     saved: bool,
+    idle_waker: Option<Win32Waker>,
 }
 
 impl WindowHandler<Win32> for HubHandler {
@@ -47,6 +48,21 @@ impl WindowHandler<Win32> for HubHandler {
     fn redraw(&mut self, _: &Win32Window) {}
     fn woken(&mut self, _: &Win32Window) {}
     fn destroyed(&mut self, _: &Win32Window) {}
+    fn idle(&mut self) -> flit_platform::Idle {
+        if let Some(waker) = &self.idle_waker {
+            assert!(!waker.pending.load(Ordering::Acquire), "the first pump must acknowledge the early wake");
+            waker.wake();
+            waker.wake();
+            let mut msg = MSG::default();
+            let hwnd = Some(HWND(waker.hwnd as _));
+            unsafe {
+                assert!(PeekMessageW(&mut msg, hwnd, WM_WAKE, WM_WAKE, PM_REMOVE).as_bool(), "the next wake must reach the running hub");
+                DispatchMessageW(&msg);
+                assert!(!PeekMessageW(&mut msg, hwnd, WM_WAKE, WM_WAKE, PM_REMOVE).as_bool());
+            }
+        }
+        flit_platform::Idle::Exit
+    }
     fn session_ending_without_windows(&mut self) {
         self.saved = true;
     }
@@ -55,6 +71,37 @@ impl WindowHandler<Win32> for HubHandler {
     }
     fn drag(&mut self, _: &Win32Window, _: DragEvent) -> DropReply {
         DropReply::default()
+    }
+}
+
+#[test]
+fn a_nested_message_loop_before_run_does_not_block_later_wakes() {
+    use std::os::windows::process::CommandExt;
+    const CHILD: &str = "FLIT_TEST_EARLY_WAKE";
+    if std::env::var_os(CHILD).is_none() {
+        let output =
+            std::process::Command::new(std::env::current_exe().unwrap()).creation_flags(0x0800_0000).args(["--exact", "window::tests::a_nested_message_loop_before_run_does_not_block_later_wakes", "--nocapture", "--test-threads=1"]).env(CHILD, "1").output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        return;
+    }
+    for dispatch_early in [false, true] {
+        let ws = Win32::new().unwrap();
+        let worker = ws.waker();
+        std::thread::spawn(move || worker.wake()).join().unwrap();
+        if dispatch_early {
+            let mut msg = MSG::default();
+            unsafe {
+                assert!(PeekMessageW(&mut msg, Some(ws.hub), WM_WAKE, WM_WAKE, PM_REMOVE).as_bool());
+                DispatchMessageW(&msg);
+            }
+        }
+        let waker = ws.waker();
+        assert!(waker.pending.load(Ordering::Acquire));
+        let worker = waker.clone();
+        std::thread::spawn(move || worker.wake()).join().unwrap();
+        ws.run(None, None, HubHandler { idle_waker: Some(waker.clone()), ..Default::default() }).unwrap();
+        assert!(!waker.pending.load(Ordering::Acquire));
     }
 }
 
