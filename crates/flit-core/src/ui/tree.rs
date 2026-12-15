@@ -399,9 +399,13 @@ impl App {
             if k == self.tabs.cur {
                 changed = true;
                 if !recursive.is_empty() {
+                    let open = t.tree.open.len();
                     self.expand(recursive, Expansion::Children);
+                    let t = &mut self.tabs.items[k];
+                    if t.tree.open.len() != open {
+                        t.apply_shape();
+                    }
                 }
-                self.tabs.items[k].apply_shape();
             }
         }
         if changed {

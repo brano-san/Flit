@@ -150,10 +150,13 @@ fn trees(c: &mut Criterion) {
             || {
                 let mut app = pending_tree();
                 assert!(app.poll());
-                let replies: Vec<_> = app.drain_effects().filter_map(|effect| match effect {
-                    Effect::Provider { req: ProviderRequest::List { gen, path, view, out, .. }, .. } => Some((out, snapshot(path, gen, view, |_| {}))),
-                    _ => None,
-                }).collect();
+                let replies: Vec<_> = app
+                    .drain_effects()
+                    .filter_map(|effect| match effect {
+                        Effect::Provider { req: ProviderRequest::List { gen, path, view, out, .. }, .. } => Some((out, snapshot(path, gen, view, |_| {}))),
+                        _ => None,
+                    })
+                    .collect();
                 assert_eq!(replies.len(), 256);
                 (app, replies)
             },

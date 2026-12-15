@@ -372,6 +372,28 @@ fn single_empty_reply_skips_indexing_unrelated_children() {
 }
 
 #[test]
+fn polling_one_leaf_does_not_rehash_all_open_paths() {
+    let mut app = tree_app();
+    let folders: Vec<_> = (0..256).map(|i| format!("dir{i}")).collect();
+    let names: Vec<_> = folders.iter().map(String::as_str).collect();
+    deliver(&mut app, &names, &[]);
+    app.run_action("select.all", Instant::now());
+    app.tree_open(true);
+    let t = app.tab();
+    assert_eq!(t.tree.probes.len(), 256);
+    let p = &t.tree.probes[0];
+    p.slot.publish(Arc::new(snapshot(p.gen, t.location(), t.view_spec, &[], &[])));
+    let path_bytes = t.tree.open.iter().map(Vec::len).sum::<usize>();
+    crate::hash::HASHED_BYTES.set(0);
+    assert!(app.poll_tree());
+    let hashed = crate::hash::HASHED_BYTES.get();
+    assert!(hashed < path_bytes, "{hashed} bytes hashed for {path_bytes} path bytes");
+    let t = app.tab();
+    assert_eq!(t.tree.probes.len(), 255);
+    assert_eq!(t.view.as_ref().unwrap().tree_open(), Some(&t.tree.open));
+}
+
+#[test]
 fn failed_tree_list_can_be_retried_after_reopening() {
     let mut app = tree_app();
     focus(&mut app, "alpha");
