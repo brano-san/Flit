@@ -865,14 +865,19 @@ impl VolumeIndex {
     }
 
     pub fn commit(&mut self) -> bool {
+        const BULK: usize = 16_384;
+        const RETAINED_CHANGES: usize = 65_536;
         self.resolve_orphans();
-        if self.removed_now.capacity() >= 16_384 {
+        let mut removed = self.removed_now.len();
+        if self.removed_now.capacity() >= BULK {
             self.removed_now = FxHashMap::default();
         } else {
             self.removed_now.clear();
         }
         if self.removed_dirs > 0 {
+            let before = self.live;
             self.cascade();
+            removed += before - self.live;
             self.removed_dirs = 0;
         }
         if self.changed.is_empty() {
@@ -913,13 +918,12 @@ impl VolumeIndex {
         for &i in &self.changed {
             self.changed_bits[i as usize / 64] = 0;
         }
-        if self.settled && self.changed.len() >= 16_384 {
+        if self.settled && self.changed.len() >= BULK {
             self.trim_sparse_orders();
         }
-        if self.settled && self.changed.capacity() >= 65_536 {
-            self.changed = Vec::new();
-        } else {
-            self.changed.clear();
+        self.changed.clear();
+        if self.settled {
+            self.changed.shrink_to(if removed >= BULK { 0 } else { RETAINED_CHANGES });
         }
         true
     }

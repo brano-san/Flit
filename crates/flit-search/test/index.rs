@@ -114,6 +114,45 @@ fn orphans_resolve_when_the_parent_arrives_later() {
 }
 
 #[test]
+fn repeated_metadata_batches_keep_a_bounded_buffer_until_bulk_removal() {
+    let mut v = volume();
+    let update = |v: &mut VolumeIndex, n: u64, modified| {
+        for id in 10..10 + n {
+            v.upsert(&IndexRecord { modified, ..rec(id, 5, "a.txt", false) });
+        }
+        assert!(v.commit());
+    };
+    update(&mut v, 65_537, 0);
+    v.shrink();
+    for (modified, n) in [(1, 32_769), (2, 65_536), (3, 65_537)] {
+        update(&mut v, n, modified);
+        assert!(v.changed.is_empty());
+        assert_eq!(v.changed.capacity(), 65_536);
+    }
+    for id in 10..10 + 32_769 {
+        v.remove(id);
+    }
+    assert!(v.commit());
+    assert_eq!(v.changed.capacity(), 0);
+    assert_eq!(v.live(), 32_768);
+}
+
+#[test]
+fn removing_one_parent_releases_the_batch_for_all_its_descendants() {
+    let mut v = volume();
+    v.upsert(&rec(6, 5, "dir", true));
+    for id in 10..16_394 {
+        v.upsert(&rec(id, 6, "a.txt", false));
+    }
+    v.commit();
+    v.shrink();
+    v.remove(6);
+    assert!(v.commit());
+    assert_eq!(v.live(), 0);
+    assert_eq!(v.changed.capacity(), 0);
+}
+
+#[test]
 fn a_large_batch_releases_removal_buffers_after_the_last_chance_to_revive_ids() {
     let mut v = volume();
     for id in 10..40_010 {
