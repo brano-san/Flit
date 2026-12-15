@@ -80,7 +80,16 @@ impl ThumbCache {
         if std::mem::replace(&mut self.loaded, true) {
             return;
         }
-        let mut nums: Vec<u32> = fs::read_dir(&self.dir).into_iter().flatten().flatten().filter_map(|e| e.file_name().to_str()?.strip_suffix(".thumbs")?.parse().ok()).collect();
+        let mut nums: Vec<u32> = fs::read_dir(&self.dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name();
+                let n = name.to_str()?.strip_suffix(".thumbs")?.parse().ok()?;
+                (seg_path(&self.dir, n).file_name() == Some(&name) && e.file_type().ok()?.is_file()).then_some(n)
+            })
+            .collect();
         nums.sort_unstable();
         for n in nums {
             let len = self.scan(n);
@@ -146,27 +155,46 @@ impl ThumbCache {
 
     fn writer(&mut self) -> Option<(u32, u64)> {
         let seg_limit = (self.limit / SEGMENTS).max(MIN_SEGMENT);
-        match self.segs.back().copied() {
-            Some((n, len)) if len < seg_limit && self.out.is_some() => Some((n, len)),
-            Some((n, len)) if len < seg_limit => self.open(n, len),
-            last => {
-                let n = last.map_or(Some(1), |s| s.0.checked_add(1))?;
-                let opened = self.open(n, 0)?;
-                self.segs.push_back((n, 0));
-                Some(opened)
+        let last = self.segs.back().copied();
+        if let Some((n, len)) = last.filter(|&(_, len)| len < seg_limit) {
+            if self.out.is_some() || self.open(n, Some(len)).is_some() {
+                return Some((n, len));
             }
         }
+        let n = last.map_or(Some(1), |s| s.0.checked_add(1))?;
+        self.open(n, None)?;
+        self.segs.push_back((n, 0));
+        Some((n, 0))
     }
 
-    fn open(&mut self, n: u32, len: u64) -> Option<(u32, u64)> {
+    fn open(&mut self, n: u32, existing: Option<u64>) -> Option<()> {
         fs::create_dir_all(&self.dir).ok()?;
-        let mut f = OpenOptions::new().create(true).write(true).truncate(false).open(seg_path(&self.dir, n)).ok()?;
-        if f.metadata().ok()?.len() != len {
-            f.set_len(len).ok()?;
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(existing.is_none());
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ};
+            options.share_mode((FILE_SHARE_READ | FILE_SHARE_DELETE).0);
         }
-        f.seek(SeekFrom::Start(len)).ok()?;
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        let mut f = options.open(seg_path(&self.dir, n)).ok()?;
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::fd::AsRawFd;
+            if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+                return None;
+            }
+        }
+        if f.seek(SeekFrom::End(0)).ok()? != existing.unwrap_or(0) {
+            return None;
+        }
         self.out = Some(f);
-        Some((n, len))
+        Some(())
     }
 
     pub fn put(&mut self, key: u64, b: &Bitmap) {
@@ -174,7 +202,20 @@ impl ThumbCache {
         if !sane(b.width, b.height) || b.rgba.len() != (b.width * b.height * 4) as usize || self.index.contains_key(&key) {
             return;
         }
-        let Some((n, at)) = self.writer() else { return };
+        let Some((n, at)) = self.writer().or_else(|| {
+            let next = self.segs.back().map_or(Some(1), |s| s.0.checked_add(1))?;
+            if !seg_path(&self.dir, next).symlink_metadata().ok()?.is_file() {
+                return None;
+            }
+            self.release();
+            self.load();
+            if self.index.contains_key(&key) {
+                return None;
+            }
+            self.writer()
+        }) else {
+            return;
+        };
         if self.out.as_mut().is_none_or(|f| write_record(f, &header(key, b.width, b.height), &b.rgba).is_err()) {
             self.out = None;
             return;

@@ -24,6 +24,52 @@ fn bitmap(side: u32, seed: u8) -> Bitmap {
 }
 
 #[test]
+fn noncanonical_segment_names_do_not_count_the_same_file_twice() {
+    let d = temp("aliases");
+    let mut c = ThumbCache::new(d.0.clone(), 1);
+    c.put(1, &bitmap(512, 7));
+    let size = c.used();
+    c.release();
+    fs::write(d.0.join("1.thumbs"), b"unrelated").unwrap();
+    assert_eq!(c.used(), size);
+    assert!(c.get(1).is_some());
+}
+
+#[test]
+fn a_stale_writer_preserves_records_appended_by_another_cache() {
+    let d = temp("stale-writer");
+    let mut first = ThumbCache::new(d.0.clone(), 8);
+    let mut second = ThumbCache::new(d.0.clone(), 8);
+    let image = bitmap(64, 1);
+    first.put(1, &image);
+    assert_eq!(second.used(), first.used());
+    first.put(2, &image);
+    second.put(3, &image);
+    second.release();
+    first.release();
+    assert!(first.get(1).is_some());
+    assert!(first.get(2).is_some());
+    assert!(first.get(3).is_some());
+}
+
+#[test]
+fn two_empty_caches_can_start_writing_without_replacing_each_other() {
+    let d = temp("parallel-writers");
+    let mut first = ThumbCache::new(d.0.clone(), 8);
+    let mut second = ThumbCache::new(d.0.clone(), 8);
+    assert_eq!(second.used(), 0);
+    for key in 1..=4 {
+        let cache = if key % 2 == 1 { &mut first } else { &mut second };
+        cache.put(key, &bitmap(64, key as u8));
+    }
+    first.release();
+    second.release();
+    for key in 1..=4 {
+        assert_eq!(first.get(key).unwrap().rgba, bitmap(64, key as u8).rgba);
+    }
+}
+
+#[test]
 fn failed_rotation_never_appends_new_records_to_the_old_segment() {
     let d = temp("rotation");
     let mut c = ThumbCache::new(d.0.clone(), 8);
