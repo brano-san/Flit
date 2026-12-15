@@ -1,5 +1,7 @@
 #[path = "../../../tools/measure/allocations.rs"]
 mod allocations;
+#[path = "../src/preview/input.rs"]
+mod input;
 #[allow(dead_code, unused_imports)]
 #[path = "../src/thumbs.rs"]
 mod thumbs;
@@ -143,5 +145,18 @@ fn thumbnails(c: &mut Criterion) {
     }
 }
 
-criterion_group!(disk, transfers, thumbnails);
+fn preview(c: &mut Criterion) {
+    let dir = Directory::new();
+    let png = dir.0.join("large.png");
+    fs::write(&png, b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\x10\0\0\0\x08\0\x08\x06").unwrap_or_else(fail);
+    fs::File::options().write(true).open(&png).and_then(|file| file.set_len(32 << 20)).unwrap_or_else(fail);
+    let path = FsPath::parse(&png.to_string_lossy()).unwrap_or_else(|| fail(png));
+    c.bench_function("preview_png_32m", |b| b.iter(|| {
+        let magic = input::signature(&path, true);
+        assert_eq!(input::dimensions(&path, &magic), Some((4096, 2048, 32)));
+    }));
+    c.bench_function("preview_head_32m", |b| b.iter(|| input::head(&path, flit_core::preview::TEXT_BYTES)));
+}
+
+criterion_group!(disk, transfers, thumbnails, preview);
 criterion_main!(disk);

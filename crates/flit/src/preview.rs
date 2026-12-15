@@ -3,13 +3,13 @@ pub(crate) mod svg;
 mod child;
 pub(crate) mod info;
 mod raw;
+mod input;
 
 use flit_core::preview::{self, FolderSummary, Kind, Note, PreviewData, PreviewRequest, PropGroup, FOLDER_SCAN, IMAGE_FILE_LIMIT, POSTER_PX, RTF_BYTES, SNIFF_LIMIT, TEXT_BYTES};
 use flit_core::FsPath;
 use flit_platform::{parse_process, PreviewPicture, Shell};
-use std::fs::File;
+use input::{head, regular_file};
 use std::io::{BufRead, BufReader, Read};
-use std::path::Path;
 use std::time::UNIX_EPOCH;
 
 pub(crate) use flit_platform::std_path;
@@ -26,14 +26,6 @@ fn hidden(_: &std::fs::Metadata, name: &str) -> bool {
 
 fn ticks(m: &std::fs::Metadata) -> i64 {
     m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| (d.as_secs() as i64 + 11_644_473_600) * 10_000_000)
-}
-
-fn head(path: &FsPath, limit: usize) -> Option<Vec<u8>> {
-    let (file, meta) = regular_file(&std_path(path))?;
-    let capacity = meta.len().saturating_add(1).min(limit.min(1 << 20) as u64) as usize;
-    let mut buf = Vec::with_capacity(capacity);
-    file.take(limit as u64).read_to_end(&mut buf).ok()?;
-    Some(buf)
 }
 
 pub(crate) fn is_elf_program(path: &FsPath) -> bool {
@@ -78,22 +70,6 @@ pub(crate) fn icon_container(path: &FsPath, ext: &str) -> bool {
     let offset = u32::from_le_bytes(offset);
     let mut signature = [0; 4];
     offset >= 64 && file.seek(SeekFrom::Start(u64::from(offset))).is_ok() && file.read_exact(&mut signature).is_ok() && (signature == *b"PE\0\0" || signature.starts_with(b"NE"))
-}
-
-fn regular_file(path: &Path) -> Option<(File, std::fs::Metadata)> {
-    if !std::fs::metadata(path).ok()?.is_file() {
-        return None;
-    }
-    let mut options = File::options();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NONBLOCK);
-    }
-    let file = options.open(path).ok()?;
-    let meta = file.metadata().ok()?;
-    meta.is_file().then_some((file, meta))
 }
 
 fn folder(req: &PreviewRequest) -> Option<FolderSummary> {
@@ -172,7 +148,7 @@ fn is_ours(ext: &[u8]) -> bool {
     matches!(flit_fileinfo::kind(ext), Some(flit_fileinfo::Kind::Book | flit_fileinfo::Kind::Certificate))
 }
 
-fn inspector_rows<ShellType: Shell>(shell: &mut ShellType, req: &PreviewRequest) -> Vec<(String, String)> {
+fn inspector_rows<ShellType: Shell>(shell: &mut ShellType, req: &PreviewRequest, magic: &[u8]) -> Vec<(String, String)> {
     use flit_core::i18n::S;
     let keys: &[(&str, S)] = match req.kind {
         Kind::Image => &[("System.Image.Dimensions", S::DetailsColumnDimensions), ("System.Image.BitDepth", S::PreviewSummaryDepth), ("System.Photo.CameraModel", S::DetailsColumnCameraModel), ("System.Photo.DateTaken", S::DetailsColumnDateTaken)],
@@ -190,7 +166,7 @@ fn inspector_rows<ShellType: Shell>(shell: &mut ShellType, req: &PreviewRequest)
     };
     let mut rows = shell.inspector_values(&req.path, keys);
     if req.kind == Kind::Image && !rows.iter().any(|(label, _)| label == S::DetailsColumnDimensions.t()) && req.cancel.is_current(req.gen) {
-        if let Some((w, h, bits)) = head(&req.path, TEXT_BYTES).and_then(|b| flit_fileinfo::picture::dimensions(&b)) {
+        if let Some((w, h, bits)) = input::dimensions(&req.path, magic) {
             rows.push((S::DetailsColumnDimensions.t().to_owned(), format!("{w} × {h}")));
             if !rows.iter().any(|(label, _)| label == S::PreviewSummaryDepth.t()) {
                 rows.push((S::PreviewSummaryDepth.t().to_owned(), bits.to_string()));
@@ -207,7 +183,7 @@ pub fn facts<S: Shell>(shell: &mut S, req: &PreviewRequest) -> Option<PreviewDat
     }
     let ext = extension(&req.path);
     let kind = flit_fileinfo::kind_of_name(req.path.file_name());
-    let magic = head(&req.path, 4).unwrap_or_default();
+    let magic = input::signature(&req.path, req.kind == Kind::Image);
     let portable = magic.starts_with(b"MZ");
     let info = if kind.is_some() || portable || magic.starts_with(&[0x7f, b'E', b'L', b'F']) { info::read(&req.path, req.px, current) } else { None };
     if !current() {
@@ -215,7 +191,7 @@ pub fn facts<S: Shell>(shell: &mut S, req: &PreviewRequest) -> Option<PreviewDat
     }
     let mut groups = info.as_ref().map(info::groups).unwrap_or_default();
     if groups.is_empty() {
-        let mut rows = inspector_rows(shell, req);
+        let mut rows = inspector_rows(shell, req, &magic);
         if rows.is_empty() && current() {
             rows = shell.summary(&req.path);
         }
