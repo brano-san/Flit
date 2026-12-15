@@ -264,6 +264,55 @@ fn w3_review_duplicate_done_keeps_rows_and_requests_summaries_only_for_changed_r
 }
 
 #[test]
+fn indexed_facets_follow_completed_queries_and_ignore_scrolling() {
+    let mut a = app();
+    key(&mut a, Key::Char('F'), CTRL_ALT);
+    a.toggle_facets();
+    let complete = |a: &mut App, version| {
+        let gen = gen_of(a);
+        let done = SearchEvent::Done { gen, total: 1_000_000, version };
+        a.on_search_event(done, t0());
+        assert_eq!(requests(a), [SearchRequest::Facets { gen, open: true }]);
+        a.on_search_event(SearchEvent::Facets { gen, counts: Default::default() }, t0());
+    };
+    let mut unique = Vec::new();
+    let mut submit = |a: &mut App| {
+        let sent = requests(a);
+        let [SearchRequest::Query { text, conditions, paths, scope, .. }] = sent.as_slice() else { panic!("{sent:?}") };
+        assert_eq!(scope, &SearchScope::All);
+        assert!(paths.is_empty());
+        let key = (text.clone(), conditions.clone());
+        complete(a, 1);
+        if unique.contains(&key) {
+            return true;
+        }
+        unique.push(key);
+        false
+    };
+    assert!(!submit(&mut a));
+    for ch in "report".chars() {
+        a.on_event(&Event::Char(ch), t0());
+        assert!(!submit(&mut a));
+    }
+    for filter in [Some("ext:pdf"), Some("ext:txt"), None] {
+        a.choose_search_facet(0, filter.map(str::to_owned), t0());
+        assert_eq!(submit(&mut a), filter.is_none());
+    }
+    let gen = gen_of(&a);
+    for _ in 0..20 {
+        a.on_event(&Event::Wheel { dx: 0.0, dy: -1000.0 }, t0());
+        frame(&mut a);
+        let sent = requests(&mut a);
+        let [SearchRequest::Rows { from, to, .. }] = sent.as_slice() else { panic!("{sent:?}") };
+        a.on_search_event(SearchEvent::Rows { gen, from: *from, rows: page(*from, to - from) }, t0());
+    }
+    a.toggle_facets();
+    a.toggle_facets();
+    assert_eq!(requests(&mut a), [SearchRequest::Facets { gen, open: false }, SearchRequest::Facets { gen, open: true }]);
+    complete(&mut a, 2);
+}
+
+#[test]
 fn tab_toggles_scope_only_in_search_and_keeps_the_query() {
     let mut a = app();
     key(&mut a, Key::Char('F'), CTRL_SHIFT);
