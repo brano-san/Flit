@@ -4,7 +4,8 @@ mod measure;
 
 #[cfg(windows)]
 fn main() {
-    use flit_core::text::{FontFamily, FontStyle, ShapedText, TextBackend};
+    use flit_core::render::Color;
+    use flit_core::text::{FontFamily, FontStyle, Gfx, ShapedText, TextBackend};
     use flit_platform_windows::DWriteText;
     use std::hint::black_box;
 
@@ -24,6 +25,34 @@ fn main() {
             text.shape(black_box(value), style, &mut fresh);
             fresh
         });
+    }
+    let mut gfx = Gfx::new(text, 2048);
+    let names = (0..32)
+        .map(|i| match i % 4 {
+            0 => format!("Report {}.txt", i * 7919),
+            1 => format!("Отчёт за декабрь {i}.pdf"),
+            2 => format!("IMG_20261215_{i:04}.jpg"),
+            _ => format!("שלום 📁 {i}.zip"),
+        })
+        .collect::<Vec<_>>();
+    for (name, width) in [("dwrite_rows", 400.0), ("dwrite_elided", 64.0)] {
+        let frame = |gfx: &mut Gfx<_>| {
+            gfx.begin(Color::default());
+            for (i, title) in names.iter().enumerate() {
+                let y = 16.0 + i as f32 * 24.0;
+                gfx.text(10.0, y, title, style, Color::default(), width);
+                gfx.text(430.0, y, "15.12.2026 10:34", style, Color::default(), 150.0);
+                gfx.text(600.0, y, "128 KB", style, Color::default(), 70.0);
+            }
+            black_box(&gfx.dl);
+        };
+        frame(&mut gfx);
+        let expected = gfx.dl.instances.len();
+        assert!(expected > names.len());
+        gfx.uploads.clear();
+        measure::bench(&mut c, name, || frame(&mut gfx));
+        assert_eq!(gfx.dl.instances.len(), expected);
+        assert!(gfx.uploads.rects.is_empty());
     }
     c.final_summary();
 }

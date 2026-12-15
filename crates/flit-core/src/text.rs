@@ -404,6 +404,7 @@ struct GlyphCtx<'a, B> {
 }
 
 impl<B: TextBackend> GlyphCtx<'_, B> {
+    #[inline]
     fn draw(&mut self, px: f32, py: f32, g: &ShapedGlyph, style: FontStyle, color: Color) {
         let ix = px.floor();
         let subpx = ((px - ix) * 4.0) as u8 & 3;
@@ -411,11 +412,7 @@ impl<B: TextBackend> GlyphCtx<'_, B> {
         let key = GlyphKey { font: g.font, id: g.id, size_q: style.size_q, subpx, subpixel };
         let gs = match self.glyphs.get(&key) {
             Some(s) => *s,
-            None => {
-                let s = self.rasterize(key);
-                self.glyphs.insert(key, s);
-                s
-            }
+            None => self.cache_glyph(key),
         };
         if let Some(gs) = gs {
             let r = Rect { x: ix + gs.bounds.x, y: py.round() + gs.bounds.y, ..gs.bounds };
@@ -427,6 +424,13 @@ impl<B: TextBackend> GlyphCtx<'_, B> {
                 self.dl.glyph(r, gs.uv, color);
             }
         }
+    }
+
+    #[cold]
+    fn cache_glyph(&mut self, key: GlyphKey) -> Option<GlyphSlot> {
+        let slot = self.rasterize(key);
+        self.glyphs.insert(key, slot);
+        slot
     }
 
     fn reset(&mut self) {

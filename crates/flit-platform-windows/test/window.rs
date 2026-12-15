@@ -37,6 +37,9 @@ struct HubHandler {
     quit: bool,
     saved: bool,
     idle_waker: Option<Win32Waker>,
+    wakes: usize,
+    frames: usize,
+    on_redraw: Option<Box<dyn FnMut(WindowId)>>,
 }
 
 impl WindowHandler<Win32> for HubHandler {
@@ -45,8 +48,15 @@ impl WindowHandler<Win32> for HubHandler {
     fn hit_test(&mut self, _: &Win32Window, _: f32, _: f32) -> HitArea {
         HitArea::Client
     }
-    fn redraw(&mut self, _: &Win32Window) {}
-    fn woken(&mut self, _: &Win32Window) {}
+    fn redraw(&mut self, window: &Win32Window) {
+        self.frames += 1;
+        if let Some(on_redraw) = &mut self.on_redraw {
+            on_redraw(window.id());
+        }
+    }
+    fn woken(&mut self, _: &Win32Window) {
+        self.wakes += 1;
+    }
     fn destroyed(&mut self, _: &Win32Window) {}
     fn idle(&mut self) -> flit_platform::Idle {
         if let Some(waker) = &self.idle_waker {
@@ -126,6 +136,103 @@ fn the_windowless_hub_saves_on_confirmed_end_session_before_returning() {
 
 fn test_hub() -> Shared<HubHandler> {
     Shared { handler: RefCell::default(), nodes: RefCell::default(), dead: RefCell::default(), woken: Cell::new(false), quit_requested: Cell::new(false), next_id: Cell::new(1), hinst: HINSTANCE::default(), hub: HWND::default(), wake_pending: Arc::default(), tray: None }
+}
+
+#[path = "../../../tools/measure/allocations.rs"]
+mod allocations;
+
+fn add_window(hub: &Shared<HubHandler>, id: WindowId) {
+    let node = Rc::new(Node { window: Win32Window::new(id, hub.hub), queue: RefCell::default(), ready: Cell::new(true), shared: hub });
+    Rc::make_mut(&mut hub.nodes.borrow_mut()).push(node);
+}
+
+#[test]
+fn nested_window_changes_leave_the_dispatch_snapshot_intact() {
+    let hub = test_hub();
+    add_window(&hub, 1);
+    add_window(&hub, 2);
+    let before = hub.nodes();
+    let handler = hub.handler.borrow_mut();
+    hub.destroyed(HWND::default());
+    add_window(&hub, 3);
+    assert_eq!(hub.dead.borrow().len(), 1);
+    drop(handler);
+    hub.flush();
+    assert!(hub.dead.borrow().is_empty());
+    let ids = |nodes: &WindowNodes<HubHandler>| nodes.iter().map(|n| n.window.id()).collect::<Vec<_>>();
+    assert_eq!(ids(&before), [1, 2]);
+    assert_eq!(ids(&hub.nodes()), [2, 3]);
+}
+
+#[test]
+fn frame_waits_follow_the_window_across_an_unpaced_gap_and_close() {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows::Win32::System::Threading::{CreateEventW, SetEvent};
+
+    let event = |signaled: bool| unsafe { OwnedHandle::from_raw_handle(CreateEventW(None, false, signaled, PCWSTR::null()).unwrap().0) };
+    let first = event(false);
+    let last = event(true);
+    let hub = Rc::new(test_hub());
+    for id in 1..=3 {
+        add_window(&hub, id);
+    }
+    hub.nodes.borrow()[0].window.sync.waitable.set(HANDLE(first.as_raw_handle()));
+    hub.nodes.borrow()[2].window.sync.waitable.set(HANDLE(last.as_raw_handle()));
+
+    let weak = Rc::downgrade(&hub);
+    let mut expected = [(3, 2), (3, 3), (2, 2), (2, 3)].into_iter();
+    hub.handler.borrow_mut().on_redraw = Some(Box::new(move |id| {
+        let hub = weak.upgrade().unwrap();
+        let nodes = hub.nodes();
+        assert_eq!(expected.next(), Some((nodes.len(), id)));
+        for node in nodes.iter() {
+            assert_eq!(node.window.sync.waited.get(), node.window.id() == 3);
+        }
+        if id == 3 {
+            let window = &nodes.last().unwrap().window;
+            window.sync.waited.set(false);
+            hub.destroyed(HWND::default());
+            if nodes.len() == 3 {
+                for node in hub.nodes().iter() {
+                    node.window.request_redraw();
+                }
+                unsafe { SetEvent(window.sync.waitable.get()).unwrap() };
+            } else {
+                hub.destroyed(HWND::default());
+            }
+        }
+    }));
+    unsafe { message_loop(&hub) }.unwrap();
+    assert_eq!(hub.handler.borrow().frames, 4);
+}
+
+#[test]
+#[ignore]
+fn measure_wake_and_redraw_dispatch() {
+    for windows in [1, 6] {
+        let hub = test_hub();
+        let ctx = &hub as *const Shared<HubHandler> as *const ();
+        for id in 1..=windows {
+            add_window(&hub, id);
+        }
+        let first = hub.nodes.borrow()[0].clone();
+        let wake = || assert!(unsafe { hub_dispatch::<HubHandler>(ctx, WM_WAKE, WPARAM(0), LPARAM(0)) });
+        wake();
+        first.redraw_now();
+        let wakes = allocations::count(|| {
+            for _ in 0..1000 {
+                wake();
+            }
+        });
+        let frames = allocations::count(|| {
+            for _ in 0..1000 {
+                first.redraw_now();
+            }
+        });
+        assert_eq!(hub.handler.borrow().wakes, windows as usize * 1001);
+        assert_eq!(hub.handler.borrow().frames, 1001);
+        eprintln!("dispatch windows={windows} wakes={wakes:?} frames={frames:?}");
+    }
 }
 
 #[test]

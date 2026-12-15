@@ -337,7 +337,9 @@ fn start_workers<P: ShellPlatform + FilePlatform + 'static>(wake: Wake, cache: C
         let (rx, tx, wake) = (shell_rx.clone(), done_tx.clone(), wake.clone());
         spawn(&format!("flit-shell-{k}"), move || {
             let Ok(mut shell) = P::Shell::new() else { return };
-            let _ = shell.icon(&IconRequest { key: 0, kind: flit_core::ui::IconKind::Place, path: P::home(), size: 16, gen: 0, row: 0 });
+            if !cfg!(windows) || k == 0 {
+                let _ = shell.icon(&IconRequest { key: 0, kind: flit_core::ui::IconKind::Place, path: P::home(), size: 16, gen: 0, row: 0 });
+            }
             for job in rx {
                 let done = match job {
                     ShellJob::Icon { window, req, visible } => {
