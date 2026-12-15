@@ -535,6 +535,24 @@ impl App {
         self.draw_column_move(g, t);
     }
 
+    fn draw_list_notice<B: TextBackend>(&self, g: &mut Gfx<B>, t: &Theme, tab: &Tab, v: &crate::view::DirView, font: FontStyle) {
+        let list = self.layout.list;
+        if let Some(warning) = self.discovery_warning() {
+            self.draw_discovery_warning(g, t, list, warning);
+        } else if let Some(e) = tab.listing_error() {
+            self.draw_unavailable(g, t, list, e);
+        } else if v.rows().is_empty() && v.groups().is_empty() && v.snap().done && v.snap().gen == tab.gen {
+            let msg = self.empty_text(&tab.view_loc, v.is_filtered());
+            let y = list.y + self.cs(40.0);
+            if matches!(msg, S::UiEmptyNetwork | S::UiEmptyNetworkConnect) {
+                self.draw_network_notice(g, Rect { y, ..list }, msg.t(), font, t.text_dim);
+            } else {
+                let w = g.measure(msg.t(), font);
+                g.text(list.x + (list.w - w) / 2.0, y, msg.t(), font, t.text_dim, f32::INFINITY);
+            }
+        }
+    }
+
     fn draw_list<B: TextBackend>(&mut self, g: &mut Gfx<B>, arena: &Bump, t: &Theme) {
         let now = self.last_frame.unwrap_or_else(Instant::now);
         let tab_id = self.tab().id;
@@ -579,45 +597,26 @@ impl App {
         };
         let mut moved: Option<(usize, f32)> = None;
         g.dl.set_clip(Some(list));
-        let mut requests: Vec<IconRequest> = Vec::new();
-        let mut thumb_requests: Vec<IconRequest> = Vec::new();
-        let mut type_requests: Vec<Vec<u8>> = Vec::new();
+        let mut requests = file_icons::FileRequests::default();
         let mut checks = std::mem::take(&mut self.details.checks.spare);
         let mut elided = std::mem::take(&mut self.details.elided);
         elided.clear();
         let want_thumbs = self.prefs.thumbnails && icon_px >= self.cs(THUMB_MIN_ICON) && !in_bin && (self.settings.opts.thumbs != options::Thumbs::Local || !self.network_place(&tab.view_loc));
-        let thumb_px = thumbs::class_px(icon_px as u32);
         if let Some(v) = &tab.view {
-            if let Some(warning) = self.discovery_warning() {
-                self.draw_discovery_warning(g, t, list, warning);
-            } else if let Some(e) = tab.listing_error() {
-                self.draw_unavailable(g, t, list, e);
-            } else if v.rows().is_empty() && v.groups().is_empty() && v.snap().done && v.snap().gen == tab.gen {
-                let msg = self.empty_text(&tab.view_loc, v.is_filtered());
-                let y = list.y + self.cs(40.0);
-                if matches!(msg, S::UiEmptyNetwork | S::UiEmptyNetworkConnect) {
-                    self.draw_network_notice(g, Rect { y, ..list }, msg.t(), font, t.text_dim);
-                } else {
-                    let w = g.measure(msg.t(), font);
-                    g.text(list.x + (list.w - w) / 2.0, y, msg.t(), font, t.text_dim, f32::INFINITY);
-                }
-            }
-            let loc = &tab.view_loc;
-            let shell_dir = loc.to_windows();
-            let in_library = crate::library::is_library(loc.path());
-            let in_root = loc.path().kind() == PathKind::Computer;
+            self.draw_list_notice(g, t, tab, v, font);
+            let mut images = ListImages {
+                app: self,
+                tab,
+                listing: v.listing(),
+                shell_dir: tab.view_loc.to_windows(),
+                want_types: tab.view_loc.path().kind() != PathKind::Computer && (mode == LayoutMode::Cards || l.columns.contains(&Column::Type) || v.snap().view.group.field == GroupField::Type),
+                in_library: crate::library::is_library(tab.view_loc.path()),
+                in_bin,
+                thumb_size: want_thumbs.then(|| thumbs::class_px(icon_px as u32)),
+                requests: &mut requests,
+            };
             let listing = v.listing();
             let cut = self.cut_names();
-            let want_types = !in_root && (mode == LayoutMode::Cards || l.columns.contains(&Column::Type) || v.snap().view.group.field == GroupField::Type);
-            let mut want_type = |i: u32| {
-                if !want_types || listing.entries[i as usize].is_dir() {
-                    return;
-                }
-                let folded = crate::name::fold_ext(listing.ext(i));
-                if !self.type_names.contains_key(folded.as_slice()) && !type_requests.iter().any(|r| r.as_slice() == folded.as_slice()) {
-                    type_requests.push(folded.to_vec());
-                }
-            };
             for line in lines {
                 if let Some((from, dy)) = moved.take() {
                     g.dl.shift_range(from..g.dl.instances.len(), 0.0, dy);
@@ -632,7 +631,7 @@ impl App {
                 let row = match v.line(line) {
                     Some(Line::Row(r)) => r,
                     Some(Line::Header(k)) => {
-                        want_type(v.groups()[k].first);
+                        images.want_type(v.groups()[k].first);
                         self.draw_group_line(g, arena, t, v, k, cell);
                         continue;
                     }
@@ -660,64 +659,12 @@ impl App {
                 checks.push((i, boxed));
                 let corner = !mode.rows();
                 let replaces = boxed && !corner;
-                if boxed && !corner {
-                    let from = g.dl.instances.len();
-                    self.draw_checkbox(g, t, p.check, v.is_selected(i));
-                    let c = p.check;
-                    g.dl.grow(from, self.details.checks.progress(i, now), (c.x + c.w / 2.0, c.y + c.h / 2.0), 0.4);
-                }
-
                 let name = listing.name(i);
                 let faded = e.attrs & attr::HIDDEN != 0 || (self.caps.unix_paths && name.starts_with(b".")) || cut.is_some_and(|c| c.contains(name));
-                let row_dir = if in_library {
-                    FsPath::parse_exact(crate::library::folder(listing, i))
-                } else if e.attrs & attr::NESTED != 0 {
-                    shell_dir.as_ref().map(|d| d.join(listing.folder(i)))
-                } else {
-                    None
-                };
-                let dir = row_dir.as_ref().or(shell_dir.as_ref());
-                let dir_key = if in_bin { recycle::origin(listing, i) } else { dir.map_or(&b""[..], |d| d.as_bytes()) };
-                let (key, kind) = icon_key(name, listing.ext(i), &e, icon_px as u32, dir_key, self.icon_epoch);
-                self.file_icons.see(key, kind);
-                let ir = p.icon;
-                let alpha = if faded { 0x70 } else { 0xFF };
-                let thumb = (want_thumbs && !e.is_dir() && has_thumbnail(listing.ext(i))).then(|| hash::hash(&("thumb", dir_key, name, e.modified, e.size, thumb_px)));
-                let thumbed = !replaces && thumb.is_some_and(|k| g.thumb(k, ir, alpha));
-                if let (Some(k), false, Some(d)) = (thumb, thumbed, dir) {
-                    if !self.thumbs.contains_key(&k) && !thumb_requests.iter().any(|r| r.key == k) {
-                        thumb_requests.push(IconRequest { key: k, kind: IconKind::Thumbnail, path: d.join(name), size: thumb_px, gen: tab.gen, row: row as u32 });
-                    }
-                }
-                let badge = tab.git_status(name).map(|st| {
-                    let d = (ir.h * 0.42).max(self.cs(9.0)).round();
-                    (Rect::new(ir.right() - d * 0.8, ir.bottom() - d * 0.8, d, d), st)
-                });
-                if !replaces && !thumbed && !network_listing::draw_server_icon(g, listing, i, ir, t.accent.alpha(alpha)) && !g.image_alpha(key, ir, alpha) {
-                    if !self.folder_stand_in(g, kind, icon_px as u32, ir, alpha, &mut requests) {
-                        icon_glyph(g, t, &e, ir);
-                    }
-                    let wanted = !self.icons.contains_key(&key) && !requests.iter().any(|r| r.key == key);
-                    let path = match (wanted, in_bin) {
-                        (false, _) => None,
-                        (true, true) => recycle::recycled(listing, i),
-                        (true, false) => row_dir.as_ref().map_or_else(|| loc.join(name).to_windows(), |d| Some(d.join(name))),
-                    };
-                    if let Some(path) = path {
-                        requests.push(IconRequest { key, kind, path, size: icon_px as u32, gen: tab.gen, row: row as u32 });
-                    }
-                }
-
-                if !replaces {
-                    if !in_bin {
-                        self.draw_shell_overlay(g, kind, &e, dir_key, name, ir, alpha);
-                    }
-                    self.draw_file_emblems(g, e.attrs, ir, alpha, &mut requests);
-                }
-
-                if boxed && corner {
+                images.draw(g, t, row, i, p.icon, (!replaces).then_some(if faded { 0x70 } else { 0xFF }));
+                if boxed {
                     let from = g.dl.instances.len();
-                    if !v.is_selected(i) {
+                    if corner && !v.is_selected(i) {
                         g.dl.round_rect(p.check, t.bg.alpha(0xC0), self.cs(3.0));
                     }
                     self.draw_checkbox(g, t, p.check, v.is_selected(i));
@@ -733,7 +680,10 @@ impl App {
                     (false, true) => t.text_dim,
                     (false, false) => t.name_ink(e.attrs),
                 };
-                if let Some((br, st)) = badge {
+                if let Some(st) = tab.git_status(name) {
+                    let ir = p.icon;
+                    let d = (ir.h * 0.42).max(self.cs(9.0)).round();
+                    let br = Rect::new(ir.right() - d * 0.8, ir.bottom() - d * 0.8, d, d);
                     g.dl.round_rect(br, theme::git_status_color(st), br.w / 2.0);
                     centered(g, br, st.letter(), FontStyle::new(FontFamily::Ui, br.h * 0.72, true), crate::theme::WHITE);
                 }
@@ -761,7 +711,7 @@ impl App {
                     let x = end + self.cs(8.0);
                     g.text(x, ty, label, font, t.text_dim.alpha(0xA0), (p.name.right() - x).max(0.0));
                 }
-                want_type(i);
+                images.want_type(i);
                 match mode {
                     LayoutMode::Details | LayoutMode::Tree => {
                         for (c, &col) in l.columns.iter().enumerate().skip(1) {
@@ -806,22 +756,77 @@ impl App {
         if self.details.checks.settle(checks, self.animations && self.prefs.checkboxes, now) {
             self.motion = true;
         }
-        self.request_icons(requests);
-        for r in thumb_requests {
-            self.thumbs.insert(r.key, IconState::Pending);
-            self.effects.push(Effect::Thumbnail(r));
-        }
-        for ext in type_requests {
-            if !self.type_names.contains_key(&ext) {
-                self.type_names.insert(ext.clone(), None);
-                self.effects.push(Effect::TypeName(ext));
-            }
-        }
+        requests.submit(self);
         let th = self.layout.thumb;
         if th.h > 0.0 {
             let hot = matches!(self.hover, Hit::Thumb | Hit::Track) || matches!(self.drag, Drag::Thumb { .. });
             g.dl.round_rect(th, if hot { t.scrollbar_hover } else { t.scrollbar }, th.w / 2.0);
         }
         self.draw_hbar(g, t);
+    }
+}
+
+struct ListImages<'a> {
+    app: &'a App,
+    tab: &'a Tab,
+    listing: &'a crate::listing::Listing,
+    shell_dir: Option<FsPath>,
+    want_types: bool,
+    in_library: bool,
+    in_bin: bool,
+    thumb_size: Option<u32>,
+    requests: &'a mut file_icons::FileRequests,
+}
+
+impl ListImages<'_> {
+    fn want_type(&mut self, i: u32) {
+        if self.want_types && !self.listing.entries[i as usize].is_dir() {
+            self.requests.want_type(self.app, self.listing.ext(i));
+        }
+    }
+
+    fn draw<B: TextBackend>(&mut self, g: &mut Gfx<B>, t: &Theme, row: usize, i: u32, ir: Rect, alpha: Option<u8>) {
+        let (app, listing) = (self.app, self.listing);
+        let icon_px = app.layout.icon;
+        let name = listing.name(i);
+        let e = listing.entries[i as usize];
+        let row_dir = if self.in_library {
+            FsPath::parse_exact(crate::library::folder(listing, i))
+        } else if e.attrs & attr::NESTED != 0 {
+            self.shell_dir.as_ref().map(|d| d.join(listing.folder(i)))
+        } else {
+            None
+        };
+        let dir = row_dir.as_ref().or(self.shell_dir.as_ref());
+        let dir_key = if self.in_bin { recycle::origin(listing, i) } else { dir.map_or(&b""[..], |d| d.as_bytes()) };
+        let (key, kind) = icon_key(name, listing.ext(i), &e, icon_px as u32, dir_key, app.icon_epoch);
+        app.file_icons.see(key, kind);
+        let thumb = self.thumb_size.filter(|_| !e.is_dir() && has_thumbnail(listing.ext(i))).map(|size| (hash::hash(&("thumb", dir_key, name, e.modified, e.size, size)), size));
+        let thumbed = thumb.is_some_and(|(k, _)| alpha.is_some_and(|a| g.thumb(k, ir, a)));
+        if let (Some((k, size)), false, Some(d)) = (thumb, thumbed, dir) {
+            if !app.thumbs.contains_key(&k) && !self.requests.thumbnails.iter().any(|r| r.key == k) {
+                self.requests.thumbnails.push(IconRequest { key: k, kind: IconKind::Thumbnail, path: d.join(name), size, gen: self.tab.gen, row: row as u32 });
+            }
+        }
+        let Some(alpha) = alpha else { return };
+        if !thumbed && !network_listing::draw_server_icon(g, listing, i, ir, t.accent.alpha(alpha)) && !g.image_alpha(key, ir, alpha) {
+            if !app.folder_stand_in(g, kind, icon_px as u32, ir, alpha, &mut self.requests.icons) {
+                icon_glyph(g, t, &e, ir);
+            }
+            let wanted = !app.icons.contains_key(&key) && !self.requests.icons.iter().any(|r| r.key == key);
+            let path = match (wanted, self.in_bin) {
+                (false, _) => None,
+                (true, true) => recycle::recycled(listing, i),
+                (true, false) => row_dir.as_ref().map_or_else(|| self.tab.view_loc.join(name).to_windows(), |d| Some(d.join(name))),
+            };
+            if let Some(path) = path {
+                self.requests.icons.push(IconRequest { key, kind, path, size: icon_px as u32, gen: self.tab.gen, row: row as u32 });
+            }
+        }
+
+        if !self.in_bin {
+            app.draw_shell_overlay(g, kind, &e, dir_key, name, ir, alpha);
+        }
+        app.draw_file_emblems(g, e.attrs, ir, alpha, &mut self.requests.icons);
     }
 }

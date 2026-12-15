@@ -1171,10 +1171,6 @@ impl App {
 }
 
 impl App {
-    fn request_icons(&mut self, requests: Vec<IconRequest>) {
-        self.request_file_icons(requests);
-    }
-
     fn system_icon<B: TextBackend>(&self, g: &mut Gfx<B>, icon: Option<sidebar::SystemIcon>, r: Rect, px: f32, alpha: u8, requests: &mut Vec<IconRequest>) -> bool {
         let Some((key, kind, path)) = icon else { return false };
         let key = if self.icon_epoch == 0 { key } else { crate::hash::hash(&(key, self.icon_epoch)) };

@@ -402,9 +402,8 @@ impl App {
         let focused = self.active;
         let (first, last) = self.search_range();
         g.dl.set_clip(Some(sl.list));
-        let mut requests: Vec<IconRequest> = Vec::new();
+        let mut requests = crate::ui::file_icons::FileRequests::default();
         let mut elided: Vec<u64> = Vec::new();
-        let mut type_requests: Vec<Vec<u8>> = Vec::new();
         let s = &self.search;
         self.draw_result_folders(g, t, &sl);
         g.dl.set_clip(Some(sl.list));
@@ -420,7 +419,7 @@ impl App {
             let row = match s.line_at(line) {
                 SLine::Row(r) => r,
                 SLine::Header(k) => {
-                    self.draw_search_group(g, arena, t, k, Rect::new(sl.list.x, y, sl.list.w, rh), &mut requests);
+                    self.draw_search_group(g, arena, t, k, Rect::new(sl.list.x, y, sl.list.w, rh), &mut requests.icons);
                     continue;
                 }
             };
@@ -434,9 +433,8 @@ impl App {
             let is_dir = r.meta.attrs & attr::DIR != 0;
             let ext_at = if is_dir { r.name.len() } else { r.name.len() - name::ext_len(&r.name) };
             let ext = &r.name[ext_at..];
-            let folded = ext.to_ascii_lowercase();
-            if !sl.grid && !is_dir && !self.type_names.contains_key(&folded) && !type_requests.contains(&folded) {
-                type_requests.push(folded);
+            if !sl.grid && !is_dir {
+                requests.want_type(self, ext);
             }
             let entry = Entry { size: r.meta.size, modified: r.meta.modified, created: r.meta.created, accessed: 0, name_off: 0, attrs: r.meta.attrs, name_len: 0, ext_len: 0, tags: 0 };
             let (key, kind) = icon_key(&r.name, ext, &entry, icon_px as u32, &r.dir, self.icon_epoch);
@@ -444,17 +442,17 @@ impl App {
             let indent = if headers { self.s(16.0) } else { 0.0 };
             let ir = if sl.grid { Rect::new((cell.x + (cell.w - icon_px) / 2.0).round(), y + self.s(14.0), icon_px, icon_px) } else { Rect::new(sl.cols[0].x + pad + indent, y + ((rh - icon_px) / 2.0).round(), icon_px, icon_px) };
             if !g.image(key, ir) {
-                if !self.folder_stand_in(g, kind, icon_px as u32, ir, 255, &mut requests) {
+                if !self.folder_stand_in(g, kind, icon_px as u32, ir, 255, &mut requests.icons) {
                     let (glyph, color) = if is_dir { (G_FOLDER, t.accent.alpha(0xB0)) } else { (G_FILE, t.text_dim.alpha(0x90)) };
                     centered(g, ir, glyph, FontStyle::new(FontFamily::Icons, icon_px * 0.85, false), color);
                 }
-                let wanted = !self.icons.contains_key(&key) && !requests.iter().any(|q| q.key == key);
+                let wanted = !self.icons.contains_key(&key) && !requests.icons.iter().any(|q| q.key == key);
                 if let Some(path) = wanted.then(|| Location::parse_exact(&r.dir)).flatten().and_then(|d| d.join(&r.name).to_windows()) {
-                    requests.push(IconRequest { key, kind, path, size: icon_px as u32, gen: 0, row: 0 });
+                    requests.icons.push(IconRequest { key, kind, path, size: icon_px as u32, gen: 0, row: 0 });
                 }
             }
             self.draw_shell_overlay(g, kind, &entry, &r.dir, &r.name, ir, 255);
-            self.draw_file_emblems(g, entry.attrs, ir, 255, &mut requests);
+            self.draw_file_emblems(g, entry.attrs, ir, 255, &mut requests.icons);
             let color = if r.meta.attrs & attr::HIDDEN != 0 { t.text_dim } else { t.text };
             if sl.grid {
                 let shown = name::display(&r.name);
@@ -493,11 +491,7 @@ impl App {
         }
         g.dl.set_clip(None);
         self.search.elided = elided;
-        self.request_icons(requests);
-        for ext in type_requests {
-            self.type_names.insert(ext.clone(), None);
-            self.effects.push(Effect::TypeName(ext));
-        }
+        requests.submit(self);
         let s = &self.search;
         if sl.thumb.h > 0.0 {
             let hot = matches!(s.hover, SHit::Thumb | SHit::Track) || matches!(s.drag, SDrag::Thumb(_));
