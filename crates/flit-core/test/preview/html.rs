@@ -20,6 +20,26 @@ fn malformed_markup_entities_and_cdata() {
 }
 
 #[test]
+fn distinct_open_tags_need_no_index_until_a_deep_close() {
+    let mut reader = Reader::default();
+    let input = (0..8000).map(|i| format!("<x{i}>")).collect::<String>();
+    for token in Tokens(&input) {
+        if let Token::Open(tag) = token {
+            reader.open(tag);
+        }
+    }
+    assert_eq!(reader.stack.len(), 8000);
+    assert!(reader.deep_tags.is_empty());
+    reader.end("x7998");
+    assert_eq!(reader.stack.len(), 7998);
+    reader.end("x70");
+    assert_eq!(reader.stack.len(), 70);
+    reader.end("x1");
+    assert_eq!(reader.stack.len(), 1);
+    assert!(reader.deep_tags.is_empty());
+}
+
+#[test]
 fn deeply_nested_tags_close_at_the_nearest_match_or_list_boundary() {
     let markup = "<b>one<b>two</b>three</b>four</unmatched><ol><li>a<ul><li>b<li>c</ul><li>d</ol><b>five</b>";
     let expected = read(markup);
