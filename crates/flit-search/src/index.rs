@@ -235,7 +235,7 @@ impl VolumeIndex {
         self.commit();
         self.built |= 1 << order as u8;
         self.perms[order as usize] = match order {
-            Order::Path => self.path_perm(),
+            Order::Path => self.path_perm(&self.perms[Order::Name as usize]),
             _ => {
                 let mut all: Vec<u32> = (0..self.len() as u32).filter(|&i| self.listed(i)).collect();
                 all.par_sort_unstable_by_key(|&i| self.key(order, i));
@@ -731,9 +731,18 @@ impl VolumeIndex {
         self.ranks[order as usize] = r;
     }
 
-    fn path_perm(&self) -> Vec<u32> {
+    pub(crate) fn pending_path_ranks(&self) -> Vec<u32> {
+        let mut names: Vec<_> = (0..self.len() as u32).filter(|&i| self.listed(i)).collect();
+        self.sort_by_name(&mut names);
+        let mut ranks = vec![NONE; self.len()];
+        for (pos, i) in self.path_perm(&names).into_iter().enumerate() {
+            ranks[i as usize] = pos as u32;
+        }
+        ranks
+    }
+
+    fn path_perm(&self, by_name: &[u32]) -> Vec<u32> {
         let n = self.len();
-        let by_name = &self.perms[Order::Name as usize];
         let slot = |i: u32| -> usize {
             match self.parents[i as usize] {
                 NONE => n,

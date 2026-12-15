@@ -244,6 +244,9 @@ struct Prepared<'q> {
 
 impl<'q> Prepared<'q> {
     fn prefix_candidates<'v>(&self, v: &'v VolumeIndex) -> Option<(usize, &'v [u32])> {
+        if v.pending() != 0 {
+            return None;
+        }
         let (k, _, _) = self.driver.as_ref()?;
         let Filter::Match(Scope::Name, Pattern::Glob(pattern)) = &self.query.terms[*k].filter else { return None };
         let prefix = pattern.strip_suffix(b"*")?;
@@ -715,7 +718,7 @@ impl Engine {
         let by_name = || x.lower_name(a).cmp(y.lower_name(b)).then_with(|| x.name(a).cmp(y.name(b))).then(va.cmp(&vb)).then(a.cmp(&b));
         match order {
             Order::Name => by_name(),
-            Order::Path => x.root_lower.cmp(&y.root_lower).then(va.cmp(&vb)).then(x.ranks[1][a as usize].cmp(&y.ranks[1][b as usize])),
+            Order::Path => x.root_lower.cmp(&y.root_lower).then(va.cmp(&vb)).then_with(|| x.ranks[1][a as usize].cmp(&y.ranks[1][b as usize])),
             Order::Size => x.sizes[a as usize].cmp(&y.sizes[b as usize]).then_with(by_name),
             Order::Modified => x.modified[a as usize].cmp(&y.modified[b as usize]).then_with(by_name),
         }
@@ -765,10 +768,19 @@ impl Engine {
                 }
                 let count = parts.iter().map(Vec::len).sum::<usize>();
                 total += count as u64;
-                if count <= SMALL {
+                if count <= SMALL || v.pending() != 0 {
                     let mut hits = Vec::with_capacity(count);
                     hits.extend(parts.into_iter().flatten());
-                    hits.par_sort_unstable_by_key(|&i| rank[i as usize]);
+                    if v.pending() == 0 {
+                        hits.par_sort_unstable_by_key(|&i| rank[i as usize]);
+                    } else if count > 1 {
+                        if order == Order::Path {
+                            let ranks = v.pending_path_ranks();
+                            hits.par_sort_unstable_by_key(|&i| ranks[i as usize]);
+                        } else {
+                            hits.par_sort_unstable_by(|&a, &b| self.cmp(order, (vol, a), (vol, b)));
+                        }
+                    }
                     if sort.descending {
                         hits.reverse();
                     }

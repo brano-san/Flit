@@ -50,6 +50,53 @@ fn names(e: &Engine, text: &str, key: SortKey, descending: bool) -> Vec<String> 
 }
 
 #[test]
+fn prefix_search_excludes_pending_removals() {
+    let mut v = VolumeIndex::new("C:", b"C:\\", b'\\');
+    put(&mut v, 1, 1, ".", 0, 0, true);
+    put(&mut v, 2, 1, "old.txt", 1, 0, false);
+    v.commit();
+    v.remove(2);
+    let mut e = Engine { volumes: vec![v], version: 1 };
+    assert!(names(&e, "old", SortKey::Name, false).is_empty());
+    assert!(names(&e, "old*", SortKey::Name, false).is_empty());
+    assert_eq!(e.volumes[0].pending(), 1);
+    e.volumes[0].commit();
+    assert!(names(&e, "old*", SortKey::Name, false).is_empty());
+}
+
+#[test]
+fn prefix_search_finds_pending_renames_outside_the_old_interval() {
+    let mut v = VolumeIndex::new("C:", b"C:\\", b'\\');
+    put(&mut v, 1, 1, ".", 0, 0, true);
+    for (id, name) in [(2, "zzz.txt"), (3, "zzz2.txt"), (4, "zzz3.txt")] {
+        put(&mut v, id, 1, name, 1, 0, false);
+    }
+    v.commit();
+    put(&mut v, 4, 1, "new.txt", 1, 0, false);
+    let mut e = Engine { volumes: vec![v], version: 1 };
+    assert_eq!(names(&e, "new", SortKey::Name, false), [r"C:\new.txt"]);
+    assert_eq!(names(&e, "new*", SortKey::Name, false), [r"C:\new.txt"]);
+    assert_eq!(names(&e, "zzz*", SortKey::Name, false), [r"C:\zzz.txt", r"C:\zzz2.txt"]);
+    assert_eq!(e.volumes[0].pending(), 1);
+    e.volumes[0].commit();
+    assert_eq!(names(&e, "new*", SortKey::Name, false), [r"C:\new.txt"]);
+}
+
+#[test]
+fn prefix_search_includes_pending_inserts_in_the_current_order() {
+    let mut v = VolumeIndex::new("C:", b"C:\\", b'\\');
+    put(&mut v, 1, 1, ".", 0, 0, true);
+    put(&mut v, 2, 1, "prefix2", 2, 1, false);
+    v.commit();
+    let mut e = ready(Engine { volumes: vec![v], version: 1 });
+    put(&mut e.volumes[0], 3, 1, "prefix1", 1, 2, false);
+    for key in [SortKey::Name, SortKey::Modified, SortKey::Size, SortKey::Path] {
+        assert_eq!(names(&e, "prefix*", key, false), [r"C:\prefix1", r"C:\prefix2"]);
+        assert_eq!(names(&e, "prefix*", key, true), [r"C:\prefix2", r"C:\prefix1"]);
+    }
+}
+
+#[test]
 fn filters_and_sorts_across_volumes() {
     let e = sample();
     assert_eq!(names(&e, "report", SortKey::Name, false), [r"C:\Projects\report-old.txt", r"D:\backup\report.bak", r"C:\Projects\src\Report.TXT"]);
