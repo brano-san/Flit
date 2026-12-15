@@ -28,8 +28,8 @@ fn requests_map_to_protocol_messages() {
 fn reported_result_counts_must_fit_keyboard_navigation() {
     let reply = |total| to_event(Message::QueryDone { gen: 1, total, version: 1 }, SearchBackend::Service, &None);
     assert!(matches!(reply(i64::MAX as u64), Some(SearchEvent::Done { .. })));
-    assert!(matches!(reply(i64::MAX as u64 + 1), Some(SearchEvent::Error { .. })));
-    assert!(matches!(reply(u64::MAX), Some(SearchEvent::Error { .. })));
+    assert!(matches!(reply(i64::MAX as u64 + 1), Some(SearchEvent::QueryError { gen: 1, .. })));
+    assert!(matches!(reply(u64::MAX), Some(SearchEvent::QueryError { gen: 1, .. })));
 }
 
 #[test]
@@ -39,14 +39,14 @@ fn replies_are_validated_before_reaching_the_ui() {
     let ev = to_event(Message::Rows { gen: 1, from: 5, entries: ok.clone(), dirs: vec![br"C:\d".to_vec()] }, SearchBackend::Service, &None);
     assert_eq!(ev, Some(SearchEvent::Rows { gen: 1, from: 5, rows: vec![SearchRow { name: b"a.txt".to_vec(), dir: br"C:\d".to_vec(), meta: Meta { size: 1, ..Default::default() } }] }));
     let missing = to_event(Message::Rows { gen: 1, from: 0, entries: ok, dirs: Vec::new() }, SearchBackend::Service, &None);
-    assert!(matches!(missing, Some(SearchEvent::Error { .. })));
+    assert!(matches!(missing, Some(SearchEvent::QueryError { gen: 1, .. })));
     let mut sneaky = EntryBatch::default();
     sneaky.push(br"..\evil", Meta::default());
     let bad = to_event(Message::Rows { gen: 1, from: 0, entries: sneaky, dirs: vec![br"C:\".to_vec()] }, SearchBackend::Service, &None);
-    assert!(matches!(bad, Some(SearchEvent::Error { message }) if message.contains("invalid")));
+    assert!(matches!(bad, Some(SearchEvent::QueryError { gen: 1, message }) if message.contains("invalid")));
     let mut internal = EntryBatch::default();
     internal.push(b"x", Meta { attrs: flit_core::attr::DELETED, ..Default::default() });
-    assert!(matches!(to_event(Message::Rows { gen: 1, from: 0, entries: internal, dirs: vec![b"C:".to_vec()] }, SearchBackend::Service, &None), Some(SearchEvent::Error { .. })));
+    assert!(matches!(to_event(Message::Rows { gen: 1, from: 0, entries: internal, dirs: vec![b"C:".to_vec()] }, SearchBackend::Service, &None), Some(SearchEvent::QueryError { gen: 1, .. })));
 }
 
 #[test]
@@ -514,4 +514,14 @@ fn only_active_searches_and_local_subscriptions_need_a_timer() {
     assert_eq!(w.tick_interval(), None);
     w.links.insert(7, Link::Local { session: Session::new(SharedIndex::new(), 0), latest });
     assert_eq!(w.tick_interval(), Some(TICK));
+}
+
+#[test]
+fn invalid_replies_preserve_the_query_generation() {
+    let mut entries = EntryBatch::default();
+    entries.push(b"row", Meta::default());
+    let replies = [Message::QueryDone { gen: 1, total: u64::MAX, version: 1 }, Message::Rows { gen: 1, from: 0, entries, dirs: Vec::new() }];
+    for reply in replies {
+        assert!(matches!(to_event(reply, SearchBackend::Service, &None), Some(SearchEvent::QueryError { gen: 1, .. })));
+    }
 }
