@@ -469,6 +469,20 @@ fn a_wsl_replacement_without_a_backup_reports_the_specific_refusal() {
 }
 
 #[test]
+fn dropping_the_provider_cancels_the_client_waiting_on_a_conflict() {
+    let s = setup(Fake::new(op_events), Timing::default());
+    let ctl = OpCtl::default();
+    s.wsl.submit(ProviderRequest::Op { tab: 1, id: 4, op: copy(), ctl: ctl.clone() });
+    event(&s.events, |e| matches!(e, ProviderEvent::OpConflict { id: 4, .. }).then_some(()));
+    drop(s.wsl);
+    until("stop", || s.fake.stops.load(Ordering::SeqCst) == 1);
+    let closed = matches!(s.events.recv_timeout(Duration::from_secs(2)), Err(crossbeam_channel::RecvTimeoutError::Disconnected));
+    let cancelled = ctl.is_cancelled();
+    ctl.cancel();
+    assert_eq!((cancelled, closed), (true, true));
+}
+
+#[test]
 fn operations_run_on_the_agent_with_progress_and_conflicts() {
     let s = setup(Fake::new(op_events), Timing::default());
     let ctl = OpCtl::default();

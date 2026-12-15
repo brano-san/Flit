@@ -361,6 +361,11 @@ impl Ctl {
     }
 
     fn quit(self) {
+        for pending in self.pending.values() {
+            if let Pending::Op(op) = pending {
+                op.ctl.cancel();
+            }
+        }
         if let State::Starting { conn, .. } | State::Ready(conn) = self.state {
             conn.end(Duration::ZERO);
         }
