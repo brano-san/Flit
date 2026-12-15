@@ -345,6 +345,16 @@ fn batched_diffs_match_a_full_sort() {
 }
 
 #[test]
+fn extreme_file_sizes_do_not_wrap_listing_or_selection_totals() {
+    let mut v = DirView::new(snap(&["a", "bbb"]));
+    v.apply(&change(ChangeKind::Modified, "a", u64::MAX));
+    v.select_all();
+    assert_eq!((v.listing().total, v.selected_size(), v.live_size()), (u64::MAX, u64::MAX, u64::MAX));
+    v.apply(&change(ChangeKind::Removed, "a", 0));
+    assert_eq!((v.listing().total, v.selected_size(), v.live_size()), (3, 3, 3));
+}
+
+#[test]
 fn metadata_batches_refresh_totals_and_filter_membership_before_the_next_rename() {
     let mut v = DirView::new(snap(&["a", "b", "c"]));
     v.set_filter("size:>5");
