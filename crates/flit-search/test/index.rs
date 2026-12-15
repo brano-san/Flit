@@ -114,6 +114,29 @@ fn orphans_resolve_when_the_parent_arrives_later() {
 }
 
 #[test]
+fn a_large_batch_releases_removal_buffers_after_the_last_chance_to_revive_ids() {
+    let mut v = volume();
+    for id in 10..40_010 {
+        v.upsert(&rec(id, 5, "a", false));
+    }
+    v.commit();
+    v.shrink();
+    let old = v.lookup(10);
+    for id in 10..40_010 {
+        v.remove(id);
+    }
+    v.upsert(&rec(10, 5, "revived", false));
+    assert_eq!(v.lookup(10), old);
+    assert!(v.commit());
+    assert_eq!(v.live(), 1);
+    assert_eq!(v.removed_now.capacity(), 0);
+    assert_eq!(v.perms[0], [old.unwrap()]);
+    v.upsert(&rec(11, 5, "new", false));
+    assert!(v.commit());
+    assert_eq!(v.perms[0], brute(&v, Order::Name));
+}
+
+#[test]
 fn removing_a_directory_removes_its_subtree() {
     let mut v = volume();
     v.upsert(&rec(10, 5, "a", true));

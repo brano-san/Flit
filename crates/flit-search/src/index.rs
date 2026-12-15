@@ -548,6 +548,18 @@ impl VolumeIndex {
         Some(i)
     }
 
+    fn remove_entry(&mut self, id: u64) -> Option<u32> {
+        let i = self.unindex_id(id)?;
+        self.orphan_parents.remove(&i);
+        let k = i as usize;
+        self.attrs[k].set_deleted(true);
+        self.dead_bytes += self.lower_len[k] as usize + 1;
+        self.removed_dirs += self.is_dir(i) as usize;
+        self.live -= (self.attrs[k].bits() & ROOT == 0) as usize;
+        self.touch(i);
+        Some(i)
+    }
+
     fn resolve_orphans(&mut self) {
         let orphans = std::mem::take(&mut self.orphans);
         for i in orphans {
@@ -597,7 +609,7 @@ impl VolumeIndex {
         for i in 0..n as u32 {
             if state[i as usize] == DEAD && self.attrs[i as usize].bits() & attr::DELETED == 0 {
                 let id = self.ids[i as usize];
-                self.remove(id);
+                self.remove_entry(id);
             }
         }
     }
@@ -841,6 +853,11 @@ impl VolumeIndex {
 
     pub fn commit(&mut self) -> bool {
         self.resolve_orphans();
+        if self.removed_now.capacity() >= 16_384 {
+            self.removed_now = FxHashMap::default();
+        } else {
+            self.removed_now.clear();
+        }
         if self.removed_dirs > 0 {
             self.cascade();
             self.removed_dirs = 0;
@@ -850,7 +867,6 @@ impl VolumeIndex {
         }
         self.child_counts = Default::default();
         if self.dead_bytes > (self.lower.len() / 4).max(1 << 20) {
-            self.removed_now = FxHashMap::default();
             self.compact();
         }
         if self.built == 0 && self.ranks[Order::Name as usize].is_empty() {
@@ -860,7 +876,6 @@ impl VolumeIndex {
             self.sort_by_name(&mut names);
             self.perms[Order::Name as usize] = names;
             self.rank_of(Order::Name);
-            self.removed_now.clear();
             return true;
         }
         let mut fresh = None;
@@ -885,8 +900,11 @@ impl VolumeIndex {
         for &i in &self.changed {
             self.changed_bits[i as usize / 64] = 0;
         }
-        self.changed.clear();
-        self.removed_now.clear();
+        if self.settled && self.changed.capacity() >= 65_536 {
+            self.changed = Vec::new();
+        } else {
+            self.changed.clear();
+        }
         true
     }
 }
@@ -942,15 +960,9 @@ impl IndexSink for VolumeIndex {
     }
 
     fn remove(&mut self, id: u64) {
-        let Some(i) = self.unindex_id(id) else { return };
-        self.orphan_parents.remove(&i);
-        let k = i as usize;
-        self.attrs[k].set_deleted(true);
-        self.dead_bytes += self.lower_len[k] as usize + 1;
-        self.removed_dirs += (self.attrs[k].bits() & attr::DIR != 0) as usize;
-        self.live -= (self.attrs[k].bits() & ROOT == 0) as usize;
-        self.removed_now.insert(id, i);
-        self.touch(i);
+        if let Some(i) = self.remove_entry(id) {
+            self.removed_now.insert(id, i);
+        }
     }
 }
 
