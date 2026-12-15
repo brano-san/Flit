@@ -31,6 +31,20 @@ fn filtering_preserves_unicode_context_escapes_indices_and_ancestors() {
 }
 
 #[test]
+fn long_mixed_fields_bypass_the_scalar_lowercase_buffer() {
+    let mut scratch = String::with_capacity(16);
+    let before = scratch.capacity();
+    for suffix in ["Д", "İ", "Σ", "Σ'B"] {
+        let text = format!("{}{suffix}", "X".repeat(4096));
+        let lower = text.to_lowercase();
+        for query in ["xд", "xi\u{307}", "xς", "xσ'b", "missing"] {
+            assert_eq!(crate::preview::lowercase_contains(&text, query, &mut scratch), lower.contains(query));
+        }
+        assert_eq!(scratch.capacity(), before);
+    }
+}
+
+#[test]
 fn cancelled_filter_does_not_publish_partial_rows() {
     let text = format!("[{}true]", "null,".repeat(4096));
     let data = parse(text.as_bytes(), b"json", || true).unwrap().data;
