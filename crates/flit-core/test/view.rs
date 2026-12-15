@@ -26,6 +26,32 @@ fn change(kind: ChangeKind, name: &str, size: u64) -> DirChange {
 }
 
 #[test]
+fn oversized_changes_never_alias_the_longest_storable_name_after_growth() {
+    let prefix = "a".repeat(u16::MAX as usize);
+    let oversized = format!("{prefix}a");
+    let mut view = DirView::new(snap(&[]));
+    view.apply(&change(ChangeKind::Added, &oversized, 1));
+    assert_eq!(view.find(prefix.as_bytes()), None);
+    for i in 0..31 {
+        view.apply(&change(ChangeKind::Added, &format!("file-{i}"), 1));
+    }
+    assert_eq!(view.find(prefix.as_bytes()), None);
+    view.apply(&change(ChangeKind::Removed, &prefix, 0));
+    assert_eq!(view.rows().len(), 31);
+    assert_eq!(view.listing().len(), 31);
+    view.apply(&change(ChangeKind::Added, &prefix, 2));
+    let index = view.find(prefix.as_bytes()).unwrap();
+    view.apply(&change(ChangeKind::Modified, &oversized, 3));
+    view.apply(&change(ChangeKind::Removed, &oversized, 0));
+    assert_eq!(view.find(oversized.as_bytes()), None);
+    assert_eq!(view.find(prefix.as_bytes()), Some(index));
+    assert_eq!(view.listing().entries[index as usize].size, 2);
+    assert_eq!(view.listing().len(), 32);
+    view.apply(&change(ChangeKind::Removed, &prefix, 0));
+    assert_eq!(view.rows().len(), 31);
+}
+
+#[test]
 fn live_updates_disambiguate_different_names_with_the_same_full_hash() {
     let a = "Report 168.txt";
     let b = "Report 300.txt";

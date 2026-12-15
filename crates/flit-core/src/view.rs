@@ -550,6 +550,9 @@ impl DirView {
         let (mut lost_sel, mut lost_focus) = (false, false);
         for c in changes {
             let c = c.borrow();
+            if c.name.len() > u16::MAX as usize {
+                continue;
+            }
             let existing = self.find(&c.name);
             if existing.is_none() && c.kind == ChangeKind::Removed {
                 continue;
@@ -594,7 +597,7 @@ impl DirView {
                     }
                     snap.keys.push_change(snap.listing.label(i));
                     if let Some(m) = &mut self.names {
-                        m.insert_unique(hash::hash(c.name.as_slice()), i, |&j| hash::hash(snap.listing.name(j)));
+                        m.insert_unique(hash::hash(snap.listing.name(i)), i, |&j| hash::hash(snap.listing.name(j)));
                     }
                     i
                 }
