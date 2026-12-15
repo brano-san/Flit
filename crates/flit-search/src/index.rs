@@ -673,10 +673,10 @@ impl VolumeIndex {
         let o = order as usize;
         let mut perm = std::mem::take(&mut self.perms[o]);
         let ranks = &mut self.ranks[o];
-        let mut dropped: Vec<usize> = Vec::new();
+        let mut dropped = Vec::new();
         for &i in &self.changed {
             if let Some(r) = ranks.get_mut(i as usize).filter(|r| **r != NONE) {
-                dropped.push(*r as usize);
+                dropped.push(*r);
                 *r = NONE;
             }
         }
@@ -691,23 +691,24 @@ impl VolumeIndex {
         let mut limit = perm.len();
         if dropped.len() == fresh.len() {
             if let (Some(&last), Some(&j)) = (dropped.last(), fresh.last()) {
-                let tail = last + 1;
+                let tail = last as usize + 1;
                 limit = tail + perm[tail..].partition_point(|&i| self.before(order, i, j));
             }
         }
-        let first_dropped = dropped.first().copied().unwrap_or(usize::MAX);
+        let first_dropped = dropped.first().copied().unwrap_or(NONE) as usize;
         let mut kept = first_dropped.min(limit);
         for (k, &d) in dropped.iter().enumerate() {
-            let end = dropped.get(k + 1).copied().unwrap_or(limit);
+            let d = d as usize;
+            let end = dropped.get(k + 1).map_or(limit, |&i| i as usize);
             perm.copy_within(d + 1..end, kept);
             kept += end - d - 1;
         }
         let mut at = 0;
-        let points: Vec<usize> = fresh
+        let points: Vec<u32> = fresh
             .iter()
             .map(|&j| {
                 at += perm[at..kept].partition_point(|&i| self.before(order, i, j));
-                at
+                at as u32
             })
             .collect();
         if fresh.len() != dropped.len() {
@@ -717,14 +718,15 @@ impl VolumeIndex {
         }
         let mut end = kept;
         for (k, (&j, &p)) in fresh.iter().zip(&points).enumerate().rev() {
+            let p = p as usize;
             perm.copy_within(p..end, p + k + 1);
             perm[p + k] = j;
             end = p;
         }
         self.perms[o] = perm;
-        let inserted = points.first().copied().unwrap_or(usize::MAX);
+        let inserted = points.first().copied().unwrap_or(NONE) as usize;
         let range = first_dropped.min(inserted)..kept + fresh.len();
-        if range.len() > self.ranks[o].len() / 2 && !fresh.is_empty() && fresh.len() == dropped.len() && dropped.last() == Some(&(first_dropped + fresh.len() - 1)) && points.last() == Some(&inserted) {
+        if range.len() > self.ranks[o].len() / 2 && !fresh.is_empty() && fresh.len() == dropped.len() && dropped.last().is_some_and(|&last| last as usize + 1 == first_dropped + fresh.len()) && points.first() == points.last() {
             let shift = if inserted < first_dropped { fresh.len() as u32 } else { (fresh.len() as u32).wrapping_neg() };
             let moved = range.start as u32..range.end as u32;
             for rank in &mut self.ranks[o] {
