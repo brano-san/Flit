@@ -57,7 +57,11 @@ impl Report {
     }
 
     pub fn finish(&mut self, ctl: &OpCtl) {
-        if ctl.is_cancelled() {
+        self.finish_with(|| ctl.is_cancelled());
+    }
+
+    fn finish_with(&mut self, mut cancelled: impl FnMut() -> bool) {
+        if cancelled() {
             return;
         }
         self.items.shrink_to_fit();
@@ -68,15 +72,16 @@ impl Report {
             offset += node.count;
             node.count = 0;
         }
-        self.order.resize(offset as usize, 0);
+        let mut order = std::mem::take(&mut self.order);
+        order.resize(offset as usize, 0);
         for id in (1..self.items.len()).rev() {
-            if id % 4096 == 0 && ctl.is_cancelled() {
+            if id % 4096 == 0 && cancelled() {
                 return;
             }
             let n = &self.items[id];
             let (parent, bytes) = (n.parent, n.bytes);
             let dir = &mut self.items[parent as usize];
-            self.order[(dir.first + dir.count) as usize] = id as u32;
+            order[(dir.first + dir.count) as usize] = id as u32;
             dir.count += 1;
             dir.bytes = dir.bytes.saturating_add(bytes);
         }
@@ -85,10 +90,10 @@ impl Report {
             if n.count == 0 {
                 continue;
             }
-            if ctl.is_cancelled() {
+            if cancelled() {
                 return;
             }
-            let children = &mut self.order[n.first as usize..(n.first + n.count) as usize];
+            let children = &mut order[n.first as usize..(n.first + n.count) as usize];
             children.sort_unstable_by_key(|&id| (std::cmp::Reverse(self.items[id as usize].bytes), id));
             for (rank, &id) in children.iter().enumerate() {
                 self.items[id as usize].rank = rank as u32;
@@ -96,11 +101,12 @@ impl Report {
         }
         self.ranking = (1..self.kinds.len() as u16).filter(|&k| self.kinds[k as usize].files != 0).collect();
         self.ranking.sort_unstable_by_key(|&k| std::cmp::Reverse(self.kinds[k as usize].bytes));
+        self.order = order;
     }
 
     pub fn children(&self, id: u32) -> &[u32] {
         let Some(n) = self.items.get(id as usize) else { return &[] };
-        &self.order[n.first as usize..(n.first + n.count) as usize]
+        self.order.get(n.first as usize..(n.first + n.count) as usize).unwrap_or_default()
     }
 
     pub fn name(&self, id: u32) -> &[u8] {
@@ -121,3 +127,7 @@ impl Report {
         base.join(&parts.join(&base.sep()))
     }
 }
+
+#[cfg(test)]
+#[path = "../../../test/ui/space_map/report.rs"]
+mod tests;
