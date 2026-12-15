@@ -324,6 +324,7 @@ impl App {
         let first = ((p.scroll - v.top) / h).floor() as usize;
         let end = (((p.scroll + b.h - v.top) / h).ceil() as usize).min(v.rows().len());
         let mut label = String::new();
+        let mut scratch = String::new();
         for at in first..end {
             let id = v.rows()[at];
             let y = body.y + v.top + at as f32 * h;
@@ -344,7 +345,8 @@ impl App {
             }
             let x = x + indent;
             let base = (y + (h + m.ascent - m.descent) * 0.5).round();
-            let key = v.data.label(id);
+            let key = v.data.label_in(id, Some(&mut scratch));
+            let long_key = key.len() > 1024;
             label.clear();
             label.extend(clipped(&key, 1024).chars().map(|c| if matches!(c, '\n' | '\r' | '\t') { ' ' } else { c }));
             label.push_str(": ");
@@ -352,9 +354,9 @@ impl App {
             let kw = g.measure(&label, font);
             let w = kw.min(room * 0.6);
             g.text(x, base, &label, font, t.text, w);
-            let (value, tone) = v.data.display(id);
+            let (value, tone) = v.data.display_in(id, Some(&mut scratch));
             let text = clipped(&value, 2048);
-            if kw > w || g.measure(text, font) > room - w || text.len() < value.len() || key.len() > 1024 {
+            if kw > w || g.measure(text, font) > room - w || text.len() < value.len() || long_key {
                 v.clipped.push(id);
             }
             g.text(x + w, base, text, font, tone_color(t, self.dark, tone), room - w);

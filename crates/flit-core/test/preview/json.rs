@@ -24,6 +24,13 @@ fn preserves_keys_numbers_strings_and_paths() {
     assert_eq!(data.value(5), r#"{"name":"a\tb"}"#);
     assert_eq!(data.key(8), "x.y");
     assert_eq!(data.display(1).0, "[4]");
+    let mut scratch = String::new();
+    for id in 0..data.nodes.len() as u32 {
+        assert_eq!(data.label_in(id, Some(&mut scratch)), data.label(id));
+        assert_eq!(data.display_in(id, Some(&mut scratch)), data.display(id));
+    }
+    assert_eq!(data.label_in(5, Some(&mut scratch)), "[3]");
+    assert_eq!(data.display_in(5, Some(&mut scratch)).0, "{1}");
     assert_eq!(tree.visible, [0, 1, 2, 3, 4, 5, 7, 8]);
 }
 
