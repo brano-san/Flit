@@ -23,6 +23,20 @@ fn script_weights_preserve_alphabet_order_folds_and_unassigned_slots() {
 }
 
 #[test]
+fn cyrillic_keys_match_the_alphabet_in_both_case_modes() {
+    for (rank, &letter) in CYRILLIC.iter().enumerate() {
+        for c in [letter, letter.to_uppercase().next().unwrap()] {
+            for case in [CaseMode::Insensitive, CaseMode::Sensitive] {
+                let mut key = Vec::new();
+                encode_key(c.encode_utf8(&mut [0; 4]).as_bytes(), case, &mut key);
+                let value = if case == CaseMode::Sensitive { 2 * rank as u8 + u8::from(c != letter) } else { rank as u8 };
+                assert_eq!(key, [CYRILLIC_LEAD, value], "{c} {case:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn strcmplogicalw_doc_order() {
     let want = ["2string", "3string", "20string", "st2ring", "st3ring", "st20ring", "string2", "string3", "string20"];
     let mut shuffled = want;
