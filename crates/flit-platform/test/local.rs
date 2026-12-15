@@ -1153,3 +1153,128 @@ fn bin_review_watches_without_a_listing_and_coalesces_bursts() {
     assert!(matches!(next(), ProviderEvent::Rescan { tab: LocalProvider::BIN_WATCH, gen: 0 }));
     assert!(rx.recv_timeout(Duration::from_millis(240)).is_err());
 }
+
+#[test]
+fn cancelling_size_classification_stops_volume_probes_and_skipped_replies() {
+    struct Probes {
+        cancel: GenToken,
+        calls: AtomicUsize,
+    }
+
+    impl Fs for Probes {
+        fn read_dir(&self, _: &FsPath, _: &mut ListingBuilder<'_>) -> Result<(), FsError> {
+            panic!("cancelled job started a walk")
+        }
+
+        fn seek_penalty(&self, _: &FsPath) -> Option<bool> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            self.cancel.set(2);
+            Some(true)
+        }
+    }
+
+    let fs = Probes { cancel: GenToken::default(), calls: AtomicUsize::default() };
+    let (tx, rx) = unbounded();
+    let wakes = Arc::new(AtomicUsize::default());
+    let count = wakes.clone();
+    let wake: Wake = Arc::new(move || {
+        count.fetch_add(1, Ordering::Relaxed);
+    });
+    for _ in 0..100 {
+        fs.cancel.set(1);
+        let items = (0..256).map(|i| (i, format!("dir{i}").into_bytes())).collect();
+        let job = SizesJob { tab: 1, gen: 1, dir: p(r"C:\root"), items, cancel: fs.cancel.clone(), allowed: [true, false, false] };
+        run_sizes(&fs, job, &tx, &wake, &Progress::default());
+    }
+    assert_eq!((fs.calls.load(Ordering::Relaxed), rx.len(), wakes.load(Ordering::Relaxed)), (100, 0, 0));
+}
+
+#[test]
+fn listing_submission_keeps_filesystem_probes_off_the_caller() {
+    struct Probed(std::thread::ThreadId, Arc<AtomicUsize>);
+    impl Fs for Probed {
+        fn remote(&self, _: &FsPath) -> bool {
+            if std::thread::current().id() == self.0 {
+                self.1.fetch_add(1, Ordering::Relaxed);
+            }
+            false
+        }
+        fn read_dir(&self, _: &FsPath, _: &mut ListingBuilder<'_>) -> Result<(), FsError> {
+            Ok(())
+        }
+        fn seek_penalty(&self, _: &FsPath) -> Option<bool> {
+            None
+        }
+    }
+
+    let calls = Arc::new(AtomicUsize::default());
+    let fs = Probed(std::thread::current().id(), calls.clone());
+    let (tx, _rx) = unbounded();
+    let provider = LocalProvider::new::<_, NoWatch, NoShell>(fs, 1, tx, Arc::new(|| {})).unwrap();
+    let (slot, cancel) = (Arc::new(SnapshotSlot::default()), GenToken::default());
+    cancel.set(1);
+    for _ in 0..100 {
+        provider.submit(request(1, "/data", &slot, &cancel));
+        assert!(wait_for(&slot).done);
+    }
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn unrestricted_sizes_skip_media_probes() {
+    struct Probes(AtomicUsize);
+    impl Fs for Probes {
+        fn read_dir(&self, _: &FsPath, _: &mut ListingBuilder<'_>) -> Result<(), FsError> {
+            unreachable!()
+        }
+        fn seek_penalty(&self, _: &FsPath) -> Option<bool> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            None
+        }
+        fn dir_sizes(&self, _: &FsPath, items: &[(u32, Vec<u8>)], _: &(dyn Fn() -> bool + Sync), report: &(dyn Fn(u32, DirStats) + Sync)) {
+            for (i, _) in items {
+                report(*i, DirStats::default());
+            }
+        }
+    }
+
+    let fs = Probes(AtomicUsize::default());
+    let cancel = GenToken::default();
+    cancel.set(1);
+    let items = (0..256).map(|i| (i, format!("dir{i}").into_bytes())).collect();
+    let job = SizesJob { tab: 1, gen: 1, dir: p(r"C:\root"), items, cancel, allowed: [true; 3] };
+    let (tx, rx) = unbounded();
+    let wake: Wake = Arc::new(|| {});
+    run_sizes(&fs, job, &tx, &wake, &Progress::default());
+    assert_eq!(rx.len(), 256);
+    assert_eq!(fs.0.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn leaving_a_folder_stops_localized_name_lookups() {
+    struct Labels(GenToken, AtomicUsize);
+    impl Fs for Labels {
+        fn read_dir(&self, _: &FsPath, out: &mut ListingBuilder<'_>) -> Result<(), FsError> {
+            for i in 0..LABEL_CANDIDATES {
+                out.push(format!("probe{i}").as_bytes(), Meta { attrs: attr::DIR | attr::READONLY, ..Default::default() });
+            }
+            Ok(())
+        }
+        fn seek_penalty(&self, _: &FsPath) -> Option<bool> {
+            None
+        }
+        fn localized_name(&self, _: &FsPath) -> Option<String> {
+            self.1.fetch_add(1, Ordering::Relaxed);
+            self.0.set(2);
+            None
+        }
+    }
+
+    let fs = Labels(GenToken::default(), AtomicUsize::default());
+    let wake: Wake = Arc::new(|| panic!("obsolete snapshot"));
+    let slot = SnapshotSlot::default();
+    fs.0.set(1);
+    list(&fs, 1, &p(r"C:\"), ViewSpec::default(), CaseMode::Insensitive, Arc::default(), &slot, &fs.0, &wake, None);
+    assert!(slot.take().is_none());
+    assert_eq!(fs.1.load(Ordering::Relaxed), 1);
+}
