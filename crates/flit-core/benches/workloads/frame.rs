@@ -3,7 +3,7 @@ use criterion::Criterion;
 use flit_core::input::Event;
 use flit_core::preview::{json, PreviewData};
 use flit_core::text::{FontMetrics, FontStyle, Gfx, GlyphBitmap, GlyphKey, ShapedGlyph, ShapedText, TextBackend};
-use flit_core::ui::{App, Effect, PaneState, Persisted};
+use flit_core::ui::{App, Effect, PaneState, Persisted, SearchEvent, SearchRequest, SearchRow};
 use flit_core::{attr, sort, DirChange, DirSnapshot, ListingBuilder, Location, Meta, ProviderEvent, ProviderRequest};
 use flit_core::listing::{ChangeKind, Label};
 use std::sync::Arc;
@@ -66,6 +66,64 @@ pub fn list(c: &mut Criterion) {
     bench(c, "frame_wheel_50k", || {
         dy = -dy;
         app.on_event(&Event::Wheel { dx: 0.0, dy }, now);
+        app.frame(&mut gfx, now);
+        black_box(&gfx.dl);
+        app.drain_effects().for_each(drop);
+    });
+}
+
+pub fn operations(c: &mut Criterion) {
+    let path = Location::parse(r"C:\bench").ok_or("location").unwrap_or_else(measure::fail);
+    let now = Instant::now();
+    let new_app = || App::new(Persisted { path: path.clone(), ..Default::default() }, Vec::new(), 0, false, 1.0, (1400, 900), now);
+    let mut app = new_app();
+    let snap = app
+        .drain_effects()
+        .find_map(|effect| match effect {
+            Effect::Provider { req: ProviderRequest::List { path, view, gen, .. }, .. } => Some(snapshot(path, &entries(10_000), view, gen)),
+            _ => None,
+        })
+        .ok_or("list")
+        .unwrap_or_else(measure::fail);
+    let duplicate = || {
+        let mut app = new_app();
+        for effect in app.drain_effects() {
+            if let Effect::Provider { req: ProviderRequest::List { out, .. }, .. } = effect {
+                out.publish(snap.clone());
+            }
+        }
+        app.poll();
+        assert!(app.run_action("select.all", now));
+        assert!(app.run_action("file.duplicate", now));
+        assert!(app.drain_effects().any(|e| matches!(e, Effect::Provider { req: ProviderRequest::Op { op: flit_core::provider::FileOp::Copy { items, .. }, .. }, .. } if items.len() == 10_000)));
+        assert_eq!(app.running_jobs(), 1);
+        app
+    };
+    bench(c, "duplicate_job_10k", duplicate);
+    let app = duplicate();
+    bench(c, "job_progress", || black_box(&app).overall_progress());
+}
+
+pub fn search(c: &mut Criterion) {
+    let now = Instant::now();
+    let mut app = App::new(Persisted::default(), Vec::new(), 0, false, 1.0, (1400, 900), now);
+    app.animations = false;
+    app.open_search();
+    let gen = app
+        .drain_effects()
+        .find_map(|effect| match effect {
+            Effect::Search(SearchRequest::Query { gen, .. }) => Some(gen),
+            _ => None,
+        })
+        .ok_or("query")
+        .unwrap_or_else(measure::fail);
+    let rows = (0..64).map(|i| SearchRow { name: format!("report-{i}.TXT").into_bytes(), dir: br"C:\bench".to_vec(), meta: Meta::default() }).collect();
+    app.on_search_event(SearchEvent::Done { gen, total: 64, version: 1 }, now);
+    app.on_search_event(SearchEvent::Rows { gen, from: 0, rows }, now);
+    let mut gfx = Gfx::new(Mono, 1024);
+    app.frame(&mut gfx, now);
+    assert_eq!(app.drain_effects().filter(|e| matches!(e, Effect::TypeName(ext) if ext == b"txt")).count(), 1);
+    bench(c, "frame_search_64", || {
         app.frame(&mut gfx, now);
         black_box(&gfx.dl);
         app.drain_effects().for_each(drop);
