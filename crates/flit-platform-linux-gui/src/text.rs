@@ -282,8 +282,7 @@ impl LinuxText {
         t
     }
 
-    #[cfg(test)]
-    fn fonts_ready(&self) -> bool {
+    pub fn fonts_ready(&self) -> bool {
         self.adopted
     }
 
@@ -431,8 +430,7 @@ impl LinuxText {
         self.buffer = Some(buffer);
     }
 
-    #[cfg(test)]
-    fn set_hinting(&mut self, hinting: Hinting) {
+    pub fn set_hinting(&mut self, hinting: Hinting) {
         self.hinting = hinting;
     }
 
