@@ -15,7 +15,7 @@ fn snapshot_probe_io() {
     }
     v.commit();
     let mut bytes = Vec::new();
-    save(&v, Default::default(), &mut bytes);
+    try_save(&v, Default::default(), &mut bytes).unwrap();
     assert_eq!(bytes.len(), 16_200_245);
     let hash = fnv1a(&bytes);
     assert_eq!(hash, 16_300_370_399_143_449_842);
@@ -23,7 +23,7 @@ fn snapshot_probe_io() {
     let (loaded, cp) = load(&bytes).unwrap();
     let initialized = PROBE_BYTES.take().unwrap();
     let mut saved = Vec::new();
-    save(&loaded, cp, &mut saved);
+    try_save(&loaded, cp, &mut saved).unwrap();
     assert!(bytes == saved);
     assert!(initialized > 0 && initialized < bytes.len());
     println!("snapshot len={} hash={hash} initialized={initialized}", bytes.len());
@@ -60,7 +60,7 @@ fn snapshots_round_trip_with_their_checkpoint() {
     let v = sample();
     let cp = Checkpoint { journal: 0x01D9_0000_1234, next: 987_654 };
     let mut buf = Vec::new();
-    save(&v, cp, &mut buf);
+    try_save(&v, cp, &mut buf).unwrap();
     let (back, got) = load(&buf).unwrap();
     assert_eq!(got, cp);
     assert_eq!((back.id.as_str(), back.root.as_slice(), back.sep), ("C:", br"C:\".as_slice(), b'\\'));
@@ -103,7 +103,7 @@ fn impossible_record_counts_are_rejected_before_reserving_columns() {
 #[test]
 fn damaged_snapshots_are_refused() {
     let mut buf = Vec::new();
-    save(&sample(), Checkpoint::default(), &mut buf);
+    try_save(&sample(), Checkpoint::default(), &mut buf).unwrap();
     let mut flipped = buf.clone();
     flipped[40] ^= 1;
     assert!(load(&flipped).err().unwrap().contains("checksum"));
@@ -131,7 +131,7 @@ fn damaged_snapshots_are_refused() {
 #[test]
 fn version_one_snapshots_with_the_old_checksum_still_load() {
     let mut buf = Vec::new();
-    save(&sample(), Checkpoint { journal: 7, next: 9 }, &mut buf);
+    try_save(&sample(), Checkpoint { journal: 7, next: 9 }, &mut buf).unwrap();
     let mut old = buf[..buf.len() - 8].to_vec();
     old[8..12].copy_from_slice(&1u32.to_le_bytes());
     let sum = fnv1a(&old);
@@ -166,7 +166,7 @@ fn short_and_interrupted_reads_hash_only_the_bytes_returned() {
     }
 
     let mut buf = Vec::new();
-    save(&sample(), Checkpoint::default(), &mut buf);
+    try_save(&sample(), Checkpoint::default(), &mut buf).unwrap();
     let (back, _) = load_from(Short(io::Cursor::new(buf), false), true).unwrap();
     assert_eq!(rows(&back), rows(&sample()));
 }
@@ -180,7 +180,7 @@ fn snapshots_larger_than_one_write_chunk_stream_with_the_same_checksum() {
     }
     v.commit();
     let mut buf = Vec::new();
-    save(&v, Checkpoint { journal: 3, next: 4 }, &mut buf);
+    try_save(&v, Checkpoint { journal: 3, next: 4 }, &mut buf).unwrap();
     assert!(buf.len() > 3 << 20);
     let body = &buf[..buf.len() - 8];
     assert_eq!(buf[buf.len() - 8..], checksum(VERSION, body).to_le_bytes());
@@ -261,7 +261,7 @@ fn the_bulk_loader_builds_the_same_index_as_record_by_record_upserts() {
     }
     v.commit();
     let mut bytes = Vec::new();
-    save(&v, Checkpoint::default(), &mut bytes);
+    try_save(&v, Checkpoint::default(), &mut bytes).unwrap();
     let (mut bulk, _) = load_with(&bytes, true).unwrap();
     let (mut plain, _) = load_with(&bytes, false).unwrap();
     same_index(&bulk, &plain);
@@ -284,18 +284,18 @@ fn snapshots_store_entries_in_name_order_so_loading_needs_no_sort() {
     }
     v.commit();
     let mut first = Vec::new();
-    save(&v, Checkpoint::default(), &mut first);
+    try_save(&v, Checkpoint::default(), &mut first).unwrap();
     let (back, _) = load(&first).unwrap();
     let by_name = &back.perms[Order::Name as usize];
     assert!(by_name.windows(2).all(|w| w[0] < w[1]), "the loaded entries are already in name order");
     assert_eq!(rows(&back), rows(&v));
     let mut second = Vec::new();
-    save(&back, Checkpoint::default(), &mut second);
+    try_save(&back, Checkpoint::default(), &mut second).unwrap();
     assert_eq!(first, second);
     let mut pending = back.clone();
     pending.upsert(&IndexRecord { id: 99_999, parent: 5, name: b"Aardvark.txt", size: 1, modified: 1, attrs: 0 });
     let mut unsorted = Vec::new();
-    save(&pending, Checkpoint::default(), &mut unsorted);
+    try_save(&pending, Checkpoint::default(), &mut unsorted).unwrap();
     let (reloaded, _) = load(&unsorted).unwrap();
     assert_eq!(reloaded.live(), back.live() + 1);
 }
@@ -327,7 +327,7 @@ impl Seek for Rewritten {
 #[test]
 fn a_snapshot_rewritten_between_the_two_reads_is_refused_without_a_partial_index() {
     let mut buf = Vec::new();
-    save(&sample(), Checkpoint::default(), &mut buf);
+    try_save(&sample(), Checkpoint::default(), &mut buf).unwrap();
     let at = buf.windows(10).position(|w| w == b"report.pdf").unwrap();
     let (whole, _) = load_from(Rewritten { first: io::Cursor::new(buf.clone()), later: io::Cursor::new(buf.clone()), seeks: 0 }, true).unwrap();
     assert_eq!(rows(&whole), rows(&sample()));
@@ -338,4 +338,13 @@ fn a_snapshot_rewritten_between_the_two_reads_is_refused_without_a_partial_index
         let error = load_from(Rewritten { first: io::Cursor::new(buf.clone()), later: io::Cursor::new(later), seeks: 0 }, true).err().unwrap();
         assert!(error.contains("changed while loading"), "{error}");
     }
+}
+
+#[test]
+fn previous_snapshot_survives_an_unrepresentable_header() {
+    let mut out = vec![1, 2, 3];
+    let id = "x".repeat(u16::MAX as usize + 1);
+    let result = try_save(&VolumeIndex::new(&id, b"/", b'/'), Checkpoint::default(), &mut out);
+    assert!(matches!(result, Err(e) if e.kind() == io::ErrorKind::InvalidInput));
+    assert_eq!(out, [1, 2, 3]);
 }

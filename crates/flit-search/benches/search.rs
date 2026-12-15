@@ -172,9 +172,9 @@ fn bench_maintenance(c: &mut Criterion) {
         })
     });
     let mut bytes = Vec::new();
-    flit_search::snapshot::save(&v, Default::default(), &mut bytes);
+    flit_search::snapshot::try_save(&v, Default::default(), &mut bytes).unwrap_or_else(|_| failed("snapshot write failed"));
     if std::env::var_os("FLIT_BENCH_ALLOC").is_some() {
-        let (_, calls, requested, _, peak) = allocations::sample(|| flit_search::snapshot::save(&v, Default::default(), &mut bytes));
+        let (_, calls, requested, _, peak) = allocations::sample(|| flit_search::snapshot::try_save(&v, Default::default(), &mut bytes).unwrap_or_else(|_| failed("snapshot write failed")));
         let writes = flit_search::snapshot::save_to(&v, Default::default(), WriteCount::default()).unwrap_or_else(|_| failed("snapshot write failed"));
         assert_eq!(writes.bytes, bytes.len());
         eprintln!("snapshot_save calls={calls} requested={requested} peak={peak} bytes={} writes={}", writes.bytes, writes.calls);
@@ -182,7 +182,7 @@ fn bench_maintenance(c: &mut Criterion) {
         assert_eq!(loaded.0.live(), v.live());
         eprintln!("snapshot_load calls={calls} requested={requested} peak={peak}");
     }
-    g.bench_function("snapshot_save", |b| b.iter(|| flit_search::snapshot::save(black_box(&v), Default::default(), &mut bytes)));
+    g.bench_function("snapshot_save", |b| b.iter(|| flit_search::snapshot::try_save(black_box(&v), Default::default(), &mut bytes).unwrap_or_else(|_| failed("snapshot write failed"))));
     g.sample_size(10).measurement_time(Duration::from_secs(8));
     g.bench_function("snapshot_load", |b| b.iter(|| black_box(flit_search::snapshot::load(black_box(&bytes)).unwrap_or_else(|error| failed(&error)))));
     g.finish();

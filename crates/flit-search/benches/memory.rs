@@ -79,8 +79,8 @@ fn index(n: usize) {
     let mut volume = synthetic::synthetic(n);
     volume.shrink();
     let mut bytes = Vec::new();
-    snapshot::save(&volume, Default::default(), &mut bytes);
-    stage("save", || snapshot::save(&volume, Default::default(), &mut bytes));
+    snapshot::try_save(&volume, Default::default(), &mut bytes).unwrap_or_else(|_| std::process::exit(1));
+    stage("save", || snapshot::try_save(&volume, Default::default(), &mut bytes).unwrap_or_else(|_| std::process::exit(1)));
     drop(volume);
     let Ok((mut loaded, _)) = stage("load", || snapshot::load(&bytes)) else { std::process::exit(1) };
     assert_eq!(loaded.live(), n);

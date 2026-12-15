@@ -55,10 +55,10 @@ pub fn transport(bytes: &[u8]) {
 }
 
 pub fn snapshot(bytes: &[u8]) {
-    use flit_search::snapshot::{load, save};
+    use flit_search::snapshot::{load, try_save};
     if let Ok((volume, cp)) = load(bytes) {
         let mut saved = Vec::new();
-        save(&volume, cp, &mut saved);
+        assert!(try_save(&volume, cp, &mut saved).is_ok());
         assert!(matches!(load(&saved), Ok((again, checkpoint)) if checkpoint == cp && again.live() == volume.live()));
     }
 }
