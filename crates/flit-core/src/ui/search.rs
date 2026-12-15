@@ -302,6 +302,14 @@ fn drive_id(loc: &Location) -> Option<String> {
 }
 
 impl SearchView {
+    fn fail_query(&mut self, message: String) {
+        self.requested.clear();
+        self.started = None;
+        self.walking = false;
+        self.done = true;
+        self.error = Some(message);
+    }
+
     fn grouped(&self) -> bool {
         self.group_folder && self.sort.key == SearchKey::Folder && !self.groups.is_empty()
     }
@@ -565,7 +573,9 @@ impl App {
             }
             SearchEvent::Rows { gen, from, rows } if gen == s.gen && s.done => {
                 let n = rows.len() as u64;
-                if from > s.total || n > s.total - from {
+                if from > s.total || n > s.total - from || (n == 0 && s.requested.contains(&(from / PAGE))) {
+                    s.fail_query(tr!(S::SearchErrorInvalidRows, error = format!("{from} + {n} / {}", s.total)));
+                    self.dirty |= s.active;
                     return;
                 }
                 for (k, r) in rows.into_iter().enumerate() {
@@ -596,7 +606,7 @@ impl App {
                 s.note = note;
             }
             SearchEvent::Error { message } => s.error = Some(message),
-            SearchEvent::QueryError { gen, message } if gen == s.gen => s.error = Some(message),
+            SearchEvent::QueryError { gen, message } if gen == s.gen => s.fail_query(message),
             _ => return,
         }
         if self.search.active && self.search.folders_open && summary_due {
@@ -911,7 +921,7 @@ impl App {
 
     fn request_visible_pages(&mut self) {
         let s = &self.search;
-        if !s.done || s.total == 0 {
+        if !s.done || s.total == 0 || s.error.is_some() {
             return;
         }
         let (first, last) = self.search_row_range();
