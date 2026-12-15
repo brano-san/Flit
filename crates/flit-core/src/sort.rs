@@ -792,6 +792,17 @@ struct NameItem {
     folder: u16,
 }
 
+fn visible_indices(l: &Listing, view: &ViewSpec, out: &mut Vec<u32>) {
+    let shown = |&i: &u32| visible(l, i, view);
+    out.clear();
+    let indices = 0..l.len() as u32;
+    if l.len() < PARALLEL_SORT {
+        out.extend(indices.filter(shown));
+    } else {
+        out.par_extend(indices.into_par_iter().filter(shown));
+    }
+}
+
 fn sort_names(l: &Listing, k: &SortKeys, view: &ViewSpec, out: &mut Vec<u32>) {
     let spec = view.sort;
     let invert = |word: u64| if spec.descending { !word } else { word };
@@ -803,13 +814,13 @@ fn sort_names(l: &Listing, k: &SortKeys, view: &ViewSpec, out: &mut Vec<u32>) {
             order.then(a.idx.cmp(&b.idx))
         })
     };
-    let shown = |&i: &u32| visible(l, i, view);
+    visible_indices(l, view, out);
     let mut items: Vec<NameItem>;
-    if l.len() < PARALLEL_SORT {
-        items = (0..l.len() as u32).filter(shown).map(item).collect();
+    if out.len() < PARALLEL_SORT {
+        items = out.iter().copied().map(item).collect();
         items.sort_unstable_by(cmp);
     } else {
-        items = (0..l.len() as u32).into_par_iter().filter(shown).map(item).collect();
+        items = out.par_iter().copied().map(item).collect();
         items.par_sort_unstable_by(cmp);
     }
     out.clear();
@@ -847,13 +858,13 @@ pub fn sort(l: &Listing, k: &SortKeys, view: ViewSpec, out: &mut Vec<u32>) {
             .then_with(|| if a.exact && b.exact { (a.name, a.name2).cmp(&(b.name, b.name2)) } else { Ordering::Equal })
             .then_with(|| item_cmp(l, k, spec, a.idx, b.idx))
     };
-    let shown = |&i: &u32| visible(l, i, &view);
+    visible_indices(l, &view, out);
     let mut items: Vec<Item>;
-    if l.len() < PARALLEL_SORT {
-        items = (0..l.len() as u32).filter(shown).map(item).collect();
+    if out.len() < PARALLEL_SORT {
+        items = out.iter().copied().map(item).collect();
         items.sort_unstable_by(cmp);
     } else {
-        items = (0..l.len() as u32).into_par_iter().filter(shown).map(item).collect();
+        items = out.par_iter().copied().map(item).collect();
         items.par_sort_unstable_by(cmp);
     }
     out.clear();
