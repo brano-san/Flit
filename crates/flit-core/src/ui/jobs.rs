@@ -480,6 +480,7 @@ impl App {
             self.ops.jobs.pending_hints.push_back((id, at));
             self.arm_timer(created, at);
         }
+        self.invalidate_job_rows();
         self.ops.jobs.list.push(job);
         self.layout();
         self.dirty = true;
@@ -880,9 +881,16 @@ impl App {
         self.dirty = true;
     }
 
+    fn invalidate_job_rows(&mut self) {
+        self.ops.jobs.menu = None;
+        if matches!(self.pressed, Hit::OpsMenu(_) | Hit::OpsMore(_) | Hit::OpsPause(_) | Hit::OpsCancel(_) | Hit::OpsRow(_)) {
+            self.pressed = Hit::None;
+        }
+    }
+
     pub fn clear_completed(&mut self) {
         self.ops.jobs.list.retain(|j| j.state == JobState::Running);
-        self.ops.jobs.menu = None;
+        self.invalidate_job_rows();
         self.ops.jobs.first = 0;
         self.layout();
         self.dirty = true;
@@ -905,34 +913,35 @@ impl App {
         }
     }
 
-    fn run_job_menu(&mut self, k: usize, now: Instant) {
+    fn run_job_menu(&mut self, item: S, now: Instant) {
         let Some(row) = self.ops.jobs.menu.take() else { return };
         let Some(i) = self.ops.jobs.index(row) else { return };
         let job = &self.ops.jobs.list[i];
-        let item = self.ops.jobs.menu_keys(row).get(k).copied();
         match item {
-            Some(S::UiJobOpenDestination) => {
+            _ if !self.ops.jobs.menu_keys(row).contains(&item) => {}
+            S::UiJobOpenDestination => {
                 if let Some(folder) = job.dest.clone() {
                     self.ops.jobs.open = false;
                     self.dispatch(vec![Route { folder, select: None }], OpenTarget::NewTab, now);
                 }
             }
-            Some(S::UiButtonCancel) => self.cancel_job(row),
-            Some(S::UiJobPause | S::UiJobResume) => self.pause_job(row),
-            Some(S::GitLockRemove) => {
+            S::UiButtonCancel => self.cancel_job(row),
+            S::UiJobPause | S::UiJobResume => self.pause_job(row),
+            S::GitLockRemove => {
                 if let JobKind::Git { lock: Some(lock), .. } = &job.kind {
                     let controls = vec![Control::paragraph(crate::tr!(S::GitLockConfirm, path = lock.path.display()))];
                     let kind = super::archive::Kind::GitRemoveIndexLock { id: job.id, lock: lock.clone() };
                     self.open_form(Form::new(kind, S::GitLockTitle.t(), controls, vec![S::UiButtonDelete.t(), S::UiButtonCancel.t()]));
                 }
             }
-            Some(S::UiJobCopyLimit) => {
+            S::UiJobCopyLimit => {
                 let value = job.ctl.copy_limit().to_string();
                 let controls = vec![Control::text(S::UiJobCopyLimitUnit.t(), &value, "")];
                 self.open_form(Form::new(super::archive::Kind::CopyLimit(job.id), S::UiJobCopyLimitTitle.t(), controls, vec![S::ArchiveOk.t(), S::UiButtonCancel.t()]));
             }
-            Some(S::UiJobRemove) => {
+            S::UiJobRemove => {
                 self.ops.jobs.list.remove(i);
+                self.invalidate_job_rows();
                 self.ops.jobs.first = self.ops.jobs.first.min(self.ops.jobs.list.len().saturating_sub(MAX_ROWS));
             }
             _ => {}
@@ -1221,7 +1230,8 @@ impl App {
             return None;
         }
         if let Some(k) = r.menu.iter().position(|m| m.contains(x, y)) {
-            return Some(Hit::OpsMenu(k));
+            let item = self.ops.jobs.menu.and_then(|row| self.ops.jobs.menu_keys(row).get(k).copied());
+            return Some(item.map_or(Hit::OpsPanel, Hit::OpsMenu));
         }
         if !r.panel.contains(x, y) {
             return None;
@@ -1278,7 +1288,7 @@ impl App {
                 self.ops.jobs.menu = if self.ops.jobs.menu == Some(row) { None } else { Some(row) };
                 self.layout();
             }
-            Hit::OpsMenu(k) => self.run_job_menu(k, now),
+            Hit::OpsMenu(item) => self.run_job_menu(item, now),
             Hit::DialogButton(k) => self.answer(k),
             Hit::DialogCheck => self.dialogs.all = !self.dialogs.all,
             Hit::Form(_) => return self.form_up(h),
@@ -1456,18 +1466,18 @@ impl App {
         }
         g.dl.set_clip(None);
         if let Some(row) = self.ops.jobs.menu {
-            let items = self.ops.jobs.menu_keys(row).into_iter().map(S::t);
+            let items = self.ops.jobs.menu_keys(row);
             let menu = &self.ops.jobs.r.menu;
             if let (Some(first), Some(last)) = (menu.first(), menu.last()) {
                 let bg = Rect::new(first.x, first.y, first.w, last.bottom() - first.y);
                 super::widgets::Paint::new(g, t, self.scale).frame(bg);
-                for (k, (r, label)) in menu.iter().zip(items).enumerate() {
-                    let lit = self.lit(Hit::OpsMenu(k));
+                for (r, item) in menu.iter().zip(items) {
+                    let lit = self.lit(Hit::OpsMenu(item));
                     if lit > 0.0 {
                         g.dl.round_rect(r.inset(s(3.0), s(2.0)), super::widgets::faded(t.hover, lit), s4);
                     }
                     let baseline = (r.y + (r.h + g.metrics(font).ascent - g.metrics(font).descent) / 2.0).round();
-                    g.text(r.x + s12, baseline, label, font, t.text, r.w - 2.0 * s12);
+                    g.text(r.x + s12, baseline, item.t(), font, t.text, r.w - 2.0 * s12);
                 }
             }
         }

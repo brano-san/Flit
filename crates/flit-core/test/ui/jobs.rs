@@ -901,9 +901,9 @@ fn a_speed_limit_form_preserves_an_open_conflict_review() {
     let (id, ctl) = paste(&mut app);
     ctl.set_copy_limit_available(true);
     app.job_conflicts(id, vec![sizes(1, 2)]);
-    let option = app.ops.jobs.menu_keys(0).iter().position(|&s| s == S::UiJobCopyLimit).unwrap();
+    assert!(app.ops.jobs.menu_keys(0).contains(&S::UiJobCopyLimit));
     app.ops.jobs.menu = Some(0);
-    app.run_job_menu(option, t0());
+    app.run_job_menu(S::UiJobCopyLimit, t0());
     assert!(matches!(app.dialogs.form.as_ref().unwrap().kind, super::super::archive::Kind::CopyLimit(_)));
     app.dialogs.form.as_mut().unwrap().set_text(0, "3");
     app.form_submit(0);
@@ -1047,19 +1047,61 @@ fn tracked_file_jobs_retranslate_titles_without_the_original_operation() {
 
 #[test]
 fn git_menu_hit_targets_follow_the_commands_before_and_after_cancellation() {
+    use crate::git::{GitEvent, GitOp, GitResult};
     let mut app = app_at(r"C:\x");
     let job = GitJob { id: app.allocate_op_id(), ctl: Default::default() };
     app.track_git_job(&job, &p(r"C:\x"), "Fetching".into());
     app.toggle_jobs();
-    app.ops.jobs.menu = Some(0);
-    app.layout();
+    click(&mut app, |a| Jobs::more_rect(a.ops.jobs.r.rows[0], unscaled));
     assert_eq!(app.ops.jobs.r.menu.len(), app.ops.jobs.menu_keys(0).len());
-    app.git_job_lock(job.id, GitIndexLock { path: r"C:\x\.git\index.lock".into(), file_id: (1, 2), modified: std::time::SystemTime::UNIX_EPOCH, len: 0 });
-    app.job_done(job.id, None, true, t0());
+    let lock = GitIndexLock { path: r"C:\x\.git\index.lock".into(), file_id: (1, 2), modified: std::time::SystemTime::UNIX_EPOCH, len: 0 };
+    app.on_git(GitEvent::TrackedDone { tab: app.tab().id, id: job.id, op: GitOp::Fetch, result: GitResult::CancelledWithLock(lock) });
+    app.frame(&mut Gfx::new(Mono, 1024), t0());
     assert_eq!(app.ops.jobs.r.menu.len(), app.ops.jobs.menu_keys(0).len());
     assert_eq!(app.ops.jobs.menu_keys(0).last(), Some(&S::UiJobRemove));
     click(&mut app, |a| a.ops.jobs.r.menu[2]);
     assert!(app.job_states().is_empty());
+}
+
+#[test]
+fn a_new_paste_cannot_take_over_a_pressed_job_control() {
+    for menu in [true, false] {
+        let mut app = app_at(r"C:\x");
+        let (first, original) = paste(&mut app);
+        app.toggle_jobs();
+        let r = if menu {
+            click(&mut app, |a| Jobs::more_rect(a.ops.jobs.r.rows[0], unscaled));
+            app.ops.jobs.r.menu[2]
+        } else {
+            Jobs::cancel_rect(app.ops.jobs.r.rows[0], unscaled)
+        };
+        let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+        app.on_event(&Event::MouseMove { x, y }, t0());
+        app.on_event(&Event::MouseDown { x, y, button: MouseButton::Left, clicks: 1 }, t0());
+        app.on_event(&Event::Key { key: Key::Char('V'), mods: Mods { ctrl: true, ..NO }, pressed: true }, t0());
+        let (second, inserted) = started(&mut app).unwrap();
+        assert_ne!(first, second);
+        app.on_event(&Event::MouseUp { x, y, button: MouseButton::Left }, t0());
+        assert!(!inserted.is_cancelled(), "the second paste was never pressed, menu={menu}");
+        assert!(!original.is_cancelled());
+        assert!(app.ops.jobs.menu.is_none());
+        click(&mut app, |a| Jobs::cancel_rect(a.ops.jobs.r.rows[1], unscaled));
+        assert!(original.is_cancelled() && !inserted.is_cancelled());
+    }
+}
+
+#[test]
+fn completing_a_job_during_a_menu_press_does_not_replace_pause_with_remove() {
+    let mut app = app_at(r"C:\x");
+    let (id, _) = paste(&mut app);
+    app.toggle_jobs();
+    click(&mut app, |a| Jobs::more_rect(a.ops.jobs.r.rows[0], unscaled));
+    let r = app.ops.jobs.r.menu[1];
+    let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+    app.on_event(&Event::MouseDown { x, y, button: MouseButton::Left, clicks: 1 }, t0());
+    finish(&mut app, id, None);
+    app.on_event(&Event::MouseUp { x, y, button: MouseButton::Left }, t0());
+    assert_eq!(app.job_states().len(), 1);
 }
 
 #[test]

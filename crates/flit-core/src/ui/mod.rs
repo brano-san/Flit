@@ -612,7 +612,7 @@ enum Hit {
     OpsCancel(usize),
     OpsPause(usize),
     OpsMore(usize),
-    OpsMenu(usize),
+    OpsMenu(S),
     Dialog,
     DialogButton(usize),
     DialogCheck,
