@@ -662,6 +662,9 @@ impl VolumeIndex {
 
     fn sort_by_name(&self, fresh: &mut Vec<u32>) {
         const KEYED: usize = if cfg!(test) { 16 } else { 1 << 20 };
+        if fresh.len() < KEYED.min(4096) {
+            return fresh.sort_unstable_by(|&a, &b| self.cmp_name(a, b));
+        }
         if fresh.par_windows(2).all(|w| self.cmp_name(w[0], w[1]) == Ordering::Less) {
             return;
         }
@@ -816,8 +819,10 @@ impl VolumeIndex {
         let (perm, r) = (&self.perms[order as usize], &mut self.ranks[order as usize]);
         room(self.settled, r, n.saturating_sub(r.len()));
         r.resize(n, NONE);
-        for (pos, &i) in perm.iter().enumerate().take(range.end).skip(range.start) {
-            r[i as usize] = pos as u32;
+        if !range.is_empty() {
+            for (pos, &i) in range.clone().zip(&perm[range]) {
+                r[i as usize] = pos as u32;
+            }
         }
     }
 
@@ -943,9 +948,7 @@ impl VolumeIndex {
             let entries = fresh.get_or_insert_with(|| self.changed.iter().copied().filter(|&i| self.listed(i)).collect::<Vec<u32>>());
             if order == Order::Name {
                 rebuild_path = true;
-                if !entries.par_windows(2).all(|w| self.cmp_name(w[0], w[1]) == Ordering::Less) {
-                    self.sort_by_name(entries);
-                }
+                self.sort_by_name(entries);
             } else {
                 entries.par_sort_unstable_by_key(|&i| self.key(order, i));
             }
