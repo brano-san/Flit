@@ -9,6 +9,9 @@ license.workspace = true
 [features]
 profile = ["dep:tracing-tracy"]
 
+[build-dependencies]
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
+
 [dependencies]
 flit-archive.workspace = true
 flit-fileinfo.workspace = true

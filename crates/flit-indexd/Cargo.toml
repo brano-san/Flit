@@ -7,11 +7,13 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-flit-core.workspace = true
 flit-platform.workspace = true
 flit-proto.workspace = true
 flit-search.workspace = true
 crossbeam-channel.workspace = true
+
+[dev-dependencies]
+flit-core.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 flit-platform-windows.workspace = true

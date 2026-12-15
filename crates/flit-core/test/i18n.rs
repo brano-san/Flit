@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::HashSet;
 use std::path::Path;
 
 fn sources() -> String {
@@ -19,9 +20,27 @@ fn sources() -> String {
     all
 }
 
-fn used(src: &str, prefix: &str, name: &str) -> bool {
-    let pat = format!("{prefix}::{name}");
-    src.match_indices(&pat).any(|(at, _)| !src[at + pat.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
+fn used<'a>(src: &'a str, prefix: &str) -> HashSet<&'a str> {
+    src.match_indices(prefix)
+        .map(|(at, _)| {
+            let rest = &src[at + prefix.len()..];
+            &rest[..rest.find(|c| !unicode_ident::is_xid_continue(c)).unwrap_or(rest.len())]
+        })
+        .collect()
+}
+
+#[test]
+fn usage_keeps_whole_keys_and_separates_plural_forms() {
+    let src = "S::TitleLong.t() S::Title_1, P::Title.pick(1) S::Last";
+    assert_eq!(used(src, "S::"), HashSet::from(["TitleLong", "Title_1", "Last"]));
+    assert_eq!(used(src, "P::"), HashSet::from(["Title"]));
+}
+
+#[test]
+fn usage_preserves_unicode_section_names() {
+    let src = "S::GroupCaféTitle.t() P::Group東京Count.pick(2) S::GroupCafe\u{301}Title";
+    assert_eq!(used(src, "S::"), HashSet::from(["GroupCaféTitle", "GroupCafe\u{301}Title"]));
+    assert_eq!(used(src, "P::"), HashSet::from(["Group東京Count"]));
 }
 
 #[test]
@@ -34,7 +53,10 @@ fn every_key_has_a_translation_and_no_file_has_extra_keys() {
 #[test]
 fn every_key_is_used_in_the_code() {
     let src = sources();
-    let unused: Vec<&str> = S::ALL.iter().filter(|s| !used(&src, "S", &format!("{s:?}"))).map(|s| s.key()).chain(P::ALL.iter().filter(|p| !used(&src, "P", &format!("{p:?}"))).map(|p| p.key())).collect();
+    let singles = used(&src, "S::");
+    let plurals = used(&src, "P::");
+    let mut unused: Vec<_> = S::ALL.iter().filter(|s| !singles.contains(format!("{s:?}").as_str())).map(|s| s.key()).collect();
+    unused.extend(P::ALL.iter().filter(|p| !plurals.contains(format!("{p:?}").as_str())).map(|p| p.key()));
     assert!(unused.is_empty(), "unused keys: {unused:?}");
 }
 

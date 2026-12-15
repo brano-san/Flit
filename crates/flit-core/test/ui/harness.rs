@@ -32,7 +32,6 @@ pub(super) fn frame(app: &mut App) {
     app.frame(&mut Gfx::new(Mono, 1024), Instant::now());
 }
 
-#[allow(dead_code)]
 pub(super) fn press(app: &mut App, key: Key, shift: bool) {
     app.on_event(&Event::Key { key, mods: Mods { shift, ..Mods::default() }, pressed: true }, Instant::now());
     frame(app);

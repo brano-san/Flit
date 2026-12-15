@@ -23,6 +23,7 @@ tracing.workspace = true
 [dev-dependencies]
 criterion.workspace = true
 postcard.workspace = true
+unicode-ident = "1"
 
 [[bench]]
 name = "core"

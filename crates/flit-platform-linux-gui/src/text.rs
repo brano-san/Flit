@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use crate::fonts::{self, FontFile, Hinting, Pair};
 use flit_core::hash::FxHashMap;
 use flit_core::text::{FontFamily, FontMetrics, FontStyle, GlyphBitmap, GlyphKey, GlyphMode, ShapedGlyph, ShapedText, Subpixel, TextBackend};

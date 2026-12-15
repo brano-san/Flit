@@ -102,6 +102,15 @@ fn render_parts() -> (flit_platform_windows::D3dRenderer, flit_platform_windows:
 }
 
 #[cfg(target_os = "linux")]
+#[test]
+fn capture_text_exposes_font_readiness_and_hinting() {
+    let mut text = flit_platform_linux_gui::Linux::capture_text();
+    assert!(text.fonts_ready());
+    text.set_hinting(Default::default());
+    assert!(text.fonts_ready());
+}
+
+#[cfg(target_os = "linux")]
 fn render_parts() -> (flit_platform_linux_gui::GlRenderer, impl flit_core::text::TextBackend) {
     use flit_platform_linux_gui::{GlDevice, GlRenderer, Linux};
     let dev = GlDevice::headless().expect("create EGL device");
