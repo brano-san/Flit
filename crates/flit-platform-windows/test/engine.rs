@@ -352,3 +352,55 @@ fn cancellation_after_the_main_file_moves_finishes_its_companion_group() {
         assert_eq!(std::fs::read(flit_platform::std_path(&side_target)).unwrap(), b"metadata");
     });
 }
+
+fn check_cancelled_quick_copy(merge: bool) {
+    use flit_core::provider::{OpCtl, OpReport};
+    let root = crate::test_temp().join(format!("flit-quick-cancel-{merge}-{}", std::process::id()));
+    let source = root.join("from");
+    let dest = root.join("to");
+    let target = if merge { dest.join("from") } else { dest.clone() };
+    std::fs::create_dir_all(&source).unwrap();
+    std::fs::create_dir_all(&target).unwrap();
+    let path = |p: &std::path::Path| FsPath::parse(p.to_str().unwrap()).unwrap();
+    let files: Vec<_> = (0..12)
+        .map(|i| {
+            let name = format!("item-{i}.txt");
+            let from = source.join(&name);
+            std::fs::write(&from, vec![i as u8; 256 * 1024]).unwrap();
+            (path(&from), path(&target.join(name)))
+        })
+        .collect();
+    let items = if merge { vec![path(&source)] } else { files.iter().map(|(from, _)| from.clone()).collect() };
+    let op = FileOp::Copy { items, dest: path(&dest) };
+    let ctl = OpCtl::new(Some(Resolve::Replace));
+    ctl.set_copy_limit(1);
+    let cancel = ctl.clone();
+    let job = Job::new(
+        ctl,
+        Box::new(move |progress| {
+            if progress.bytes > 0 {
+                cancel.cancel();
+            }
+        }),
+        Box::new(|_| panic!("unexpected conflict")),
+    );
+    let out = run(&op, &job);
+    let saved: Pairs = files.into_iter().filter(|(_, to)| exists(to)).collect();
+    std::fs::remove_dir_all(&root).unwrap();
+    assert!(job.cancelled() && out.rest.is_none());
+    assert!(!saved.is_empty() && saved.len() < 12);
+    assert_eq!(job.progress().bytes, saved.len() as u64 * 256 * 1024);
+    assert_eq!(out.items.len(), saved.len());
+    assert!(saved.iter().all(|pair| out.items.contains(pair)));
+    assert!(flit_core::undo::inverse_ops(&OpReport::new(op, out.items)).is_some());
+}
+
+#[test]
+fn cancelled_quick_copy_keeps_undo_for_completed_top_level_files() {
+    check_cancelled_quick_copy(false);
+}
+
+#[test]
+fn cancelled_quick_copy_keeps_undo_for_completed_merged_children() {
+    check_cancelled_quick_copy(true);
+}

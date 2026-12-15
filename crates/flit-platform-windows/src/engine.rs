@@ -392,6 +392,10 @@ fn quick(job: &Job, files: &[(FsPath, FsPath, u64)], across: bool) -> Vec<bool> 
     done.into_iter().map(AtomicBool::into_inner).collect()
 }
 
+fn copied_from(copied: &[bool], start: usize) -> impl Iterator<Item = usize> + '_ {
+    copied.iter().enumerate().skip(start).filter_map(|(i, &done)| done.then_some(i))
+}
+
 pub(crate) struct Engine<'a> {
     bin: bool,
     job: &'a Job,
@@ -818,6 +822,10 @@ impl<'a> Engine<'a> {
         for i in 0..l.len() as u32 {
             if self.stopped() {
                 out.skip();
+                for k in copied_from(&copied, i as usize) {
+                    let name = l.name(k as u32);
+                    out.add(src.join(name), Res::Whole(dst.join(name)));
+                }
                 break;
             }
             let name = l.name(i);
@@ -1049,6 +1057,7 @@ impl<'a> Engine<'a> {
         }
         for (k, item) in items.iter().enumerate() {
             if self.stopped() {
+                self.done.extend(copied_from(&copied, k).map(|i| (items[i].clone(), dest.join(items[i].file_name()))));
                 break;
             }
             let Some(m) = metas[k] else { continue };
