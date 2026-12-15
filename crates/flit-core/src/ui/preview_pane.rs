@@ -723,10 +723,6 @@ impl App {
         self.dirty = true;
     }
 
-    pub fn inspector_look(&self) -> Look {
-        self.preview.look
-    }
-
     pub fn preview_image(&self) -> (u64, Option<&Bitmap>) {
         if let Some(old) = self.preview.previous.as_ref().filter(|_| self.preview.holding) {
             return (old.image_rev, old.image.as_ref());
