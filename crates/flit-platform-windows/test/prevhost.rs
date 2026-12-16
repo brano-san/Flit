@@ -145,6 +145,17 @@ unsafe fn pump_until(done: impl Fn() -> bool) {
     }
 }
 
+unsafe fn descendants(parent: HWND) -> Vec<HWND> {
+    children(parent).into_iter().flat_map(|c| std::iter::once(c).chain(descendants(c))).collect()
+}
+
+unsafe fn inside(window: HWND, pane: HWND) -> bool {
+    let (mut w, mut p) = (RECT::default(), RECT::default());
+    let _ = GetWindowRect(window, &mut w);
+    let _ = GetWindowRect(pane, &mut p);
+    w.left < w.right && w.top < w.bottom && w.left >= p.left && w.top >= p.top && w.right <= p.right && w.bottom <= p.bottom
+}
+
 #[test]
 #[ignore = "needs a desktop and FLIT_HANDLER_FILE, optionally FLIT_HUNG_HANDLER_FILE, with their shell preview handlers installed"]
 fn installed_handlers_open_or_are_kept_out() {
@@ -163,6 +174,8 @@ fn installed_handlers_open_or_are_kept_out() {
             eprintln!("{} opened in {:?}", crate::prevguard::name(&clsid), start.elapsed());
             assert!(!children(host).is_empty() && children(h.stage).is_empty(), "the preview moved out of the stage into the pane");
             assert!(children(host).into_iter().all(|c| answers(c, 1000)));
+            let shown = descendants(host).into_iter().filter(|&w| IsWindowVisible(w).as_bool()).collect::<Vec<_>>();
+            assert!(!shown.is_empty() && shown.iter().all(|&w| inside(w, host)), "every visible window of the preview lies within the pane");
             close(Session { host, gen: 1, path: FsPath::parse(&file).unwrap(), handler: Some(h), media: None, shown: (0.0, 0.0, false) });
             assert!(!crate::prevguard::blocked(&clsid));
         }

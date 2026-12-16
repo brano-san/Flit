@@ -497,7 +497,8 @@ unsafe fn open_handler(clsid: &str, path: &FsPath, host: HWND, bg: u32) -> Resul
         if staged.is_empty() || e.code() == RPC_E_CALL_CANCELED {
             return Err(give_up(clsid, stage, Some(preview), Some(e)));
         }
-        tracing::info!("preview handler {} ({clsid}) refused to move to the Inspector ({}), moving its window directly", crate::prevguard::name(clsid), crate::error_reason(&e));
+        tracing::info!("preview handler {} ({clsid}) refused to move to the Inspector ({}), opening it again there", crate::prevguard::name(clsid), crate::error_reason(&e));
+        return reopen_in(clsid, &id, preview, path, host, stage, bg);
     }
     for child in staged {
         if IsChild(stage, child).as_bool() {
@@ -505,6 +506,23 @@ unsafe fn open_handler(clsid: &str, path: &FsPath, host: HWND, bg: u32) -> Resul
         }
     }
     let _ = calling(|| preview.SetRect(&rc));
+    Ok(Handler { preview, stage, clsid: clsid.to_owned() })
+}
+
+unsafe fn reopen_in(clsid: &str, id: &windows::core::GUID, staged: IPreviewHandler, path: &FsPath, host: HWND, stage: HWND, bg: u32) -> Result<Handler, OpenError> {
+    let rc = &client(host);
+    if let Err(e) = calling(|| staged.Unload()) {
+        return Err(give_up(clsid, stage, Some(staged), Some(e)));
+    }
+    drop(staged);
+    let preview: IPreviewHandler = match calling(|| CoCreateInstance(id, None, CLSCTX_LOCAL_SERVER)) {
+        Ok(preview) => preview,
+        Err(e) => return Err(give_up(clsid, stage, None, Some(e))),
+    };
+    if let Err(e) = calling(|| preview_in(&preview, path, host, rc, bg)) {
+        let _ = calling(|| preview.Unload());
+        return Err(give_up(clsid, stage, None, Some(e)));
+    }
     Ok(Handler { preview, stage, clsid: clsid.to_owned() })
 }
 
