@@ -17,6 +17,8 @@ mod zipped;
 
 pub(crate) const EXTENSIONS: &[&str] = &["epub", "kepub", "fb2", "fbz", "fb3", "xps", "oxps", "cbz", "cbr", "cb7", "cbt", "mobi", "azw", "azw3", "azw4", "prc", "pdb", "kfx", "lrf", "lit", "chm", "djvu", "djv"];
 
+pub(crate) use epub::text as epub_text;
+
 pub(crate) fn handles(ext: &[u8]) -> bool {
     EXTENSIONS.iter().any(|e| e.as_bytes() == ext)
 }

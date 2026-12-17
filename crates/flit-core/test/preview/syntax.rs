@@ -115,3 +115,33 @@ fn non_ascii_is_safe() {
     let t = tokens("rs", line);
     assert_eq!(t.last().unwrap().1, Tone::Comment);
 }
+
+#[test]
+fn languages_that_were_plain_text_get_keywords_and_comments() {
+    let tone = |ext: &str, line: &str, word: &str| tokens(ext, line).into_iter().find(|(t, _)| t.trim() == word).map(|(_, tone)| tone);
+    for (ext, line, keyword, comment) in [
+        ("hs", "module Main where -- entry", "module", "-- entry"),
+        ("ex", "defmodule Greeter do # greet", "defmodule", "# greet"),
+        ("clj", "(defn greet [name] ; hello", "defn", "; hello"),
+        ("fs", "let answer = 42 // the answer", "let", "// the answer"),
+        ("graphql", "query Hero { name } # hero", "query", "# hero"),
+        ("proto", "message Point { int32 x = 1; } // point", "message", "// point"),
+        ("r", "greet <- function(name) # hi", "function", "# hi"),
+        ("pl", "my $name = shift; # name", "my", "# name"),
+        ("vb", "Dim count As Integer ' count", "Dim", "' count"),
+        ("asm", "mov eax, 1 ; exit code", "mov", "; exit code"),
+        ("tex", "\\section{Intro} % first", "\\section", "% first"),
+        ("http", "GET https://example.com/api HTTP/1.1", "GET", ""),
+    ] {
+        assert_eq!(crate::preview::kind(ext.as_bytes()), crate::preview::Kind::Code(by_ext(ext).unwrap()), "{ext}");
+        assert_eq!(tone(ext, line, keyword), Some(Tone::Keyword), "{ext}: {keyword}");
+        if !comment.is_empty() {
+            assert_eq!(tone(ext, line, comment), Some(Tone::Comment), "{ext}: {comment}");
+        }
+    }
+    assert_eq!(tokens("rst", "=====").last().map(|t| t.1), Some(Tone::Keyword));
+    assert_eq!(tokens("rst", ".. note:: careful").last().map(|t| t.1), Some(Tone::Comment));
+    assert!(tokens("rst", "Use ``flit --help`` here...").iter().any(|(t, tone)| t == "``flit --help``" && *tone == Tone::String));
+    assert!(SYNTAXES[by_ext("tex").unwrap() as usize].prose && SYNTAXES[by_ext("rst").unwrap() as usize].prose);
+    assert!(crate::preview::build(crate::preview::kind(b"rst"), b"Title\n=====\n").wrap, "prose wraps like text");
+}

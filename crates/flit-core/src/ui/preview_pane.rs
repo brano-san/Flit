@@ -236,6 +236,7 @@ enum Pretty {
 struct Host {
     gen: u64,
     placed: Option<Rect>,
+    hole: Option<Rect>,
     video: bool,
     handler: bool,
     started: bool,

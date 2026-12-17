@@ -1,6 +1,6 @@
 [package]
 name = "flit-archive"
-description = "Flit archives: ZIP, 7z, TAR, GZip and RAR as folders, safe extraction, compression, name encodings"
+description = "Flit archives: ZIP, 7z, TAR, GZip, Zstandard, XZ, BZip2 and RAR as folders, safe extraction, compression, name encodings"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -17,6 +17,8 @@ sevenz-rust2 = { version = "0.24", default-features = false, features = ["aes256
 tar = { version = "0.4", default-features = false }
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 ruzstd = { version = "0.9", default-features = false, features = ["std"] }
+lzma-rust2 = { version = "0.23", default-features = false, features = ["std", "xz"] }
+bzip2 = "0.6"
 crc32fast.workspace = true
 encoding_rs = "0.8.35"
 delharc = "0.8"
@@ -33,6 +35,7 @@ workspace = true
 
 [dev-dependencies]
 criterion.workspace = true
+lzma-rust2 = { version = "0.23", default-features = false, features = ["std", "xz", "encoder"] }
 
 [[bench]]
 name = "headers"

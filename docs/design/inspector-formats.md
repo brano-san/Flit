@@ -1,16 +1,17 @@
 # Форматы инспектора
 
-Карта охватывает 412 расширений и составных суффиксов из реестров Flit и распространённых семейств без отдельного декодера. Регистр не важен. Пользовательские каталоги не сканируются. Источники правил — [ядро](../../crates/flit-core/src/preview.rs), [синтаксисы](../../crates/flit-core/src/preview/syntax.rs), [воркер](../../crates/flit/src/preview.rs), [метаданные](../../crates/flit-fileinfo/src/lib.rs) и [архивы](../../crates/flit-core/src/archive.rs).
+Карта охватывает 424 расширения и составных суффиксов из реестров Flit и распространённых семейств без отдельного декодера. Регистр не важен. Пользовательские каталоги не сканируются. Источники правил — [ядро](../../crates/flit-core/src/preview.rs), [синтаксисы](../../crates/flit-core/src/preview/syntax.rs), [воркер](../../crates/flit/src/preview.rs), [метаданные](../../crates/flit-fileinfo/src/lib.rs) и [архивы](../../crates/flit-core/src/archive.rs).
 
 | Расширения | Представление |
 | --- | --- |
-| azw, azw3, azw4, cb7, cbr, cbt, cbz, chm, djv, djvu, epub, fb2, fb3, fbz, kepub, kfx, lit, lrf, mobi, oxps, pdb, prc, xps | Книга или комикс, обложка и метаданные |
+| epub, kepub | Книга: название, автор, оглавление и текст первых глав, при DRM только оглавление |
+| azw, azw3, azw4, cb7, cbr, cbt, cbz, chm, djv, djvu, fb2, fb3, fbz, kfx, lit, lrf, mobi, oxps, pdb, prc, xps | Книга или комикс, обложка и метаданные |
 | cer, crt, der, p7b, p7c, p7m, p7s, pem | Сертификаты и подписи, сведения без чтения закрытого ключа |
 | ax, axf, cpl, dll, drv, efi, elf, exe, ko, ko.xz, ko.zst, mui, node, o, ocx, scr, so, sys, winmd | Сведения PE или ELF при наличии данных |
 | pdf | Страницы PDF, затем системный обработчик |
 | svg, svgz | Векторная графика, затем XML или карточка |
 | arw, cr2, dng, nef, nrw, orf, pef, rw2, sr2 | Встроенный снимок RAW, затем декодер Windows или карточка |
-| avif, bmp, dds, dib, gif, heic, heif, ico, jfif, jpe, jpeg, jpg, jxl, jxr, png, tif, tiff, wdp, webp | Растр через платформенный декодер |
+| avif, bmp, dds, dib, gif, heic, heif, ico, jfif, jpe, jpeg, jpg, jxl, jxr, png, tif, tiff, wdp, webp | Растр через платформенный декодер, у ICO из PNG-кадров самый большой кадр |
 | aac, ac3, aif, aiff, alac, amr, ape, caf, dts, eac3, flac, m4a, m4b, mid, midi, mka, mp3, oga, ogg, opus, wav, weba, wma, wv | Звук, постер и управление воспроизведением |
 | 3g2, 3gp, asf, avi, divx, f4v, flv, m2t, m2ts, m2v, m4v, mkv, mov, mp4, mpeg, mpg, mts, ogv, vob, webm, wmv | Видео и управление воспроизведением |
 | markdown, md, mdown, mdx, mkd | Документ Markdown |
@@ -20,7 +21,7 @@
 | m3u, m3u8 | Список треков с приглушёнными директивами |
 | lrc, srt, vtt | Субтитры с выделенными временными метками |
 | ics, vcard, vcf, vcs | Контакты и календарь с выделенными именами полей |
-| adoc, apacheconf, asciidoc, asm, ass, bib, clj, crc, cue, diz, edn, elm, ex, exs, fs, fsx, gd, gitattributes, gitignore, glsl, gql, graphql, hcl, hlsl, hs, http, jl, lst, md5, mount, nfo, nim, org, out, pas, pl, pls, pm, po, pot, proto, r, readme, rst, rules, s, sbv, service, sfv, sha1, sha256, sha512, smi, sol, ssa, tcl, tex, text, tf, tfvars, timer, txt, v, vb, vbs, vhd, zig | Обычный текст с проверкой строки запуска |
+| adoc, apacheconf, asciidoc, ass, crc, cue, diz, elm, gd, gitattributes, gitignore, glsl, hcl, hlsl, jl, lst, md5, mount, nfo, nim, org, out, pas, pls, po, pot, readme, rules, sbv, service, sfv, sha1, sha256, sha512, smi, sol, ssa, tcl, text, tf, tfvars, timer, txt, v, vhd, zig | Обычный текст с проверкой строки запуска |
 | rs | Подсветка Rust |
 | c, cc, cpp, cxx, frag, fx, h, hh, hpp, hxx, inl, ino, m, mm, vert | Подсветка C/C++ |
 | cs, csx | Подсветка C# |
@@ -35,7 +36,8 @@
 | bat, cmd | Подсветка Batch |
 | sql | Подсветка SQL |
 | lua | Подсветка Lua |
-| geojson, har, ipynb, json, json5, jsonc, jsonl, ndjson, webmanifest | Дерево и подсвеченный оригинал JSON |
+| geojson, har, json, json5, jsonc, jsonl, ndjson, webmanifest | Дерево и подсвеченный оригинал JSON |
+| ipynb | Ноутбук: ячейки Markdown, подсвеченный код на языке ядра и текстовые выводы, оригинал в виде дерева JSON |
 | htm, html, shtml, xhtml | Режим чтения и подсвеченный оригинал HTML |
 | lock, toml | Подсветка TOML |
 | yaml, yml | Подсветка YAML |
@@ -46,15 +48,30 @@
 | mak, make, mk | Подсветка Make |
 | containerfile, dockerfile | Подсветка Dockerfile |
 | cmake | Подсветка CMake |
-| 7z, aar, apk, appx, appxbundle, ear, gz, jar, lha, lzh, msix, msixbundle, nupkg, rar, tar, tar.gz, tar.zst, tgz, tzst, vsix, war, xpi, zip, zst | Список содержимого архива |
+| hs, lhs | Подсветка Haskell |
+| ex, exs | Подсветка Elixir |
+| clj, cljc, cljs, edn | Подсветка Clojure |
+| fs, fsi, fsx | Подсветка F# |
+| gql, graphql | Подсветка GraphQL |
+| proto | Подсветка Protocol Buffers |
+| r | Подсветка R |
+| pl, pm | Подсветка Perl |
+| bas, vb, vbs | Подсветка Visual Basic |
+| asm, s | Подсветка ассемблера |
+| bib, sty, tex | Подсветка TeX с переносом строк |
+| rst | Заголовки, директивы и литералы reStructuredText с переносом строк |
+| http, rest | Подсветка запросов HTTP |
+| 7z, aar, apk, appx, appxbundle, bz2, ear, gz, jar, lha, lzh, msix, msixbundle, nupkg, rar, tar, tar.bz2, tar.gz, tar.xz, tar.zst, tbz, tbz2, tgz, txz, tzst, vsix, war, xpi, xz, zip, zst | Список содержимого архива |
 | lnk | Цель ярлыка |
-| doc, docm, docx, dotx, eml, key, msg, numbers, odp, ods, odt, one, pages, ppt, pptm, pptx, pub, vsdx, xls, xlsm, xlsx | Системный просмотр документа при наличии обработчика |
+| eml | Письмо: заголовки, тело (HTML вместо простого текста, если есть оба) и список вложений с размерами |
+| doc, docm, docx, dotx, key, msg, numbers, odp, ods, odt, one, pages, ppt, pptm, pptx, pub, vsdx, xls, xlsm, xlsx | Системный просмотр документа при наличии обработчика |
 | cab, cat, msi, msm, msp | Обработчик ОС либо карточка со свойствами и доступной подписью |
-| accdb, ai, bak, bin, blend, bz2, dat, db, deb, dmg, dwg, dxf, feather, glb, gltf, img, iso, lz4, mdb, obj, otf, parquet, psd, rpm, sketch, sqlite, sqlite3, stl, tmp, torrent, ttf, vhdx, vmdk, woff, woff2, xcf, xz | Обработчик ОС либо карточка, для малых файлов также проверка на текст |
+| db, sqlite, sqlite3 | Таблицы базы SQLite: столбцы, первые 60 строк и число строк каждой, список представлений |
+| accdb, ai, bak, bin, blend, dat, deb, dmg, dwg, dxf, feather, glb, gltf, img, iso, lz4, mdb, obj, otf, parquet, psd, rpm, sketch, stl, tmp, torrent, ttf, vhdx, vmdk, woff, woff2, xcf | Обработчик ОС, затем проверка содержимого: текст, база SQLite, карточка программы или эскиза, иначе шестнадцатеричный дамп |
 
 Известные имена без обычного расширения уточняют синтаксис. Это makefile, gnumakefile, dockerfile, containerfile, cmakelists.txt, gemfile, rakefile, podfile, vagrantfile, brewfile, guardfile, fastfile, jenkinsfile, pkgbuild, apkbuild, .bash_profile, .bash_aliases, .bash_logout, .zprofile, .zshenv, .zlogin, .kshrc, .xprofile, .xinitrc, .gitmodules, .npmrc, .pypirc, .flake8. Суффиксы ts и mts неоднозначны. Для ts сохранён TypeScript, для mts приоритет имеет видео.
 
-Кнопка `</>` переключает текущий файл между оформленным видом и оригиналом. Она стоит перед инструментами текущего вида и сохраняет положение при переключении. Доступна для Markdown, RTF, SVG и SVGZ, таблиц CSV и TSV, FB2, EML, JSON и HTML. Для SVGZ виден распакованный XML. Команда форматирования доступна в нижней строке оригинала для строгого JSON и при обычном просмотре YAML, TOML и XML.
+Кнопка `</>` переключает текущий файл между оформленным видом и оригиналом. Она стоит перед инструментами текущего вида и сохраняет положение при переключении. Доступна для Markdown, RTF, SVG и SVGZ, таблиц CSV и TSV, FB2, EML, JSON, ноутбуков IPYNB и HTML. Для SVGZ виден распакованный XML. Команда форматирования доступна в нижней строке оригинала для строгого JSON и при обычном просмотре YAML, TOML и XML.
 
 В настройках окна параметр `windows.inspector_view` задаёт вид при выборе файла. По умолчанию используется `rendered`, значение `original` запрашивает исходный текст. Текущий вид участвует в проверке кэша. При переключении отменяются незавершённые запросы прежнего вида. Удержание предыдущего кадра, масштаб текста, полосы прокрутки и фильтр работают в обоих видах.
 
@@ -76,4 +93,4 @@
 
 Для CSV принимаются запятая и точка с запятой, для TSV табуляция. Первая строка становится заголовком. Неровные строки, многострочные поля, таблицы шире 24 столбцов или длиннее 256 строк остаются текстом. Общий предел текстового предпросмотра составляет 64 КиБ входа и 10 тысяч символов. Ссылки из плейлистов не загружаются.
 
-Для неизвестных суффиксов работает системный обработчик, затем для файлов до 500 КиБ проверка на текст и в остальных случаях карточка. Наличие обработчиков и кодеков зависит от системы. Сведения о программах и подписях зависят от содержимого и доступны в базовом виде. Файл только в облаке требует явной загрузки. У элементов внутри архива остаётся приглашение извлечь файл.
+Для неизвестных суффиксов работает системный обработчик, затем проверка первых 500 КиБ содержимого. Файл до 500 КиБ, целиком разбираемый как JSON, становится деревом, другой текст показывается текстом, у большего файла видно начало. Файл с заголовком SQLite показывается таблицами независимо от расширения. Программа, книга или файл с эскизом оболочки получают карточку, прочие двоичные данные показываются шестнадцатеричным дампом первых 1920 байт: смещение, байты и печатные символы. Наличие обработчиков и кодеков зависит от системы. Сведения о программах и подписях зависят от содержимого и доступны в базовом виде. Файл только в облаке требует явной загрузки. У элементов внутри архива остаётся приглашение извлечь файл.

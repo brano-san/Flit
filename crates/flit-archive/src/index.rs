@@ -259,9 +259,46 @@ pub(crate) fn zst_file(path: &Path) -> Result<crate::zstd::ZstdReader<BufReader<
     Ok(crate::zstd::reader(BufReader::new(File::open(path).map_err(io_error)?)))
 }
 
+const XZ_MEMORY_KB: u32 = 256 * 1024;
+const XZ_MAGIC: [u8; 6] = [0xfd, b'7', b'z', b'X', b'Z', 0];
+
+pub(crate) fn stream<R: Read + 'static>(format: Format, source: R) -> Box<dyn Read> {
+    let source = BufReader::new(source);
+    match format {
+        Format::Xz | Format::TarXz => Box::new(lzma_rust2::XzReader::new_mem_limit(source, true, XZ_MEMORY_KB)),
+        Format::Bz2 | Format::TarBz2 => Box::new(bzip2::read::MultiBzDecoder::new(source)),
+        Format::Zst | Format::TarZst => Box::new(crate::zstd::reader(source)),
+        _ => Box::new(flate2::read::MultiGzDecoder::new(source)),
+    }
+}
+
+pub(crate) fn stream_file(format: Format, path: &Path) -> Result<Box<dyn Read>, PlatformError> {
+    Ok(stream(format, File::open(path).map_err(io_error)?))
+}
+
+fn stream_has_tar(format: Format, path: &Path) -> bool {
+    let mut head = [0u8; 512];
+    stream_file(format, path).is_ok_and(|mut r| r.read_exact(&mut head).is_ok()) && &head[257..262] == b"ustar"
+}
+
+fn stream_counted(format: Format, path: &Path, len: u64) -> Option<u64> {
+    const COUNT_LIMIT: u64 = 32 << 20;
+    (len <= COUNT_LIMIT).then(|| stream_file(format, path).ok().and_then(|mut r| std::io::copy(&mut r, &mut std::io::sink()).ok())).flatten()
+}
+
+fn tar_of(single: Format) -> Format {
+    match single {
+        Format::Xz => Format::TarXz,
+        _ => Format::TarBz2,
+    }
+}
+
 pub fn sniff(path: &Path, name: &[u8]) -> Result<Format, PlatformError> {
     let mut f = File::open(path).map_err(io_error)?;
-    sniff_reader(&mut f, name)
+    match sniff_reader(&mut f, name)? {
+        single @ (Format::Xz | Format::Bz2) if archive::format_of(name) == Some(tar_of(single)) || stream_has_tar(single, path) => Ok(tar_of(single)),
+        format => Ok(format),
+    }
 }
 
 fn sniff_reader(f: &mut (impl Read + Seek), name: &[u8]) -> Result<Format, PlatformError> {
@@ -275,6 +312,8 @@ fn sniff_reader(f: &mut (impl Read + Seek), name: &[u8]) -> Result<Format, Platf
         [0x1f, 0x8b, ..] => Format::Gz,
         [0x28, 0xb5, 0x2f, 0xfd, ..] if archive::format_of(name) == Some(Format::TarZst) || zst_has_tar(f) => Format::TarZst,
         [0x28, 0xb5, 0x2f, 0xfd, ..] => Format::Zst,
+        _ if head.starts_with(&XZ_MAGIC) => Format::Xz,
+        [b'B', b'Z', b'h', b'1'..=b'9', ..] => Format::Bz2,
         _ if head.len() >= 262 && &head[257..262] == b"ustar" => Format::Tar,
         [b'P', b'K', ..] => Format::Zip,
         [_, _, b'-', b'l', b'h' | b'z', _, b'-', ..] => Format::Lzh,
@@ -359,6 +398,11 @@ fn build(archive: &FsPath, path: &Path, len: u64, offset_min: i32) -> Result<Ind
         Format::Tar => (tar_index(crate::member::seekable_tar(path)?.entries_with_seek())?, None),
         Format::TarGz => (tar_index(tar::Archive::new(flate2::read::MultiGzDecoder::new(BufReader::new(File::open(path).map_err(io_error)?))).entries())?, None),
         Format::TarZst => (tar_index(tar::Archive::new(zst_file(path)?).entries())?, None),
+        Format::TarXz | Format::TarBz2 => (tar_index(tar::Archive::new(stream_file(format, path)?).entries())?, None),
+        Format::Xz | Format::Bz2 => {
+            let modified = std::fs::metadata(path).ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| unix_ticks(d.as_secs() as i64));
+            (vec![Raw { name: archive::stem(archive.file_name()).to_vec(), utf8: false, size: stream_counted(format, path, len).unwrap_or(0), modified, dir: false, mode: None, link: false }], None)
+        }
         Format::Rar => (rar_index(path, password.as_ref(), offset_min)?, None),
         Format::Lzh => (lzh_index(path, offset_min)?, None),
         Format::Zst => {
@@ -384,7 +428,7 @@ fn build(archive: &FsPath, path: &Path, len: u64, offset_min: i32) -> Result<Ind
     }
     let legacy = chosen.or(detected);
     let unpacked = raws.iter().filter(|r| !r.dir).fold(0u64, |total, r| total.saturating_add(r.size));
-    let mut index = Index { format, items: Vec::with_capacity(raws.len()), rejected: Vec::new(), declared: !matches!(format, Format::Gz | Format::Zst), entries: raws.len(), packed: len, unpacked, sevenz, links: Vec::new(), legacy };
+    let mut index = Index { format, items: Vec::with_capacity(raws.len()), rejected: Vec::new(), declared: !matches!(format, Format::Gz | Format::Zst | Format::Xz | Format::Bz2), entries: raws.len(), packed: len, unpacked, sevenz, links: Vec::new(), legacy };
     for (ordinal, r) in raws.into_iter().enumerate() {
         let text = entry_text(&r.name, r.utf8, legacy);
         let zip_name = if format == Format::Zip {

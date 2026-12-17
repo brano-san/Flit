@@ -103,6 +103,7 @@ preview_size = "Розмір ескізу"
 hertz = "{value} Гц"
 kbps = "{value} кбіт/с"
 document = "Документ"
+presentation = "Презентація"
 
 [view]
 title = "Типовий вигляд"
@@ -131,3 +132,15 @@ images = "Зображення"
 scripts = "Скрипти"
 tables = "Таблиці"
 forms = "Форми"
+
+[document]
+from = "Від"
+to = "Кому"
+cc = "Копія"
+date = "Дата"
+subject = "Тема"
+attachments = "Вкладення"
+contents = "Зміст"
+rows = ["{n} рядок", "{n} рядки", "{n} рядків"]
+first_rows = ["Перший {n} рядок із {total}", "Перші {n} рядки з {total}", "Перші {n} рядків із {total}"]
+views = "Подання"

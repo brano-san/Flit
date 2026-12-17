@@ -23,48 +23,66 @@ fn wide_str(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
 
+const ICON_FILE_LIMIT: u64 = 16 << 20;
+
 pub(crate) fn decode_image(path: &FsPath, max: u32) -> Option<Bitmap> {
     unsafe {
         let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
         let name = path.to_wide(true);
-        let decoder = factory.CreateDecoderFromFilename(PCWSTR(name.as_ptr()), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand).ok()?;
-        let frame = decoder.GetFrame(0).ok()?;
-        let (mut w, mut h) = (0u32, 0u32);
-        frame.GetSize(&mut w, &mut h).ok()?;
-        if w == 0 || h == 0 {
-            return None;
-        }
-        let (sw, sh) = flit_core::preview::raster_dimensions(w, h, max);
-        let reduced = reduce(&factory, &frame, (w, h), (sw, sh));
-        let scaler = factory.CreateBitmapScaler().ok()?;
-        match &reduced {
-            Some(b) => scaler.Initialize(b, sw, sh, WICBitmapInterpolationModeFant).ok()?,
-            None => scaler.Initialize(&frame, sw, sh, WICBitmapInterpolationModeFant).ok()?,
-        }
-        let mut source: IWICBitmapSource = scaler.into();
-        let turn = match orientation(&frame) {
-            2 => WICBitmapTransformFlipHorizontal,
-            3 => WICBitmapTransformRotate180,
-            4 => WICBitmapTransformFlipVertical,
-            5 => WICBitmapTransformOptions(WICBitmapTransformRotate90.0 | WICBitmapTransformFlipHorizontal.0),
-            6 => WICBitmapTransformRotate90,
-            7 => WICBitmapTransformOptions(WICBitmapTransformRotate270.0 | WICBitmapTransformFlipHorizontal.0),
-            8 => WICBitmapTransformRotate270,
-            _ => WICBitmapTransformRotate0,
-        };
-        if turn != WICBitmapTransformRotate0 {
-            let rot = factory.CreateBitmapFlipRotator().ok()?;
-            rot.Initialize(&source, turn).ok()?;
-            source = rot.into();
-        }
-        let conv = factory.CreateFormatConverter().ok()?;
-        conv.Initialize(&source, &GUID_WICPixelFormat32bppPRGBA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).ok()?;
-        let (mut width, mut height) = (0u32, 0u32);
-        conv.GetSize(&mut width, &mut height).ok()?;
-        let mut rgba = vec![0u8; (width * height * 4) as usize];
-        conv.CopyPixels(std::ptr::null(), width * 4, &mut rgba).ok()?;
-        Some(Bitmap { width, height, rgba })
+        let decoded = factory.CreateDecoderFromFilename(PCWSTR(name.as_ptr()), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand).ok().and_then(|decoder| decode_first(&factory, &decoder, max));
+        decoded.or_else(|| decode_icon(&factory, path, max))
     }
+}
+
+unsafe fn decode_icon(factory: &IWICImagingFactory, path: &FsPath, max: u32) -> Option<Bitmap> {
+    use std::io::Read;
+    let file = std::fs::File::open(crate::fileops::std_path(path)).ok()?;
+    let mut bytes = Vec::new();
+    file.take(ICON_FILE_LIMIT).read_to_end(&mut bytes).ok()?;
+    let png = flit_core::preview::icon_png(&bytes)?;
+    let stream = factory.CreateStream().ok()?;
+    stream.InitializeFromMemory(png).ok()?;
+    let decoder = factory.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand).ok()?;
+    decode_first(factory, &decoder, max)
+}
+
+unsafe fn decode_first(factory: &IWICImagingFactory, decoder: &IWICBitmapDecoder, max: u32) -> Option<Bitmap> {
+    let frame = decoder.GetFrame(0).ok()?;
+    let (mut w, mut h) = (0u32, 0u32);
+    frame.GetSize(&mut w, &mut h).ok()?;
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let (sw, sh) = flit_core::preview::raster_dimensions(w, h, max);
+    let reduced = reduce(factory, &frame, (w, h), (sw, sh));
+    let scaler = factory.CreateBitmapScaler().ok()?;
+    match &reduced {
+        Some(b) => scaler.Initialize(b, sw, sh, WICBitmapInterpolationModeFant).ok()?,
+        None => scaler.Initialize(&frame, sw, sh, WICBitmapInterpolationModeFant).ok()?,
+    }
+    let mut source: IWICBitmapSource = scaler.into();
+    let turn = match orientation(&frame) {
+        2 => WICBitmapTransformFlipHorizontal,
+        3 => WICBitmapTransformRotate180,
+        4 => WICBitmapTransformFlipVertical,
+        5 => WICBitmapTransformOptions(WICBitmapTransformRotate90.0 | WICBitmapTransformFlipHorizontal.0),
+        6 => WICBitmapTransformRotate90,
+        7 => WICBitmapTransformOptions(WICBitmapTransformRotate270.0 | WICBitmapTransformFlipHorizontal.0),
+        8 => WICBitmapTransformRotate270,
+        _ => WICBitmapTransformRotate0,
+    };
+    if turn != WICBitmapTransformRotate0 {
+        let rot = factory.CreateBitmapFlipRotator().ok()?;
+        rot.Initialize(&source, turn).ok()?;
+        source = rot.into();
+    }
+    let conv = factory.CreateFormatConverter().ok()?;
+    conv.Initialize(&source, &GUID_WICPixelFormat32bppPRGBA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).ok()?;
+    let (mut width, mut height) = (0u32, 0u32);
+    conv.GetSize(&mut width, &mut height).ok()?;
+    let mut rgba = vec![0u8; (width * height * 4) as usize];
+    conv.CopyPixels(std::ptr::null(), width * 4, &mut rgba).ok()?;
+    Some(Bitmap { width, height, rgba })
 }
 
 unsafe fn reduce(factory: &IWICImagingFactory, frame: &IWICBitmapFrameDecode, (w, h): (u32, u32), (sw, sh): (u32, u32)) -> Option<IWICBitmap> {
@@ -304,8 +322,10 @@ pub(crate) fn handler(ext: &[u8]) -> Option<String> {
     let mut len = buf.len() as u32;
     let hr = unsafe { AssocQueryStringW(ASSOCF_NOTRUNCATE, ASSOCSTR_SHELLEXTENSION, PCWSTR(assoc.as_ptr()), PREVIEW_HANDLER, Some(PWSTR(buf.as_mut_ptr())), &mut len) };
     let n = buf.iter().position(|&c| c == 0).unwrap_or(0);
-    (hr.is_ok() && n > 0).then(|| String::from_utf16_lossy(&buf[..n])).filter(|clsid| !crate::prevguard::blocked(clsid))
+    (hr.is_ok() && n > 0).then(|| String::from_utf16_lossy(&buf[..n])).filter(|clsid| !clsid.eq_ignore_ascii_case(TEXT_PREVIEWER) && !crate::prevguard::blocked(clsid))
 }
+
+const TEXT_PREVIEWER: &str = "{1531D583-8375-4D3F-B5FB-D23BBD169F22}";
 
 fn quick_look() -> Option<std::path::PathBuf> {
     let local = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from);

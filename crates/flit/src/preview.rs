@@ -2,6 +2,7 @@ pub(crate) mod pretty;
 pub(crate) mod svg;
 mod child;
 pub(crate) mod info;
+pub(crate) mod document;
 mod raw;
 mod input;
 
@@ -128,13 +129,36 @@ fn other<S: Shell>(shell: &mut S, req: &PreviewRequest, ext: &[u8]) -> Option<Pr
     if let Some(clsid) = shell.preview_handler(ext) {
         return Some(PreviewData::Handler(clsid));
     }
-    if req.size <= SNIFF_LIMIT {
-        let bytes = head(&req.path, SNIFF_LIMIT as usize)?;
-        if !preview::looks_binary(&bytes) {
-            return Some(PreviewData::Doc(preview::build(Kind::Text, &bytes[..bytes.len().min(TEXT_BYTES)])));
+    let bytes = head(&req.path, SNIFF_LIMIT as usize)?;
+    let current = || req.cancel.is_current(req.gen);
+    if bytes.starts_with(preview::document::SQLITE_MAGIC) {
+        if let Some(doc) = document::read(&req.path, current).and_then(|extract| extract.into_doc(current)) {
+            return Some(PreviewData::Doc(doc));
+        }
+        if !current() {
+            return None;
         }
     }
-    Some(basic(shell, req, None))
+    if preview::looks_binary(&bytes) {
+        let poster = shell.poster(&req.path, POSTER_PX);
+        let described = bytes.starts_with(b"MZ") || bytes.starts_with(b"\x7fELF") || flit_fileinfo::kind_of_name(req.path.file_name()).is_some();
+        if poster.is_some() || described {
+            return Some(PreviewData::Basic { poster, note: None });
+        }
+        return Some(PreviewData::Doc(preview::hex_doc(&bytes, req.size)));
+    }
+    let whole = req.size <= SNIFF_LIMIT;
+    if whole && bytes.iter().find(|b| !b.is_ascii_whitespace()).is_some_and(|&b| b == b'{' || b == b'[') {
+        match preview::json::parse(&bytes, b"json", current) {
+            Ok(tree) => return Some(PreviewData::Json(tree)),
+            Err(preview::json::Error::Cancelled) => return None,
+            Err(_) => {}
+        }
+    }
+    let shown = &bytes[..bytes.len().min(TEXT_BYTES)];
+    let mut doc = preview::build(Kind::Text, shown);
+    doc.truncated |= !whole || shown.len() < bytes.len();
+    Some(PreviewData::Doc(doc))
 }
 
 const SIGNED: [&[u8]; 12] = [b"msi", b"msp", b"msm", b"msix", b"msixbundle", b"appx", b"appxbundle", b"cab", b"cat", b"ps1", b"psm1", b"psd1"];
@@ -284,12 +308,32 @@ pub fn load<S: Shell>(shell: &mut S, req: &PreviewRequest) -> Option<PreviewData
         return Some(PreviewData::Props(shell.properties(&req.path)));
     }
     let ext = extension(&req.path);
+    let current = || req.cancel.is_current(req.gen);
+    if req.kind != Kind::Source && ext.eq_ignore_ascii_case(b"ipynb") && req.size <= preview::PRETTY_FILE_LIMIT {
+        let limit = preview::PRETTY_FILE_LIMIT as usize;
+        if let Some(doc) = head(&req.path, limit + 1).filter(|bytes| bytes.len() <= limit).and_then(|bytes| preview::notebook::doc(&bytes)) {
+            return current().then_some(PreviewData::Doc(doc));
+        }
+    }
+    if req.kind != Kind::Source && ext.eq_ignore_ascii_case(b"eml") {
+        let limit = preview::mail::MAIL_BYTES;
+        let bytes = head(&req.path, limit + 1)?;
+        return preview::mail::doc(&bytes[..bytes.len().min(limit)], bytes.len() > limit, current).map(PreviewData::Doc);
+    }
     if matches!(req.kind, Kind::Source | Kind::Code(_)) && (preview::is_html(ext) || preview::is_json(preview::kind(ext))) {
         let data = structured(req, ext);
         return req.cancel.is_current(req.gen).then(|| data.unwrap_or_else(cannot_open));
     }
     let render_file = !matches!(req.kind, Kind::Folder | Kind::Source);
     if render_file && is_ours(ext) {
+        if ext.eq_ignore_ascii_case(b"epub") || ext.eq_ignore_ascii_case(b"kepub") {
+            if let Some(doc) = document::read(&req.path, current).and_then(|extract| extract.into_doc(current)) {
+                return Some(PreviewData::Doc(doc));
+            }
+            if !current() {
+                return None;
+            }
+        }
         return Some(PreviewData::Basic { poster: None, note: None });
     }
     if render_file && ext.eq_ignore_ascii_case(b"pdf") {
@@ -346,7 +390,8 @@ pub fn load<S: Shell>(shell: &mut S, req: &PreviewRequest) -> Option<PreviewData
                 PreviewPicture::Failed => cannot_open(),
             })
         }
-        Kind::Audio | Kind::Video => Some(PreviewData::Media { video: req.kind == Kind::Video, poster: shell.poster(&req.path, POSTER_PX) }),
+        Kind::Audio => Some(PreviewData::Media { video: false, poster: shell.poster(&req.path, POSTER_PX) }),
+        Kind::Video => Some(PreviewData::Media { video: true, poster: shell.poster(&req.path, req.px.max(POSTER_PX)) }),
         Kind::Rtf => match shell.preview_handler(ext) {
             Some(clsid) => Some(PreviewData::Handler(clsid)),
             None => Some(PreviewData::Doc(preview::build(Kind::Rtf, &head(&req.path, RTF_BYTES)?))),

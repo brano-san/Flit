@@ -103,6 +103,7 @@ preview_size = "Preview size"
 hertz = "{value} Hz"
 kbps = "{value} kbps"
 document = "Document"
+presentation = "Presentation"
 
 [view]
 title = "Default preview"
@@ -131,3 +132,15 @@ images = "Images"
 scripts = "Scripts"
 tables = "Tables"
 forms = "Forms"
+
+[document]
+from = "From"
+to = "To"
+cc = "Cc"
+date = "Date"
+subject = "Subject"
+attachments = "Attachments"
+contents = "Contents"
+rows = ["{n} row", "{n} rows"]
+first_rows = ["First {n} row of {total}", "First {n} rows of {total}"]
+views = "Views"

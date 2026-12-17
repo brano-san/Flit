@@ -409,16 +409,42 @@ impl App {
         if p.host.gen == 0 {
             return;
         }
-        let covered = self.nav.palette.is_some() || self.ops.jobs.open || self.dialogs.modal() || self.search.active || p.look.card;
+        let covered = self.nav.palette.is_some() || self.ops.jobs.open || self.dialogs.modal() || self.search.active;
         let want = match () {
             _ if covered || p.r.pane.w <= 0.0 => None,
-            _ if p.host.handler && p.host.ready => Some(p.r.body),
+            _ if p.host.handler && p.host.ready && p.canvas().h > 0.0 => Some(p.canvas()),
             _ if p.host.video && p.host.started && p.r.media.h > 0.0 => Some(p.r.media),
             _ => None,
         };
+        let margin = self.s(CARD_SHADOW);
+        let hole = want.filter(|_| p.look.card && p.r.card.w > 0.0 && p.r.card.h > 0.0).map(|_| card_hole(p.r.card, margin));
         if want != p.host.placed {
             self.preview.host.placed = want;
             self.effects.push(Effect::Host(HostCmd::Place(want)));
         }
+        if hole != self.preview.host.hole {
+            self.preview.host.hole = hole;
+            self.effects.push(Effect::Host(HostCmd::Hole(hole)));
+        }
+    }
+}
+
+const CARD_SHADOW: f32 = 14.0;
+
+fn card_hole(card: Rect, margin: f32) -> Rect {
+    Rect::new(card.x - margin, card.y - margin, card.w + 2.0 * margin, card.h + 2.0 * margin)
+}
+
+impl App {
+    pub(in crate::ui) fn dismiss_card(&mut self, x: f32, y: f32) -> bool {
+        let p = &self.preview;
+        if !p.look.card || p.r.card.contains(x, y) || p.r.title.contains(x, y) {
+            return false;
+        }
+        let inside = p.r.pane.contains(x, y);
+        self.preview.look.card = false;
+        self.layout();
+        self.dirty = true;
+        inside
     }
 }

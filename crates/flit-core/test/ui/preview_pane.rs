@@ -628,7 +628,15 @@ fn hosted_previews_follow_the_subject() {
     a.on_event(&Event::Hosted(HostEvent::Ready { gen: r.gen, ms: 5 }), Instant::now());
     frame(&mut a);
     let placed = a.drain_effects().find_map(|e| if let Effect::Host(HostCmd::Place(p)) = e { Some(p) } else { None });
-    assert_eq!(placed, Some(Some(a.preview.r.body)));
+    let (body, canvas) = (a.preview.r.body, a.preview.canvas());
+    assert_eq!(placed, Some(Some(canvas)), "the document sits below its header");
+    assert!(canvas.y > body.y && canvas.bottom() == body.bottom());
+    a.on_preview(r.gen, PreviewData::Facts { poster: None, groups: vec![preview::PropGroup { title: String::new(), rows: vec![("Authors".into(), "Ann".into()), ("Pages".into(), "3".into()), ("Comments".into(), String::new())] }] });
+    frame(&mut a);
+    let summary = a.preview.visual.as_ref().expect("a document has a header like a video");
+    assert!(summary.contains("Authors", "Ann") && summary.contains("Pages", "3") && !summary.contains("Comments", ""));
+    let lower = a.drain_effects().find_map(|e| if let Effect::Host(HostCmd::Place(p)) = e { p } else { None }).expect("the document moves down when the header grows");
+    assert!(lower.y > canvas.y && lower == a.preview.canvas());
     a.open_palette();
     frame(&mut a);
     assert!(a.drain_effects().any(|e| matches!(e, Effect::Host(HostCmd::Place(None)))));
@@ -715,6 +723,60 @@ fn media_stays_in_place_when_focus_enters_and_leaves_the_preview() {
             }
         }
     }
+}
+
+#[test]
+fn a_video_poster_fills_the_area_the_video_will_play_in() {
+    let mut a = app((1200, 700));
+    add_file(&mut a, "movie.mp4");
+    a.set_pane_state(PaneState { visible: true, ..Default::default() });
+    select(&mut a, "movie.mp4");
+    frame(&mut a);
+    let r = requests(&mut a).pop().unwrap();
+    a.on_preview(r.gen, PreviewData::Media { video: true, poster: Some(Bitmap { width: 16, height: 9, rgba: vec![9; 16 * 9 * 4] }) });
+    let mut g = Gfx::new(Mono, 2048);
+    a.frame(&mut g, Instant::now());
+    let media = a.preview.r.media;
+    let poster = g.dl.instances.iter().find(|i| i.kind == crate::render::kind::PREVIEW).unwrap().rect;
+    assert!(poster[2] == media.w || poster[3] == media.h, "{poster:?} in {media:?}");
+    assert!(g.dl.instances.iter().any(|i| i.rect == [media.x, media.y, media.w, media.h] && i.kind != crate::render::kind::PREVIEW), "the bars around it are as black as while it plays");
+}
+
+#[test]
+fn a_playing_video_stays_in_sight_around_the_card_and_a_click_elsewhere_closes_the_card() {
+    let mut a = app((1200, 700));
+    add_file(&mut a, "movie.mp4");
+    a.set_pane_state(PaneState { visible: true, ..Default::default() });
+    shown_media(&mut a, "movie.mp4", true);
+    frame(&mut a);
+    a.drain_effects().for_each(drop);
+    let title = a.preview.r.title;
+    mouse(&mut a, (title.x + title.w / 2.0, title.y + title.h / 2.0), MouseButton::Left, 1);
+    assert!(a.preview.look.card, "the title opens the card");
+    frame(&mut a);
+    let opened: Vec<_> = a.drain_effects().collect();
+    assert!(!opened.iter().any(|e| matches!(e, Effect::Host(HostCmd::Place(None)))), "the video keeps playing in sight");
+    let hole = opened.iter().find_map(|e| if let Effect::Host(HostCmd::Hole(h)) = e { *h } else { None }).expect("the card is cut out of the video window");
+    let card = a.preview.r.card;
+    assert!(hole.x < card.x && hole.y < card.y && hole.right() > card.right() && hole.bottom() > card.bottom(), "the card and its shadow are left uncovered");
+    mouse(&mut a, (card.x + card.w / 2.0, card.y + card.h / 2.0), MouseButton::Left, 1);
+    assert!(a.preview.look.card, "a click inside the card keeps it");
+    mouse(&mut a, (title.x + title.w / 2.0, title.y + title.h / 2.0), MouseButton::Left, 1);
+    assert!(!a.preview.look.card, "the title closes the card again");
+    mouse(&mut a, (title.x + title.w / 2.0, title.y + title.h / 2.0), MouseButton::Left, 1);
+    frame(&mut a);
+    a.drain_effects().for_each(drop);
+    let (media, playing) = (a.preview.r.media, a.preview.media.playing);
+    mouse(&mut a, (media.x + 4.0, media.y + 4.0), MouseButton::Left, 1);
+    assert!(!a.preview.look.card, "a click on the video beside the card closes it");
+    assert_eq!(a.preview.media.playing, playing, "and does nothing else");
+    frame(&mut a);
+    assert!(a.drain_effects().any(|e| matches!(e, Effect::Host(HostCmd::Hole(None)))), "the whole video shows again");
+    mouse(&mut a, (title.x + title.w / 2.0, title.y + title.h / 2.0), MouseButton::Left, 1);
+    frame(&mut a);
+    let pane = a.preview.r.pane;
+    mouse(&mut a, (pane.x - 150.0, pane.y + pane.h / 2.0), MouseButton::Left, 1);
+    assert!(!a.preview.look.card, "a click in the file list closes the card too");
 }
 
 #[test]
@@ -1832,6 +1894,10 @@ fn review_dragging_document_text_replaces_card_selection() {
     mouse(&mut a, (row.x + row.w / 2.0, row.y + 5.0), MouseButton::Left, 1);
     assert_eq!(copied(&mut a, Key::Char('C'), CTRL).0, [r"C:\work\a.rs"]);
     assert!(!a.preview.r.card.contains(spot_xy(&a, 0, 5).0, spot_xy(&a, 0, 5).1));
+    click_spot(&mut a, (0, 5), MouseButton::Left, 1);
+    assert!(!a.preview.look.card, "a click in the document closes the card and does nothing else");
+    assert_eq!(copied(&mut a, Key::Char('C'), CTRL).0, [r"C:\work\a.rs"]);
+    frame(&mut a);
     drag_spots(&mut a, (0, 0), (0, 5));
     assert_eq!(copied(&mut a, Key::Char('C'), CTRL).0, ["hello"]);
 }

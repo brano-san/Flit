@@ -423,8 +423,8 @@ fn loads_by_kind_within_limits() {
         _ => panic!("big text"),
     }
     assert!(matches!(load(&mut s, &req(&d, "notes.cfg", false)), Some(PreviewData::Doc(_))));
-    assert!(matches!(load(&mut s, &req(&d, "blob.bin", false)), Some(PreviewData::Basic { .. })));
-    assert!(matches!(load(&mut s, &req(&d, "fake.ts", false)), Some(PreviewData::Basic { .. })));
+    assert!(matches!(load(&mut s, &req(&d, "blob.bin", false)), Some(PreviewData::Doc(doc)) if doc.encoding == "HEX"));
+    assert!(matches!(load(&mut s, &req(&d, "fake.ts", false)), Some(PreviewData::Doc(doc)) if doc.encoding == "HEX"), "binary data without a shell poster is shown in hex");
     assert!(matches!(load(&mut s, &req(&d, "doc.docx", false)), Some(PreviewData::Handler(h)) if h == "{handler}"));
     assert!(matches!(load(&mut s, &req(&d, "a.rs", true)), Some(PreviewData::Props(p)) if p.is_empty()));
     match load(&mut s, &req(&d, "", false)) {
@@ -525,4 +525,94 @@ fn json_fallback_limits_and_uses_the_error_position_after_the_text_cutoff() {
     let Some(PreviewData::Doc(doc)) = load(&mut Fake, &request) else { panic!() };
     assert_eq!(doc.json_error, Some(preview::json::Error::TooLarge));
     assert!(doc.text.len() <= preview::TEXT_CHARS);
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "needs FLIT_PREVIEW_SAMPLES, a folder of sample files"]
+fn every_sample_file_gets_a_preview() {
+    use flit_platform::ShellPlatform;
+    let root = std::path::PathBuf::from(std::env::var("FLIT_PREVIEW_SAMPLES").unwrap());
+    let mut shell = <crate::P as ShellPlatform>::Shell::new().unwrap();
+    let mut files: Vec<_> = walk(&root);
+    files.sort();
+    let mut weak = Vec::new();
+    for p in files {
+        let path = FsPath::parse(p.to_str().unwrap()).unwrap();
+        let size = std::fs::metadata(&p).map_or(0, |m| m.len());
+        let cancel = GenToken::default();
+        cancel.set(7);
+        let kind = preview::kind_of(path.file_name());
+        let req = PreviewRequest { gen: 7, cancel, path, kind, size, details: false, px: 512 };
+        let shown = match load(&mut shell, &req) {
+            Some(PreviewData::Doc(d)) => format!("doc mono={} html={} archive={} lines={}", d.mono, d.html.is_some(), d.archive.is_some(), d.paras.len()),
+            Some(PreviewData::Json(_)) => "json".into(),
+            Some(PreviewData::Image(b)) => format!("image {}x{}", b.width, b.height),
+            Some(PreviewData::Pdf(_)) => "pdf".into(),
+            Some(PreviewData::Media { video, poster }) => format!("media video={video} poster={}", poster.is_some()),
+            Some(PreviewData::Handler(c)) => format!("handler {c}"),
+            Some(PreviewData::Basic { poster, note }) => format!("basic poster={} note={note:?}", poster.is_some()),
+            Some(PreviewData::Folder(_)) => "folder".into(),
+            other => format!("{:?}", other.is_some()),
+        };
+        if shown.starts_with("basic") || shown.starts_with("doc mono=false html=false archive=false") || shown.starts_with("false") {
+            weak.push(p.display().to_string());
+        }
+        println!("{:<60} {kind:?} -> {shown}", p.strip_prefix(&root).unwrap().display());
+    }
+    println!("weak: {}", weak.len());
+}
+
+#[cfg(windows)]
+fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    std::fs::read_dir(dir).unwrap().flatten().flat_map(|e| if e.path().is_dir() { walk(&e.path()) } else { vec![e.path()] }).collect()
+}
+
+#[test]
+fn unknown_files_show_json_as_a_tree_other_text_as_text_and_binary_data_in_hex() {
+    let dir = temp();
+    std::fs::write(dir.0.join("sample.map"), br#"{"version": 3, "file": "sample.js", "sources": ["sample.ts"], "names": [], "mappings": ""}"#).unwrap();
+    std::fs::write(dir.0.join("linker.map"), b" Start         Length     Name\n 0001:00000000 00001000H .text\n").unwrap();
+    std::fs::write(dir.0.join("broken.map"), b"{ not json at all").unwrap();
+    std::fs::write(dir.0.join("quake.map"), b"{\n\"classname\" \"worldspawn\"\n( 0 0 0 ) ( 1 0 0 ) ( 0 1 0 ) base/floor 0 0 0 1 1\n}\n").unwrap();
+    std::fs::write(dir.0.join("big.map"), " 0001:00000000       ?main@@YAHXZ             00401000 f   main.obj\n".repeat(12_000)).unwrap();
+    std::fs::write(dir.0.join("tiles.map"), [0u8, 1, 2, 3, 0, 0, 7, 9].repeat(64)).unwrap();
+    assert!(matches!(load(&mut Fake, &req(&dir, "sample.map", false)), Some(PreviewData::Json(_))));
+    for name in ["linker.map", "broken.map", "quake.map"] {
+        assert!(matches!(load(&mut Fake, &req(&dir, name, false)), Some(PreviewData::Doc(d)) if d.mono && !d.truncated), "{name}");
+    }
+    assert!(std::fs::metadata(dir.0.join("big.map")).unwrap().len() > preview::SNIFF_LIMIT);
+    assert!(matches!(load(&mut Fake, &req(&dir, "big.map", false)), Some(PreviewData::Doc(d)) if d.mono && d.truncated), "a large text map shows its beginning");
+    assert!(matches!(load(&mut Fake, &req(&dir, "tiles.map", false)), Some(PreviewData::Doc(d)) if d.encoding == "HEX"), "a binary map is shown in hex, not as text");
+}
+
+#[test]
+fn unknown_binary_data_is_shown_in_hex_but_programs_keep_their_details() {
+    let dir = temp();
+    let data: Vec<u8> = (0..=255u8).cycle().take(5000).collect();
+    std::fs::write(dir.0.join("sample.bin"), &data).unwrap();
+    std::fs::write(dir.0.join("tool.dat"), [b"MZ".as_slice(), &[0; 200]].concat()).unwrap();
+    let Some(PreviewData::Doc(d)) = load(&mut Fake, &req(&dir, "sample.bin", false)) else { panic!("hex view") };
+    assert!(d.mono && d.truncated && d.encoding == "HEX");
+    assert_eq!(d.paras.len(), preview::HEX_ROWS);
+    assert!(d.text.starts_with("00000000  00 01 02 03 04 05 06 07  08 09 0A 0B 0C 0D 0E 0F  ................"), "{}", &d.text[..90]);
+    assert!(d.text.chars().count() <= preview::TEXT_CHARS);
+    assert!(matches!(load(&mut Fake, &req(&dir, "tool.dat", false)), Some(PreviewData::Basic { .. })));
+}
+
+#[test]
+fn mail_and_notebooks_are_rendered_and_their_source_stays_one_click_away() {
+    let dir = temp();
+    std::fs::write(dir.0.join("letter.eml"), b"From: a@example.invalid\nSubject: Hello\n\nBody text.\n").unwrap();
+    std::fs::write(dir.0.join("lab.ipynb"), br##"{"cells": [{"cell_type": "markdown", "source": "# Results"}], "metadata": {}}"##).unwrap();
+    std::fs::write(dir.0.join("odd.ipynb"), br#"{"not": "a notebook"}"#).unwrap();
+    let Some(PreviewData::Doc(mail)) = load(&mut Fake, &req(&dir, "letter.eml", false)) else { panic!("mail") };
+    assert!(mail.text.contains("Hello") && mail.text.contains("Body text.") && !mail.text.contains("Subject: Hello\n"), "{}", mail.text);
+    let Some(PreviewData::Doc(notebook)) = load(&mut Fake, &req(&dir, "lab.ipynb", false)) else { panic!("notebook") };
+    assert_eq!(notebook.text, "Results");
+    assert!(matches!(load(&mut Fake, &req(&dir, "odd.ipynb", false)), Some(PreviewData::Json(_))));
+    let source = PreviewRequest { kind: Kind::Source, ..req(&dir, "lab.ipynb", false) };
+    assert!(matches!(load(&mut Fake, &source), Some(PreviewData::Json(_) | PreviewData::Doc(_))));
+    let source = PreviewRequest { kind: Kind::Source, ..req(&dir, "letter.eml", false) };
+    assert!(matches!(load(&mut Fake, &source), Some(PreviewData::Doc(d)) if d.text.starts_with("From: a@example.invalid")));
 }

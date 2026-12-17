@@ -308,6 +308,9 @@ impl App {
         if self.form_down(x, y, button, clicks, now) {
             return;
         }
+        if self.dismiss_card(x, y) {
+            return;
+        }
         if !self.settings_open() {
             self.panel_press(x, y);
         }

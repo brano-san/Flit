@@ -153,13 +153,15 @@ pub fn members(path: &Path) -> Result<Vec<Member>, PlatformError> {
         Format::Tar => tar_members(seekable_tar(path)?.entries_with_seek().map_err(io_error)?)?,
         Format::TarGz => tar_members(tar::Archive::new(flate2::read::MultiGzDecoder::new(tar_file(path)?)).entries().map_err(io_error)?)?,
         Format::TarZst => tar_members(tar::Archive::new(index::zst_file(path)?).entries().map_err(io_error)?)?,
-        Format::Gz | Format::Zst | Format::Lzh => return Err(corrupt("This archive format has no member listing")),
+        Format::TarXz | Format::TarBz2 => tar_members(tar::Archive::new(index::stream_file(format, path)?).entries().map_err(io_error)?)?,
+        Format::Gz | Format::Zst | Format::Xz | Format::Bz2 | Format::Lzh => return Err(corrupt("This archive format has no member listing")),
     })
 }
 
 pub fn read_member(path: &Path, name: &str, max: u64) -> Result<Vec<u8>, PlatformError> {
     let missing = || PlatformError::new(2, "The archive has no such entry");
-    match sniffed(path)? {
+    let format = sniffed(path)?;
+    match format {
         Format::Zip => {
             let mut f = File::open(path).map_err(io_error)?;
             let len = f.metadata().map_err(io_error)?.len();
@@ -225,7 +227,8 @@ pub fn read_member(path: &Path, name: &str, max: u64) -> Result<Vec<u8>, Platfor
         Format::Tar => tar_member(seekable_tar(path)?.entries_with_seek().map_err(io_error)?, name, max, false),
         Format::TarGz => tar_member(tar::Archive::new(flate2::read::MultiGzDecoder::new(tar_file(path)?)).entries().map_err(io_error)?, name, max, true),
         Format::TarZst => tar_member(tar::Archive::new(index::zst_file(path)?).entries().map_err(io_error)?, name, max, true),
-        Format::Gz | Format::Zst | Format::Lzh => Err(corrupt("This archive format has no member listing")),
+        Format::TarXz | Format::TarBz2 => tar_member(tar::Archive::new(index::stream_file(format, path)?).entries().map_err(io_error)?, name, max, true),
+        Format::Gz | Format::Zst | Format::Xz | Format::Bz2 | Format::Lzh => Err(corrupt("This archive format has no member listing")),
     }
 }
 

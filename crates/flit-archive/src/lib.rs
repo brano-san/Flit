@@ -180,6 +180,7 @@ pub fn preview(path: &FsPath) -> Result<ArchivePreview, PreviewError> {
     }
     let index = index::open(path, 0).map_err(|error| if archive::needs_password(error.kind) { PreviewError::PasswordRequired } else { PreviewError::Failed })?;
     let unpacked = match index.format {
+        archive::Format::Xz | archive::Format::Bz2 => stream_size(index::stream_file(index.format, &std_path(path)).map_err(|_| PreviewError::Failed)?)?,
         archive::Format::Zst => stream_size(index::zst_file(&std_path(path)).map_err(|_| PreviewError::Failed)?)?,
         archive::Format::Gz => stream_size(flate2::read::MultiGzDecoder::new(std::fs::File::open(std_path(path)).map_err(|_| PreviewError::Failed)?))?,
         _ => (index.unpacked != u64::MAX).then_some(index.unpacked),

@@ -18,6 +18,10 @@ pub enum Format {
     Lzh,
     Zst,
     TarZst,
+    Xz,
+    TarXz,
+    Bz2,
+    TarBz2,
 }
 
 impl Format {
@@ -34,6 +38,10 @@ impl Format {
             Format::Lzh => "LZH",
             Format::Zst => "Zstandard",
             Format::TarZst => "TAR.ZST",
+            Format::Xz => "XZ",
+            Format::TarXz => "TAR.XZ",
+            Format::Bz2 => "BZip2",
+            Format::TarBz2 => "TAR.BZ2",
         }
     }
 
@@ -48,19 +56,23 @@ impl Format {
             Format::Lzh => "lzh",
             Format::Zst => "zst",
             Format::TarZst => "tar.zst",
+            Format::Xz => "xz",
+            Format::TarXz => "tar.xz",
+            Format::Bz2 => "bz2",
+            Format::TarBz2 => "tar.bz2",
         }
     }
 
     pub fn max_level(self) -> u8 {
         match self {
-            Format::Tar | Format::Rar | Format::Lzh | Format::Zst | Format::TarZst => 0,
+            Format::Tar | Format::Rar | Format::Lzh | Format::Zst | Format::TarZst | Format::Xz | Format::TarXz | Format::Bz2 | Format::TarBz2 => 0,
             _ => 9,
         }
     }
 
     pub fn default_level(self) -> u8 {
         match self {
-            Format::Tar | Format::Rar | Format::Lzh | Format::Zst | Format::TarZst => 0,
+            Format::Tar | Format::Rar | Format::Lzh | Format::Zst | Format::TarZst | Format::Xz | Format::TarXz | Format::Bz2 | Format::TarBz2 => 0,
             Format::SevenZ => 5,
             _ => 6,
         }
@@ -84,6 +96,11 @@ const BROWSABLE: &[(&str, Format)] = &[
     ("gz", Format::Gz),
     ("tzst", Format::TarZst),
     ("zst", Format::Zst),
+    ("txz", Format::TarXz),
+    ("xz", Format::Xz),
+    ("tbz", Format::TarBz2),
+    ("tbz2", Format::TarBz2),
+    ("bz2", Format::Bz2),
     ("lzh", Format::Lzh),
     ("lha", Format::Lzh),
     ("jar", Format::Zip),
@@ -126,8 +143,15 @@ pub fn browsable(name: &[u8]) -> Option<Format> {
     if is_tar_gz(name) {
         return Some(Format::TarGz);
     }
-    if name.len() > 8 && name[name.len() - 8..].eq_ignore_ascii_case(b".tar.zst") {
+    let ends = |suffix: &[u8]| name.len() > suffix.len() && name[name.len() - suffix.len()..].eq_ignore_ascii_case(suffix);
+    if ends(b".tar.zst") {
         return Some(Format::TarZst);
+    }
+    if ends(b".tar.xz") {
+        return Some(Format::TarXz);
+    }
+    if ends(b".tar.bz2") {
+        return Some(Format::TarBz2);
     }
     let ext = ext_of(name);
     BROWSABLE.iter().find(|(e, _)| ext.eq_ignore_ascii_case(e.as_bytes())).map(|&(_, f)| f)

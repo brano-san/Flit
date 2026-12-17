@@ -1,4 +1,6 @@
-use super::zipped::{date, percent_decode, resolve, series, strip_markup, Element, Zipped};
+use super::zipped::{date, decode_document, percent_decode, resolve, series, strip_markup, Element, Zipped};
+use crate::{tidy, MAX_TEXT_BYTES};
+use flit_core::preview::document::{Book as BookText, MAX_CONTENTS};
 use crate::{Cover, Field, Found, Section};
 use std::fs::File;
 use std::io::{BufReader, Read, Seek};
@@ -363,3 +365,104 @@ fn cover<R: Read + Seek>(zip: &mut Zipped<R>, opf: &Element, opf_path: &str, man
 #[cfg(test)]
 #[path = "../../test/epub.rs"]
 mod tests;
+
+const BODY_BYTES: usize = 60 * 1024;
+const MAX_DEPTH: u8 = 8;
+
+pub(crate) fn text(file: &mut File) -> Option<BookText> {
+    text_from(&mut Zipped::open(BufReader::new(file))?)
+}
+
+fn text_from<R: Read + Seek>(zip: &mut Zipped<R>) -> Option<BookText> {
+    let opf_path = package_path(zip)?;
+    let opf = zip.xml(&opf_path)?;
+    if !opf.is("package") {
+        return None;
+    }
+    let manifest = manifest(&opf, &opf_path);
+    let book = opf.child("metadata").or_else(|| opf.find("metadata")).map(metadata).unwrap_or_default();
+    let title = book.titles.iter().find(|(_, kind)| kind.as_deref() == Some("main")).or_else(|| book.titles.first()).map(|(t, _)| tidy(t)).unwrap_or_default();
+    let spine = opf.child("spine").or_else(|| opf.find("spine"));
+    let contents = nav_contents(zip, &manifest).or_else(|| ncx_contents(zip, &manifest, spine)).unwrap_or_default();
+    let chapters: Vec<&Item> = spine
+        .map(|s| s.elements().filter(|e| e.is("itemref") && !e.attr("linear").is_some_and(|l| l.trim().eq_ignore_ascii_case("no"))).filter_map(|e| by_id(&manifest, e.attr("idref")?.trim())).collect())
+        .unwrap_or_default();
+    let mut body = String::new();
+    let mut truncated = false;
+    if drm(zip).is_none() {
+        for item in chapters.iter().filter(|i| !i.properties.split_whitespace().any(|p| p == "nav") && (i.media.is_empty() || i.media.contains("html"))) {
+            if body.len() >= BODY_BYTES {
+                truncated = true;
+                break;
+            }
+            let Some(bytes) = zip.read(&item.href, MAX_TEXT_BYTES as u64) else { continue };
+            body.push_str(chapter_body(&decode_document(&bytes)));
+        }
+    }
+    if body.len() > BODY_BYTES {
+        let mut end = BODY_BYTES;
+        while !body.is_char_boundary(end) {
+            end -= 1;
+        }
+        body.truncate(end);
+        truncated = true;
+    }
+    Some(BookText { title, authors: join(&book.authors), contents, body, truncated })
+}
+
+fn chapter_body(page: &str) -> &str {
+    let lower = page.to_ascii_lowercase();
+    let start = lower.find("<body").and_then(|i| lower[i..].find('>').map(|j| i + j + 1)).unwrap_or(0);
+    let end = lower.rfind("</body>").filter(|&e| e >= start).unwrap_or(page.len());
+    &page[start..end]
+}
+
+fn nav_contents<R: Read + Seek>(zip: &mut Zipped<R>, manifest: &[Item]) -> Option<Vec<(u8, String)>> {
+    let nav = manifest.iter().find(|i| i.properties.split_whitespace().any(|p| p == "nav"))?;
+    let xml = zip.xml(&nav.href)?;
+    let mut navs = Vec::new();
+    xml.find_all("nav", &mut navs);
+    let toc = navs.iter().find(|n| n.attr("type").is_some_and(|t| t.split_whitespace().any(|w| w == "toc"))).or(navs.first())?;
+    let mut out = Vec::new();
+    nav_list(toc.find("ol")?, 0, &mut out);
+    (!out.is_empty()).then_some(out)
+}
+
+fn nav_list(list: &Element, depth: u8, out: &mut Vec<(u8, String)>) {
+    for item in list.elements().filter(|e| e.is("li")) {
+        if out.len() >= MAX_CONTENTS {
+            return;
+        }
+        let label = item.elements().find(|e| e.is("a") || e.is("span")).map(|e| tidy(&e.text())).filter(|l| !l.is_empty());
+        if let Some(label) = label {
+            out.push((depth, label));
+        }
+        if let Some(nested) = item.child("ol").filter(|_| depth < MAX_DEPTH) {
+            nav_list(nested, depth + 1, out);
+        }
+    }
+}
+
+fn ncx_contents<R: Read + Seek>(zip: &mut Zipped<R>, manifest: &[Item], spine: Option<&Element>) -> Option<Vec<(u8, String)>> {
+    let by_spine = spine.and_then(|s| s.attr("toc")).and_then(|id| by_id(manifest, id.trim()));
+    let item = by_spine.or_else(|| manifest.iter().find(|i| i.media == "application/x-dtbncx+xml"))?;
+    let xml = zip.xml(&item.href)?;
+    let mut out = Vec::new();
+    nav_points(xml.find("navMap")?, 0, &mut out);
+    (!out.is_empty()).then_some(out)
+}
+
+fn nav_points(parent: &Element, depth: u8, out: &mut Vec<(u8, String)>) {
+    for point in parent.elements().filter(|e| e.is("navPoint")) {
+        if out.len() >= MAX_CONTENTS {
+            return;
+        }
+        let label = point.path(&["navLabel", "text"]).map(|t| tidy(&t.text())).filter(|l| !l.is_empty());
+        if let Some(label) = label {
+            out.push((depth, label));
+        }
+        if depth < MAX_DEPTH {
+            nav_points(point, depth + 1, out);
+        }
+    }
+}

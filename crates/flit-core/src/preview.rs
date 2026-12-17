@@ -1,8 +1,11 @@
+pub mod document;
 mod formats;
 pub mod html;
 pub mod json;
 pub use formats::{build_file, has_source, is_html, is_json};
+pub mod mail;
 pub mod markdown;
+pub mod notebook;
 pub mod pdf;
 pub mod syntax;
 
@@ -91,6 +94,24 @@ pub fn reduced_raster(b: &Bitmap, size: u32) -> Option<Bitmap> {
         }
     }
     Some(Bitmap { width: w, height: h, rgba })
+}
+
+pub fn icon_png(bytes: &[u8]) -> Option<&[u8]> {
+    let count = match bytes {
+        [0, 0, 1 | 2, 0, lo, hi, ..] => usize::from(u16::from_le_bytes([*lo, *hi])),
+        _ => return None,
+    };
+    let side = |v: u8| if v == 0 { 256 } else { u32::from(v) };
+    (0..count)
+        .filter_map(|i| {
+            let entry = bytes.get(6 + 16 * i..6 + 16 * (i + 1))?;
+            let len = u32::from_le_bytes(entry[8..12].try_into().ok()?) as usize;
+            let at = u32::from_le_bytes(entry[12..16].try_into().ok()?) as usize;
+            let image = bytes.get(at..at.checked_add(len)?)?;
+            image.starts_with(b"\x89PNG\r\n\x1a\n").then_some((side(entry[0]) * side(entry[1]), image))
+        })
+        .max_by_key(|&(area, _)| area)
+        .map(|(_, image)| image)
 }
 
 pub fn raster_may_be_reduced(width: u32, height: u32, limit: u32) -> bool {
@@ -190,15 +211,9 @@ const TEXT: &[&str] = &[
     "out",
     "err",
     "trace",
-    "tex",
-    "bib",
-    "rst",
     "org",
     "adoc",
     "asciidoc",
-    "http",
-    "graphql",
-    "gql",
     "po",
     "pot",
     "service",
@@ -209,29 +224,14 @@ const TEXT: &[&str] = &[
     "hcl",
     "tf",
     "tfvars",
-    "proto",
-    "edn",
-    "clj",
-    "ex",
-    "exs",
     "zig",
     "nim",
     "v",
     "vhd",
     "elm",
-    "hs",
-    "fs",
-    "fsx",
     "pas",
-    "vb",
-    "vbs",
-    "r",
     "jl",
-    "pl",
-    "pm",
     "tcl",
-    "asm",
-    "s",
     "sol",
     "gd",
     "glsl",
@@ -510,7 +510,7 @@ fn text_prefix(src: &str) -> (&str, bool) {
 
 pub fn text_doc(src: &str, code: Option<u8>) -> Doc {
     let (text, truncated) = text_prefix(src);
-    let mut d = Doc { mono: true, wrap: code.is_none(), truncated, ..Default::default() };
+    let mut d = Doc { mono: true, wrap: code.is_none_or(|k| SYNTAXES[k as usize].prose), truncated, ..Default::default() };
     let (mut line, mut state, mut spans) = (String::new(), None, Vec::new());
     for raw in text.split('\n') {
         line.clear();
@@ -520,6 +520,37 @@ pub fn text_doc(src: &str, code: Option<u8>) -> Doc {
             None => d.run(&line, Tone::Plain, false, true),
         }
         d.para(if code.is_some() { Block::Code } else { Block::Body });
+    }
+    d
+}
+
+pub const HEX_ROWS: usize = 120;
+pub const HEX_BYTES: usize = HEX_ROWS * 16;
+
+pub fn hex_doc(bytes: &[u8], total: u64) -> Doc {
+    let shown = &bytes[..bytes.len().min(HEX_BYTES)];
+    let mut d = Doc { mono: true, truncated: total > shown.len() as u64, encoding: "HEX", ..Default::default() };
+    let mut cell = String::new();
+    for (row, chunk) in shown.chunks(16).enumerate() {
+        cell.clear();
+        cell.push_str(&format!("{:08X}  ", row * 16));
+        d.run(&cell, Tone::Dim, false, true);
+        for i in 0..16 {
+            let text = match chunk.get(i) {
+                Some(b) => format!("{b:02X} "),
+                None => "   ".to_owned(),
+            };
+            let tone = if chunk.get(i).is_some_and(|&b| b == 0) { Tone::Dim } else { Tone::Plain };
+            d.run(&text, tone, false, true);
+            if i == 7 {
+                d.run(" ", Tone::Plain, false, true);
+            }
+        }
+        cell.clear();
+        cell.extend(chunk.iter().map(|&b| if b.is_ascii_graphic() || b == b' ' { b as char } else { '.' }));
+        d.run(" ", Tone::Plain, false, true);
+        d.run(&cell, Tone::String, false, true);
+        d.para(Block::Code);
     }
     d
 }
@@ -835,6 +866,7 @@ pub enum MediaCmd {
 pub enum HostCmd {
     Show { gen: u64, what: Hosted, path: FsPath, rect: Option<Rect>, volume: f32, bg: u32 },
     Place(Option<Rect>),
+    Hole(Option<Rect>),
     Media(MediaCmd),
     Close,
 }

@@ -1,0 +1,56 @@
+use super::*;
+
+const PLAIN: &[u8] = b"From: sender@example.invalid\r\nTo: recipient@example.invalid\r\nSubject: Sample EML\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\nThis is a sample email file.\r\nSecond line.\r\n\r\nNext paragraph.\r\n";
+
+fn rich() -> Vec<u8> {
+    let mut m = String::new();
+    m.push_str("From: =?UTF-8?B?0JjQstCw0L0=?= <ivan@example.invalid>\n");
+    m.push_str("To: team@example.invalid,\n\tboss@example.invalid\n");
+    m.push_str("Subject: =?UTF-8?Q?=D0=9F=D1=80=D0=B8=D0=B2=D0=B5=D1=82?= =?UTF-8?Q?_=D0=BC=D0=B8=D1=80?= today\n");
+    m.push_str("Date: Thu, 17 Dec 2026 10:00:00 +0300\n");
+    m.push_str("Content-Type: multipart/mixed; boundary=\"outer\"\n\n");
+    m.push_str("preamble\n--outer\nContent-Type: multipart/alternative; boundary=inner\n\n");
+    m.push_str("--inner\nContent-Type: text/plain; charset=windows-1251\nContent-Transfer-Encoding: quoted-printable\n\n=CF=F0=E8=E2=E5=F2 plain=\n text\n");
+    m.push_str("--inner\nContent-Type: text/html; charset=utf-8\nContent-Transfer-Encoding: base64\n\n");
+    m.push_str("PGh0bWw+PGhlYWQ+PHN0eWxlPnAge2NvbG9yOiByZWR9PC9zdHlsZT48L2hlYWQ+PGJvZHk+PHA+\nSGVsbG8gPGI+d29ybGQ8L2I+PC9wPjwvYm9keT48L2h0bWw+\n");
+    m.push_str("--inner--\n");
+    m.push_str("--outer\nContent-Type: application/pdf\nContent-Disposition: attachment; filename*=utf-8''%D0%BE%D1%82%D1%87%D1%91%D1%82.pdf\nContent-Transfer-Encoding: base64\n\nAAECAwQFBgcICQ==\n");
+    m.push_str("--outer\nContent-Type: text/plain; name=\"notes.txt\"\nContent-Disposition: attachment\n\nkept apart\n");
+    m.push_str("--outer--\nepilogue\n");
+    m.into_bytes()
+}
+
+#[test]
+fn a_plain_message_shows_its_headers_and_paragraphs() {
+    let mail = parse(PLAIN);
+    assert_eq!(mail.fields, vec![(Field::From, "sender@example.invalid".to_owned()), (Field::To, "recipient@example.invalid".to_owned()), (Field::Subject, "Sample EML".to_owned())]);
+    assert_eq!(mail.text.as_deref(), Some("This is a sample email file.\r\nSecond line.\r\n\r\nNext paragraph.\r\n"));
+    let doc = doc(PLAIN, false, || true).unwrap();
+    assert!(doc.text.contains("sender@example.invalid") && doc.text.contains("Sample EML"), "{}", doc.text);
+    assert!(doc.text.contains("This is a sample email file.\nSecond line.") && doc.text.contains("Next paragraph."), "{}", doc.text);
+    assert!(doc.wrap && doc.html.is_none() && !doc.truncated);
+}
+
+#[test]
+fn multipart_messages_prefer_html_and_list_attachments() {
+    let mail = parse(&rich());
+    assert_eq!(mail.fields.iter().find(|(f, _)| *f == Field::From).map(|(_, v)| v.as_str()), Some("Иван <ivan@example.invalid>"));
+    assert_eq!(mail.fields.iter().find(|(f, _)| *f == Field::To).map(|(_, v)| v.as_str()), Some("team@example.invalid, boss@example.invalid"));
+    assert_eq!(mail.fields.iter().find(|(f, _)| *f == Field::Subject).map(|(_, v)| v.as_str()), Some("Привет мир today"));
+    assert_eq!(mail.text.as_deref(), Some("Привет plain text"));
+    assert!(mail.html.as_deref().is_some_and(|h| h.contains("Hello <b>world</b>")));
+    assert_eq!(mail.attachments, vec![("отчёт.pdf".to_owned(), 10), ("notes.txt".to_owned(), 10)]);
+    let doc = doc(&rich(), false, || true).unwrap();
+    assert!(doc.text.contains("Hello world") && !doc.text.contains("color") && !doc.text.contains("plain text"), "{}", doc.text);
+    assert!(doc.text.contains("отчёт.pdf") && doc.text.contains("notes.txt"), "{}", doc.text);
+}
+
+#[test]
+fn broken_messages_still_give_a_document() {
+    for bytes in [&b""[..], b"no headers at all", b"Content-Type: multipart/mixed; boundary=x\n\n--x\nContent-Type: text/plain\n\nunterminated", b"Subject: =?bogus?X?abc?= =?utf-8?B?***?=\n\nbody"] {
+        assert!(doc(bytes, true, || true).is_some_and(|d| d.truncated));
+    }
+    assert_eq!(parse(b"Content-Type: multipart/mixed; boundary=x\n\n--x\nContent-Type: text/plain\n\nunterminated").text.as_deref(), Some("unterminated"));
+    assert_eq!(words("=?bogus?X?abc?= plain"), "=?bogus?X?abc?= plain");
+    assert!(doc(PLAIN, false, || false).is_none());
+}

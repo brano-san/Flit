@@ -103,6 +103,7 @@ preview_size = "预览尺寸"
 hertz = "{value} Hz"
 kbps = "{value} kbps"
 document = "文档"
+presentation = "演示文稿"
 
 [view]
 title = "默认视图"
@@ -131,3 +132,15 @@ images = "图像"
 scripts = "脚本"
 tables = "表格"
 forms = "表单"
+
+[document]
+from = "发件人"
+to = "收件人"
+cc = "抄送"
+date = "日期"
+subject = "主题"
+attachments = "附件"
+contents = "目录"
+rows = ["{n} 行"]
+first_rows = ["前 {n} 行，共 {total} 行"]
+views = "视图"

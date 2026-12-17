@@ -12,10 +12,12 @@ pub struct Syntax {
     nocase: bool,
     markup: bool,
     diff: bool,
+    pub prose: bool,
+    outline: bool,
 }
 
 const fn syn(name: &'static str, exts: &'static [&'static str], line: &'static [&'static str], block: &'static [(&'static str, &'static str)], quotes: &'static [u8], keywords: &'static [&'static str]) -> Syntax {
-    Syntax { name, exts, line, block, quotes, char_quote: false, ident_extra: &[], keywords, nocase: false, markup: false, diff: false }
+    Syntax { name, exts, line, block, quotes, char_quote: false, ident_extra: &[], keywords, nocase: false, markup: false, diff: false, prose: false, outline: false }
 }
 
 const C_BLOCK: &[(&str, &str)] = &[("/*", "*/")];
@@ -421,6 +423,307 @@ const CMAKE: &[&str] = &[
     "unset",
     "while",
 ];
+const HASKELL: &[&str] =
+    &["case", "class", "data", "default", "deriving", "do", "else", "forall", "if", "import", "in", "infix", "infixl", "infixr", "instance", "let", "module", "newtype", "of", "qualified", "as", "hiding", "then", "type", "where", "True", "False", "Nothing", "Just"];
+const ELIXIR: &[&str] = &[
+    "after",
+    "alias",
+    "and",
+    "case",
+    "catch",
+    "cond",
+    "def",
+    "defmacro",
+    "defmodule",
+    "defp",
+    "defprotocol",
+    "defimpl",
+    "defstruct",
+    "do",
+    "else",
+    "end",
+    "false",
+    "fn",
+    "for",
+    "if",
+    "import",
+    "in",
+    "nil",
+    "not",
+    "or",
+    "quote",
+    "raise",
+    "receive",
+    "require",
+    "rescue",
+    "true",
+    "try",
+    "unless",
+    "unquote",
+    "use",
+    "when",
+    "with",
+];
+const CLOJURE: &[&str] = &[
+    "def",
+    "defn",
+    "defn-",
+    "defmacro",
+    "defmulti",
+    "defmethod",
+    "defprotocol",
+    "defrecord",
+    "deftype",
+    "do",
+    "doseq",
+    "dotimes",
+    "fn",
+    "for",
+    "if",
+    "if-let",
+    "if-not",
+    "let",
+    "letfn",
+    "loop",
+    "ns",
+    "recur",
+    "require",
+    "import",
+    "when",
+    "when-let",
+    "when-not",
+    "cond",
+    "case",
+    "try",
+    "catch",
+    "finally",
+    "throw",
+    "nil",
+    "true",
+    "false",
+];
+const FSHARP: &[&str] = &[
+    "abstract",
+    "and",
+    "as",
+    "async",
+    "base",
+    "begin",
+    "class",
+    "default",
+    "do",
+    "done",
+    "downto",
+    "elif",
+    "else",
+    "end",
+    "exception",
+    "false",
+    "for",
+    "fun",
+    "function",
+    "if",
+    "in",
+    "inherit",
+    "inline",
+    "interface",
+    "lazy",
+    "let",
+    "match",
+    "member",
+    "module",
+    "mutable",
+    "namespace",
+    "new",
+    "not",
+    "null",
+    "of",
+    "open",
+    "or",
+    "override",
+    "private",
+    "public",
+    "rec",
+    "return",
+    "seq",
+    "static",
+    "struct",
+    "then",
+    "to",
+    "true",
+    "try",
+    "type",
+    "use",
+    "val",
+    "when",
+    "while",
+    "with",
+    "yield",
+];
+const GRAPHQL: &[&str] = &["query", "mutation", "subscription", "fragment", "on", "type", "input", "enum", "interface", "union", "scalar", "schema", "directive", "extend", "implements", "repeatable", "true", "false", "null"];
+const PROTO: &[&str] = &[
+    "syntax",
+    "edition",
+    "package",
+    "import",
+    "public",
+    "weak",
+    "option",
+    "message",
+    "enum",
+    "service",
+    "rpc",
+    "returns",
+    "stream",
+    "repeated",
+    "optional",
+    "required",
+    "oneof",
+    "map",
+    "reserved",
+    "extensions",
+    "extend",
+    "to",
+    "max",
+    "true",
+    "false",
+    "double",
+    "float",
+    "int32",
+    "int64",
+    "uint32",
+    "uint64",
+    "sint32",
+    "sint64",
+    "fixed32",
+    "fixed64",
+    "sfixed32",
+    "sfixed64",
+    "bool",
+    "string",
+    "bytes",
+];
+const R: &[&str] = &["break", "else", "for", "function", "if", "in", "next", "repeat", "return", "while", "library", "require", "TRUE", "FALSE", "NULL", "NA", "Inf", "NaN", "T", "F"];
+const PERL: &[&str] = &[
+    "and", "cmp", "die", "do", "else", "elsif", "eq", "for", "foreach", "ge", "gt", "if", "last", "le", "local", "lt", "my", "ne", "next", "not", "or", "our", "package", "print", "printf", "redo", "require", "return", "say", "sub", "undef", "unless", "until", "use",
+    "while",
+];
+const BASIC: &[&str] = &[
+    "and",
+    "andalso",
+    "as",
+    "boolean",
+    "byref",
+    "byval",
+    "call",
+    "case",
+    "catch",
+    "class",
+    "const",
+    "dim",
+    "do",
+    "double",
+    "each",
+    "else",
+    "elseif",
+    "end",
+    "enum",
+    "exit",
+    "false",
+    "finally",
+    "for",
+    "friend",
+    "function",
+    "get",
+    "handles",
+    "if",
+    "implements",
+    "imports",
+    "in",
+    "inherits",
+    "integer",
+    "interface",
+    "is",
+    "long",
+    "loop",
+    "me",
+    "module",
+    "mybase",
+    "namespace",
+    "new",
+    "next",
+    "not",
+    "nothing",
+    "object",
+    "of",
+    "on",
+    "option",
+    "optional",
+    "or",
+    "orelse",
+    "overrides",
+    "private",
+    "property",
+    "protected",
+    "public",
+    "redim",
+    "return",
+    "select",
+    "set",
+    "shared",
+    "single",
+    "static",
+    "step",
+    "string",
+    "structure",
+    "sub",
+    "then",
+    "throw",
+    "to",
+    "true",
+    "try",
+    "until",
+    "using",
+    "wend",
+    "while",
+    "with",
+];
+const ASSEMBLY: &[&str] = &[
+    "mov", "movzx", "movsx", "lea", "push", "pop", "call", "ret", "jmp", "je", "jne", "jz", "jnz", "jg", "jge", "jl", "jle", "ja", "jae", "jb", "jbe", "cmp", "test", "add", "sub", "mul", "imul", "div", "idiv", "inc", "dec", "neg", "and", "or", "xor", "not", "shl",
+    "shr", "sar", "nop", "int", "syscall", "section", "segment", "global", "extern", "db", "dw", "dd", "dq", "resb", "resw", "resd", "resq", "times", "equ", ".text", ".data", ".bss", ".globl", ".global", ".section",
+];
+const TEX: &[&str] = &[
+    "\\documentclass",
+    "\\usepackage",
+    "\\begin",
+    "\\end",
+    "\\part",
+    "\\chapter",
+    "\\section",
+    "\\subsection",
+    "\\subsubsection",
+    "\\paragraph",
+    "\\title",
+    "\\author",
+    "\\date",
+    "\\maketitle",
+    "\\tableofcontents",
+    "\\label",
+    "\\ref",
+    "\\cite",
+    "\\item",
+    "\\textbf",
+    "\\textit",
+    "\\emph",
+    "\\newcommand",
+    "\\renewcommand",
+    "\\input",
+    "\\include",
+    "\\footnote",
+    "\\caption",
+    "\\includegraphics",
+];
+const HTTP: &[&str] = &["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE", "CONNECT", "HTTP"];
 const LITERALS: &[&str] = &["true", "false", "null", "yes", "no", "on", "off"];
 const CSS: &[&str] = &["!important", "@media", "@import", "@font-face", "@keyframes", "@supports"];
 
@@ -449,6 +752,19 @@ pub static SYNTAXES: &[Syntax] = &[
     Syntax { ident_extra: b".-", ..syn("Make", &["mk", "mak", "make"], HASH, &[], DQ_SQ, MAKE) },
     Syntax { nocase: true, ..syn("Dockerfile", &["dockerfile", "containerfile"], HASH, &[], DQ_SQ, DOCKER) },
     Syntax { nocase: true, ..syn("CMake", &["cmake"], HASH, &[("#[[", "]]")], DQ, CMAKE) },
+    Syntax { ident_extra: b"'", ..syn("Haskell", &["hs", "lhs"], &["--"], &[("{-", "-}")], DQ, HASKELL) },
+    Syntax { ident_extra: b"?!", ..syn("Elixir", &["ex", "exs"], HASH, &[], DQ_SQ, ELIXIR) },
+    Syntax { ident_extra: b"-!?*<>=/.:", ..syn("Clojure", &["clj", "cljs", "cljc", "edn"], &[";"], &[], DQ, CLOJURE) },
+    Syntax { char_quote: true, ..syn("F#", &["fs", "fsx", "fsi"], SLASH, &[("(*", "*)")], DQ, FSHARP) },
+    syn("GraphQL", &["graphql", "gql"], HASH, &[], DQ, GRAPHQL),
+    syn("Protocol Buffers", &["proto"], SLASH, C_BLOCK, DQ_SQ, PROTO),
+    Syntax { ident_extra: b".", ..syn("R", &["r"], HASH, &[], DQ_SQ, R) },
+    Syntax { ident_extra: b"$@%", ..syn("Perl", &["pl", "pm"], HASH, &[("=pod", "=cut"), ("=head", "=cut")], DQ_SQ, PERL) },
+    Syntax { nocase: true, ..syn("Visual Basic", &["vb", "vbs", "bas"], &["'"], &[], DQ, BASIC) },
+    Syntax { nocase: true, ident_extra: b".", ..syn("Assembly", &["asm", "s"], &[";"], &[], DQ_SQ, ASSEMBLY) },
+    Syntax { prose: true, ident_extra: b"\\", ..syn("TeX", &["tex", "sty", "bib"], &["%"], &[], &[], TEX) },
+    Syntax { prose: true, outline: true, ..syn("reStructuredText", &["rst"], &[], &[], &[], &[]) },
+    syn("HTTP", &["http", "rest"], &["#", "//"], &[], DQ, HTTP),
 ];
 
 pub fn by_ext(ext: &str) -> Option<u8> {
@@ -605,6 +921,27 @@ fn string_end(b: &[u8], i: usize, q: u8) -> usize {
     b.len()
 }
 
+fn outline(line: &str, out: &mut Vec<(u32, u32, Tone)>) {
+    let b = line.as_bytes();
+    let body = line.trim_start();
+    let underline = b.len() >= 3 && b.iter().all(|&c| c == b[0]) && b"=-~^\"'`#*+:._".contains(&b[0]);
+    if underline || body.starts_with(".. ") || body == ".." {
+        return push(out, 0, b.len(), if underline { Tone::Keyword } else { Tone::Comment });
+    }
+    let mut i = 0;
+    while i < b.len() {
+        if starts(b, i, "``", false) {
+            let end = line[i + 2..].find("``").map_or(b.len(), |j| i + 2 + j + 2);
+            push(out, i, end, Tone::String);
+            i = end;
+            continue;
+        }
+        let n = line[i..].chars().next().map_or(1, char::len_utf8);
+        push(out, i, i + n, Tone::Plain);
+        i += n;
+    }
+}
+
 pub fn highlight(s: &Syntax, line: &str, state: &mut Option<u8>, out: &mut Vec<(u32, u32, Tone)>) {
     let b = line.as_bytes();
     if s.diff {
@@ -615,6 +952,9 @@ pub fn highlight(s: &Syntax, line: &str, state: &mut Option<u8>, out: &mut Vec<(
             _ => Tone::Plain,
         };
         return push(out, 0, b.len(), tone);
+    }
+    if s.outline {
+        return outline(line, out);
     }
     let mut i = 0;
     let mut tag = false;

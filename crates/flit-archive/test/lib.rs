@@ -855,3 +855,46 @@ fn archive_preview_reads_modes_and_counts_files_beyond_the_visible_prefix() {
     assert_eq!(info.rows[0].mode, None);
     assert!(info.into_doc().is_some());
 }
+
+fn xz(data: &[u8]) -> Vec<u8> {
+    let mut w = lzma_rust2::XzWriter::new(Vec::new(), lzma_rust2::XzOptions::with_preset(1)).unwrap();
+    std::io::Write::write_all(&mut w, data).unwrap();
+    w.finish().unwrap()
+}
+
+fn bz2(data: &[u8]) -> Vec<u8> {
+    let mut w = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::fast());
+    std::io::Write::write_all(&mut w, data).unwrap();
+    w.finish().unwrap()
+}
+
+#[test]
+fn xz_and_bzip2_files_and_tarballs_are_listed_and_extracted() {
+    let t = Temp::new("xzbz");
+    let items = sample(&t);
+    compress(items, t.fs("plain.tar"), Format::Tar, None);
+    let tar = t.read("plain.tar");
+    t.write("big.log", &b"line of text\n".repeat(10_000));
+    let log = t.read("big.log");
+    for (pack, ext, tar_ext) in [(xz as fn(&[u8]) -> Vec<u8>, "xz", "txz"), (bz2, "bz2", "tbz2")] {
+        let packed = [pack(&tar[..tar.len() / 2]), pack(&tar[tar.len() / 2..])].concat();
+        for name in [format!("a.tar.{ext}"), format!("b.{tar_ext}"), format!("c.{ext}")] {
+            t.write(&name, &packed);
+            let archive = t.fs(&name);
+            assert_eq!(names(&archive).unwrap().iter().map(|(n, ..)| n.as_str()).collect::<Vec<_>>(), ["empty", "readme.md", "Документы"], "{name}");
+            let out = extract(&archive, &t.fs(&format!("out-{name}")), Place::Here);
+            assert!(out.error.is_none(), "{name}: {:?}", out.error);
+            assert_eq!(t.read(&format!("out-{name}/Документы/deep/data.bin")), t.read("src/Документы/deep/data.bin"));
+        }
+        let single = format!("big.log.{ext}");
+        t.write(&single, &pack(&log));
+        assert_eq!(names(&t.fs(&single)).unwrap(), vec![("big.log".to_owned(), 130_000, false)], "{single}");
+        let out = extract(&t.fs(&single), &t.fs(&format!("single-{ext}")), Place::Here);
+        assert!(out.error.is_none(), "{:?}", out.error);
+        assert_eq!(t.read(&format!("single-{ext}/big.log")), log);
+        let preview = crate::preview(&t.fs(&single)).unwrap();
+        assert_eq!(preview.rows.iter().map(|r| (r.name.as_str(), r.size)).collect::<Vec<_>>(), [("big.log", Some(130_000))]);
+        t.write(&format!("broken.tar.{ext}"), &packed[..packed.len() / 3]);
+        assert!(extract(&t.fs(&format!("broken.tar.{ext}")), &t.fs(&format!("broken-{ext}")), Place::Here).error.is_some());
+    }
+}

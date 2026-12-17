@@ -899,6 +899,7 @@ impl WindowShell for LinuxWindow {
                     }
                 }
             }
+            HostCmd::Hole(_) => {}
             HostCmd::Media(MediaCmd::Play) => self.play(),
             HostCmd::Media(cmd) => {
                 if let MediaCmd::Volume(v) = cmd {

@@ -15,6 +15,7 @@ pub enum Format {
     Png,
     Jpeg,
     Webp,
+    Ico,
 }
 
 pub fn sniff(head: &[u8]) -> Option<Format> {
@@ -24,6 +25,8 @@ pub fn sniff(head: &[u8]) -> Option<Format> {
         Some(Format::Jpeg)
     } else if head.len() >= 12 && &head[..4] == b"RIFF" && &head[8..12] == b"WEBP" {
         Some(Format::Webp)
+    } else if head.starts_with(&[0, 0, 1, 0]) {
+        Some(Format::Ico)
     } else {
         None
     }
@@ -187,6 +190,7 @@ fn decode_file(path: &Path, size: u32, embedded: bool, webp: impl FnOnce(&Path, 
         Format::Png => png_bytes(&data),
         Format::Jpeg if embedded => decode_jpeg(&data, size),
         Format::Jpeg => decode_jpeg_bytes(&data, size).map(|image| orient(image, orientation(&data))),
+        Format::Ico => flit_core::preview::icon_png(&data).and_then(png_bytes),
         Format::Webp => unreachable!(),
     };
     decoded.map_or(PreviewPicture::Missing, |image| PreviewPicture::Ready(fit(image, size)))

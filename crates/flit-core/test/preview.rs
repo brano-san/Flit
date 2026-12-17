@@ -272,3 +272,23 @@ fn pdf_metadata_is_optional_and_comes_from_the_same_page_report() {
     assert!(blank.title.is_empty() && blank.author.is_empty());
     assert!(pdf::document(b"Title: broken\n").is_none());
 }
+
+#[test]
+fn an_icon_offers_its_largest_png_picture() {
+    let png = |tag: u8| [b"\x89PNG\r\n\x1a\n".as_slice(), &[tag; 4]].concat();
+    let images = [(16u8, png(1)), (0, png(2)), (48, b"BMP-ish!".to_vec())];
+    let mut ico = vec![0, 0, 1, 0, images.len() as u8, 0];
+    let mut at = 6 + 16 * images.len();
+    for (side, image) in &images {
+        ico.extend([*side, *side, 0, 0, 1, 0, 32, 0]);
+        ico.extend((image.len() as u32).to_le_bytes());
+        ico.extend((at as u32).to_le_bytes());
+        at += image.len();
+    }
+    for (_, image) in &images {
+        ico.extend(image);
+    }
+    assert_eq!(icon_png(&ico), Some(png(2).as_slice()), "256 px beats 16 px and a bitmap entry is skipped");
+    assert_eq!(icon_png(&ico[..40]), None, "entries past the end are ignored");
+    assert_eq!(icon_png(b"\x89PNG\r\n\x1a\n"), None);
+}

@@ -7,11 +7,44 @@ const TABLE: &str = "\u{E8A9}";
 const CODE: &str = "\u{E756}";
 const TEXT: &str = "\u{E8A5}";
 const DASH: &str = "—";
+const HANDLER_METRICS: usize = 6;
+
+enum Office {
+    Spreadsheet,
+    Presentation,
+    Document,
+}
+
+fn office_kind(ext: &str) -> Office {
+    match ext {
+        "xls" | "xlsx" | "xlsm" | "xlsb" | "xlt" | "xltx" | "xltm" | "ods" | "ots" | "numbers" => Office::Spreadsheet,
+        "ppt" | "pptx" | "pptm" | "pps" | "ppsx" | "ppsm" | "pot" | "potx" | "potm" | "odp" | "otp" | "key" => Office::Presentation,
+        _ => Office::Document,
+    }
+}
+
+enum Label {
+    Key(S),
+    Text(String),
+}
+
+impl Label {
+    fn t(&self) -> &str {
+        match self {
+            Self::Key(key) => key.t(),
+            Self::Text(text) => text,
+        }
+    }
+}
+
+fn keyed(metrics: impl IntoIterator<Item = (S, String)>) -> Vec<(Label, String)> {
+    metrics.into_iter().map(|(key, value)| (Label::Key(key), value)).collect()
+}
 
 pub(super) struct Summary {
     icon: &'static str,
     pub(super) subtitle: String,
-    metrics: Vec<(S, String)>,
+    metrics: Vec<(Label, String)>,
     packed: Option<f32>,
     stacked: bool,
     multiline: u8,
@@ -95,11 +128,11 @@ impl Summary {
             let encoding = if doc.encoding.is_empty() { DASH } else { doc.encoding };
             (icon, label, [bytes, (S::PreviewSummaryLines, count(doc.paras.len() - tail)), (S::PreviewSummaryEncoding, encoding.to_owned())])
         };
-        Some(Self::arrange(g, Self { icon, subtitle, metrics: metrics.into(), packed, stacked: false, multiline: 0, scale, short }, width))
+        Some(Self::arrange(g, Self { icon, subtitle, metrics: keyed(metrics), packed, stacked: false, multiline: 0, scale, short }, width))
     }
 
     fn structured<B: TextBackend>(g: &mut Gfx<B>, subtitle: String, metrics: Vec<(S, String)>, width: f32, scale: f32) -> Self {
-        Self::arrange(g, Self { icon: CODE, subtitle, metrics, packed: None, stacked: false, multiline: 0, scale, short: false }, width)
+        Self::arrange(g, Self { icon: CODE, subtitle, metrics: keyed(metrics), packed: None, stacked: false, multiline: 0, scale, short: false }, width)
     }
 
     pub(super) fn json<B: TextBackend>(g: &mut Gfx<B>, data: &preview::json::Data, bytes: u64, width: f32, scale: f32, decimal: bool) -> Self {
@@ -125,6 +158,8 @@ impl Summary {
         }
         let body = pane.r.body;
         let mut metrics = Vec::new();
+        let mut named = Vec::new();
+        let mut title = None;
         let value = |key: S| pane.media_rows.iter().find(|(k, _)| *k == key).map(|(_, v)| v.clone()).or_else(|| pane.facts.iter().flat_map(|group| &group.rows).take(64).find(|(k, v)| k == key.t() && !v.trim().is_empty()).map(|(_, v)| v.clone()));
         let push = |metrics: &mut Vec<_>, label, key| {
             if let Some(v) = value(key) {
@@ -195,13 +230,28 @@ impl Summary {
                     ("\u{E8D6}", S::UserMenuAudio)
                 }
             }
+            Content::Handler => {
+                named = pane.facts.iter().flat_map(|group| &group.rows).filter(|(k, v)| !k.trim().is_empty() && !v.trim().is_empty()).take(HANDLER_METRICS).map(|(k, v)| (Label::Text(k.clone()), v.clone())).collect();
+                let ext = name::display(&s.ext).to_ascii_lowercase();
+                match office_kind(&ext) {
+                    Office::Spreadsheet => {
+                        title = Some(crate::tr!(S::PreviewSummaryTable, format = ext.to_ascii_uppercase()));
+                        (TABLE, S::PreviewSummaryDocument)
+                    }
+                    Office::Presentation => ("\u{E786}", S::PreviewSummaryPresentation),
+                    Office::Document => (TEXT, S::PreviewSummaryDocument),
+                }
+            }
             _ => return None,
         };
         let ext = name::display(&s.ext).to_ascii_uppercase();
         let subtitle = if ext.is_empty() { kind.t().to_owned() } else { format!("{} · {ext}", kind.t()) };
+        let subtitle = title.unwrap_or(subtitle);
         if body.h < 100.0 * scale && !matches!(pane.content, Content::Basic(_)) {
             return None;
         }
+        let mut metrics = keyed(metrics);
+        metrics.extend(named);
         let short = body.h < 210.0 * scale;
         if short {
             metrics.truncate(3);

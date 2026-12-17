@@ -907,9 +907,13 @@ impl App {
         let area = Rect::new(b.x, b.y, b.w, (b.h - ch - self.s(8.0)).max(0.0));
         self.preview.r.media = if video { area } else { Rect::default() };
         if let Some((w, h)) = self.preview.image.as_ref().map(|i| (i.width as f32, i.height as f32)) {
-            let k = (area.w / w).min(area.h / h).min(1.0);
+            let fit = (area.w / w).min(area.h / h);
+            let k = if video { fit } else { fit.min(1.0) };
             let (dw, dh) = ((w * k).round(), (h * k).round());
             let cover = Rect::new((area.x + (area.w - dw) / 2.0).round(), (area.y + (area.h - dh) / 2.0).round(), dw, dh);
+            if video {
+                g.dl.rect(area, theme::BLACK);
+            }
             g.dl.preview(cover);
             if !video && !self.preview.look.card && dh > 0.0 {
                 self.preview.buttons.push((cover, PaneHit::Cover));

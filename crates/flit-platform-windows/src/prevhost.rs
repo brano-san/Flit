@@ -81,6 +81,12 @@ enum OpenError {
     Silent,
 }
 
+#[derive(Clone, Copy, Default)]
+struct Cut {
+    placed: Option<Rect>,
+    hole: Option<Rect>,
+}
+
 struct Watched {
     parent: Registration,
     gen: u64,
@@ -104,6 +110,7 @@ static CALL: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
 thread_local! {
     static HOSTS: RefCell<HashMap<isize, (HWND, Registration)>> = RefCell::default();
     static SESSIONS: RefCell<HashMap<Registration, Session>> = RefCell::default();
+    static CUTS: RefCell<HashMap<isize, Cut>> = RefCell::default();
     static BUSY: Cell<bool> = const { Cell::new(false) };
     static MF: Cell<bool> = const { Cell::new(false) };
 }
@@ -256,12 +263,7 @@ fn subtract(area: RECT, cover: &RECT) -> Vec<RECT> {
     if left >= right || top >= bottom {
         return vec![area];
     }
-    let pieces = [
-        RECT { bottom: top, ..area },
-        RECT { top: bottom, ..area },
-        RECT { top, bottom, right: left, ..area },
-        RECT { top, bottom, left: right, ..area },
-    ];
+    let pieces = [RECT { bottom: top, ..area }, RECT { top: bottom, ..area }, RECT { top, bottom, right: left, ..area }, RECT { top, bottom, left: right, ..area }];
     pieces.into_iter().filter(|p| p.left < p.right && p.top < p.bottom).collect()
 }
 
@@ -312,11 +314,7 @@ fn reopens(now: Instant) -> Vec<(Registration, u64)> {
     let shown: Vec<_> = WATCHED.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|w| !w.reported).map(|w| (w.parent, w.gen, w.host)).collect();
     let probed: Vec<_> = shown.into_iter().map(|(parent, gen, host)| (parent, gen, unsafe { in_sight(HWND(host as _)) })).collect();
     let mut watched = WATCHED.lock().unwrap_or_else(|e| e.into_inner());
-    probed
-        .into_iter()
-        .filter(|&(parent, gen, seen)| watched.iter_mut().find(|w| w.parent == parent && w.gen == gen).is_some_and(|w| reopen_due(&mut w.hidden_since, !seen, now, HIDDEN_LIMIT)))
-        .map(|(parent, gen, _)| (parent, gen))
-        .collect()
+    probed.into_iter().filter(|&(parent, gen, seen)| watched.iter_mut().find(|w| w.parent == parent && w.gen == gen).is_some_and(|w| reopen_due(&mut w.hidden_since, !seen, now, HIDDEN_LIMIT))).map(|(parent, gen, _)| (parent, gen)).collect()
 }
 
 fn cancel_stuck_call() {
@@ -466,9 +464,43 @@ fn place(host: HWND, rect: Option<Rect>) {
         match rect {
             Some(r) => {
                 let _ = SetWindowPos(host, Some(HWND_TOP), r.x as i32, r.y as i32, r.w as i32, r.h as i32, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                cut(host, |c| c.placed = Some(r));
             }
             None => {
                 let _ = ShowWindow(host, SW_HIDE);
+            }
+        }
+    }
+}
+
+fn hole_in(placed: Rect, hole: Rect) -> Option<RECT> {
+    let left = (hole.x - placed.x).floor().max(0.0);
+    let top = (hole.y - placed.y).floor().max(0.0);
+    let right = (hole.right() - placed.x).ceil().min(placed.w.round());
+    let bottom = (hole.bottom() - placed.y).ceil().min(placed.h.round());
+    (left < right && top < bottom).then_some(RECT { left: left as i32, top: top as i32, right: right as i32, bottom: bottom as i32 })
+}
+
+fn cut(host: HWND, change: impl FnOnce(&mut Cut)) {
+    use windows::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, SetWindowRgn, RGN_DIFF};
+    let c = CUTS.with(|all| {
+        let mut all = all.borrow_mut();
+        let c = all.entry(host.0 as isize).or_default();
+        change(c);
+        *c
+    });
+    let gap = c.placed.zip(c.hole).and_then(|(placed, hole)| hole_in(placed, hole).map(|g| (placed, g)));
+    unsafe {
+        match gap {
+            Some((placed, g)) => {
+                let region = CreateRectRgn(0, 0, placed.w.round() as i32, placed.h.round() as i32);
+                let opening = CreateRectRgn(g.left, g.top, g.right, g.bottom);
+                CombineRgn(Some(region), Some(region), Some(opening), RGN_DIFF);
+                let _ = DeleteObject(HGDIOBJ(opening.0));
+                SetWindowRgn(host, Some(region), true);
+            }
+            None => {
+                SetWindowRgn(host, None, true);
             }
         }
     }
@@ -483,6 +515,7 @@ pub(crate) fn command(parent: HWND, cmd: HostCmd) {
         HostCmd::Show { gen, what, path, rect, volume, bg } => match host_window(parent, bg) {
             Some((host, key)) => {
                 place(host, None);
+                cut(host, |c| c.hole = None);
                 if let Some(r) = rect {
                     unsafe {
                         let _ = SetWindowPos(host, Some(HWND_TOP), r.x as i32, r.y as i32, r.w as i32, r.h as i32, SWP_NOACTIVATE | SWP_HIDEWINDOW);
@@ -498,6 +531,11 @@ pub(crate) fn command(parent: HWND, cmd: HostCmd) {
                 if rect.is_some() {
                     send(Job::Place { parent: key });
                 }
+            }
+        }
+        HostCmd::Hole(hole) => {
+            if let Some((host, _)) = existing(parent) {
+                cut(host, |c| c.hole = hole);
             }
         }
         HostCmd::Media(cmd) => {
@@ -516,7 +554,8 @@ pub(crate) fn command(parent: HWND, cmd: HostCmd) {
 
 pub(crate) fn forget(parent: HWND) {
     EVENTS.lock().unwrap_or_else(|e| e.into_inner()).remove(&(parent.0 as isize));
-    if let Some((_, key)) = HOSTS.with(|h| h.borrow_mut().remove(&(parent.0 as isize))) {
+    if let Some((host, key)) = HOSTS.with(|h| h.borrow_mut().remove(&(parent.0 as isize))) {
+        CUTS.with(|all| all.borrow_mut().remove(&(host.0 as isize)));
         send(Job::Close { parent: key });
     }
 }

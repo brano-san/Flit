@@ -103,6 +103,7 @@ preview_size = "Taille de l’aperçu"
 hertz = "{value} Hz"
 kbps = "{value} kbit/s"
 document = "Document"
+presentation = "Présentation"
 
 [view]
 title = "Vue par défaut"
@@ -131,3 +132,15 @@ images = "Images"
 scripts = "Scripts"
 tables = "Tableaux"
 forms = "Formulaires"
+
+[document]
+from = "De"
+to = "À"
+cc = "Cc"
+date = "Date"
+subject = "Objet"
+attachments = "Pièces jointes"
+contents = "Sommaire"
+rows = ["{n} ligne", "{n} lignes", "{n} lignes"]
+first_rows = ["{n} première ligne sur {total}", "{n} premières lignes sur {total}", "{n} premières lignes sur {total}"]
+views = "Vues"

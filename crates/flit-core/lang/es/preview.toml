@@ -103,6 +103,7 @@ preview_size = "Tamaño de vista previa"
 hertz = "{value} Hz"
 kbps = "{value} kbps"
 document = "Documento"
+presentation = "Presentación"
 
 [view]
 title = "Vista predeterminada"
@@ -131,3 +132,15 @@ images = "Imágenes"
 scripts = "Scripts"
 tables = "Tablas"
 forms = "Formularios"
+
+[document]
+from = "De"
+to = "Para"
+cc = "CC"
+date = "Fecha"
+subject = "Asunto"
+attachments = "Adjuntos"
+contents = "Índice"
+rows = ["{n} fila", "{n} filas", "{n} filas"]
+first_rows = ["Se muestra {n} fila de {total}", "Se muestran {n} filas de {total}", "Se muestran {n} filas de {total}"]
+views = "Vistas"

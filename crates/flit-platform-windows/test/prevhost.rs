@@ -183,8 +183,11 @@ unsafe fn inside(window: HWND, pane: HWND) -> bool {
 }
 
 unsafe fn screen_colours(window: HWND) -> usize {
+    screen_colours_in(window_rect(window))
+}
+
+unsafe fn screen_colours_in(rc: RECT) -> usize {
     use windows::Win32::Graphics::Gdi::*;
-    let rc = window_rect(window);
     let (w, h) = (rc.right - rc.left, rc.bottom - rc.top);
     let screen = GetDC(None);
     let mem = CreateCompatibleDC(Some(screen));
@@ -202,6 +205,58 @@ unsafe fn screen_colours(window: HWND) -> usize {
 }
 
 #[test]
+fn the_hole_is_cut_in_the_preview_window_own_coordinates_and_kept_inside_it() {
+    let placed = Rect::new(100.0, 50.0, 600.0, 400.0);
+    let hole = hole_in(placed, Rect::new(480.5, 40.0, 300.0, 200.2)).unwrap();
+    assert_eq!((hole.left, hole.top, hole.right, hole.bottom), (380, 0, 600, 191));
+    assert!(hole_in(placed, Rect::new(0.0, 0.0, 90.0, 900.0)).is_none(), "a card beside the preview cuts nothing");
+}
+
+#[test]
+#[ignore = "needs a desktop and FLIT_HOLE_FILE, a video or a file with a shell preview handler"]
+fn the_card_hole_shows_what_lies_behind_the_preview() {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        let file = std::env::var("FLIT_HOLE_FILE").unwrap();
+        let path = FsPath::parse(&file).unwrap();
+        let ext = file.rsplit('.').next().unwrap().to_ascii_lowercase();
+        let what = if ext == "mp4" { Hosted::Media { video: true } } else { Hosted::Handler(crate::preview::handler(ext.as_bytes()).unwrap()) };
+        let top = CreateWindowExW(WS_EX_TOPMOST, w!("STATIC"), w!("flit preview test"), WS_POPUP | WS_VISIBLE, 0, 0, 640, 480, None, None, None, None).unwrap();
+        let (host, parent) = host_window(top, 0xffffff).unwrap();
+        let placed = Rect::new(0.0, 0.0, 640.0, 480.0);
+        place(host, Some(placed));
+        let wait = |ms: u64| {
+            pump_until({
+                let start = Instant::now();
+                move || start.elapsed() >= Duration::from_millis(ms)
+            })
+        };
+        show(parent, host, 1, what, &path, 0.0, 0xffffff);
+        SESSIONS.with(|s| {
+            if let Some(player) = s.borrow_mut().get_mut(&parent).and_then(|s| s.media.as_mut()) {
+                player.command(MediaCmd::Play);
+            }
+        });
+        wait(2500);
+        let card = RECT { left: 380, top: 40, right: 600, bottom: 400 };
+        let before = screen_colours_in(card);
+        cut(host, |c| c.hole = Some(Rect::new(380.0, 40.0, 220.0, 360.0)));
+        wait(800);
+        let (under, beside) = (screen_colours_in(card), screen_colours_in(RECT { left: 20, top: 40, right: 360, bottom: 400 }));
+        eprintln!("{file}: card area {before} colours before the hole, {under} after, {beside} beside it");
+        assert!(before > 8 && beside > 8, "the preview draws there");
+        assert!(under <= 2, "the hole shows the window behind the preview");
+        cut(host, |c| c.hole = None);
+        wait(800);
+        assert!(screen_colours_in(card) > 8, "closing the card shows the whole preview again");
+        if let Some(s) = SESSIONS.with(|s| s.borrow_mut().remove(&parent)) {
+            close(s);
+        }
+        forget(top);
+    }
+}
+
+#[test]
 #[ignore = "needs a desktop, about a minute and FLIT_HIDDEN_HANDLER_FILE with its shell preview handler installed"]
 fn a_preview_kept_out_of_sight_comes_back_whole() {
     unsafe {
@@ -212,10 +267,12 @@ fn a_preview_kept_out_of_sight_comes_back_whole() {
         let top = CreateWindowExW(WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP, w!("STATIC"), w!("flit preview test"), WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 620, 480, None, None, None, None).unwrap();
         let (host, parent) = host_window(top, 0xffffff).unwrap();
         place(host, Some(Rect { x: 0.0, y: 0.0, w: 600.0, h: 440.0 }));
-        let wait = |ms: u64| pump_until({
-            let start = Instant::now();
-            move || start.elapsed() >= Duration::from_millis(ms)
-        });
+        let wait = |ms: u64| {
+            pump_until({
+                let start = Instant::now();
+                move || start.elapsed() >= Duration::from_millis(ms)
+            })
+        };
         show(parent, host, 1, Hosted::Handler(clsid.clone()), &path, 1.0, 0xffffff);
         wait(2000);
         let before = screen_colours(host);

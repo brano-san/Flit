@@ -340,7 +340,7 @@ fn stream(plan: &Plan<'_>, out: &mut Out<'_>, password: Option<&Secret>) -> Resu
                 result.map_err(|e| sevenz_error(e, password.is_some()))?;
             }
         }
-        Format::Tar | Format::TarGz | Format::TarZst => {
+        Format::Tar | Format::TarGz | Format::TarZst | Format::TarXz | Format::TarBz2 => {
             if by_ordinal.is_empty() {
                 return Ok(());
             }
@@ -353,6 +353,7 @@ fn stream(plan: &Plan<'_>, out: &mut Out<'_>, password: Option<&Secret>) -> Resu
             match plan.index.format {
                 Format::Tar => extract_tar(crate::member::seekable_tar(&path)?.entries_with_seek(), last, &mut visit)?,
                 Format::TarZst => extract_tar(tar::Archive::new(crate::zstd::reader(open()?)).entries(), last, &mut visit)?,
+                Format::TarXz | Format::TarBz2 => extract_tar(tar::Archive::new(crate::index::stream(plan.index.format, open()?)).entries(), last, &mut visit)?,
                 _ => extract_tar(tar::Archive::new(flate2::read::MultiGzDecoder::new(open()?)).entries(), last, &mut visit)?,
             }
         }
@@ -364,6 +365,11 @@ fn stream(plan: &Plan<'_>, out: &mut Out<'_>, password: Option<&Secret>) -> Resu
         Format::Zst => {
             if let Some(&(i, rel)) = by_ordinal.get(&0) {
                 put(out, i, rel, &mut crate::zstd::reader(std::io::BufReader::new(open()?)))?;
+            }
+        }
+        Format::Xz | Format::Bz2 => {
+            if let Some(&(i, rel)) = by_ordinal.get(&0) {
+                put(out, i, rel, &mut crate::index::stream(plan.index.format, open()?))?;
             }
         }
         Format::Rar => rar(plan, out, &by_ordinal, last, password)?,

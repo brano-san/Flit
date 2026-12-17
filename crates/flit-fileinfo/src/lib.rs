@@ -8,6 +8,7 @@ mod book;
 mod cert;
 mod der;
 mod exe;
+mod sqlite;
 pub mod picture;
 
 pub const MAX_ENTRY_BYTES: u64 = 48 << 20;
@@ -254,6 +255,18 @@ pub fn read(path: &Path, cover_px: u32) -> Option<Info> {
     };
     let groups: Vec<Group> = found.groups.into_iter().filter(|g| !g.rows.is_empty()).collect();
     (cover.is_some() || !groups.is_empty()).then_some(Info { groups, cover })
+}
+
+pub fn document(path: &Path) -> Option<flit_core::preview::document::Extract> {
+    use flit_core::preview::document::Extract;
+    let mut file = File::open(path).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    if read_head(&mut file, sqlite::MAGIC.len())?.starts_with(sqlite::MAGIC) {
+        return sqlite::read(&mut file).map(Extract::Database);
+    }
+    book::epub_text(&mut file).map(Extract::Book)
 }
 
 pub fn read_at(file: &mut (impl Read + Seek), offset: u64, len: usize) -> Option<Vec<u8>> {

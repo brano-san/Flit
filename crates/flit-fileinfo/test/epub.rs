@@ -163,3 +163,37 @@ fn kobo_books_are_read_through_the_file_entry_point() {
     assert_eq!(value(&f, Field::Format).as_deref(), Some("Kobo EPUB 3.0"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+const NAV: &[u8] = br#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><body><nav epub:type="landmarks"><ol><li><a href="p1.xhtml">Start</a></li></ol></nav><nav epub:type="toc"><ol><li><a href="p1.xhtml">Part One</a><ol><li><a href="p1.xhtml#a">The Beginning</a></li></ol></li><li><span>Part Two</span></li></ol></nav></body></html>"#;
+
+fn text_of(bytes: Vec<u8>) -> Option<BookText> {
+    text_from(&mut Zipped::open(Cursor::new(bytes))?)
+}
+
+#[test]
+fn epub_text_has_the_table_of_contents_and_chapters_in_spine_order() {
+    let opf = r#"<package version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>The Book</dc:title><dc:creator>Ann Author</dc:creator></metadata>
+<manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="p2" href="p2.xhtml" media-type="application/xhtml+xml"/><item id="p1" href="Text/p1.xhtml" media-type="application/xhtml+xml"/><item id="notes" href="notes.xhtml" media-type="application/xhtml+xml"/></manifest>
+<spine><itemref idref="nav"/><itemref idref="p1"/><itemref idref="p2"/><itemref idref="notes" linear="no"/></spine></package>"#;
+    let p1 = "<html><head><title>x</title></head><BODY class=\"c\"><h1>Глава 1</h1><p>First words.</p></BODY></html>".as_bytes();
+    let p2: &[u8] = b"<html><body><p>Second chapter.</p></body></html>";
+    let book = text_of(epub(opf, &[("OEBPS/nav.xhtml", NAV), ("OEBPS/Text/p1.xhtml", p1), ("OEBPS/p2.xhtml", p2), ("OEBPS/notes.xhtml", b"<body>Notes</body>")])).unwrap();
+    assert_eq!((book.title.as_str(), book.authors.as_str()), ("The Book", "Ann Author"));
+    assert_eq!(book.contents, vec![(0, "Part One".to_owned()), (1, "The Beginning".to_owned()), (0, "Part Two".to_owned())]);
+    assert_eq!(book.body, "<h1>Глава 1</h1><p>First words.</p><p>Second chapter.</p>");
+    assert!(!book.truncated);
+}
+
+#[test]
+fn epub2_contents_come_from_the_ncx_and_long_books_are_cut() {
+    let opf = r#"<package version="2.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Old</dc:title></metadata>
+<manifest><item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/><item id="a" href="a.html" media-type="application/xhtml+xml"/><item id="b" href="b.html" media-type="application/xhtml+xml"/></manifest>
+<spine toc="ncx"><itemref idref="a"/><itemref idref="b"/></spine></package>"#;
+    let ncx: &[u8] = br#"<ncx><navMap><navPoint><navLabel><text> One </text></navLabel><navPoint><navLabel><text>One.A</text></navLabel></navPoint></navPoint><navPoint><navLabel><text>Two</text></navLabel></navPoint></navMap></ncx>"#;
+    let long = format!("<body><p>{}</p></body>", "ж".repeat(40_000));
+    let book = text_of(epub(opf, &[("OEBPS/toc.ncx", ncx), ("OEBPS/a.html", long.as_bytes()), ("OEBPS/b.html", b"<body>never</body>")])).unwrap();
+    assert_eq!(book.contents, vec![(0, "One".to_owned()), (1, "One.A".to_owned()), (0, "Two".to_owned())]);
+    assert!(book.truncated && book.body.len() <= BODY_BYTES && !book.body.contains("never"));
+    let locked = text_of(epub(opf, &[("OEBPS/a.html", b"<body>secret</body>"), ("META-INF/rights.xml", b"<rights>adept</rights>")])).unwrap();
+    assert!(locked.body.is_empty(), "encrypted chapters are not shown");
+}

@@ -103,6 +103,7 @@ preview_size = "Размер превью"
 hertz = "{value} Гц"
 kbps = "{value} кбит/с"
 document = "Документ"
+presentation = "Презентация"
 
 [view]
 title = "Вид по умолчанию"
@@ -131,3 +132,15 @@ images = "Изображения"
 scripts = "Скрипты"
 tables = "Таблицы"
 forms = "Формы"
+
+[document]
+from = "От"
+to = "Кому"
+cc = "Копия"
+date = "Дата"
+subject = "Тема"
+attachments = "Вложения"
+contents = "Содержание"
+rows = ["{n} строка", "{n} строки", "{n} строк"]
+first_rows = ["Первая {n} строка из {total}", "Первые {n} строки из {total}", "Первые {n} строк из {total}"]
+views = "Представления"
