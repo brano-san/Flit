@@ -37,6 +37,7 @@ const CALL_LIMIT: Duration = Duration::from_secs(10);
 const WATCH_EVERY: Duration = Duration::from_millis(250);
 const ANSWER_MS: u32 = 200;
 const UNLOAD_WAIT: Duration = Duration::from_secs(2);
+const HIDDEN_LIMIT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 struct Registration {
@@ -56,12 +57,14 @@ enum Job {
     Close { parent: Registration },
     Release { paths: Vec<FsPath>, ticket: u64 },
     Silent { parent: Registration, gen: u64, clsid: String, ended: bool },
+    Reopen { parent: Registration, gen: u64 },
 }
 
 struct Session {
     host: HWND,
     gen: u64,
     path: FsPath,
+    bg: u32,
     handler: Option<Handler>,
     media: Option<Player>,
     shown: (f64, f64, bool),
@@ -84,6 +87,7 @@ struct Watched {
     host: isize,
     clsid: String,
     silent_since: Option<Instant>,
+    hidden_since: Option<Instant>,
     reported: bool,
 }
 
@@ -233,7 +237,86 @@ fn watch() {
             tracing::warn!("preview handler {} ({clsid}) stopped responding for {SILENT_LIMIT:?}, {}", crate::prevguard::name(&clsid), if ended { "ended its host process" } else { "its host process is not a preview surrogate and stays" });
             send(Job::Silent { parent, gen, clsid, ended });
         }
+        for (parent, gen) in reopens(Instant::now()) {
+            send(Job::Reopen { parent, gen });
+        }
     }
+}
+
+fn reopen_due(hidden_since: &mut Option<Instant>, hidden: bool, now: Instant, limit: Duration) -> bool {
+    if hidden {
+        hidden_since.get_or_insert(now);
+        return false;
+    }
+    hidden_since.take().is_some_and(|since| now.duration_since(since) >= limit)
+}
+
+fn subtract(area: RECT, cover: &RECT) -> Vec<RECT> {
+    let (left, top, right, bottom) = (area.left.max(cover.left), area.top.max(cover.top), area.right.min(cover.right), area.bottom.min(cover.bottom));
+    if left >= right || top >= bottom {
+        return vec![area];
+    }
+    let pieces = [
+        RECT { bottom: top, ..area },
+        RECT { top: bottom, ..area },
+        RECT { top, bottom, right: left, ..area },
+        RECT { top, bottom, left: right, ..area },
+    ];
+    pieces.into_iter().filter(|p| p.left < p.right && p.top < p.bottom).collect()
+}
+
+fn uncovered(area: RECT, covers: &[RECT]) -> bool {
+    let mut open = vec![area];
+    for cover in covers {
+        open = open.into_iter().flat_map(|piece| subtract(piece, cover)).collect();
+        if open.is_empty() {
+            return false;
+        }
+    }
+    !open.is_empty()
+}
+
+unsafe fn cloaked(window: HWND) -> bool {
+    let mut value = 0u32;
+    windows::Win32::Graphics::Dwm::DwmGetWindowAttribute(window, windows::Win32::Graphics::Dwm::DWMWA_CLOAKED, &mut value as *mut u32 as _, size_of::<u32>() as u32).is_ok() && value != 0
+}
+
+unsafe fn window_rect(window: HWND) -> RECT {
+    let mut rc = RECT::default();
+    let _ = GetWindowRect(window, &mut rc);
+    rc
+}
+
+unsafe fn in_sight(host: HWND) -> bool {
+    let root = GetAncestor(host, GA_ROOT);
+    if root.is_invalid() || IsIconic(root).as_bool() || !IsWindowVisible(host).as_bool() || cloaked(root) {
+        return false;
+    }
+    let (x, y) = (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN));
+    let screen = RECT { left: x, top: y, right: x + GetSystemMetrics(SM_CXVIRTUALSCREEN), bottom: y + GetSystemMetrics(SM_CYVIRTUALSCREEN) };
+    let mut covers = vec![];
+    let mut next = GetWindow(root, GW_HWNDPREV).ok();
+    while let Some(window) = next.filter(|w| !w.is_invalid()) {
+        let see_through = GetWindowLongPtrW(window, GWL_EXSTYLE) as u32 & WS_EX_TRANSPARENT.0 != 0;
+        if IsWindowVisible(window).as_bool() && !IsIconic(window).as_bool() && !see_through && !cloaked(window) {
+            covers.push(window_rect(window));
+        }
+        next = GetWindow(window, GW_HWNDPREV).ok();
+    }
+    let everywhere = RECT { left: i32::MIN, top: i32::MIN, right: i32::MAX, bottom: i32::MAX };
+    covers.extend([RECT { right: screen.left, ..everywhere }, RECT { left: screen.right, ..everywhere }, RECT { bottom: screen.top, ..everywhere }, RECT { top: screen.bottom, ..everywhere }]);
+    uncovered(window_rect(host), &covers)
+}
+
+fn reopens(now: Instant) -> Vec<(Registration, u64)> {
+    let shown: Vec<_> = WATCHED.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|w| !w.reported).map(|w| (w.parent, w.gen, w.host)).collect();
+    let probed: Vec<_> = shown.into_iter().map(|(parent, gen, host)| (parent, gen, unsafe { in_sight(HWND(host as _)) })).collect();
+    let mut watched = WATCHED.lock().unwrap_or_else(|e| e.into_inner());
+    probed
+        .into_iter()
+        .filter(|&(parent, gen, seen)| watched.iter_mut().find(|w| w.parent == parent && w.gen == gen).is_some_and(|w| reopen_due(&mut w.hidden_since, !seen, now, HIDDEN_LIMIT)))
+        .map(|(parent, gen, _)| (parent, gen))
+        .collect()
 }
 
 fn cancel_stuck_call() {
@@ -696,6 +779,13 @@ fn silenced(parent: Registration, gen: u64, clsid: &str, ended: bool) {
     post(parent, HostEvent::Hung { gen, handler: crate::prevguard::name(clsid) });
 }
 
+unsafe fn reopen(parent: Registration, gen: u64) {
+    let found = SESSIONS.with(|all| all.borrow().get(&parent).filter(|s| s.gen == gen).and_then(|s| s.handler.as_ref().map(|h| (s.host, h.clsid.clone(), s.path.clone(), s.bg))));
+    let Some((host, clsid, path, bg)) = found else { return };
+    tracing::info!("preview handler {} ({clsid}) was out of sight for {HIDDEN_LIMIT:?} or longer, opening it again", crate::prevguard::name(&clsid));
+    show(parent, host, gen, Hosted::Handler(clsid), &path, 1.0, bg);
+}
+
 unsafe fn show(parent: Registration, host: HWND, gen: u64, what: Hosted, path: &FsPath, volume: f32, bg: u32) {
     if let Some(old) = SESSIONS.with(|s| s.borrow_mut().remove(&parent)) {
         close(old);
@@ -709,9 +799,9 @@ unsafe fn show(parent: Registration, host: HWND, gen: u64, what: Hosted, path: &
         Ok((handler, media)) => {
             post(parent, HostEvent::Ready { gen, ms: t.elapsed().as_millis() as u32 });
             if let (Some(_), Hosted::Handler(clsid)) = (&handler, &what) {
-                WATCHED.lock().unwrap_or_else(|e| e.into_inner()).push(Watched { parent, gen, host: host.0 as isize, clsid: clsid.clone(), silent_since: None, reported: false });
+                WATCHED.lock().unwrap_or_else(|e| e.into_inner()).push(Watched { parent, gen, host: host.0 as isize, clsid: clsid.clone(), silent_since: None, hidden_since: None, reported: false });
             }
-            SESSIONS.with(|s| s.borrow_mut().insert(parent, Session { host, gen, path: path.clone(), handler, media, shown: (-1.0, -1.0, false) }));
+            SESSIONS.with(|s| s.borrow_mut().insert(parent, Session { host, gen, path: path.clone(), bg, handler, media, shown: (-1.0, -1.0, false) }));
         }
         Err(OpenError::Failed(_)) if matches!(what, Hosted::Handler(_)) && crate::preview::blocked(path) => post(parent, HostEvent::FromWeb { gen }),
         Err(OpenError::Failed(e)) => post(parent, HostEvent::Failed { gen, message: format!("The preview could not be shown: {}", crate::error_reason(&e)) }),
@@ -882,6 +972,7 @@ unsafe fn process(worker: HWND) {
                 }
                 Job::Release { paths, ticket } => released(&paths, ticket),
                 Job::Silent { parent, gen, clsid, ended } => silenced(parent, gen, &clsid, ended),
+                Job::Reopen { parent, gen } => reopen(parent, gen),
             }
         }
         poll(worker);

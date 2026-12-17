@@ -33,7 +33,7 @@ fn delayed_release_cannot_reach_a_reused_window_handle() {
     let hwnd = HWND(-10isize as _);
     let path = FsPath::parse(r"C:\docs\one.pdf").unwrap();
     let first = listen(-10);
-    let session = Session { host: HWND::default(), gen: 1, path: path.clone(), handler: None, media: None, shown: (0.0, 0.0, false) };
+    let session = Session { host: HWND::default(), gen: 1, path: path.clone(), bg: 0, handler: None, media: None, shown: (0.0, 0.0, false) };
     SESSIONS.with(|sessions| sessions.borrow_mut().insert(first, session));
     forget(hwnd);
     post(listen(-10), HostEvent::Ready { gen: 1, ms: 1 });
@@ -85,6 +85,32 @@ fn a_handler_counts_as_hung_only_after_staying_silent_for_the_whole_limit() {
     assert!(since.is_none());
     assert!(!overdue(&mut since, true, start + Duration::from_secs(6), limit));
     assert!(overdue(&mut since, true, start + Duration::from_secs(11), limit));
+}
+
+#[test]
+fn a_handler_is_opened_again_only_when_it_comes_back_after_staying_out_of_sight_for_the_whole_limit() {
+    let limit = Duration::from_secs(10);
+    let start = Instant::now();
+    let mut since = None;
+    assert!(!reopen_due(&mut since, false, start, limit), "a preview that never left stays as it is");
+    assert!(!reopen_due(&mut since, true, start, limit));
+    assert!(!reopen_due(&mut since, true, start + Duration::from_secs(30), limit), "nothing happens while it is still out of sight");
+    assert!(reopen_due(&mut since, false, start + Duration::from_secs(31), limit));
+    assert!(since.is_none() && !reopen_due(&mut since, false, start + Duration::from_secs(32), limit), "it is opened again once");
+    assert!(!reopen_due(&mut since, true, start + Duration::from_secs(40), limit));
+    assert!(!reopen_due(&mut since, false, start + Duration::from_secs(45), limit), "a short absence keeps the preview");
+}
+
+#[test]
+fn the_preview_is_out_of_sight_only_when_windows_above_cover_all_of_it() {
+    let r = |left, top, right, bottom| RECT { left, top, right, bottom };
+    let pane = r(100, 100, 500, 400);
+    assert!(uncovered(pane, &[]));
+    assert!(!uncovered(pane, &[r(0, 0, 1920, 1080)]));
+    assert!(uncovered(pane, &[r(0, 0, 499, 1080)]), "a strip left open keeps it in sight");
+    assert!(!uncovered(pane, &[r(0, 0, 300, 1080), r(300, 0, 1920, 250), r(250, 250, 600, 400)]), "several windows together can hide it");
+    assert!(uncovered(pane, &[r(0, 0, 300, 1080), r(300, 0, 1920, 250), r(260, 250, 600, 399)]));
+    assert!(uncovered(pane, &[r(600, 0, 900, 900), r(0, 500, 900, 900)]), "windows beside it hide nothing");
 }
 
 fn foreign_child(stage: isize, pumping: bool, hold: Duration) -> (std::thread::JoinHandle<()>, std::sync::mpsc::Receiver<()>) {
@@ -156,6 +182,72 @@ unsafe fn inside(window: HWND, pane: HWND) -> bool {
     w.left < w.right && w.top < w.bottom && w.left >= p.left && w.top >= p.top && w.right <= p.right && w.bottom <= p.bottom
 }
 
+unsafe fn screen_colours(window: HWND) -> usize {
+    use windows::Win32::Graphics::Gdi::*;
+    let rc = window_rect(window);
+    let (w, h) = (rc.right - rc.left, rc.bottom - rc.top);
+    let screen = GetDC(None);
+    let mem = CreateCompatibleDC(Some(screen));
+    let bitmap = CreateCompatibleBitmap(screen, w, h);
+    let old = SelectObject(mem, HGDIOBJ(bitmap.0));
+    let _ = BitBlt(mem, 0, 0, w, h, Some(screen), rc.left, rc.top, SRCCOPY);
+    SelectObject(mem, old);
+    let mut info = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() }, ..Default::default() };
+    let mut bits = vec![0u8; (w * h * 4) as usize];
+    GetDIBits(screen, bitmap, 0, h as u32, Some(bits.as_mut_ptr() as _), &mut info, DIB_RGB_COLORS);
+    let _ = DeleteObject(HGDIOBJ(bitmap.0));
+    let _ = DeleteDC(mem);
+    ReleaseDC(None, screen);
+    bits.chunks_exact(4).map(|p| [p[0], p[1], p[2]]).collect::<std::collections::HashSet<_>>().len()
+}
+
+#[test]
+#[ignore = "needs a desktop, about a minute and FLIT_HIDDEN_HANDLER_FILE with its shell preview handler installed"]
+fn a_preview_kept_out_of_sight_comes_back_whole() {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        let file = std::env::var("FLIT_HIDDEN_HANDLER_FILE").unwrap();
+        let path = FsPath::parse(&file).unwrap();
+        let clsid = crate::preview::handler(file.rsplit('.').next().unwrap().as_bytes()).unwrap();
+        let top = CreateWindowExW(WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP, w!("STATIC"), w!("flit preview test"), WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 620, 480, None, None, None, None).unwrap();
+        let (host, parent) = host_window(top, 0xffffff).unwrap();
+        place(host, Some(Rect { x: 0.0, y: 0.0, w: 600.0, h: 440.0 }));
+        let wait = |ms: u64| pump_until({
+            let start = Instant::now();
+            move || start.elapsed() >= Duration::from_millis(ms)
+        });
+        show(parent, host, 1, Hosted::Handler(clsid.clone()), &path, 1.0, 0xffffff);
+        wait(2000);
+        let before = screen_colours(host);
+        assert!(reopens(Instant::now()).is_empty());
+        let cover = CreateWindowExW(WS_EX_TOPMOST, w!("STATIC"), w!("cover"), WS_POPUP | WS_VISIBLE, -50, -50, 800, 700, None, None, None, None).unwrap();
+        let hidden = Instant::now();
+        while hidden.elapsed() < Duration::from_secs(40) {
+            wait(250);
+            assert!(reopens(Instant::now()).is_empty(), "nothing is opened again while the preview is covered");
+        }
+        let _ = DestroyWindow(cover);
+        let back = Instant::now();
+        let due = loop {
+            wait(250);
+            let due = reopens(Instant::now());
+            if !due.is_empty() || back.elapsed() > Duration::from_secs(2) {
+                break due;
+            }
+        };
+        assert!(due == [(parent, 1)], "the preview is opened again once it is back in sight");
+        reopen(parent, 1);
+        wait(2000);
+        let after = screen_colours(host);
+        eprintln!("{} shown with {before} colours, {after} after it came back", crate::prevguard::name(&clsid));
+        assert!(after * 4 >= before * 3, "the preview is drawn again after it was out of sight");
+        if let Some(s) = SESSIONS.with(|s| s.borrow_mut().remove(&parent)) {
+            close(s);
+        }
+        forget(top);
+    }
+}
+
 #[test]
 #[ignore = "needs a desktop and FLIT_HANDLER_FILE, optionally FLIT_HUNG_HANDLER_FILE, with their shell preview handlers installed"]
 fn installed_handlers_open_or_are_kept_out() {
@@ -176,7 +268,7 @@ fn installed_handlers_open_or_are_kept_out() {
             assert!(children(host).into_iter().all(|c| answers(c, 1000)));
             let shown = descendants(host).into_iter().filter(|&w| IsWindowVisible(w).as_bool()).collect::<Vec<_>>();
             assert!(!shown.is_empty() && shown.iter().all(|&w| inside(w, host)), "every visible window of the preview lies within the pane");
-            close(Session { host, gen: 1, path: FsPath::parse(&file).unwrap(), handler: Some(h), media: None, shown: (0.0, 0.0, false) });
+            close(Session { host, gen: 1, path: FsPath::parse(&file).unwrap(), bg: 0xffffff, handler: Some(h), media: None, shown: (0.0, 0.0, false) });
             assert!(!crate::prevguard::blocked(&clsid));
         }
         if let Ok(file) = std::env::var("FLIT_HUNG_HANDLER_FILE") {
