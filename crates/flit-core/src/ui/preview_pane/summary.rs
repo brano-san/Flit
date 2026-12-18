@@ -238,7 +238,7 @@ impl Summary {
                         title = Some(crate::tr!(S::PreviewSummaryTable, format = ext.to_ascii_uppercase()));
                         (TABLE, S::PreviewSummaryDocument)
                     }
-                    Office::Presentation => ("\u{E786}", S::PreviewSummaryPresentation),
+                    Office::Presentation => ("\u{E7F4}", S::PreviewSummaryPresentation),
                     Office::Document => (TEXT, S::PreviewSummaryDocument),
                 }
             }
