@@ -384,9 +384,7 @@ fn text_from<R: Read + Seek>(zip: &mut Zipped<R>) -> Option<BookText> {
     let title = book.titles.iter().find(|(_, kind)| kind.as_deref() == Some("main")).or_else(|| book.titles.first()).map(|(t, _)| tidy(t)).unwrap_or_default();
     let spine = opf.child("spine").or_else(|| opf.find("spine"));
     let contents = nav_contents(zip, &manifest).or_else(|| ncx_contents(zip, &manifest, spine)).unwrap_or_default();
-    let chapters: Vec<&Item> = spine
-        .map(|s| s.elements().filter(|e| e.is("itemref") && !e.attr("linear").is_some_and(|l| l.trim().eq_ignore_ascii_case("no"))).filter_map(|e| by_id(&manifest, e.attr("idref")?.trim())).collect())
-        .unwrap_or_default();
+    let chapters: Vec<&Item> = spine.map(|s| s.elements().filter(|e| e.is("itemref") && !e.attr("linear").is_some_and(|l| l.trim().eq_ignore_ascii_case("no"))).filter_map(|e| by_id(&manifest, e.attr("idref")?.trim())).collect()).unwrap_or_default();
     let mut body = String::new();
     let mut truncated = false;
     if drm(zip).is_none() {

@@ -98,7 +98,14 @@ fn fence(out: &mut String, language: &str, text: &str) {
 
 pub fn doc(bytes: &[u8]) -> Option<Doc> {
     let notebook: Notebook = serde_json::from_slice(bytes).ok()?;
-    let language = notebook.metadata.language_info.map(|l| l.name).filter(|l| !l.is_empty()).or_else(|| notebook.metadata.kernelspec.map(|k| k.language)).filter(|l| !l.is_empty() && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '#' || c == '-')).unwrap_or_else(|| "python".to_owned());
+    let language = notebook
+        .metadata
+        .language_info
+        .map(|l| l.name)
+        .filter(|l| !l.is_empty())
+        .or_else(|| notebook.metadata.kernelspec.map(|k| k.language))
+        .filter(|l| !l.is_empty() && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '#' || c == '-'))
+        .unwrap_or_else(|| "python".to_owned());
     let mut out = String::new();
     let mut cut = false;
     for cell in &notebook.cells {
