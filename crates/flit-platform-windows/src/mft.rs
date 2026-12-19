@@ -37,7 +37,7 @@ impl UsnRecord<'_> {
 
     fn name_into(&self, wide: &mut Vec<u16>, out: &mut Vec<u8>) {
         wide.clear();
-        wide.extend(self.name.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])));
+        wide.extend(self.name.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])));
         out.clear();
         name::push_utf16(out, wide);
     }

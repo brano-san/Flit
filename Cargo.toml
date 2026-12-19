@@ -21,7 +21,7 @@ members = [
 version = "0.16.0"
 edition = "2021"
 license = "MIT"
-rust-version = "1.87"
+rust-version = "1.95"
 
 [workspace.dependencies]
 flit-core = { path = "crates/flit-core" }
@@ -35,15 +35,15 @@ flit-platform-linux = { path = "crates/flit-platform-linux" }
 flit-platform-linux-gui = { path = "crates/flit-platform-linux-gui" }
 
 crossbeam-channel = "0.5"
-arc-swap = "1.7"
+arc-swap = "1.9.5"
 rayon = "1.10"
 hashbrown = { version = "0.17", default-features = false }
 memchr = "2.7"
-regex = "1.11"
-bumpalo = { version = "3.16", features = ["collections"] }
-smallvec = "1.13"
+regex = "1.13.2"
+bumpalo = { version = "3.20.4", features = ["collections"] }
+smallvec = "1.16.7"
 serde = { version = "1", features = ["derive"] }
-postcard = { version = "1.1", default-features = false, features = ["use-std"] }
+postcard = { version = "1.2", default-features = false, features = ["use-std"] }
 serde_json = "1"
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 crc32fast = "1.5"
@@ -53,10 +53,10 @@ sha2 = { version = "0.11", default-features = false, features = ["alloc"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
 tracing-tracy = "0.12"
 criterion = { version = "0.8", default-features = false }
-windows = "0.62"
-windows-core = "0.62"
+windows = "0.101"
+windows-core = "0.101"
 libc = "0.2"
-proptest = { version = "1.5", default-features = false, features = ["std"] }
+proptest = { version = "1.12", default-features = false, features = ["std"] }
 ed25519-compact = { version = "2.6", default-features = false, features = ["std"] }
 
 [workspace.lints.clippy]

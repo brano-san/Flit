@@ -54,7 +54,7 @@ impl Tree {
         let count = count.min(MAX_ENTRIES);
         let Some(at) = self.rva.checked_add(off).and_then(|a| a.checked_add(16)) else { return Vec::new() };
         let raw = img.upto(at, count * 8).unwrap_or_default();
-        raw.chunks_exact(8).filter_map(|e| Some(Entry { name: u32le(e, 0)?, target: u32le(e, 4)? })).collect()
+        raw.as_chunks::<8>().0.iter().filter_map(|e| Some(Entry { name: u32le(e, 0)?, target: u32le(e, 4)? })).collect()
     }
 
     fn name<R: Read + Seek>(&self, img: &mut Image<'_, R>, entry: Entry) -> String {

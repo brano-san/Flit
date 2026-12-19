@@ -64,17 +64,18 @@ pub(super) fn render_file(path: &Path, size: u32) -> Option<Bitmap> {
         }
         bytes = expanded;
     }
-    let mut options = usvg::Options { max_depth: 64, image_href_resolver: usvg::ImageHrefResolver { resolve_data: Box::new(|_, _, _| None), resolve_string: Box::new(|_, _| None) }, ..Default::default() };
-    if bytes.windows(4).any(|b| b == b"text") {
-        let family = if cfg!(windows) { "Arial" } else { "DejaVu Sans" };
-        options.font_family = family.to_owned();
-        let fonts = options.fontdb_mut();
+    let family = if cfg!(windows) { "Arial" } else { "DejaVu Sans" };
+    let fonts = usvg::FontdbResolver::new(move || {
+        let mut fonts = usvg::fontdb::Database::new();
         fonts.load_system_fonts();
         fonts.set_sans_serif_family(family);
         fonts.set_serif_family(if cfg!(windows) { "Times New Roman" } else { "DejaVu Serif" });
         fonts.set_monospace_family(if cfg!(windows) { "Consolas" } else { "DejaVu Sans Mono" });
-    }
-    let tree = usvg::Tree::from_str(std::str::from_utf8(&bytes).ok()?, &options).ok()?;
+        fonts
+    });
+    let resolvers = usvg::Resolvers { image_href: usvg::ImageHrefResolver { resolve_data: Box::new(|_, _, _, _| None), resolve_string: Box::new(|_, _, _| None) }, font: &fonts };
+    let options = usvg::Options { max_depth: 64, font_family: family.to_owned(), ..Default::default() };
+    let tree = usvg::Tree::from_str(std::str::from_utf8(&bytes).ok()?, &options, &resolvers).ok()?;
     let dimensions = tree.size();
     let size = size.clamp(1, IMAGE_PX);
     let scale = size as f32 / dimensions.width().max(dimensions.height());

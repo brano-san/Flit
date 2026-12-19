@@ -83,7 +83,7 @@ pub fn reduced_raster(b: &Bitmap, size: u32) -> Option<Bitmap> {
             let mut sum = [0u32; 4];
             for sy in y0..y1 {
                 let row = &b.rgba[(sy * b.width * 4) as usize..][..(b.width * 4) as usize];
-                for px in row[(x0 * 4) as usize..(x1 * 4) as usize].chunks_exact(4) {
+                for px in row[(x0 * 4) as usize..(x1 * 4) as usize].as_chunks::<4>().0 {
                     for c in 0..4 {
                         sum[c] += px[c] as u32;
                     }
@@ -465,7 +465,7 @@ fn utf8(b: &[u8]) -> String {
 }
 
 fn utf16(b: &[u8], unit: fn([u8; 2]) -> u16) -> String {
-    char::decode_utf16(b.chunks_exact(2).map(|c| unit([c[0], c[1]]))).map(|r| r.unwrap_or('\u{FFFD}')).collect()
+    char::decode_utf16(b.as_chunks::<2>().0.iter().map(|&c| unit(c))).map(|r| r.unwrap_or('\u{FFFD}')).collect()
 }
 
 pub fn decode(b: &[u8]) -> String {
@@ -483,7 +483,9 @@ pub fn decode(b: &[u8]) -> String {
 
 pub fn straight_rgba(rgba: &[u8]) -> Vec<u8> {
     let unmix = |c: u8, a: u8| ((u32::from(c) * 255 + u32::from(a) / 2) / u32::from(a)).min(255) as u8;
-    rgba.chunks_exact(4)
+    rgba.as_chunks::<4>()
+        .0
+        .iter()
         .flat_map(|p| match p[3] {
             0 => [0, 0, 0, 0],
             255 => [p[0], p[1], p[2], 255],

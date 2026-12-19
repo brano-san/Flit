@@ -244,7 +244,7 @@ fn scan(dir: &Handle, keep_going: &dyn Fn() -> bool, totals: &mut DirStats, mut 
         let mut first = true;
         while keep_going() {
             let mut iosb = IO_STATUS_BLOCK::default();
-            let st = unsafe { NtQueryDirectoryFile(dir.0, None, None, None, &mut iosb, buf.as_mut_ptr() as _, BUFFER as u32, FileFullDirectoryInformation, false, None, first) };
+            let st = unsafe { NtQueryDirectoryFile(dir.0, None, None, None, &mut iosb, buf.as_mut_ptr() as _, BUFFER as u32, FileFullDirectoryInformation, 0, None, u8::from(first)) };
             if st == STATUS_NO_MORE_FILES || (first && st == STATUS_NO_SUCH_FILE) {
                 break;
             }
@@ -354,7 +354,7 @@ fn query_dir(h: HANDLE, buf: &mut [u64], first: bool, record: &mut DirectoryReco
             DirectoryRecord::Full => FileFullDirectoryInformation,
             DirectoryRecord::WithId => FileIdBothDirectoryInformation,
         };
-        unsafe { NtQueryDirectoryFile(h, None, None, None, &mut iosb, buf.as_mut_ptr() as _, (buf.len() * 8) as u32, class, false, None, first) }
+        unsafe { NtQueryDirectoryFile(h, None, None, None, &mut iosb, buf.as_mut_ptr() as _, (buf.len() * 8) as u32, class, 0, None, u8::from(first)) }
     })?;
     Ok(found.then_some(iosb.Information))
 }
@@ -616,7 +616,7 @@ impl Fs for NtFs {
             let mut n = 0u32;
             let r = DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, Some(&query as *const _ as _), size_of::<STORAGE_PROPERTY_QUERY>() as u32, Some(&mut desc as *mut _ as _), size_of::<DEVICE_SEEK_PENALTY_DESCRIPTOR>() as u32, Some(&mut n), None);
             let _ = CloseHandle(h);
-            r.ok().map(|()| desc.IncursSeekPenalty)
+            r.ok().map(|()| desc.IncursSeekPenalty != 0)
         }
     }
 

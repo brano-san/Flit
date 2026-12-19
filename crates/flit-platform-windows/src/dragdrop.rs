@@ -1,6 +1,7 @@
 use crate::clipboard::{global, global_bytes, parse_dropfiles};
 use crate::context_menu::Pidls;
 use crate::err;
+use crate::threading::ThreadBound;
 use crate::transfer::Content;
 use flit_core::input::Mods;
 use flit_core::ui::DragEvent;
@@ -31,7 +32,6 @@ thread_local! {
     static OLE: Cell<bool> = const { Cell::new(false) };
 }
 
-#[implement(IDropTarget)]
 struct Target {
     hwnd: HWND,
     node: *const (),
@@ -47,6 +47,9 @@ struct Target {
     handler: RefCell<Option<(FsPath, Option<IDropTarget>)>>,
     handed: Cell<bool>,
 }
+
+#[implement(IDropTarget, Agile = false)]
+struct DropTarget(ThreadBound<Target>);
 
 impl Target {
     fn interface(hwnd: HWND, node: *const (), call: DragCall, helper: Option<IDropTargetHelper>) -> IDropTarget {
@@ -65,7 +68,7 @@ impl Target {
             handler: RefCell::new(None),
             handed: Cell::new(false),
         };
-        target.into()
+        DropTarget(ThreadBound::new(target)).into()
     }
 }
 
@@ -182,7 +185,7 @@ impl IDropSource_Impl for RightSource_Impl {
     }
 }
 
-impl Target_Impl {
+impl Target {
     fn client(&self, pt: &POINTL) -> (f32, f32) {
         let mut p = POINT { x: pt.x, y: pt.y };
         unsafe {
@@ -280,32 +283,34 @@ impl Target_Impl {
     }
 }
 
-impl IDropTarget_Impl for Target_Impl {
+impl IDropTarget_Impl for DropTarget_Impl {
     fn DragEnter(&self, data: Ref<IDataObject>, keys: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> windows_core::Result<()> {
+        let this = self.0.get()?;
         let paths = data.as_ref().map(data_paths).unwrap_or_default();
         let content = if paths.is_empty() { data.as_ref().and_then(crate::transfer::content_of) } else { None };
-        let (x, y) = self.client(pt);
-        *self.data.borrow_mut() = data.as_ref().cloned();
-        *self.shown.borrow_mut() = None;
-        *self.offered.borrow_mut() = None;
-        self.source_took_folder.set(false);
-        self.content.set(content);
+        let (x, y) = this.client(pt);
+        *this.data.borrow_mut() = data.as_ref().cloned();
+        *this.shown.borrow_mut() = None;
+        *this.offered.borrow_mut() = None;
+        this.source_took_folder.set(false);
+        this.content.set(content);
         unsafe {
             let active = !paths.is_empty() || content.is_some();
-            self.active.set(active);
-            *effect = if active { self.deliver(DragEvent::Enter { paths, x, y, mods: mods(keys), allowed: (*effect).0, right: right_button(keys) }, Some((keys, *pt, *effect))) } else { DROPEFFECT_NONE };
-            if let (Some(h), Some(d)) = (&self.helper, data.as_ref()) {
-                let _ = h.DragEnter(self.hwnd, d, &POINT { x: pt.x, y: pt.y }, *effect);
+            this.active.set(active);
+            *effect = if active { this.deliver(DragEvent::Enter { paths, x, y, mods: mods(keys), allowed: (*effect).0, right: right_button(keys) }, Some((keys, *pt, *effect))) } else { DROPEFFECT_NONE };
+            if let (Some(h), Some(d)) = (&this.helper, data.as_ref()) {
+                let _ = h.DragEnter(this.hwnd, d, &POINT { x: pt.x, y: pt.y }, *effect);
             }
         }
         Ok(())
     }
 
     fn DragOver(&self, keys: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> windows_core::Result<()> {
-        let (x, y) = self.client(pt);
+        let this = self.0.get()?;
+        let (x, y) = this.client(pt);
         unsafe {
-            *effect = if self.active.get() { self.deliver(DragEvent::Over { x, y, mods: mods(keys), allowed: (*effect).0 }, Some((keys, *pt, *effect))) } else { DROPEFFECT_NONE };
-            if let Some(h) = &self.helper {
+            *effect = if this.active.get() { this.deliver(DragEvent::Over { x, y, mods: mods(keys), allowed: (*effect).0 }, Some((keys, *pt, *effect))) } else { DROPEFFECT_NONE };
+            if let Some(h) = &this.helper {
                 let _ = h.DragOver(&POINT { x: pt.x, y: pt.y }, *effect);
             }
         }
@@ -313,42 +318,44 @@ impl IDropTarget_Impl for Target_Impl {
     }
 
     fn DragLeave(&self) -> windows_core::Result<()> {
-        self.offer_folder(None);
-        self.finish(DragEvent::Leave);
-        if let Some(h) = &self.helper {
+        let this = self.0.get()?;
+        this.offer_folder(None);
+        this.finish(DragEvent::Leave);
+        if let Some(h) = &this.helper {
             let _ = unsafe { h.DragLeave() };
         }
         Ok(())
     }
 
     fn Drop(&self, data: Ref<IDataObject>, keys: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> windows_core::Result<()> {
-        let handler = if self.handed.get() { self.handler.borrow_mut().take().and_then(|(_, t)| t) } else { None };
+        let this = self.0.get()?;
+        let handler = if this.handed.get() { this.handler.borrow_mut().take().and_then(|(_, t)| t) } else { None };
         if let (Some(t), Some(d)) = (handler, data.as_ref()) {
             unsafe {
                 let mut e = *effect;
                 let dropped = t.Drop(d, keys, *pt, &mut e).is_ok();
-                self.finish(DragEvent::Leave);
+                this.finish(DragEvent::Leave);
                 *effect = if dropped { e } else { DROPEFFECT_NONE };
-                if let Some(h) = &self.helper {
+                if let Some(h) = &this.helper {
                     let _ = h.Drop(d, &POINT { x: pt.x, y: pt.y }, *effect);
                 }
             }
             return Ok(());
         }
-        let (x, y) = self.client(pt);
-        let source_extracts = self.active.get() && self.source_took_folder.get() && data.as_ref().is_some_and(seven_zip_extracts_itself);
-        let shown = self.effect.get();
-        let (content, folder) = (self.content.take(), self.offered.borrow().clone());
+        let (x, y) = this.client(pt);
+        let source_extracts = this.active.get() && this.source_took_folder.get() && data.as_ref().is_some_and(seven_zip_extracts_itself);
+        let shown = this.effect.get();
+        let (content, folder) = (this.content.take(), this.offered.borrow().clone());
         let copy_allowed = unsafe { (*effect).0 & DROPEFFECT_COPY.0 != 0 };
         let mut dropped_url = None;
-        if content == Some(crate::transfer::Content::Url) && folder.is_some() && self.active.get() && copy_allowed && !source_extracts {
+        if content == Some(crate::transfer::Content::Url) && folder.is_some() && this.active.get() && copy_allowed && !source_extracts {
             dropped_url = data.as_ref().and_then(crate::transfer::read_drop_url);
             if let Some(url) = dropped_url.as_deref().and_then(flit_core::git::dropped_repo_url) {
-                if self.deliver(DragEvent::DropRepository { x, y, url: url.to_owned() }, None) == DROPEFFECT_COPY {
-                    self.finish(DragEvent::Leave);
+                if this.deliver(DragEvent::DropRepository { x, y, url: url.to_owned() }, None) == DROPEFFECT_COPY {
+                    this.finish(DragEvent::Leave);
                     unsafe {
                         *effect = DROPEFFECT_COPY;
-                        if let (Some(h), Some(d)) = (&self.helper, data.as_ref()) {
+                        if let (Some(h), Some(d)) = (&this.helper, data.as_ref()) {
                             let _ = h.Drop(d, &POINT { x: pt.x, y: pt.y }, *effect);
                         }
                     }
@@ -362,10 +369,10 @@ impl IDropTarget_Impl for Target_Impl {
         };
         unsafe {
             *effect = if source_extracts {
-                self.finish(DragEvent::Leave);
+                this.finish(DragEvent::Leave);
                 shown
             } else {
-                self.finish(DragEvent::Drop { x, y, mods: mods(keys), allowed: (*effect).0 })
+                this.finish(DragEvent::Drop { x, y, mods: mods(keys), allowed: (*effect).0 })
             };
             if let Some(ticket) = ticket {
                 if *effect == DROPEFFECT_NONE {
@@ -374,7 +381,7 @@ impl IDropTarget_Impl for Target_Impl {
                     *effect = DROPEFFECT_COPY;
                 }
             }
-            if let (Some(h), Some(d)) = (&self.helper, data.as_ref()) {
+            if let (Some(h), Some(d)) = (&this.helper, data.as_ref()) {
                 let _ = h.Drop(d, &POINT { x: pt.x, y: pt.y }, *effect);
             }
         }

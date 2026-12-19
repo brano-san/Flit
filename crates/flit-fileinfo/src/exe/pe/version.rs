@@ -71,7 +71,7 @@ pub(super) fn read(buf: &[u8], found: &mut Found) {
         } else if child.key.eq_ignore_ascii_case("VarFileInfo") {
             for var in children(buf, child.children) {
                 if var.key.eq_ignore_ascii_case("Translation") {
-                    translations.extend(var.value.chunks_exact(4).filter_map(|c| Some(format!("{:04x}{:04x}", u16le(c, 0)?, u16le(c, 2)?))));
+                    translations.extend(var.value.as_chunks::<4>().0.iter().filter_map(|c| Some(format!("{:04x}{:04x}", u16le(c, 0)?, u16le(c, 2)?))));
                 }
             }
         }

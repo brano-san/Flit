@@ -78,7 +78,7 @@ fn large_jpegs_shrink_in_the_decoder_and_keep_their_layout() {
     assert_eq!((b.width, b.height), (100, 75));
     let green = |y: u32| (0..b.width).map(|x| b.rgba[((y * b.width + x) * 4 + 1) as usize] as u32).sum::<u32>() / b.width;
     assert!(green(0) < 40 && green(b.height - 1) > 215, "top {} bottom {}", green(0), green(b.height - 1));
-    assert!(b.rgba.chunks_exact(4).all(|px| px[3] == 255));
+    assert!(b.rgba.as_chunks::<4>().0.iter().all(|px| px[3] == 255));
 }
 
 #[test]

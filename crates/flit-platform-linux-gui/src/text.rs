@@ -2,9 +2,7 @@ use crate::fonts::{self, FontFile, Hinting, Pair};
 use flit_core::hash::FxHashMap;
 use flit_core::text::{FontFamily, FontMetrics, FontStyle, GlyphBitmap, GlyphKey, GlyphMode, ShapedGlyph, ShapedText, Subpixel, TextBackend};
 use harfrust::{Buffer, Direction, Script, ShapeOptions, ShapePlan, ShapePlanKey, ShaperFont, Tag};
-use skrifa::instance::{Location, Size};
-use skrifa::outline::{DrawSettings, Engine, GlyphStyles, HintingInstance, HintingOptions, OutlineGlyphCollection, OutlinePen, SmoothMode, Target};
-use skrifa::MetadataProvider;
+use skrifa::{DrawMemory, GlyphId, HintOptions, PathSink, RasterTarget, ScalerFont};
 use swash::scale::image::{Content, Image};
 use swash::scale::outline::Outline;
 use swash::scale::{Render, ScaleContext, Source, StrikeWith};
@@ -19,33 +17,20 @@ const COLOR_TABLES: [&[u8; 4]; 4] = [b"COLR", b"CBDT", b"sbix", b"SVG "];
 const COLOR_SOURCES: [Source; 3] = [Source::ColorOutline(0), Source::ColorBitmap(StrikeWith::BestFit), Source::Outline];
 const THIRD: f32 = 1.0 / 3.0;
 const MAX_HINTERS: usize = 8;
-const LIGHT: Target = Target::Smooth { mode: SmoothMode::Light, symmetric_rendering: true, preserve_linear_metrics: true };
 
-fn premultiplied(p: &[u8]) -> [u8; 4] {
+fn premultiplied(p: &[u8; 4]) -> [u8; 4] {
     let a = u32::from(p[3]);
     let m = |c: u8| ((u32::from(c) * a + 127) / 255) as u8;
     [m(p[0]), m(p[1]), m(p[2]), p[3]]
 }
 
-struct Light {
-    outlines: OutlineGlyphCollection<'static>,
-    location: Location,
-    engine: Engine,
-}
-
-impl Light {
-    fn open(data: &'static [u8], index: u32, vars: &[(u32, f32)]) -> Option<Self> {
-        let font = skrifa::FontRef::from_index(data, index).ok()?;
-        let outlines = font.outline_glyphs();
-        let location = font.axes().location(vars.iter().map(|&(t, v)| (skrifa::Tag::from_u32(t), v)));
-        let engine = if outlines.prefer_interpreter() { Engine::Interpreter } else { Engine::Auto(Some(GlyphStyles::new(&outlines))) };
-        Some(Self { outlines, location, engine })
-    }
+fn light_hinting() -> HintOptions {
+    HintOptions::auto_fallback().with_target(RasterTarget::Light).with_preserve_linear_metrics(true)
 }
 
 struct PathPen<'a>(&'a mut Vec<Command>);
 
-impl OutlinePen for PathPen<'_> {
+impl PathSink for PathPen<'_> {
     fn move_to(&mut self, x: f32, y: f32) {
         self.0.push(Command::MoveTo(Vector::new(x, y)));
     }
@@ -118,9 +103,6 @@ pub fn render_mask(path: &[Command], subpixel: Subpixel, offset: Vector, out: &m
 }
 
 struct Face {
-    data: &'static [u8],
-    index: u32,
-    light: Option<Option<Light>>,
     sw: swash::FontRef<'static>,
     charmap: swash::Charmap<'static>,
     hr: harfrust::Font,
@@ -158,7 +140,7 @@ impl Face {
         let charmap = sw.charmap();
         let ascii = (0x20u32..0x7F).filter(|&c| charmap.map(c) != 0).fold(0u128, |a, c| a | 1 << c);
         let color = COLOR_TABLES.iter().any(|t| swash::TableProvider::table_by_tag(&sw, swash::tag_from_bytes(t)).is_some());
-        Some(Self { data, index: face_index, light: None, sw, charmap, hr, upem: m.units_per_em.max(1) as f32, ascent: m.ascent, descent: m.descent, vars, embolden, color, ascii, plans: Vec::new() })
+        Some(Self { sw, charmap, hr, upem: m.units_per_em.max(1) as f32, ascent: m.ascent, descent: m.descent, vars, embolden, color, ascii, plans: Vec::new() })
     }
 
     fn covers(&self, c: char) -> bool {
@@ -215,7 +197,7 @@ pub struct LinuxText {
     image: Image,
     outline: Outline,
     path: Vec<Command>,
-    hinters: Vec<(u16, u16, HintingInstance)>,
+    hinters: Vec<(u16, u16, ScalerFont)>,
     hinting: Hinting,
     buffer: Option<Buffer>,
     runs: Vec<Run>,
@@ -435,24 +417,29 @@ impl LinuxText {
     }
 
     fn light_path(&mut self, key: GlyphKey, px: f32) -> bool {
-        let face = &mut self.faces[key.font as usize];
-        let Some(light) = face.light.get_or_insert_with(|| Light::open(face.data, face.index, &face.vars)) else { return false };
         let size_q = key.size_q;
         let at = match self.hinters.iter().position(|h| h.0 == key.font && h.1 == size_q) {
             Some(i) => i,
             None => {
-                let options = HintingOptions { engine: light.engine.clone(), target: LIGHT };
-                let Ok(hinter) = HintingInstance::new(&light.outlines, Size::new(px), &light.location, options) else { return false };
-                if self.hinters.len() >= MAX_HINTERS {
-                    self.hinters.remove(0);
-                }
-                self.hinters.push((key.font, size_q, hinter));
+                let font = self.faces[key.font as usize].hr.clone();
+                let scaler = if self.hinters.len() >= MAX_HINTERS {
+                    let (_, _, mut oldest) = self.hinters.remove(0);
+                    oldest.reconfigure(font, px, light_hinting());
+                    oldest
+                } else {
+                    ScalerFont::hinted(font, px, light_hinting())
+                };
+                self.hinters.push((key.font, size_q, scaler));
                 self.hinters.len() - 1
             }
         };
-        let Some(glyph) = light.outlines.get(skrifa::GlyphId::new(u32::from(key.id))) else { return false };
+        let scaler = &self.hinters[at].2;
+        if scaler.hinting_error().is_some() {
+            return false;
+        }
+        let Some(outline) = scaler.outline(GlyphId::new(u32::from(key.id))) else { return false };
         self.path.clear();
-        glyph.draw(DrawSettings::hinted(&self.hinters[at].2, false), &mut PathPen(&mut self.path)).is_ok()
+        outline.draw(DrawMemory::Scratch, &mut PathPen(&mut self.path)).is_ok()
     }
 
     fn swash_path(&mut self, key: GlyphKey, px: f32, hinted: bool) -> bool {
@@ -565,7 +552,7 @@ impl TextBackend for LinuxText {
         let bytes = (p.width * p.height) as usize * if out.color { 4 } else { 1 };
         let Some(pixels) = self.image.data.get(..bytes) else { return false };
         if out.color {
-            out.data.extend(pixels.chunks_exact(4).flat_map(premultiplied));
+            out.data.extend(pixels.as_chunks::<4>().0.iter().flat_map(premultiplied));
         } else {
             out.data.extend_from_slice(pixels);
         }

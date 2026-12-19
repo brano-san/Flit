@@ -176,7 +176,7 @@ pub fn read_member(path: &Path, name: &str, max: u64) -> Result<Vec<u8>, Platfor
         Format::SevenZ => {
             let mut src = BufReader::new(File::open(path).map_err(io_error)?);
             let pw = sevenz_rust2::Password::empty();
-            let a = sevenz_rust2::Archive::read(&mut src, &pw).map_err(|e| sevenz_error(e, false))?;
+            let a = sevenz_rust2::Archive::read_with_memory_limit(&mut src, &pw, index::SEVENZ_HEADER_KB).map_err(|e| sevenz_error(e, false))?;
             let target = a.files.iter().position(|e| !e.is_directory && e.name == name).ok_or_else(missing)?;
             let Some(block) = a.stream_map.file_block_index.get(target).copied().flatten() else { return Ok(Vec::new()) };
             let first = a.stream_map.block_first_file_index.get(block).copied().ok_or_else(missing)?;
@@ -186,7 +186,7 @@ pub fn read_member(path: &Path, name: &str, max: u64) -> Result<Vec<u8>, Platfor
                 return Err(too_large());
             }
             let (mut at, mut found) = (first, None);
-            let decoder = sevenz_rust2::BlockDecoder::new(1, block, &a, &pw, &mut src);
+            let decoder = sevenz_rust2::BlockDecoder::new_with_memory_limit(1, index::SEVENZ_DECODER_KB, block, &a, &pw, &mut src);
             decoder
                 .for_each_entries(&mut |_, reader| {
                     let cur = at;
@@ -195,7 +195,6 @@ pub fn read_member(path: &Path, name: &str, max: u64) -> Result<Vec<u8>, Platfor
                         found = Some(capped(reader, size, max));
                         return Ok(false);
                     }
-                    io::copy(reader, &mut io::sink()).map_err(|e| sevenz_rust2::Error::Io(e, "skip".into()))?;
                     Ok(cur < target)
                 })
                 .map_err(|e| sevenz_error(e, false))?;

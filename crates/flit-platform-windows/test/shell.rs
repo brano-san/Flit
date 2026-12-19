@@ -96,7 +96,7 @@ fn solid(size: u32, px: [u8; 4]) -> Bitmap {
 fn fit_never_exceeds_the_requested_size() {
     let b = fit(solid(256, [10, 20, 30, 40]), 56);
     assert_eq!((b.width, b.height, b.rgba.len()), (56, 56, 56 * 56 * 4));
-    assert!(b.rgba.chunks_exact(4).all(|p| p == [10, 20, 30, 40]));
+    assert!(b.rgba.as_chunks::<4>().0.iter().all(|p| *p == [10, 20, 30, 40]));
     let small = fit(solid(48, [1, 2, 3, 4]), 56);
     assert_eq!((small.width, small.height), (48, 48));
 }
@@ -128,7 +128,7 @@ fn unpad_crops_a_small_icon_parked_in_the_top_left_corner_of_a_jumbo_canvas() {
     }
     let cropped = unpad(b);
     assert_eq!((cropped.width, cropped.height), (16, 16));
-    assert!(cropped.rgba.chunks_exact(4).all(|p| p == [9, 9, 9, 255]));
+    assert!(cropped.rgba.as_chunks::<4>().0.iter().all(|p| *p == [9, 9, 9, 255]));
     let full = unpad(solid(48, [1, 1, 1, 255]));
     assert_eq!((full.width, full.height), (48, 48));
     let mut centered = solid(64, [0, 0, 0, 0]);
@@ -142,7 +142,7 @@ pub(crate) fn write_jpeg(path: &std::path::Path, width: u32, height: u32, seed: 
     use windows::Win32::Graphics::Imaging::*;
     let name: Vec<u16> = path.as_os_str().to_string_lossy().encode_utf16().chain(Some(0)).collect();
     let mut px = vec![0u8; (width * height * 3) as usize];
-    for (k, p) in px.chunks_exact_mut(3).enumerate() {
+    for (k, p) in px.as_chunks_mut::<3>().0.iter_mut().enumerate() {
         let (x, y) = (k as u32 % width, k as u32 / width);
         let n = (x.wrapping_mul(7919) ^ y.wrapping_mul(104_729) ^ seed.wrapping_mul(2_654_435_761)).wrapping_mul(2_246_822_519) >> 27;
         p.copy_from_slice(&[(x * 255 / width) as u8 ^ n as u8, (y * 255 / height) as u8, (seed * 37) as u8 ^ (n as u8) << 2]);
@@ -179,7 +179,7 @@ fn thumbnails_of_images_fit_the_requested_size_and_other_files_have_none() {
     for size in [64, 200] {
         let b = shell.thumbnail(&req("photo.jpg", size)).expect("jpeg thumbnail");
         assert!(b.width <= size && b.height <= size && b.width.max(b.height) >= size * 9 / 10, "{size}: {}x{}", b.width, b.height);
-        assert!(b.rgba.chunks_exact(4).all(|p| p[3] == 255), "opaque");
+        assert!(b.rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255), "opaque");
     }
     assert!(shell.thumbnail(&req("notes.txt", 64)).is_none());
     let _ = std::fs::remove_dir_all(&root);

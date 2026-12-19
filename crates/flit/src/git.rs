@@ -267,7 +267,9 @@ fn read_stashes(dir: &Path) -> Result<Vec<(Stash, String)>, String> {
     let out = output(dir, &["stash", "list", "-z", "--format=%H%x00%gd%x00%gs"])?;
     let fields: Vec<_> = out.stdout.split(|b| *b == 0).collect();
     Ok(fields
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
         .map(|f| {
             let text = |k: usize| String::from_utf8_lossy(f[k]).into_owned();
             (Stash { oid: text(0), message: text(2) }, text(1))

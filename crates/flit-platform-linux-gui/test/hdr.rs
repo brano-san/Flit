@@ -59,7 +59,7 @@ fn reference(path: &Path, hdr: bool, size: (u32, u32)) -> Vec<u8> {
 
 fn luminance(rgb: &[u8]) -> (f64, f64) {
     let (mut sum, mut bright) = (0.0, 0);
-    for p in rgb.chunks_exact(3) {
+    for p in rgb.as_chunks::<3>().0.iter() {
         let y = 0.2126 * f64::from(p[0]) + 0.7152 * f64::from(p[1]) + 0.0722 * f64::from(p[2]);
         sum += y;
         bright += usize::from(y > 245.0);
@@ -76,7 +76,7 @@ fn preview_frames_match_the_reference_at_the_start_of_hdr_and_sdr_videos() {
     for (name, hdr, size) in [("user-hlg", true, (360, 720)), ("hlg", true, (640, 360)), ("hdr10", true, (640, 360)), ("sdr", false, (640, 360)), ("gray", true, (640, 360))] {
         let path = Path::new(&dir).join(format!("{name}.mp4"));
         let frame = first_frame(&path, size, true);
-        let rgb: Vec<_> = frame.rgba.chunks_exact(4).flat_map(|p| &p[..3]).copied().collect();
+        let rgb: Vec<_> = frame.rgba.as_chunks::<4>().0.iter().flat_map(|p| &p[..3]).copied().collect();
         let expected = reference(&path, hdr, size);
         let (mean, bright) = luminance(&rgb);
         let (target, white) = luminance(&expected);
@@ -103,7 +103,7 @@ fn phone_video_starts_playing_with_a_tone_mapped_frame() {
     let path = Path::new(&dir).join("user-hlg.mp4");
     let size = (360, 720);
     let frame = first_frame(&path, size, false);
-    let rgb: Vec<_> = frame.rgba.chunks_exact(4).flat_map(|p| &p[..3]).copied().collect();
+    let rgb: Vec<_> = frame.rgba.as_chunks::<4>().0.iter().flat_map(|p| &p[..3]).copied().collect();
     let (mean, bright) = luminance(&rgb);
     let (target, white) = luminance(&reference(&path, true, size));
     assert!((mean - target).abs() < 4.0 && (bright - white).abs() < 2.0, "first playing frame: mean {mean}, bright {bright}%");

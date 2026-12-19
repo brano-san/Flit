@@ -506,7 +506,7 @@ fn tint(color: [u8; 4], coverage: f32) -> [u8; 4] {
 
 fn draw_icon(canvas: &mut Bitmap, icon: &Bitmap, (x0, y0): (i32, i32), side: u32, opacity: f32) {
     let (dx, dy) = (x0 + (side as i32 - icon.width as i32) / 2, y0 + (side as i32 - icon.height as i32) / 2);
-    for (k, p) in icon.rgba.chunks_exact(4).enumerate() {
+    for (k, p) in icon.rgba.as_chunks::<4>().0.iter().enumerate() {
         let (x, y) = ((k % icon.width as usize) as i32, (k / icon.width as usize) as i32);
         blend(canvas, dx + x, dy + y, [p[0], p[1], p[2], p[3]].map(|c| (f32::from(c) * opacity).round() as u8));
     }
@@ -620,7 +620,9 @@ pub fn drag_picture_soon(paths: Vec<FsPath>, scale: f32) -> Bitmap {
 pub fn over_background(image: &Bitmap, background: [u8; 3]) -> Vec<u8> {
     image
         .rgba
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .flat_map(|p| {
             let keep = 255 - u32::from(p[3]);
             let mix = |k: usize| (u32::from(p[k]) + (u32::from(background[k]) * keep + 127) / 255).min(255) as u8;

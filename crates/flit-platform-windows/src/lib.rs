@@ -42,6 +42,7 @@ mod service;
 mod shell;
 mod shellwin;
 mod tags;
+mod threading;
 mod toast;
 mod transfer;
 mod uia;

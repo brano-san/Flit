@@ -87,7 +87,7 @@ pub(crate) fn locations<R: Read + Seek>(r: &mut R, size: u64, current: impl Fn()
         queue(&mut offsets, order.u32(&bytes[count * 12..]));
         let (mut jpeg, mut strips, mut tiles) = ((0, 0), (0, 0), (0, 0));
         let mut compression = 0;
-        for e in bytes[..count * 12].chunks_exact(12) {
+        for e in bytes[..count * 12].as_chunks::<12>().0.iter() {
             let tag = order.u16(e);
             let (kind, n, value) = (order.u16(&e[2..]), order.u32(&e[4..]), order.u32(&e[8..]));
             if tag == 330 && matches!(kind, 4 | 13) && (1..=MAX_SUB_IFDS as u32).contains(&n) {
@@ -97,7 +97,7 @@ pub(crate) fn locations<R: Read + Seek>(r: &mut R, size: u64, current: impl Fn()
                     let mut sub = [0; MAX_SUB_IFDS * 4];
                     let range = &mut sub[..n as usize * 4];
                     if read_at(r, size, value, range).is_some() {
-                        for offset in range.chunks_exact(4) {
+                        for offset in range.as_chunks::<4>().0.iter() {
                             queue(&mut offsets, order.u32(offset));
                         }
                     }

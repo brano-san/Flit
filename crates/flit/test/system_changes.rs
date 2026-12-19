@@ -22,7 +22,7 @@ impl System for Memory {
 }
 
 fn string(value: &Value) -> String {
-    let wide: Vec<_> = value.bytes.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).take_while(|&w| w != 0).collect();
+    let wide: Vec<_> = value.bytes.as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes([b[0], b[1]])).take_while(|&w| w != 0).collect();
     String::from_utf16(&wide).unwrap()
 }
 

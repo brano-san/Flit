@@ -223,7 +223,7 @@ fn read_png(path: &Path) -> Result<Image, String> {
     let pixels = &pixels[..info.buffer_size()];
     let rgba = match info.color_type {
         png::ColorType::Rgba => pixels.to_vec(),
-        png::ColorType::Rgb => pixels.chunks_exact(3).flat_map(|px| [px[0], px[1], px[2], 255]).collect(),
+        png::ColorType::Rgb => pixels.as_chunks::<3>().0.iter().flat_map(|px| [px[0], px[1], px[2], 255]).collect(),
         other => return Err(format!("unexpected PNG format {other:?}")),
     };
     Ok(Image { size: (info.width, info.height), rgba })
@@ -245,7 +245,7 @@ fn compare(actual: &Image, golden: &Image) -> Result<(), String> {
     }
     let mut total = 0u64;
     let mut changed = 0;
-    for (actual, golden) in actual.rgba.chunks_exact(4).zip(golden.rgba.chunks_exact(4)) {
+    for (actual, golden) in actual.rgba.as_chunks::<4>().0.iter().zip(golden.rgba.as_chunks::<4>().0.iter()) {
         let delta = std::array::from_fn::<_, 4, _>(|i| actual[i].abs_diff(golden[i]));
         total += delta.iter().map(|&x| u64::from(x)).sum::<u64>();
         changed += usize::from(delta.into_iter().any(|x| x > 24));

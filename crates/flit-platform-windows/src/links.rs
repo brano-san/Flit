@@ -127,7 +127,7 @@ pub(crate) fn create(kind: LinkKind, target: &FsPath, path: &FsPath) -> windows:
         LinkKind::Symbolic => {
             let flags = SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE | if std_path(target).is_dir() { SYMBOLIC_LINK_FLAG_DIRECTORY } else { SYMBOLIC_LINK_FLAGS(0) };
             let from: Vec<u16> = plain_target(target).into_iter().chain([0]).collect();
-            if unsafe { CreateSymbolicLinkW(PCWSTR(to.as_ptr()), PCWSTR(from.as_ptr()), flags) } {
+            if unsafe { CreateSymbolicLinkW(PCWSTR(to.as_ptr()), PCWSTR(from.as_ptr()), flags) } != 0 {
                 Ok(())
             } else {
                 Err(windows::core::Error::from_thread())
@@ -186,7 +186,7 @@ fn decoded(arg: OsString) -> Option<FsPath> {
     if text.is_empty() || text.len() % 4 != 0 || text.len() > 32767 * 4 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
-    let units = text.as_bytes().chunks_exact(4).map(|chunk| u16::from_str_radix(std::str::from_utf8(chunk).ok()?, 16).ok()).collect::<Option<Vec<_>>>()?;
+    let units = text.as_bytes().as_chunks::<4>().0.iter().map(|chunk| u16::from_str_radix(std::str::from_utf8(chunk).ok()?, 16).ok()).collect::<Option<Vec<_>>>()?;
     if units.contains(&0) {
         return None;
     }
@@ -204,7 +204,7 @@ pub fn symbolic_from_command_line(args: impl IntoIterator<Item = OsString>) -> i
         return ERROR_INVALID_PARAMETER.0 as i32;
     }
     let mut links = Vec::with_capacity(args.len() / 3);
-    for triple in args.chunks_exact(3) {
+    for triple in args.as_chunks::<3>().0.iter() {
         let (Some(id), Some(target), Some(path)) = (decoded_id(&triple[0]), decoded(triple[1].clone()), decoded(triple[2].clone())) else { return ERROR_INVALID_PARAMETER.0 as i32 };
         links.push((id, target, path));
     }

@@ -12,15 +12,15 @@ fuzzing = []
 [dependencies]
 flit-core.workspace = true
 flit-platform.workspace = true
-zip = { version = "9.0.5", default-features = false, features = ["aes-crypto", "deflate-flate2-zlib-rs", "deflate64"] }
-sevenz-rust2 = { version = "0.24", default-features = false, features = ["aes256", "compress"] }
+zip = { version = "9.10", default-features = false, features = ["aes-crypto", "deflate-flate2-zlib-rs", "deflate64"] }
+sevenz-rust2 = { version = "0.28", default-features = false, features = ["aes256", "compress"] }
 tar = { version = "0.4", default-features = false }
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 ruzstd = { version = "0.9", default-features = false, features = ["std"] }
-lzma-rust2 = { version = "0.23", default-features = false, features = ["std", "xz"] }
+lzma-rust2 = { version = "0.26", default-features = false, features = ["std", "xz"] }
 bzip2 = "0.6"
 crc32fast.workspace = true
-encoding_rs = "0.8.35"
+encoding_rs = "0.8.44"
 delharc = "0.8"
 unrar-ng = { version = "0.7", default-features = false }
 
@@ -35,7 +35,7 @@ workspace = true
 
 [dev-dependencies]
 criterion.workspace = true
-lzma-rust2 = { version = "0.23", default-features = false, features = ["std", "xz", "encoder"] }
+lzma-rust2 = { version = "0.26", default-features = false, features = ["std", "xz", "encoder"] }
 
 [[bench]]
 name = "headers"

@@ -84,7 +84,7 @@ pub fn render(data: &[u8], size: u32) -> Option<Bitmap> {
             let mut rgba = Vec::with_capacity(side as usize * side as usize * 4);
             for y in 0..side as usize {
                 let row = std::slice::from_raw_parts(data.add(y * stride), side as usize * 4);
-                rgba.extend(row.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], p[3]]));
+                rgba.extend(row.as_chunks::<4>().0.iter().flat_map(|p| [p[2], p[1], p[0], p[3]]));
             }
             Bitmap { width: side as u32, height: side as u32, rgba }
         });

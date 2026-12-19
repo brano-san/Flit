@@ -174,7 +174,7 @@ pub(crate) fn to_rgba(pixels: &[u8], (w, h): (u32, u32), stride: usize) -> Vec<u
         out.extend_from_slice(&line[..row.min(line.len())]);
     }
     out.resize(row * h as usize, 0);
-    for p in out.chunks_exact_mut(4) {
+    for p in out.as_chunks_mut::<4>().0.iter_mut() {
         p[3] = 255;
     }
     out

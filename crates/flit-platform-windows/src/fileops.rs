@@ -1,6 +1,7 @@
 use crate::engine;
 use crate::recycle::{self, info_file};
 use crate::shell::{owner_window, shell_addressable, ShellCom};
+use crate::threading::lock;
 use crate::{clipboard, err, take_pwstr};
 use flit_core::listing::attr;
 use flit_core::provider::{FileOp, Stage, Template};
@@ -8,11 +9,11 @@ use flit_core::FsPath;
 use flit_core::i18n::S;
 use flit_core::tr_en;
 use flit_platform::{FileOps, Job, OpOutcome, PlatformError};
-use std::cell::RefCell;
 use std::ffi::OsString;
 use std::io::Write;
 use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use windows::core::{s, HRESULT, PCWSTR, PWSTR};
 use windows::Win32::Foundation::ERROR_CANCELLED;
 use windows::Win32::Storage::FileSystem::{
@@ -26,8 +27,8 @@ use windows_core::{implement, ComObject, Ref};
 
 #[implement(IFileOperationProgressSink)]
 struct Sink {
-    done: RefCell<Vec<(FsPath, FsPath)>>,
-    existing: RefCell<Vec<(FsPath, FsPath)>>,
+    done: Mutex<Vec<(FsPath, FsPath)>>,
+    existing: Mutex<Vec<(FsPath, FsPath)>>,
     job: Job,
     path: fn(&IShellItem) -> Option<FsPath>,
 }
@@ -83,7 +84,7 @@ impl Sink_Impl {
             }
             let target = dir.join(&leaf);
             if !same_path(&source, &target) && engine::stat(&target).is_some_and(|meta| meta.attrs & attr::DIR == 0) {
-                self.existing.borrow_mut().push((source, target));
+                lock(&self.existing).push((source, target));
             }
         }
         Ok(())
@@ -91,7 +92,7 @@ impl Sink_Impl {
 
     fn after_transfer(&self, item: Ref<IShellItem>, hr: HRESULT, created: Ref<IShellItem>) {
         if let Some(source) = item.as_ref().and_then(item_path) {
-            let mut existing = self.existing.borrow_mut();
+            let mut existing = lock(&self.existing);
             if let Some(index) = existing.iter().position(|(path, _)| same_path(path, &source)) {
                 let (_, before) = existing.swap_remove(index);
                 if hr.is_ok() && created.as_ref().and_then(item_path).is_some_and(|target| same_path(&before, &target)) {
@@ -108,7 +109,7 @@ impl Sink_Impl {
         }
         if let Some(new) = created.as_ref().and_then(self.path) {
             let src = source.as_ref().and_then(self.path).unwrap_or_else(|| new.clone());
-            self.done.borrow_mut().push((src, new));
+            lock(&self.done).push((src, new));
         }
     }
 }
@@ -149,7 +150,7 @@ impl IFileOperationProgressSink_Impl for Sink_Impl {
             Some(_) => self.record(item, hr, created),
             None => {
                 if let Some(gone) = item.as_ref().and_then(item_path).filter(|_| hr.is_ok()) {
-                    self.done.borrow_mut().push((gone.clone(), gone));
+                    lock(&self.done).push((gone.clone(), gone));
                 }
             }
         }
@@ -160,7 +161,7 @@ impl IFileOperationProgressSink_Impl for Sink_Impl {
     }
     fn PostNewItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR, _: &PCWSTR, _: u32, hr: HRESULT, item: Ref<IShellItem>) -> windows_core::Result<()> {
         if let Some(p) = item.as_ref().and_then(item_path).filter(|_| hr.is_ok()) {
-            self.done.borrow_mut().push((p.clone(), p));
+            lock(&self.done).push((p.clone(), p));
         }
         Ok(())
     }
@@ -405,7 +406,7 @@ fn cancelled(op: &FileOp) -> PlatformError {
 
 unsafe fn operate(flags: FILEOPERATION_FLAGS, fill: impl FnOnce(&IFileOperation) -> Result<(), PlatformError>, cancelled: impl Fn() -> PlatformError, job: &Job, ftp: bool) -> OpOutcome {
     let path: fn(&IShellItem) -> Option<FsPath> = if ftp { operation_item_path } else { item_path };
-    let sink = ComObject::new(Sink { done: RefCell::default(), existing: RefCell::default(), job: job.clone(), path });
+    let sink = ComObject::new(Sink { done: Mutex::default(), existing: Mutex::default(), job: job.clone(), path });
     let result = (|| {
         let fo: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL).map_err(err)?;
         fo.SetOperationFlags(flags).map_err(err)?;
@@ -424,7 +425,8 @@ unsafe fn operate(flags: FILEOPERATION_FLAGS, fill: impl FnOnce(&IFileOperation)
         let _ = aborted.map_err(err)?;
         Ok(())
     })();
-    OpOutcome { items: sink.done.take(), error: result.err() }
+    let items = std::mem::take(&mut *lock(&sink.done));
+    OpOutcome { items, error: result.err() }
 }
 
 unsafe fn perform(op: &FileOp, job: &Job) -> OpOutcome {

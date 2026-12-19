@@ -24,11 +24,9 @@ const K: u64 = 0x9e37_79b9_7f4a_7c15;
 const LANES: [u64; 4] = [K, K ^ 1, K ^ 2, K ^ 3];
 
 fn mix_blocks(lanes: &mut [u64; 4], bytes: &[u8]) {
-    for block in bytes.chunks_exact(32) {
-        for (lane, chunk) in lanes.iter_mut().zip(block.chunks_exact(8)) {
-            let mut word = [0; 8];
-            word.copy_from_slice(chunk);
-            let w = u64::from_le_bytes(word);
+    for block in bytes.as_chunks::<32>().0 {
+        for (lane, chunk) in lanes.iter_mut().zip(block.as_chunks::<8>().0) {
+            let w = u64::from_le_bytes(*chunk);
             *lane = (*lane ^ w).wrapping_mul(K).rotate_left(29);
         }
     }

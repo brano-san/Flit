@@ -4,10 +4,10 @@ const K: [u32; 64] = [
     0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ];
 
-fn compress(h: &mut [u32; 8], block: &[u8]) {
+fn compress(h: &mut [u32; 8], block: &[u8; 64]) {
     let mut w = [0u32; 64];
-    for (wi, word) in w.iter_mut().zip(block.chunks_exact(4)) {
-        *wi = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
+    for (wi, word) in w.iter_mut().zip(block.as_chunks::<4>().0) {
+        *wi = u32::from_be_bytes(*word);
     }
     for i in 16..64 {
         let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
@@ -28,17 +28,17 @@ fn compress(h: &mut [u32; 8], block: &[u8]) {
 
 pub fn sha256(data: &[u8]) -> [u8; 32] {
     let mut h = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
-    let whole = data.len() - data.len() % 64;
-    let mut tail = data[whole..].to_vec();
+    let (blocks, rest) = data.as_chunks::<64>();
+    let mut tail = rest.to_vec();
     tail.push(0x80);
     tail.resize((tail.len() + 8).next_multiple_of(64) - 8, 0);
     tail.extend_from_slice(&(data.len() as u64 * 8).to_be_bytes());
-    for block in data[..whole].chunks_exact(64).chain(tail.chunks_exact(64)) {
+    for block in blocks.iter().chain(tail.as_chunks::<64>().0) {
         compress(&mut h, block);
     }
     let mut out = [0; 32];
-    for (o, x) in out.chunks_exact_mut(4).zip(h) {
-        o.copy_from_slice(&x.to_be_bytes());
+    for (o, x) in out.as_chunks_mut::<4>().0.iter_mut().zip(h) {
+        *o = x.to_be_bytes();
     }
     out
 }

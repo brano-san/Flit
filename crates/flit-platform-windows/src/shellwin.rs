@@ -1,10 +1,11 @@
 use crate::take_pwstr;
+use crate::threading::{lock, FreeThreaded};
 use crossbeam_channel::{bounded, unbounded, Receiver, Sender};
 use flit_core::open::{Open, OpenTarget};
 use flit_core::FsPath;
 use flit_platform::{OpenSink, Wake};
 use std::collections::HashMap;
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 use windows::core::{BSTR, GUID, HRESULT, PCWSTR};
 use windows::Win32::Foundation::{DISP_E_BADINDEX, E_FAIL, E_INVALIDARG, E_NOINTERFACE, E_NOTIMPL, HWND, LPARAM, LRESULT, POINT, RECT, SHANDLE_PTR, S_FALSE, S_OK, VARIANT_BOOL, VARIANT_FALSE, VARIANT_TRUE, WPARAM};
@@ -20,7 +21,7 @@ use windows::Win32::UI::Shell::{
     SIGDN_DESKTOPABSOLUTEPARSING, SBSP_NAVIGATEBACK, SBSP_NAVIGATEFORWARD, SBSP_NEWBROWSER, SBSP_PARENT, SBSP_RELATIVE, navOpenInBackgroundTab, navOpenInNewTab, navOpenInNewWindow,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, GetWindowThreadProcessId, IsIconic, PostMessageW, SetForegroundWindow, ShowWindow, HMENU, MSG, SW_RESTORE, WM_APP};
-use windows_core::{implement, ComObject, IUnknown, IUnknownImpl, Interface, Ref};
+use windows_core::{implement, AgileReference, ComObject, IUnknown, IUnknownImpl, Interface, Ref};
 
 const LIBID_SHDOCVW: GUID = GUID::from_u128(0xeab22ac0_30c1_11cf_a7eb_0000c05bae0b);
 const LIBID_SHELL32: GUID = GUID::from_u128(0x50a7e9b0_70ef_11d1_b75a_00a0c90564fe);
@@ -217,12 +218,8 @@ pub(crate) fn parse(folder: &[u16]) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-fn browser_type() -> Option<ITypeInfo> {
-    unsafe { LoadRegTypeLib(&LIBID_SHDOCVW, 1, 1, 0).and_then(|lib| lib.GetTypeInfoOfGuid(&IWebBrowser2::IID)) }.inspect_err(|e| tracing::info!("no browser type library: {e}")).ok()
+fn browser_type() -> Option<FreeThreaded<ITypeInfo>> {
+    unsafe { LoadRegTypeLib(&LIBID_SHDOCVW, 1, 1, 0).and_then(|lib| lib.GetTypeInfoOfGuid(&IWebBrowser2::IID)) }.inspect_err(|e| tracing::info!("no browser type library: {e}")).ok().map(FreeThreaded::new)
 }
 
 fn pidls(paths: &[Vec<u16>]) -> Vec<Vec<u8>> {
@@ -258,7 +255,7 @@ fn owned_pidl_name(pidl: *mut ITEMIDLIST) -> Option<String> {
 pub(crate) fn navigation_target(url: &VARIANT) -> Option<String> {
     match url.vt() {
         v if v == VARENUM(VT_BYREF.0 | VT_VARIANT.0) => navigation_target(unsafe { url.Anonymous.Anonymous.Anonymous.pvarVal.as_ref()? }),
-        VT_BSTR => BSTR::try_from(url).ok().map(|s| s.to_string()).filter(|s| !s.is_empty()),
+        VT_BSTR => BSTR::try_from(url).ok().map(|s| s.display().to_string()).filter(|s| !s.is_empty()),
         v if v == VARENUM(VT_ARRAY.0 | VT_UI1.0) => {
             let len = unsafe { VariantGetElementCount(url) };
             let mut pidl = vec![0u8; len as usize + 2];
@@ -286,7 +283,7 @@ pub(crate) fn navigation_window(flags: Option<&VARIANT>) -> OpenTarget {
 struct Browser {
     hwnd: isize,
     folder: Mutex<Vec<u8>>,
-    dispatch: Option<ITypeInfo>,
+    dispatch: Option<FreeThreaded<ITypeInfo>>,
 }
 
 impl Browser_Impl {
@@ -594,11 +591,11 @@ impl IServiceProvider_Impl for Browser_Impl {
     }
 }
 
-fn shell_type(iid: &GUID) -> Option<ITypeInfo> {
-    unsafe { LoadRegTypeLib(&LIBID_SHELL32, 1, 0, 0).and_then(|lib| lib.GetTypeInfoOfGuid(iid)) }.ok()
+fn shell_type(iid: &GUID) -> Option<FreeThreaded<ITypeInfo>> {
+    unsafe { LoadRegTypeLib(&LIBID_SHELL32, 1, 0, 0).and_then(|lib| lib.GetTypeInfoOfGuid(iid)) }.ok().map(FreeThreaded::new)
 }
 
-fn type_info(dispatch: &Option<ITypeInfo>, index: u32) -> windows::core::Result<ITypeInfo> {
+fn type_info(dispatch: Option<&ITypeInfo>, index: u32) -> windows::core::Result<ITypeInfo> {
     match dispatch {
         Some(t) if index == 0 => Ok(t.clone()),
         Some(_) => Err(DISP_E_BADINDEX.into()),
@@ -606,13 +603,13 @@ fn type_info(dispatch: &Option<ITypeInfo>, index: u32) -> windows::core::Result<
     }
 }
 
-fn ids_of(dispatch: &Option<ITypeInfo>, names: *const PCWSTR, count: u32, ids: *mut i32) -> windows::core::Result<()> {
+fn ids_of(dispatch: Option<&ITypeInfo>, names: *const PCWSTR, count: u32, ids: *mut i32) -> windows::core::Result<()> {
     let Some(t) = dispatch else { return unsupported() };
     unsafe { DispGetIDsOfNames(t, names, count, ids) }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn invoke(dispatch: &Option<ITypeInfo>, this: *mut core::ffi::c_void, id: i32, flags: DISPATCH_FLAGS, params: *const DISPPARAMS, result: *mut VARIANT, exception: *mut EXCEPINFO, arg: *mut u32) -> windows::core::Result<()> {
+fn invoke(dispatch: Option<&ITypeInfo>, this: *mut core::ffi::c_void, id: i32, flags: DISPATCH_FLAGS, params: *const DISPPARAMS, result: *mut VARIANT, exception: *mut EXCEPINFO, arg: *mut u32) -> windows::core::Result<()> {
     let Some(t) = dispatch else { return unsupported() };
     unsafe { DispInvoke(this, t, id, flags.0, params.cast_mut(), result, exception, arg) }
 }
@@ -622,13 +619,13 @@ impl IDispatch_Impl for Browser_Impl {
         Ok(u32::from(self.dispatch.is_some()))
     }
     fn GetTypeInfo(&self, index: u32, _lcid: u32) -> windows::core::Result<ITypeInfo> {
-        type_info(&self.dispatch, index)
+        type_info(self.dispatch.as_deref(), index)
     }
     fn GetIDsOfNames(&self, _riid: *const GUID, names: *const PCWSTR, count: u32, _lcid: u32, ids: *mut i32) -> windows::core::Result<()> {
-        ids_of(&self.dispatch, names, count, ids)
+        ids_of(self.dispatch.as_deref(), names, count, ids)
     }
     fn Invoke(&self, id: i32, _riid: *const GUID, _lcid: u32, flags: DISPATCH_FLAGS, params: *const DISPPARAMS, result: *mut VARIANT, exception: *mut EXCEPINFO, arg: *mut u32) -> windows::core::Result<()> {
-        invoke(&self.dispatch, self.to_interface::<IWebBrowser2>().as_raw(), id, flags, params, result, exception, arg)
+        invoke(self.dispatch.as_deref(), self.to_interface::<IWebBrowser2>().as_raw(), id, flags, params, result, exception, arg)
     }
 }
 
@@ -645,7 +642,7 @@ fn folder_item(shell: &IShellDispatch, path: &[u16]) -> Option<FolderItem> {
 #[implement(IShellFolderViewDual, IServiceProvider)]
 struct View {
     owner: ComObject<Browser>,
-    dispatch: Option<ITypeInfo>,
+    dispatch: Option<FreeThreaded<ITypeInfo>>,
 }
 
 impl IServiceProvider_Impl for View_Impl {
@@ -659,13 +656,13 @@ impl IDispatch_Impl for View_Impl {
         Ok(u32::from(self.dispatch.is_some()))
     }
     fn GetTypeInfo(&self, index: u32, _lcid: u32) -> windows::core::Result<ITypeInfo> {
-        type_info(&self.dispatch, index)
+        type_info(self.dispatch.as_deref(), index)
     }
     fn GetIDsOfNames(&self, _riid: *const GUID, names: *const PCWSTR, count: u32, _lcid: u32, ids: *mut i32) -> windows::core::Result<()> {
-        ids_of(&self.dispatch, names, count, ids)
+        ids_of(self.dispatch.as_deref(), names, count, ids)
     }
     fn Invoke(&self, id: i32, _riid: *const GUID, _lcid: u32, flags: DISPATCH_FLAGS, params: *const DISPPARAMS, result: *mut VARIANT, exception: *mut EXCEPINFO, arg: *mut u32) -> windows::core::Result<()> {
-        invoke(&self.dispatch, self.to_interface::<IShellFolderViewDual>().as_raw(), id, flags, params, result, exception, arg)
+        invoke(self.dispatch.as_deref(), self.to_interface::<IShellFolderViewDual>().as_raw(), id, flags, params, result, exception, arg)
     }
 }
 
@@ -677,13 +674,13 @@ impl IShellFolderViewDual_Impl for View_Impl {
         self.owner.to_interface::<IWebBrowser2>().cast()
     }
     fn Folder(&self) -> windows::core::Result<Folder> {
-        let path = self.owner.folder_name(SIGDN_FILESYSPATH)?;
-        unsafe { shell()?.NameSpace(&VARIANT::from(path.to_string().as_str())) }
+        let path = self.owner.folder_name(SIGDN_FILESYSPATH)?.display().to_string();
+        unsafe { shell()?.NameSpace(&VARIANT::from(path.as_str())) }
     }
     fn SelectedItems(&self) -> windows::core::Result<FolderItems> {
         let shell = shell()?;
-        let list = self.owner.selection().items.iter().filter_map(|p| folder_item(&shell, p)).collect();
-        Ok(ComObject::new(Items { list, view: self.to_interface::<IShellFolderViewDual>().cast()?, dispatch: shell_type(&FolderItems::IID) }).to_interface())
+        let list = self.owner.selection().items.iter().filter_map(|p| folder_item(&shell, p)).map(|item| AgileReference::new(&item)).collect::<windows::core::Result<_>>()?;
+        Ok(ComObject::new(Items { list, view: self.to_object(), dispatch: shell_type(&FolderItems::IID) }).to_interface())
     }
     fn FocusedItem(&self) -> windows::core::Result<FolderItem> {
         let focused = self.owner.selection().focused.ok_or(windows::core::Error::from(S_FALSE))?;
@@ -695,7 +692,7 @@ impl IShellFolderViewDual_Impl for View_Impl {
             Ok(d) => unsafe { d.cast::<FolderItem>()?.Path()? },
             Err(_) => BSTR::try_from(item)?,
         };
-        if let Some(path) = FsPath::parse(&path.to_string()).filter(|_| flags & SVSI_SELECT.0 != 0) {
+        if let Some(path) = FsPath::parse(&path.display().to_string()).filter(|_| flags & SVSI_SELECT.0 != 0) {
             self.owner.select_path(path);
         }
         Ok(())
@@ -713,9 +710,9 @@ impl IShellFolderViewDual_Impl for View_Impl {
 
 #[implement(FolderItems)]
 struct Items {
-    list: Vec<FolderItem>,
-    view: IDispatch,
-    dispatch: Option<ITypeInfo>,
+    list: Arc<[AgileReference<FolderItem>]>,
+    view: ComObject<View>,
+    dispatch: Option<FreeThreaded<ITypeInfo>>,
 }
 
 impl IDispatch_Impl for Items_Impl {
@@ -723,13 +720,13 @@ impl IDispatch_Impl for Items_Impl {
         Ok(u32::from(self.dispatch.is_some()))
     }
     fn GetTypeInfo(&self, index: u32, _lcid: u32) -> windows::core::Result<ITypeInfo> {
-        type_info(&self.dispatch, index)
+        type_info(self.dispatch.as_deref(), index)
     }
     fn GetIDsOfNames(&self, _riid: *const GUID, names: *const PCWSTR, count: u32, _lcid: u32, ids: *mut i32) -> windows::core::Result<()> {
-        ids_of(&self.dispatch, names, count, ids)
+        ids_of(self.dispatch.as_deref(), names, count, ids)
     }
     fn Invoke(&self, id: i32, _riid: *const GUID, _lcid: u32, flags: DISPATCH_FLAGS, params: *const DISPPARAMS, result: *mut VARIANT, exception: *mut EXCEPINFO, arg: *mut u32) -> windows::core::Result<()> {
-        invoke(&self.dispatch, self.to_interface::<FolderItems>().as_raw(), id, flags, params, result, exception, arg)
+        invoke(self.dispatch.as_deref(), self.to_interface::<FolderItems>().as_raw(), id, flags, params, result, exception, arg)
     }
 }
 
@@ -741,29 +738,29 @@ impl FolderItems_Impl for Items_Impl {
         shell()?.cast()
     }
     fn Parent(&self) -> windows::core::Result<IDispatch> {
-        Ok(self.view.clone())
+        self.view.to_interface::<IShellFolderViewDual>().cast()
     }
     fn Item(&self, index: &VARIANT) -> windows::core::Result<FolderItem> {
         let at = i32::try_from(index).ok().and_then(|i| usize::try_from(i).ok());
-        at.and_then(|i| self.list.get(i)).cloned().ok_or(S_FALSE.into())
+        at.and_then(|i| self.list.get(i)).ok_or(windows::core::Error::from(S_FALSE))?.resolve()
     }
     fn _NewEnum(&self) -> windows::core::Result<IUnknown> {
-        Ok(ComObject::new(Walk { list: self.list.clone(), at: Mutex::new(0) }).to_interface::<IEnumVARIANT>().into())
+        Ok(ComObject::new(Walk { list: Arc::clone(&self.list), at: Mutex::new(0) }).to_interface::<IEnumVARIANT>().into())
     }
 }
 
 #[implement(IEnumVARIANT)]
 struct Walk {
-    list: Vec<FolderItem>,
+    list: Arc<[AgileReference<FolderItem>]>,
     at: Mutex<usize>,
 }
 
 impl IEnumVARIANT_Impl for Walk_Impl {
     fn Next(&self, count: u32, out: *mut VARIANT, fetched: *mut u32) -> HRESULT {
         let mut at = lock(&self.at);
-        let taken: Vec<&FolderItem> = self.list.iter().skip(*at).take(count as usize).collect();
+        let taken: Vec<&AgileReference<FolderItem>> = self.list.iter().skip(*at).take(count as usize).collect();
         for (k, item) in taken.iter().enumerate() {
-            let value = item.cast::<IDispatch>().map(VARIANT::from).unwrap_or_default();
+            let value = item.resolve().and_then(|item| item.cast::<IDispatch>()).map(VARIANT::from).unwrap_or_default();
             unsafe { out.add(k).write(value) };
         }
         *at += taken.len();
@@ -790,7 +787,7 @@ impl IEnumVARIANT_Impl for Walk_Impl {
         Ok(())
     }
     fn Clone(&self) -> windows::core::Result<IEnumVARIANT> {
-        Ok(ComObject::new(Walk { list: self.list.clone(), at: Mutex::new(*lock(&self.at)) }).to_interface())
+        Ok(ComObject::new(Walk { list: Arc::clone(&self.list), at: Mutex::new(*lock(&self.at)) }).to_interface())
     }
 }
 
@@ -808,7 +805,7 @@ impl IWebBrowser_Impl for Browser_Impl {
         unsupported()
     }
     fn Navigate(&self, url: &BSTR, flags: *const VARIANT, _frame: *const VARIANT, _post: *const VARIANT, _headers: *const VARIANT) -> windows::core::Result<()> {
-        self.navigate(Some(url.to_string()).filter(|u| !u.is_empty()), navigation_window(unsafe { flags.as_ref() }))
+        self.navigate(Some(url.display().to_string()).filter(|u| !u.is_empty()), navigation_window(unsafe { flags.as_ref() }))
     }
     fn Refresh(&self) -> windows::core::Result<()> {
         Ok(())

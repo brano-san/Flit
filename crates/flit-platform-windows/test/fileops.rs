@@ -354,7 +354,7 @@ fn a_folder_icon_lands_in_desktop_ini_and_the_shell_draws_it() {
     assert_ne!(attrs & (FILE_ATTRIBUTE_READONLY.0 | FILE_ATTRIBUTE_SYSTEM.0), 0, "Explorer reads desktop.ini only in read-only or system folders");
     let req = IconRequest { key: 1, kind: IconKind::CustomFolder, path: folder.clone(), size: 32, gen: 0, row: 0 };
     let custom = sh.icon(&req);
-    assert!(custom.as_ref().is_some_and(|b| b.width > 0 && b.rgba.chunks_exact(4).any(|p| p[3] != 0)));
+    assert!(custom.as_ref().is_some_and(|b| b.width > 0 && b.rgba.as_chunks::<4>().0.iter().any(|p| p[3] != 0)));
     let display = folder.display();
     let (letter, rest) = display.split_once(":\\").unwrap();
     let through_wsl = FsPath::parse(&format!(r"\\wsl.localhost\NoSuchDistro\mnt\{}\{rest}", letter.to_ascii_lowercase())).unwrap();

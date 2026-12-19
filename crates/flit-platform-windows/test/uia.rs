@@ -87,7 +87,7 @@ unsafe fn names(uia: &IUIAutomation, root: &IUIAutomationElement) -> Vec<(String
     (0..all.Length().unwrap())
         .map(|i| {
             let e = all.GetElement(i).unwrap();
-            (e.CurrentName().unwrap().to_string(), e.CurrentControlType().unwrap(), e.CurrentHelpText().unwrap().to_string())
+            (e.CurrentName().unwrap().display().to_string(), e.CurrentControlType().unwrap(), e.CurrentHelpText().unwrap().display().to_string())
         })
         .collect()
 }
@@ -101,7 +101,7 @@ fn a_hidden_window_exposes_names_roles_and_help_through_ui_automation() {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).unwrap();
         let root = uia.ElementFromHandle(hwnd).unwrap();
-        assert_eq!(root.CurrentName().unwrap().to_string(), "Flit test");
+        assert_eq!(root.CurrentName().unwrap().display().to_string(), "Flit test");
         let seen = names(&uia, &root);
         assert!(seen.contains(&("Commands".into(), UIA_ToolBarControlTypeId, String::new())), "{seen:?}");
         assert!(seen.contains(&("Copy".into(), UIA_ButtonControlTypeId, "Copy the selection".into())), "{seen:?}");

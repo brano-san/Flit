@@ -54,7 +54,7 @@ pub fn shell(distro: &str, script: &str) -> io::Result<Child> {
 }
 
 pub fn decode(bytes: &[u8]) -> String {
-    let text = if bytes.contains(&0) { String::from_utf16_lossy(&bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>()) } else { String::from_utf8_lossy(bytes).into_owned() };
+    let text = if bytes.contains(&0) { String::from_utf16_lossy(&bytes.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>()) } else { String::from_utf8_lossy(bytes).into_owned() };
     text.trim().to_owned()
 }
 

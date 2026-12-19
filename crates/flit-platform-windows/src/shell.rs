@@ -135,8 +135,8 @@ unsafe fn dib_bits(hbm: HBITMAP) -> Option<(u32, u32, Vec<u8>)> {
 
 pub(crate) unsafe fn menu_bitmap(hbm: HBITMAP) -> Option<Bitmap> {
     let (width, height, mut rgba) = dib_bits(hbm)?;
-    let opaque = !rgba.chunks_exact(4).any(|p| p[3] != 0);
-    for p in rgba.chunks_exact_mut(4) {
+    let opaque = !rgba.as_chunks::<4>().0.iter().any(|p| p[3] != 0);
+    for p in rgba.as_chunks_mut::<4>().0.iter_mut() {
         p.swap(0, 2);
         if opaque {
             p[3] = 255;
@@ -148,7 +148,7 @@ pub(crate) unsafe fn menu_bitmap(hbm: HBITMAP) -> Option<Bitmap> {
 }
 
 fn bgra_to_rgba(px: &mut [u8], premultiply: bool) {
-    for p in px.chunks_exact_mut(4) {
+    for p in px.as_chunks_mut::<4>().0.iter_mut() {
         p.swap(0, 2);
         if premultiply {
             let a = p[3] as u32;
@@ -166,7 +166,7 @@ fn box_span(i: u32, dst: u32, src: u32) -> (u32, u32) {
 
 pub(crate) fn unpad(b: Bitmap) -> Bitmap {
     let (mut right, mut bottom) = (0, 0);
-    for (k, px) in b.rgba.chunks_exact(4).enumerate() {
+    for (k, px) in b.rgba.as_chunks::<4>().0.iter().enumerate() {
         if px[3] != 0 {
             let (x, y) = (k as u32 % b.width.max(1), k as u32 / b.width.max(1));
             (right, bottom) = (right.max(x + 1), bottom.max(y + 1));
@@ -198,7 +198,7 @@ pub(crate) fn fit(b: Bitmap, size: u32) -> Bitmap {
             let mut sum = [0u32; 4];
             for y in y0..y1 {
                 let row = ((y * b.width + x0) * 4) as usize..((y * b.width + x1) * 4) as usize;
-                for px in b.rgba[row].chunks_exact(4) {
+                for px in b.rgba[row].as_chunks::<4>().0.iter() {
                     sum.iter_mut().zip(px).for_each(|(s, &v)| *s += v as u32);
                 }
             }
@@ -248,9 +248,9 @@ unsafe fn icon_bitmap(icon: HICON) -> Option<Bitmap> {
     let _ = DeleteObject(HGDIOBJ(ii.hbmColor.0));
     let _ = DeleteObject(HGDIOBJ(ii.hbmMask.0));
     let (width, height, mut rgba) = color?;
-    if !rgba.chunks_exact(4).any(|p| p[3] != 0) {
+    if !rgba.as_chunks::<4>().0.iter().any(|p| p[3] != 0) {
         let (_, _, m) = mask?;
-        for (p, m) in rgba.chunks_exact_mut(4).zip(m.chunks_exact(4)) {
+        for (p, m) in rgba.as_chunks_mut::<4>().0.iter_mut().zip(m.as_chunks::<4>().0.iter()) {
             p[3] = if m[0] == 0 { 255 } else { 0 };
         }
     }
@@ -358,8 +358,8 @@ impl ShellCom {
             let bits = dib_bits(hbm);
             let _ = DeleteObject(HGDIOBJ(hbm.0));
             let (width, height, mut rgba) = bits?;
-            if !rgba.chunks_exact(4).any(|p| p[3] != 0) {
-                rgba.chunks_exact_mut(4).for_each(|p| p[3] = 255);
+            if !rgba.as_chunks::<4>().0.iter().any(|p| p[3] != 0) {
+                rgba.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p[3] = 255);
             }
             bgra_to_rgba(&mut rgba, true);
             let bitmap = Bitmap { width, height, rgba };
@@ -683,7 +683,7 @@ fn windows_terminal() -> Option<String> {
 
 pub(crate) fn windows_terminal_is_default() -> bool {
     let choice = crate::integration::read(windows::Win32::System::Registry::HKEY_CURRENT_USER, r"Console\%%Startup", "DelegationTerminal").map(|(_, data)| {
-        let units: Vec<u16> = data.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
+        let units: Vec<u16> = data.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
         String::from_utf16_lossy(&units)
     });
     default_terminal_is_windows_terminal(choice.as_deref())

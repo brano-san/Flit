@@ -1,4 +1,5 @@
 use crate::hdr_gpu::{ToneMapper, OUTPUT_POOL_LIMIT};
+use crate::threading::FreeThreaded;
 use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -40,16 +41,16 @@ pub(crate) fn create(device: &ID3D11Device, failed: Arc<AtomicBool>) -> Result<I
     unsafe {
         let attributes = attributes()?;
         attributes.SetUINT32(&MF_SA_D3D11_AWARE, 1)?;
-        Ok(Effect { failed, attributes, state: Mutex::new(State::default()), device: device.clone() }.into())
+        Ok(Effect { failed, attributes: FreeThreaded::new(attributes), state: Mutex::new(State::default()), device: FreeThreaded::new(device.clone()) }.into())
     }
 }
 
 #[implement(IMFTransform)]
 struct Effect {
     failed: Arc<AtomicBool>,
-    attributes: IMFAttributes,
+    attributes: FreeThreaded<IMFAttributes>,
     state: Mutex<State>,
-    device: ID3D11Device,
+    device: FreeThreaded<ID3D11Device>,
 }
 
 #[derive(Default)]
@@ -61,6 +62,8 @@ struct State {
     managed_device: Option<ManagedDevice>,
     gpu: Option<Gpu>,
 }
+
+unsafe impl Send for State {}
 
 struct Input {
     kind: IMFMediaType,
@@ -298,7 +301,7 @@ impl IMFTransform_Impl for Effect_Impl {
     }
 
     fn GetAttributes(&self) -> Result<IMFAttributes> {
-        Ok(self.attributes.clone())
+        Ok(IMFAttributes::clone(&self.attributes))
     }
     fn GetInputStreamAttributes(&self, id: u32) -> Result<IMFAttributes> {
         stream(id)?;

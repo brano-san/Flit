@@ -1,4 +1,5 @@
 use crate::err;
+use crate::threading::ThreadBound;
 use flit_core::hash::FxHashMap;
 use flit_core::text::{FontFamily, FontMetrics, FontStyle, GlyphBitmap, GlyphKey, ShapedGlyph, ShapedText, TextBackend};
 use flit_platform::PlatformError;
@@ -19,10 +20,8 @@ struct Shaping {
     base_y: Option<f32>,
 }
 
-#[implement(IDWriteTextRenderer)]
-struct Collector {
-    shaping: RefCell<Shaping>,
-}
+#[implement(IDWriteTextRenderer, Agile = false)]
+struct Collector(ThreadBound<RefCell<Shaping>>);
 
 impl IDWritePixelSnapping_Impl for Collector_Impl {
     fn IsPixelSnappingDisabled(&self, _: *const c_void) -> windows_core::Result<BOOL> {
@@ -51,7 +50,7 @@ impl IDWriteTextRenderer_Impl for Collector_Impl {
             (run, desc, face, ids, advances, offsets, cluster_map)
         };
         let n = run.glyphCount as usize;
-        let mut shaping = self.shaping.borrow_mut();
+        let mut shaping = self.0.get()?.borrow_mut();
         let Shaping { faces, byte_of, first_char, glyphs, base_y } = &mut *shaping;
         let font = match faces.iter().position(|f| f.as_raw() == face.as_raw()) {
             Some(i) => i as u16,
@@ -136,7 +135,7 @@ impl DWriteText {
             if fixed && ![default_ui, icon_family, mono_family].into_iter().all(has) {
                 return Err(PlatformError::new(-1, "capture requires Segoe UI, Segoe MDL2 Assets and Consolas"));
             }
-            let collector = ComObject::new(Collector { shaping: RefCell::default() });
+            let collector = ComObject::new(Collector(ThreadBound::new(RefCell::default())));
             let renderer: IDWriteTextRenderer = collector.to_interface();
             Ok(Self {
                 factory,
@@ -256,7 +255,8 @@ impl TextBackend for DWriteText {
         }
         let Some(format) = self.format(style) else { return };
         self.wide.clear();
-        let mut shaping = self.collector.shaping.borrow_mut();
+        let Ok(collected) = self.collector.0.get() else { return };
+        let mut shaping = collected.borrow_mut();
         shaping.byte_of.clear();
         for (b, c) in text.char_indices() {
             let mut buf = [0u16; 2];
@@ -272,7 +272,7 @@ impl TextBackend for DWriteText {
             shaping.glyphs = std::mem::take(&mut out.glyphs);
             drop(shaping);
             let drawn = layout.Draw(None, &self.renderer, 0.0, 0.0);
-            out.glyphs = std::mem::take(&mut self.collector.shaping.borrow_mut().glyphs);
+            out.glyphs = std::mem::take(&mut collected.borrow_mut().glyphs);
             if drawn.is_err() {
                 out.glyphs.clear();
                 return;
@@ -285,7 +285,8 @@ impl TextBackend for DWriteText {
     }
 
     fn rasterize(&mut self, key: GlyphKey, out: &mut GlyphBitmap) -> bool {
-        let shaping = self.collector.shaping.borrow();
+        let Ok(collected) = self.collector.0.get() else { return false };
+        let shaping = collected.borrow();
         let Some(face) = shaping.faces.get(key.font as usize) else { return false };
         let id = key.id;
         let advance = 0.0f32;

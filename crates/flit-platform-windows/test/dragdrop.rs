@@ -1,4 +1,8 @@
 use super::*;
+use crate::threading::lock;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering::Relaxed;
+use std::sync::Mutex;
 
 fn text(units: [u16; 260]) -> String {
     String::from_utf16_lossy(&units[..units.iter().position(|&c| c == 0).unwrap_or(units.len())])
@@ -67,11 +71,11 @@ fn as_std(p: &FsPath) -> std::path::PathBuf {
 struct SevenZipDrag {
     folder: std::path::PathBuf,
     temp_files: bool,
-    names_are_parent: Cell<bool>,
-    need_call_copy: Cell<bool>,
-    copied: Cell<bool>,
-    do_not_process_in_target: Cell<bool>,
-    target_folder: RefCell<Option<String>>,
+    names_are_parent: AtomicBool,
+    need_call_copy: AtomicBool,
+    copied: AtomicBool,
+    do_not_process_in_target: AtomicBool,
+    target_folder: Mutex<Option<String>>,
 }
 
 impl SevenZipDrag {
@@ -81,7 +85,7 @@ impl SevenZipDrag {
     }
 
     fn hdrop(&self) -> Vec<u8> {
-        let paths = if self.names_are_parent.get() { vec![as_fs(&self.folder)] } else { vec![as_fs(&self.folder.join("readme.txt"))] };
+        let paths = if self.names_are_parent.load(Relaxed) { vec![as_fs(&self.folder)] } else { vec![as_fs(&self.folder.join("readme.txt"))] };
         crate::clipboard::dropfiles(&paths)
     }
 
@@ -92,16 +96,16 @@ impl SevenZipDrag {
         } else {
             flags |= SEVEN_ZIP_DO_NOT_WAIT_FINISH;
         }
-        if self.names_are_parent.get() {
+        if self.names_are_parent.load(Relaxed) {
             flags |= SEVEN_ZIP_NAMES_ARE_PARENT;
         }
-        if let Some(folder) = &*self.target_folder.borrow() {
+        if let Some(folder) = &*lock(&self.target_folder) {
             flags |= SEVEN_ZIP_SET_TARGET_FOLDER;
             if !folder.is_empty() {
                 flags |= SEVEN_ZIP_SET_TARGET_FOLDER_NON_EMPTY;
             }
         }
-        if self.do_not_process_in_target.get() {
+        if self.do_not_process_in_target.load(Relaxed) {
             flags |= SEVEN_ZIP_DO_NOT_PROCESS_IN_TARGET;
         }
         let mut out = vec![0u8; 112];
@@ -113,19 +117,19 @@ impl SevenZipDrag {
     }
 
     fn query_continue_drag_button_released(&self) {
-        self.names_are_parent.set(false);
+        self.names_are_parent.store(false, Relaxed);
         if self.temp_files {
-            if self.target_folder.borrow().as_ref().is_some_and(|f| !f.is_empty()) {
-                self.do_not_process_in_target.set(true);
+            if lock(&self.target_folder).as_ref().is_some_and(|f| !f.is_empty()) {
+                self.do_not_process_in_target.store(true, Relaxed);
             } else {
-                self.need_call_copy.set(true);
+                self.need_call_copy.store(true, Relaxed);
             }
         }
     }
 
     fn after_do_drag_drop(&self) {
-        if self.do_not_process_in_target.get() {
-            let folder = self.target_folder.borrow().clone().unwrap();
+        if self.do_not_process_in_target.load(Relaxed) {
+            let folder = lock(&self.target_folder).clone().unwrap();
             self.extract_into(std::path::Path::new(&folder));
         }
         if self.temp_files {
@@ -136,7 +140,7 @@ impl SevenZipDrag {
 
 impl windows::Win32::System::Com::IDataObject_Impl for SevenZipDrag_Impl {
     fn GetData(&self, format: *const FORMATETC) -> windows_core::Result<STGMEDIUM> {
-        if self.need_call_copy.get() && !self.copied.replace(true) {
+        if self.need_call_copy.load(Relaxed) && !self.copied.swap(true, Relaxed) {
             self.extract_into(&self.folder);
         }
         let cf = unsafe { (*format).cfFormat };
@@ -172,8 +176,8 @@ impl windows::Win32::System::Com::IDataObject_Impl for SevenZipDrag_Impl {
             return Err(windows::Win32::Foundation::E_NOTIMPL.into());
         }
         let bytes = unsafe { global_bytes(medium.u.hGlobal) }.unwrap_or_default();
-        let units: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&u| u != 0).collect();
-        *self.target_folder.borrow_mut() = Some(String::from_utf16_lossy(&units));
+        let units: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&u| u != 0).collect();
+        *lock(&self.target_folder) = Some(String::from_utf16_lossy(&units));
         Ok(())
     }
 
@@ -236,8 +240,15 @@ fn drag_from_seven_zip(temp_files: bool) -> (std::path::PathBuf, DROPEFFECT) {
     let (folder, dest) = (root.join("7zE1234"), root.join("dest"));
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::create_dir_all(&dest).unwrap();
-    let source =
-        windows_core::ComObject::new(SevenZipDrag { folder: folder.clone(), temp_files, names_are_parent: Cell::new(temp_files), need_call_copy: Cell::new(false), copied: Cell::new(false), do_not_process_in_target: Cell::new(false), target_folder: RefCell::new(None) });
+    let source = windows_core::ComObject::new(SevenZipDrag {
+        folder: folder.clone(),
+        temp_files,
+        names_are_parent: AtomicBool::new(temp_files),
+        need_call_copy: AtomicBool::new(false),
+        copied: AtomicBool::new(false),
+        do_not_process_in_target: AtomicBool::new(false),
+        target_folder: Mutex::new(None),
+    });
     if !temp_files {
         source.extract_into(&folder);
     }

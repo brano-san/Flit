@@ -75,11 +75,13 @@ fn jpeg(bytes: &[u8], px: u32) -> Option<Bitmap> {
     let (w, h) = (u32::from(w), u32::from(h));
     let count = (w * h) as usize;
     let rgba: Vec<u8> = match info.pixel_format {
-        PixelFormat::RGB24 if pixels.len() == count * 3 => pixels.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
+        PixelFormat::RGB24 if pixels.len() == count * 3 => pixels.as_chunks::<3>().0.iter().flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
         PixelFormat::L8 if pixels.len() == count => pixels.iter().flat_map(|&g| [g, g, g, 255]).collect(),
-        PixelFormat::L16 if pixels.len() == count * 2 => pixels.chunks_exact(2).flat_map(|p| [p[0], p[0], p[0], 255]).collect(),
+        PixelFormat::L16 if pixels.len() == count * 2 => pixels.as_chunks::<2>().0.iter().flat_map(|p| [p[0], p[0], p[0], 255]).collect(),
         PixelFormat::CMYK32 if pixels.len() == count * 4 => pixels
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .flat_map(|p| {
                 let k = u32::from(p[3]);
                 let c = |v: u8| (u32::from(v) * k / 255) as u8;
@@ -99,9 +101,9 @@ fn png(bytes: &[u8]) -> Option<Bitmap> {
     let frame = reader.next_frame(&mut buf).ok()?;
     let buf = &buf[..frame.buffer_size()];
     let rgba: Vec<u8> = match frame.color_type {
-        png::ColorType::Rgba => buf.chunks_exact(4).flat_map(|p| premultiply([p[0], p[1], p[2], p[3]])).collect(),
-        png::ColorType::Rgb => buf.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
-        png::ColorType::GrayscaleAlpha => buf.chunks_exact(2).flat_map(|p| premultiply([p[0], p[0], p[0], p[1]])).collect(),
+        png::ColorType::Rgba => buf.as_chunks::<4>().0.iter().flat_map(|p| premultiply([p[0], p[1], p[2], p[3]])).collect(),
+        png::ColorType::Rgb => buf.as_chunks::<3>().0.iter().flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
+        png::ColorType::GrayscaleAlpha => buf.as_chunks::<2>().0.iter().flat_map(|p| premultiply([p[0], p[0], p[0], p[1]])).collect(),
         png::ColorType::Grayscale => buf.iter().flat_map(|&g| [g, g, g, 255]).collect(),
         png::ColorType::Indexed => return None,
     };
@@ -157,7 +159,7 @@ fn ppm(bytes: &[u8]) -> Option<Bitmap> {
         return None;
     }
     let data = bytes.get(at + 1..at + 1 + (w * h * 3) as usize)?;
-    Some(Bitmap { width: w, height: h, rgba: data.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect() })
+    Some(Bitmap { width: w, height: h, rgba: data.as_chunks::<3>().0.iter().flat_map(|p| [p[0], p[1], p[2], 255]).collect() })
 }
 
 pub fn premultiply([r, g, b, a]: [u8; 4]) -> [u8; 4] {

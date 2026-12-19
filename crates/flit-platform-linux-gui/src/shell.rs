@@ -695,7 +695,7 @@ impl Shell for LinuxShell {
                 return Some(full);
             }
             let mut image = crate::icons::icon(&icon_names(req), req.size)?;
-            let ink = image.rgba.chunks_exact(4).max_by_key(|p| p[3]).map(|p| [p[0], p[1], p[2], 255]).unwrap_or([0, 0, 0, 255]);
+            let ink = image.rgba.as_chunks::<4>().0.iter().max_by_key(|p| p[3]).map(|p| [p[0], p[1], p[2], 255]).unwrap_or([0, 0, 0, 255]);
             let side = image.width.min(image.height) / 3;
             for y in 0..side {
                 for x in image.width - side..image.width {

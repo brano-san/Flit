@@ -65,7 +65,7 @@ pub(super) fn exports<R: Read + Seek>(img: &mut Image<'_, R>, found: &mut Found)
     if functions == 0 || functions > MAX_EXPORTS {
         return;
     }
-    let live = u32le(&table, 28).and_then(|rva| img.at(rva, functions * 4)).map_or(functions, |slots| slots.chunks_exact(4).filter(|s| s.iter().any(|&b| b != 0)).count());
+    let live = u32le(&table, 28).and_then(|rva| img.at(rva, functions * 4)).map_or(functions, |slots| slots.as_chunks::<4>().0.iter().filter(|s| s.iter().any(|&b| b != 0)).count());
     if live == 0 {
         return;
     }

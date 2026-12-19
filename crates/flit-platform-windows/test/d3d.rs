@@ -17,7 +17,7 @@ fn inspector_raster_minification_averages_fine_lines_and_preserves_native_pixels
         std::fs::remove_file(&path).unwrap();
         stored(&chunks(&data)[1].1)
     };
-    assert!(sample(16.0).chunks_exact(49).all(|row| row[1..].iter().all(|v| v.abs_diff(32) <= 1)));
+    assert!(sample(16.0).as_chunks::<49>().0.iter().all(|row| row[1..].iter().all(|v| v.abs_diff(32) <= 1)));
     assert_eq!(&sample(128.0)[1..7], &[255, 255, 255, 0, 0, 0]);
 }
 

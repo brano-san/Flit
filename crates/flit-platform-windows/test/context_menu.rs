@@ -375,7 +375,7 @@ unsafe fn solid_bitmap(bgra: [u8; 4]) -> windows::Win32::Graphics::Gdi::HBITMAP 
     let bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: 16, biHeight: -16, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() }, ..Default::default() };
     let mut bits = std::ptr::null_mut();
     let hbm = CreateDIBSection(None, &bi, DIB_RGB_COLORS, &mut bits, None, 0).unwrap();
-    std::slice::from_raw_parts_mut(bits as *mut u8, 16 * 16 * 4).chunks_exact_mut(4).for_each(|p| p.copy_from_slice(&bgra));
+    std::slice::from_raw_parts_mut(bits as *mut u8, 16 * 16 * 4).as_chunks_mut::<4>().0.iter_mut().for_each(|p| p.copy_from_slice(&bgra));
     hbm
 }
 

@@ -142,7 +142,7 @@ fn i64_at(buf: &[u8], at: usize) -> Option<i64> {
 fn notice_at(buf: &[u8], off: usize) -> Option<(Notice, u32)> {
     let len = u32_at(buf, off + offset_of!(Record, FileNameLength))? as usize;
     let at = off + offset_of!(Record, FileName);
-    let path = buf.get(at..at + len)?.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    let path = buf.get(at..at + len)?.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
     let notice = Notice {
         action: FILE_ACTION(u32_at(buf, off + offset_of!(Record, Action))?),
         id: i64_at(buf, off + offset_of!(Record, FileId))? as u64,
@@ -215,7 +215,7 @@ fn list(h: &Handle, parent: u64, synthetic: &AtomicU64) -> Batch {
         let mut first = true;
         loop {
             let mut iosb = IO_STATUS_BLOCK::default();
-            let st = unsafe { NtQueryDirectoryFile(h.0, None, None, None, &mut iosb, buf.as_mut_ptr() as _, DIR_BUFFER as u32, FileIdBothDirectoryInformation, false, None, first) };
+            let st = unsafe { NtQueryDirectoryFile(h.0, None, None, None, &mut iosb, buf.as_mut_ptr() as _, DIR_BUFFER as u32, FileIdBothDirectoryInformation, 0, None, u8::from(first)) };
             if st.is_err() || st == STATUS_NO_MORE_FILES {
                 break;
             }

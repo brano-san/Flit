@@ -201,7 +201,7 @@ unsafe fn screen_colours_in(rc: RECT) -> usize {
     let _ = DeleteObject(HGDIOBJ(bitmap.0));
     let _ = DeleteDC(mem);
     ReleaseDC(None, screen);
-    bits.chunks_exact(4).map(|p| [p[0], p[1], p[2]]).collect::<std::collections::HashSet<_>>().len()
+    bits.as_chunks::<4>().0.iter().map(|p| [p[0], p[1], p[2]]).collect::<std::collections::HashSet<_>>().len()
 }
 
 #[test]

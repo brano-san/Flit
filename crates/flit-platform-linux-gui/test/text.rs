@@ -133,7 +133,7 @@ fn emoji_are_drawn_in_colour_from_a_colour_font_and_text_stays_a_mask() {
         assert!(bm.width > 4 && bm.data.iter().any(|&a| a > 128), "{bm:?}");
         assert_eq!(bm.color, t.faces[s.glyphs[0].font as usize].color, "a colour font gives colour pixels");
         if bm.color {
-            assert!(bm.data.chunks_exact(4).any(|p| p[0] != p[1] || p[1] != p[2]), "the emoji has more than one colour");
+            assert!(bm.data.as_chunks::<4>().0.iter().any(|p| p[0] != p[1] || p[1] != p[2]), "the emoji has more than one colour");
         }
     }
     let family = shaped(&mut t, "👨\u{200D}👩\u{200D}👧 ok", style);
@@ -415,7 +415,7 @@ fn a_letter_rasterizes_with_three_channels_in_subpixel_mode_and_one_otherwise() 
     assert!(!plain.lcd && plain.data.len() == (plain.width * plain.height) as usize, "none keeps the one-channel mask: {plain:?}");
     let lcd = rasterized(&mut t, GlyphKey { subpixel: Subpixel::Rgb, ..key });
     assert!(lcd.lcd && lcd.data.len() == (lcd.width * lcd.height * 4) as usize);
-    assert!(lcd.data.chunks_exact(4).any(|p| p[0] != p[2]), "the stem edges are coloured: {lcd:?}");
+    assert!(lcd.data.as_chunks::<4>().0.iter().any(|p| p[0] != p[2]), "the stem edges are coloured: {lcd:?}");
     assert!(lcd.width >= plain.width);
 }
 

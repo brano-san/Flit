@@ -36,7 +36,7 @@ pub(super) fn read(bytes: &[u8], found: &mut Found) {
 
 fn decode(bytes: &[u8]) -> String {
     let utf16 = |be: bool, body: &[u8]| {
-        let units: Vec<u16> = body.chunks_exact(2).map(|c| if be { u16::from_be_bytes([c[0], c[1]]) } else { u16::from_le_bytes([c[0], c[1]]) }).collect();
+        let units: Vec<u16> = body.as_chunks::<2>().0.iter().map(|c| if be { u16::from_be_bytes([c[0], c[1]]) } else { u16::from_le_bytes([c[0], c[1]]) }).collect();
         String::from_utf16_lossy(&units)
     };
     match bytes {

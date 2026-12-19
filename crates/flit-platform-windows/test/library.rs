@@ -1,8 +1,8 @@
 use super::*;
+use crate::threading::lock;
 use flit_core::listing::attr;
-use std::cell::RefCell;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use windows::core::{implement, Ref, Result as ComResult, PWSTR};
 use windows::Win32::Foundation::{E_ACCESSDENIED, E_FAIL, E_INVALIDARG, E_NOTIMPL};
@@ -106,11 +106,11 @@ struct Edits {
 }
 
 #[implement(IShellLibrary)]
-struct TestLibrary(Rc<RefCell<Edits>>);
+struct TestLibrary(Arc<Mutex<Edits>>);
 
 impl TestLibrary {
     fn edit(&self, call: Edit) -> ComResult<()> {
-        let mut edits = self.0.borrow_mut();
+        let mut edits = lock(&self.0);
         edits.calls.push(call);
         if edits.deny_edit {
             Err(E_ACCESSDENIED.into())
@@ -134,7 +134,7 @@ impl IShellLibrary_Impl for TestLibrary_Impl {
     }
 
     fn Commit(&self) -> ComResult<()> {
-        let mut edits = self.0.borrow_mut();
+        let mut edits = lock(&self.0);
         edits.calls.push(Edit::Commit);
         if edits.deny_commit {
             Err(E_FAIL.into())
@@ -192,7 +192,7 @@ fn library_edits_commit_the_selected_folders_without_the_system_index() {
             std::fs::create_dir(temp.0.join(dir)).unwrap();
         }
         let library = temp.at("Test.library-ms");
-        let edits = Rc::new(RefCell::new(Edits::default()));
+        let edits = Arc::new(Mutex::new(Edits::default()));
         let fake: IShellLibrary = TestLibrary(edits.clone()).into();
         let open = |path: &FsPath, write: bool| {
             assert_eq!(path, &library);
@@ -204,7 +204,7 @@ fn library_edits_commit_the_selected_folders_without_the_system_index() {
         apply_with(&LibraryOp::Add { library: library.clone(), folder: two.clone() }, open).unwrap();
         apply_with(&LibraryOp::SetSave { library: library.clone(), folder: two.clone() }, open).unwrap();
         apply_with(&LibraryOp::Remove { library: library.clone(), folder: one.clone() }, open).unwrap();
-        assert_eq!(edits.borrow().calls, [Edit::Add(one.clone()), Edit::Commit, Edit::Add(two.clone()), Edit::Commit, Edit::Save(DSFT_DETECT, two), Edit::Commit, Edit::Remove(one), Edit::Commit]);
+        assert_eq!(lock(&edits).calls, [Edit::Add(one.clone()), Edit::Commit, Edit::Add(two.clone()), Edit::Commit, Edit::Save(DSFT_DETECT, two), Edit::Commit, Edit::Remove(one), Edit::Commit]);
     });
 }
 
@@ -214,32 +214,32 @@ fn library_edits_report_open_edit_and_commit_failures_and_refuse_missing_folders
         let temp = Temp::new("edit-errors");
         std::fs::create_dir(temp.0.join("one")).unwrap();
         let (library, folder) = (temp.at("Test.library-ms"), temp.at("one"));
-        let edits = Rc::new(RefCell::new(Edits::default()));
+        let edits = Arc::new(Mutex::new(Edits::default()));
         let fake: IShellLibrary = TestLibrary(edits.clone()).into();
         let open = |_: &FsPath, _: bool| Ok(fake.clone());
         let ops = [LibraryOp::Add { library: library.clone(), folder: folder.clone() }, LibraryOp::Remove { library: library.clone(), folder: folder.clone() }, LibraryOp::SetSave { library: library.clone(), folder: folder.clone() }];
         for op in &ops {
             let error = apply_with(op, |_, _| Err(E_ACCESSDENIED.into())).unwrap_err();
             assert_eq!(error.code, i64::from(E_ACCESSDENIED.0));
-            assert!(edits.borrow().calls.is_empty());
-            edits.borrow_mut().deny_edit = true;
+            assert!(lock(&edits).calls.is_empty());
+            lock(&edits).deny_edit = true;
             let error = apply_with(op, open).unwrap_err();
             assert_eq!(error.code, i64::from(E_ACCESSDENIED.0));
-            assert_eq!(edits.borrow().calls.len(), 1, "a rejected edit must not be committed");
-            assert!(!edits.borrow().calls.contains(&Edit::Commit));
-            edits.borrow_mut().calls.clear();
-            edits.borrow_mut().deny_edit = false;
-            edits.borrow_mut().deny_commit = true;
+            assert_eq!(lock(&edits).calls.len(), 1, "a rejected edit must not be committed");
+            assert!(!lock(&edits).calls.contains(&Edit::Commit));
+            lock(&edits).calls.clear();
+            lock(&edits).deny_edit = false;
+            lock(&edits).deny_commit = true;
             let error = apply_with(op, open).unwrap_err();
             assert_eq!(error.code, i64::from(E_FAIL.0));
-            assert_eq!(edits.borrow().calls.len(), 2);
-            assert_eq!(edits.borrow().calls.last(), Some(&Edit::Commit));
-            edits.borrow_mut().calls.clear();
-            edits.borrow_mut().deny_commit = false;
+            assert_eq!(lock(&edits).calls.len(), 2);
+            assert_eq!(lock(&edits).calls.last(), Some(&Edit::Commit));
+            lock(&edits).calls.clear();
+            lock(&edits).deny_commit = false;
         }
         for op in [LibraryOp::Add { library: library.clone(), folder: temp.at("missing") }, LibraryOp::Remove { library: library.clone(), folder: temp.at("missing") }, LibraryOp::SetSave { library, folder: temp.at("missing") }] {
             assert!(apply_with(&op, open).is_err());
-            assert!(edits.borrow().calls.is_empty(), "an invalid shell item must not reach an edit or commit");
+            assert!(lock(&edits).calls.is_empty(), "an invalid shell item must not reach an edit or commit");
         }
     });
 }

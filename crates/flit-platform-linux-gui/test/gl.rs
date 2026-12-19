@@ -117,7 +117,7 @@ fn load(path: &PathBuf) -> Vec<u8> {
 }
 
 fn mismatches(a: &[u8], b: &[u8]) -> usize {
-    a.chunks_exact(4).zip(b.chunks_exact(4)).filter(|(p, q)| p.iter().zip(q.iter()).any(|(x, y)| x.abs_diff(*y) > 3)).count()
+    a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0.iter()).filter(|(p, q)| p.iter().zip(q.iter()).any(|(x, y)| x.abs_diff(*y) > 3)).count()
 }
 
 fn renderer(dev: &GlDevice, side: (u32, u32)) -> GlRenderer {

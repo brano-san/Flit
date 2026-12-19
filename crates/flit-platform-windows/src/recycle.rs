@@ -41,7 +41,7 @@ pub(crate) fn parse_info(b: &[u8]) -> Option<Info> {
         }
         _ => return None,
     };
-    let path: Vec<u16> = units.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
+    let path: Vec<u16> = units.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
     (!path.is_empty()).then_some(Info { size, deleted, path })
 }
 

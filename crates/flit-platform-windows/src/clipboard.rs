@@ -53,7 +53,7 @@ pub(crate) fn parse_dropfiles(bytes: &[u8]) -> Vec<FsPath> {
     let (Some(start), Some(wide)) = (word(0), word(16)) else { return Vec::new() };
     let body = bytes.get(start as usize..).unwrap_or_default();
     let names: Vec<Vec<u16>> = if wide != 0 {
-        let units: Vec<u16> = body.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        let units: Vec<u16> = body.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
         units.split(|&u| u == 0).take_while(|s| !s.is_empty()).map(<[u16]>::to_vec).collect()
     } else {
         body.split(|&b| b == 0).take_while(|s| !s.is_empty()).map(|s| String::from_utf8_lossy(s).encode_utf16().collect()).collect()
@@ -209,7 +209,7 @@ pub(crate) fn png(image: &Bitmap) -> Option<Vec<u8>> {
         return None;
     }
     let factory = wic()?;
-    let bgra: Vec<u8> = straight_rgba(&image.rgba).chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], p[3]]).collect();
+    let bgra: Vec<u8> = straight_rgba(&image.rgba).as_chunks::<4>().0.iter().flat_map(|p| [p[2], p[1], p[0], p[3]]).collect();
     unsafe {
         let stream = SHCreateMemStream(None)?;
         let encoder = factory.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null()).ok()?;
@@ -284,7 +284,7 @@ pub(crate) fn from_dib(b: &[u8]) -> Option<Bitmap> {
     let (w, h) = (width as usize, height.unsigned_abs() as usize);
     let stride = (w * bits as usize / 8).div_ceil(4) * 4;
     let pixels = b.get(header + masks..)?.get(..stride.checked_mul(h)?)?;
-    let alpha = bits == 32 && pixels.chunks_exact(stride).any(|row| row[..w * 4].chunks_exact(4).any(|p| p[3] != 0));
+    let alpha = bits == 32 && pixels.chunks_exact(stride).any(|row| row[..w * 4].as_chunks::<4>().0.iter().any(|p| p[3] != 0));
     let mut rgba = Vec::with_capacity(w * h * 4);
     for y in 0..h {
         let row = if height > 0 { h - 1 - y } else { y };
@@ -308,7 +308,7 @@ pub(crate) fn read_content() -> Option<Pasted> {
         if let Some(image) = png.or_else(|| dib.as_deref().and_then(from_dib).and_then(|b| self::png(&b))) {
             return Some(Pasted::Image(image));
         }
-        let wide: Vec<u16> = text?.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
+        let wide: Vec<u16> = text?.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
         Some(Pasted::Text(String::from_utf16_lossy(&wide)))
     }
 }

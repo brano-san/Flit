@@ -34,7 +34,7 @@ fn rows_are_aligned_for_fast_copies_and_frames_come_out_opaque() {
     let rgba = to_rgba(&pixels, (2, 2), 64);
     assert_eq!(rgba.len(), 16, "the padding after each row is dropped");
     assert_eq!(&rgba[..8], &[1, 2, 3, 255, 4, 5, 6, 255]);
-    assert!(rgba.chunks_exact(4).all(|p| p[3] == 255));
+    assert!(rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
     assert_eq!(to_rgba(&[1, 2, 3, 4], (2, 2), 64).len(), 16, "a short buffer never panics");
 }
 
@@ -219,7 +219,7 @@ fn libmpv_plays_a_video_into_frames_of_the_pane_size_and_reports_the_end() {
         match events.recv_timeout(Duration::from_secs(1)) {
             Ok(HostEvent::Frame(f)) => {
                 if let Some((5, b)) = f.take() {
-                    colors = colors.max(b.rgba.chunks_exact(4).map(|p| [p[0], p[1], p[2]]).collect::<std::collections::BTreeSet<_>>().len());
+                    colors = colors.max(b.rgba.as_chunks::<4>().0.iter().map(|p| [p[0], p[1], p[2]]).collect::<std::collections::BTreeSet<_>>().len());
                     sizes.push((b.width, b.height));
                 }
             }

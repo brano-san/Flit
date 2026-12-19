@@ -123,7 +123,7 @@ fn images_written_to_the_clipboard_offer_png_and_dibs() {
 #[test]
 fn copied_pictures_read_back_from_dibs_of_any_row_order() {
     let pic = picture();
-    let opaque = |b: &Bitmap| b.rgba.chunks_exact(4).all(|p| p[3] == 255);
+    let opaque = |b: &Bitmap| b.rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255);
     let v5 = from_dib(&dib(&pic, true)).unwrap();
     assert_eq!((v5.width, v5.height), (2, 2));
     assert_eq!(&v5.rgba[..4], &pic.rgba[..4], "rows come back top first");

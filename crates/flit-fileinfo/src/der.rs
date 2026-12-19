@@ -89,8 +89,8 @@ pub(crate) fn text(t: Tlv<'_>) -> Option<String> {
     let s = match t.tag {
         0x0c | 0x12 | 0x13 | 0x16 | 0x1a => String::from_utf8_lossy(t.body).into_owned(),
         0x14 => t.body.iter().map(|&b| char::from(b)).collect(),
-        0x1e => String::from_utf16_lossy(&t.body.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect::<Vec<_>>()),
-        0x1c => t.body.chunks_exact(4).filter_map(|c| char::from_u32(u32::from_be_bytes([c[0], c[1], c[2], c[3]]))).collect(),
+        0x1e => String::from_utf16_lossy(&t.body.as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes([c[0], c[1]])).collect::<Vec<_>>()),
+        0x1c => t.body.as_chunks::<4>().0.iter().filter_map(|c| char::from_u32(u32::from_be_bytes([c[0], c[1], c[2], c[3]]))).collect(),
         _ => return None,
     };
     let s = s.trim().to_owned();

@@ -22,7 +22,7 @@ fn location_url(disp: &IDispatch) -> String {
     unsafe { disp.GetIDsOfNames(&GUID::zeroed(), &name, 1, 0, &mut id) }.unwrap();
     let mut result = VARIANT::default();
     unsafe { disp.Invoke(id, &GUID::zeroed(), 0, DISPATCH_PROPERTYGET, &DISPPARAMS::default(), Some(&mut result), None, None) }.unwrap();
-    BSTR::try_from(&result).unwrap().to_string()
+    BSTR::try_from(&result).unwrap().display().to_string()
 }
 
 fn browser_pidl(path: &[u16]) -> Vec<u8> {
@@ -88,7 +88,7 @@ fn a_registered_flit_window_receives_the_item_the_shell_asks_it_to_select() {
     let open = rx.recv_timeout(Duration::from_secs(5)).unwrap();
     assert_eq!((open.target, open.window), (OpenTarget::CurrentTab, Some(9)));
     assert_eq!(open.select, [FsPath::parse(&file.to_string_lossy()).unwrap().as_bytes().to_vec()]);
-    assert_eq!(location_url(&disp), unsafe { app.LocationURL() }.unwrap().to_string());
+    assert_eq!(location_url(&disp), unsafe { app.LocationURL() }.unwrap().display().to_string());
     assert!(location_url(&disp).starts_with("file:///") && location_url(&disp).ends_with(&format!("flit-shellwin-{}", std::process::id())));
     let picked = [file.clone(), dir.join("c.txt")];
     std::fs::write(&picked[1], b"x").unwrap();
@@ -105,7 +105,7 @@ fn a_registered_flit_window_receives_the_item_the_shell_asks_it_to_select() {
     assert_eq!(unsafe { shown.GetFocusedItem() }.unwrap(), 1);
     let scripted: IShellFolderViewDual = doc.cast().unwrap();
     assert_eq!(unsafe { scripted.SelectedItems().unwrap().Count() }.unwrap(), 2);
-    assert_eq!(unsafe { scripted.FocusedItem().unwrap().Path() }.unwrap().to_string(), picked[1].to_string_lossy());
+    assert_eq!(unsafe { scripted.FocusedItem().unwrap().Path() }.unwrap().display().to_string(), picked[1].to_string_lossy());
     let windows_dir = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
     unsafe { app.Navigate(&BSTR::from(windows_dir.as_str()), None, None, None, None) }.unwrap();
     let open = rx.recv_timeout(Duration::from_secs(5)).unwrap();

@@ -365,7 +365,7 @@ impl D3dRenderer {
         for y in 0..h {
             let row = std::slice::from_raw_parts((map.pData as *const u8).add(y * map.RowPitch as usize), w * 4);
             raw.push(0);
-            raw.extend(row.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0]]));
+            raw.extend(row.as_chunks::<4>().0.iter().flat_map(|p| [p[2], p[1], p[0]]));
         }
         self.dev.ctx.Unmap(&staging, 0);
         let tmp = path.with_extension("tmp");

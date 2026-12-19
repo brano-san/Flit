@@ -18,10 +18,10 @@ glutin = { version = "0.32", default-features = false, features = ["egl", "wayla
 glow = "0.18"
 raw-window-handle = "0.6"
 tracing.workspace = true
-winit = { version = "=0.31.0-beta.4", default-features = false, features = ["wayland", "wayland-dlopen", "x11"] }
-harfrust = "0.15"
-swash = { version = "0.2.10", default-features = false, features = ["std", "render"] }
-skrifa = { version = "0.44", default-features = false, features = ["std"] }
+winit = { version = "=0.31.0-beta.5", default-features = false, features = ["wayland", "wayland-dlopen", "x11"] }
+harfrust = "0.16"
+swash = { version = "0.2.11", default-features = false, features = ["std", "render"] }
+skrifa = { version = "0.50", default-features = false, features = ["std"] }
 unicode-bidi = { version = "0.3.18", default-features = false, features = ["hardcoded-data", "std"] }
 md-5.workspace = true
 serde_json.workspace = true
@@ -37,7 +37,7 @@ x11-dl = "2.21"
 x11rb = { version = "0.14", default-features = false, features = ["allow-unsafe-code", "dl-libxcb", "xtest"] }
 
 [target.'cfg(target_os = "linux")'.build-dependencies]
-naga = { version = "30", default-features = false, features = ["wgsl-in", "glsl-out"] }
+naga = { version = "31", default-features = false, features = ["wgsl-in", "glsl-out"] }
 
 [[bench]]
 name = "drag"

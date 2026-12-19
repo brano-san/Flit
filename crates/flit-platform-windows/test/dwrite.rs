@@ -76,9 +76,9 @@ fn reshaping_reuses_font_faces() {
     let style = FontStyle::new(FontFamily::Ui, 13.0, false);
     let mut s = ShapedText::default();
     t.shape("Hello, мир 你好", style, &mut s);
-    let faces = t.collector.shaping.borrow().faces.len();
+    let faces = t.collector.0.get().unwrap().borrow().faces.len();
     for _ in 0..50 {
         t.shape("Hello, мир 你好", style, &mut s);
     }
-    assert_eq!(t.collector.shaping.borrow().faces.len(), faces);
+    assert_eq!(t.collector.0.get().unwrap().borrow().faces.len(), faces);
 }

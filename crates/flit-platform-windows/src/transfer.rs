@@ -74,7 +74,7 @@ pub(crate) fn descriptors(bytes: &[u8]) -> Vec<Described> {
             let d = bytes.get(4 + i * DESCRIPTOR..4 + (i + 1) * DESCRIPTOR)?;
             let w = |at: usize| u64::from(word(d, at).unwrap_or(0));
             let flags = w(0) as u32;
-            let units: Vec<u16> = d[DESCRIPTOR_NAME_AT..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&u| u != 0).collect();
+            let units: Vec<u16> = d[DESCRIPTOR_NAME_AT..].as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&u| u != 0).collect();
             Some(Described {
                 name: String::from_utf16_lossy(&units),
                 dir: flags & FD_ATTRIBUTES != 0 && w(36) as u32 & ATTRIBUTE_DIRECTORY != 0,
@@ -146,7 +146,7 @@ pub(crate) fn placement(items: &[Described], taken: impl Fn(&str) -> bool) -> Ve
 
 pub(crate) fn url_text(bytes: &[u8], wide: bool) -> Option<String> {
     let text = match wide {
-        true => String::from_utf16_lossy(&bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&u| u != 0).collect::<Vec<_>>()),
+        true => String::from_utf16_lossy(&bytes.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&u| u != 0).collect::<Vec<_>>()),
         false => String::from_utf8_lossy(&bytes[..bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len())]).into_owned(),
     };
     let text = text.trim();

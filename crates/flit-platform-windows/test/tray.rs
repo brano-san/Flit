@@ -27,7 +27,7 @@ fn the_folder_tab_is_at_the_top_at_standard_and_high_dpi() {
     }
     let (mask, pixels) = icon_pixels(true, 24, 24);
     assert_eq!(mask.len(), 24 * 4, "the monochrome mask rows are word aligned");
-    assert!(pixels.chunks_exact(4).any(|rgba| rgba == [36, 36, 36, 255]));
+    assert!(pixels.as_chunks::<4>().0.contains(&[36, 36, 36, 255]));
 }
 
 #[test]

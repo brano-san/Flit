@@ -24,7 +24,6 @@ use winit::application::ApplicationHandler;
 use winit::data_transfer::{DataTransferId, DataTransferSend, DataTransferSendBuilder, TransferType, TypeHint};
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ButtonSource, ElementState, Ime, PointerKind, PointerSource, WindowEvent};
-use winit::event_loop::run_on_demand::EventLoopExtRunOnDemand;
 use winit::event_loop::{ActiveEventLoop, AsyncRequestSerial, ControlFlow, DndAction, EventLoop, EventLoopProxy, OwnedDisplayHandle};
 use winit::keyboard::ModifiersState;
 use winit::platform::wayland::{ActiveEventLoopExtWayland, WindowAttributesWayland};
@@ -1052,7 +1051,10 @@ impl WindowSystem for LinuxWindows {
             x11_frames: None,
         };
         LOOP_RUNNING.store(true, Ordering::Release);
-        let ran = self.event_loop.run_app_on_demand(&mut app);
+        let ran = match self.event_loop.run_on_demand_ext() {
+            Some(event_loop) => event_loop.run_app_on_demand(&mut app),
+            None => Err(winit::error::EventLoopError::NotSupported(winit::error::NotSupportedError::new("run on demand"))),
+        };
         LOOP_RUNNING.store(false, Ordering::Release);
         let error = app.error.take();
         drop(app);

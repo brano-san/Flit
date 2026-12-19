@@ -64,16 +64,16 @@ fn decode_png_from<R: std::io::BufRead + std::io::Seek>(mut reader: png::Reader<
     buf.truncate(frame.buffer_size());
     let (w, h) = (frame.width, frame.height);
     let rgba = match (frame.color_type, frame.bit_depth) {
-        (png::ColorType::Rgba, png::BitDepth::Eight) => buf.chunks_exact(4).flat_map(premultiplied).collect(),
-        (png::ColorType::Rgb, png::BitDepth::Eight) => buf.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
-        (png::ColorType::GrayscaleAlpha, png::BitDepth::Eight) => buf.chunks_exact(2).flat_map(|p| premultiplied(&[p[0], p[0], p[0], p[1]])).collect(),
+        (png::ColorType::Rgba, png::BitDepth::Eight) => buf.as_chunks::<4>().0.iter().flat_map(premultiplied).collect(),
+        (png::ColorType::Rgb, png::BitDepth::Eight) => buf.as_chunks::<3>().0.iter().flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
+        (png::ColorType::GrayscaleAlpha, png::BitDepth::Eight) => buf.as_chunks::<2>().0.iter().flat_map(|p| premultiplied(&[p[0], p[0], p[0], p[1]])).collect(),
         (png::ColorType::Grayscale, png::BitDepth::Eight) => buf.iter().flat_map(|&g| [g, g, g, 255]).collect(),
         _ => return None,
     };
     Some(Bitmap { width: w, height: h, rgba })
 }
 
-fn premultiplied(p: &[u8]) -> [u8; 4] {
+fn premultiplied(p: &[u8; 4]) -> [u8; 4] {
     let a = p[3] as u32;
     let [r, g, b] = [p[0], p[1], p[2]].map(|c| ((c as u32 * a + 127) / 255) as u8);
     [r, g, b, p[3]]
@@ -131,7 +131,7 @@ fn webp_bytes(data: &[u8]) -> Option<Bitmap> {
     let size = decoder.output_buffer_size().filter(|&n| n <= MAX_DECODED_BYTES)?;
     let mut buf = vec![0; size];
     decoder.read_image(&mut buf).ok()?;
-    let rgba = if decoder.has_alpha() { buf.chunks_exact(4).flat_map(premultiplied).collect() } else { buf.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect() };
+    let rgba = if decoder.has_alpha() { buf.as_chunks::<4>().0.iter().flat_map(premultiplied).collect() } else { buf.as_chunks::<3>().0.iter().flat_map(|p| [p[0], p[1], p[2], 255]).collect() };
     Some(Bitmap { width, height, rgba })
 }
 
@@ -217,7 +217,7 @@ fn decode_jpeg_bytes(data: &[u8], size: u32) -> Option<Bitmap> {
     let (w, h) = decoder.scale(target, target).ok()?;
     let pixels = decoder.decode().ok()?;
     let rgba = match decoder.info()?.pixel_format {
-        jpeg_decoder::PixelFormat::RGB24 => pixels.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
+        jpeg_decoder::PixelFormat::RGB24 => pixels.as_chunks::<3>().0.iter().flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
         jpeg_decoder::PixelFormat::L8 => pixels.iter().flat_map(|&g| [g, g, g, 255]).collect(),
         _ => return None,
     };

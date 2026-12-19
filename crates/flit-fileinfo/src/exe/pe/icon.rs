@@ -19,7 +19,9 @@ pub(super) fn group(dir: &[u8]) -> Vec<Member> {
     let count = usize::from(u16le(dir, 4).unwrap_or(0)).min(MAX_MEMBERS);
     dir.get(6..)
         .unwrap_or_default()
-        .chunks_exact(14)
+        .as_chunks::<14>()
+        .0
+        .iter()
         .take(count)
         .filter_map(|e| {
             let width = match *e.first()? {

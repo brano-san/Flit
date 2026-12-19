@@ -10,20 +10,20 @@ flit-core.workspace = true
 flit-archive.workspace = true
 serde.workspace = true
 quick-xml = { version = "0.41", default-features = false }
-zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2-zlib-rs", "deflate64"] }
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2-zlib-rs", "deflate64"] }
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 jpeg-decoder = { version = "0.3", default-features = false }
 png = { version = "0.18", default-features = false }
-encoding_rs = "0.8.35"
+encoding_rs = "0.8.44"
 gif = { version = "0.14", default-features = false, features = ["std"] }
-lzma-rust2 = { version = "0.23", default-features = false, features = ["std", "xz"] }
+lzma-rust2 = { version = "0.26", default-features = false, features = ["std", "xz"] }
 sha1.workspace = true
 sha2.workspace = true
 
 [dev-dependencies]
 criterion.workspace = true
 postcard.workspace = true
-lzma-rust2 = { version = "0.23", default-features = false, features = ["std", "xz", "encoder"] }
+lzma-rust2 = { version = "0.26", default-features = false, features = ["std", "xz", "encoder"] }
 ruzstd = { version = "0.9", default-features = false, features = ["std"] }
 
 [[bench]]

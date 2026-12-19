@@ -110,7 +110,7 @@ fn brightness(bytes: &[u8]) -> (f64, f64) {
     assert_eq!(bytes.len(), WIDTH * HEIGHT * 4);
     let mut sum = 0.0;
     let mut white = 0;
-    for pixel in bytes.chunks_exact(4) {
+    for pixel in bytes.as_chunks::<4>().0.iter() {
         let y = 0.0722 * f64::from(pixel[0]) + 0.7152 * f64::from(pixel[1]) + 0.2126 * f64::from(pixel[2]);
         sum += y;
         white += usize::from(y > 245.0);
@@ -129,7 +129,7 @@ fn compare_bytes(clip: &str, frame: &[u8], baseline: &[u8]) {
 fn compare(clip: &str, frame: &[u8], expected: &[u8]) {
     let (mean, white) = brightness(frame);
     let (reference_mean, reference_white) = brightness(expected);
-    let total_error: u64 = frame.chunks_exact(4).zip(expected.chunks_exact(4)).map(|(a, b)| (0..3).map(|i| u64::from(a[i].abs_diff(b[i]))).sum::<u64>()).sum();
+    let total_error: u64 = frame.as_chunks::<4>().0.iter().zip(expected.as_chunks::<4>().0.iter()).map(|(a, b)| (0..3).map(|i| u64::from(a[i].abs_diff(b[i]))).sum::<u64>()).sum();
     let rgb_error = total_error as f64 / (WIDTH * HEIGHT * 3) as f64;
     eprintln!("{clip}: mean {mean:.3}/{reference_mean:.3}, white {white:.5}/{reference_white:.5}, RGB MAE {rgb_error:.3}");
     assert!((mean - reference_mean).abs() <= 10.0, "{clip}: mean {mean:.3}, reference {reference_mean:.3}");
@@ -215,7 +215,7 @@ unsafe fn window_frame(hwnd: HWND) -> Vec<u8> {
 unsafe fn first_window_frame(hwnd: HWND) -> Vec<u8> {
     wait_for("first video frame", || {
         let pixels = window_frame(hwnd);
-        pixels.chunks_exact(4).step_by(100).any(|p| p[0].abs_diff(p[1]) > 30).then_some(pixels)
+        pixels.as_chunks::<4>().0.iter().step_by(100).any(|p| p[0].abs_diff(p[1]) > 30).then_some(pixels)
     })
 }
 
@@ -381,7 +381,7 @@ fn a_failed_video_effect_reopens_once_and_restores_playback() {
         assert!(player.engine.IsPaused().as_bool());
         wait_for("resized video in the lower-right quarter", || {
             let pixels = window_frame(host);
-            pixels.chunks_exact(WIDTH * 4).skip(HEIGHT / 2).step_by(10).flat_map(|row| row.chunks_exact(4).skip(WIDTH / 2).step_by(10)).any(|p| p[0].abs_diff(p[1]) > 30).then_some(())
+            pixels.as_chunks::<{ WIDTH * 4 }>().0.iter().skip(HEIGHT / 2).step_by(10).flat_map(|row| row.as_chunks::<4>().0.iter().skip(WIDTH / 2).step_by(10)).any(|p| p[0].abs_diff(p[1]) > 30).then_some(())
         });
         player.engine.SetErrorCode(MF_MEDIA_ENGINE_ERR_DECODE).unwrap();
         assert!(player.update(&path, host, at).is_err());

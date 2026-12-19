@@ -85,7 +85,7 @@ pub fn acl_text(blob: &[u8], name: impl Fn(u32, bool) -> String) -> Option<(Stri
     let bits = |p: u16| [(4, 'r'), (2, 'w'), (1, 'x')].iter().map(|&(b, c)| if p & b != 0 { c } else { '-' }).collect::<String>();
     let mut named = false;
     let mut out = Vec::new();
-    for e in entries.chunks_exact(8) {
+    for e in entries.as_chunks::<8>().0.iter() {
         let (tag, perm, id) = (u16::from_le_bytes([e[0], e[1]]), u16::from_le_bytes([e[2], e[3]]), u32::from_le_bytes([e[4], e[5], e[6], e[7]]));
         let who = match tag {
             0x01 => "user:".to_owned(),

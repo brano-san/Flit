@@ -117,7 +117,7 @@ fn open<R: Read + Seek>(r: &mut R, len: u64, lfanew: u64) -> Option<(Image<'_, R
         subsystem_version: (u16le(&opt, 48).unwrap_or(0), u16le(&opt, 50).unwrap_or(0)),
     };
     let table = crate::read_at(r, opt_at + u64::from(opt_size), count * 40).unwrap_or_default();
-    let sections = table.chunks_exact(40).filter_map(|s| Some(Sect { vsize: u32le(s, 8)?, va: u32le(s, 12)?, raw_size: u32le(s, 16)?, raw_ptr: u32le(s, 20)?, flags: u32le(s, 36)? })).collect();
+    let sections = table.as_chunks::<40>().0.iter().filter_map(|s| Some(Sect { vsize: u32le(s, 8)?, va: u32le(s, 12)?, raw_size: u32le(s, 16)?, raw_ptr: u32le(s, 20)?, flags: u32le(s, 36)? })).collect();
     let headers = u32le(&opt, 60).unwrap_or(0).min(u32::try_from(len).unwrap_or(u32::MAX));
     Some((Image { r, len, headers, sections, dirs, pe64, image_base }, head))
 }
@@ -344,7 +344,7 @@ fn built<R: Read + Seek>(img: &mut Image<'_, R>, stamp: u32) -> Option<String> {
     if let Some(dir) = img.dir(DIR_DEBUG) {
         let count = (dir.size / 28).min(64) as usize;
         if let Some(table) = img.upto(dir.rva, count * 28) {
-            if table.chunks_exact(28).any(|e| u32le(e, 12) == Some(16)) {
+            if table.as_chunks::<28>().0.iter().any(|e| u32le(e, 12) == Some(16)) {
                 return None;
             }
         }
@@ -426,7 +426,7 @@ fn u64le(b: &[u8], at: usize) -> Option<u64> {
 }
 
 fn utf16(b: &[u8]) -> String {
-    let units: Vec<u16> = b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&u| u != 0).collect();
+    let units: Vec<u16> = b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&u| u != 0).collect();
     String::from_utf16_lossy(&units)
 }
 

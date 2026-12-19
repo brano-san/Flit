@@ -149,13 +149,13 @@ fn palette(data: &[u8]) -> Option<Palette> {
     if count == 0 {
         return None;
     }
-    let colors = data.get(3..3 + count * 3)?.chunks_exact(3).map(|c| [c[2], c[1], c[0]]).collect();
+    let colors = data.get(3..3 + count * 3)?.as_chunks::<3>().0.iter().map(|c| [c[2], c[1], c[0]]).collect();
     let mut blits = Vec::new();
     if version & 0x80 != 0 {
         let at = 3 + count * 3;
         let size = data.get(at..at + 3)?.iter().fold(0usize, |acc, &b| acc << 8 | usize::from(b));
         let raw = bzz::decode(data.get(at + 3..)?, size.checked_mul(2)?)?;
-        blits = raw.chunks_exact(2).map(|p| u16::from_be_bytes([p[0], p[1]])).collect();
+        blits = raw.as_chunks::<2>().0.iter().map(|p| u16::from_be_bytes([p[0], p[1]])).collect();
     }
     Some(Palette { colors, blits })
 }

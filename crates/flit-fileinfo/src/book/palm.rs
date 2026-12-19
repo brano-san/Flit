@@ -86,7 +86,7 @@ impl Database {
         let list = read_at(file, HEADER_LEN as u64, list_len)?;
         let mut offsets = Vec::with_capacity(count);
         let mut last = data_start;
-        for entry in list.chunks_exact(RECORD_ENTRY_LEN) {
+        for entry in list.as_chunks::<RECORD_ENTRY_LEN>().0.iter() {
             let offset = u64::from(be32(entry, 0)?);
             if offset < last || offset > len {
                 return None;

@@ -92,7 +92,7 @@ impl<'a> Rows<'a> {
         if r.time < self.filter.since || r.time > self.filter.until || !r.name.len().is_multiple_of(2) {
             return;
         }
-        let label = String::from_utf16_lossy(&r.name.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect::<Vec<_>>());
+        let label = String::from_utf16_lossy(&r.name.as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes([b[0], b[1]])).collect::<Vec<_>>());
         if label.is_empty() || !label.to_lowercase().contains(&self.text) {
             return;
         }

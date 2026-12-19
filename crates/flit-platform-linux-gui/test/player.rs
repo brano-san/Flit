@@ -122,7 +122,7 @@ fn user_hlg_playback_honours_the_preview_controls_and_releases_the_file() {
             let elapsed = first.get_or_insert_with(Instant::now).elapsed();
             frames += 1;
             if elapsed >= Duration::from_secs(8) {
-                assert!(frame.rgba.chunks_exact(4).any(|pixel| pixel[1] > 16));
+                assert!(frame.rgba.as_chunks::<4>().0.iter().any(|pixel| pixel[1] > 16));
                 println!("user-hlg: {frames} preview frames in {elapsed:?}, {:.2} fps", f64::from(frames - 1) / elapsed.as_secs_f64());
                 break;
             }

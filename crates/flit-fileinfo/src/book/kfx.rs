@@ -253,7 +253,7 @@ impl Container {
         }
         let table = read_at(src, index_offset, index_len)?;
         let mut entries = Vec::with_capacity(index_len / INDEX_ENTRY_LEN);
-        for row in table.chunks_exact(INDEX_ENTRY_LEN) {
+        for row in table.as_chunks::<INDEX_ENTRY_LEN>().0.iter() {
             entries.push(IndexEntry { id: le32(row, 0)?, kind: le32(row, 4)?, offset: le64(row, 8)?, length: le64(row, 16)? });
         }
         let doc_symbols = number(SYM_DOC_SYMBOLS_OFFSET).zip(number(SYM_DOC_SYMBOLS_LENGTH)).filter(|(o, l)| o.checked_add(*l).is_some_and(|e| e <= len));

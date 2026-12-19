@@ -285,7 +285,7 @@ fn review_svg_gzip_enforces_the_expanded_limit_and_loads_fonts() {
     std::fs::write(&plain, text).unwrap();
     compress(text);
     let rendered = super::svg::render_file(&plain, 80).unwrap();
-    assert!(rendered.rgba.chunks_exact(4).any(|p| p[3] != 0));
+    assert!(rendered.rgba.as_chunks::<4>().0.iter().any(|p| p[3] != 0));
     assert_eq!(super::svg::render_file(&path, 80).unwrap().rgba, rendered.rgba);
     std::fs::write(&path, b"\x1f\x8b\x08").unwrap();
     assert!(super::svg::render_file(&path, 80).is_none());

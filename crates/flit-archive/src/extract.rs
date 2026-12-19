@@ -298,7 +298,7 @@ fn stream(plan: &Plan<'_>, out: &mut Out<'_>, password: Option<&Secret>) -> Resu
                     out.dir(rel)?;
                     continue;
                 }
-                let k = if aligned { Some(item.ordinal) } else { zip.index_for_name(&item.zip_name) };
+                let k = if aligned { Some(item.ordinal) } else { zip.index_for_name_raw(&item.stored_name) };
                 let Some(k) = k else { continue };
                 let mut f = zip.by_index_with_options(k, zip::ZipReadOptions::new().password(pw)).map_err(|e| zip_error(e, pw.is_some()))?;
                 let read_failure: fn(io::Error) -> PlatformError = if f.encrypted() { |_| password_error(true) } else { read_error };
@@ -321,7 +321,7 @@ fn stream(plan: &Plan<'_>, out: &mut Out<'_>, password: Option<&Secret>) -> Resu
             let mut failure: Option<PlatformError> = None;
             for b in blocks {
                 let mut o = a.stream_map.block_first_file_index[b];
-                let decoder = sevenz_rust2::BlockDecoder::new(threads, b, a, &pw, &mut src);
+                let decoder = sevenz_rust2::BlockDecoder::new_with_memory_limit(threads, crate::index::SEVENZ_UNLIMITED_KB, b, a, &pw, &mut src);
                 let result = decoder.for_each_entries(&mut |_, reader| {
                     let cur = o;
                     o += 1;
@@ -331,7 +331,6 @@ fn stream(plan: &Plan<'_>, out: &mut Out<'_>, password: Option<&Secret>) -> Resu
                             return Ok(false);
                         }
                     }
-                    io::copy(reader, &mut io::sink()).map_err(|e| sevenz_rust2::Error::Io(e, "skip".into()))?;
                     Ok(cur < last)
                 });
                 if let Some(e) = failure.take() {
