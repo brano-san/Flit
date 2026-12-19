@@ -17,8 +17,11 @@ jobs:
           components: clippy
           targets: x86_64-unknown-linux-musl
       - uses: Swatinem/rust-cache@v2
-      - if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
-        run: cargo build --workspace --release
+        with:
+          workspaces: |
+            . -> target
+            fuzz -> fuzz/target
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - run: cargo test --workspace
       - run: ./crates/flit/test/build.ps1
       - run: ./crates/flit/test/installer.ps1
@@ -28,7 +31,6 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
 
   windows-dist:
-    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
@@ -36,6 +38,8 @@ jobs:
         with:
           targets: x86_64-unknown-linux-musl
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - shell: pwsh
         run: |
           cargo build --profile dist -p flit -p flit-indexd
@@ -63,6 +67,8 @@ jobs:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - run: cargo check --workspace
       - run: sh scripts/test-install-linux.sh
       - name: Test portable and Linux crates
@@ -76,18 +82,39 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libxkbcommon-x11-0 libegl1 libgles2 libgl1-mesa-dri xvfb weston imagemagick fonts-noto-cjk
       - name: Clippy with warnings denied
-        run: cargo clippy --release --workspace --all-targets --features flit-platform-linux/agent -- -D warnings
-      - run: cargo test --release -p flit -p flit-platform-linux -p flit-platform-linux-gui
+        run: cargo clippy --profile ci --workspace --all-targets --features flit-platform-linux/agent -- -D warnings
+      - run: cargo test --profile ci -p flit -p flit-platform-linux -p flit-platform-linux-gui
         env:
           LIBGL_ALWAYS_SOFTWARE: "1"
-      - run: FLIT_RUNS=1 bash scripts/metrics.sh
-        env:
-          LIBGL_ALWAYS_SOFTWARE: "1"
-      - run: FLIT_RUNS=1 FLIT_SERVER=weston bash scripts/metrics.sh
-        env:
-          LIBGL_ALWAYS_SOFTWARE: "1"
+
+  linux-metrics:
+    runs-on: ubuntu-22.04
+    env:
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      FLIT_PROFILE: ci
+      FLIT_RUNS: "1"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libxkbcommon-x11-0 libegl1 libgles2 libgl1-mesa-dri xvfb weston fonts-noto-cjk
+      - run: bash scripts/metrics.sh
+      - run: FLIT_SERVER=weston bash scripts/metrics.sh
+
+  linux-dist:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - run: bash scripts/package-linux.sh
       - uses: actions/upload-artifact@v7
         with:
@@ -104,16 +131,18 @@ jobs:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libxkbcommon-x11-0 libegl1 libgles2 libgl1-mesa-dri xvfb xauth xdotool dbus-daemon libglib2.0-bin at-spi2-core gir1.2-atspi-2.0 python3-gi
       - id: build
-        run: cargo build --release -p flit
+        run: cargo build --profile ci -p flit
       - name: AT-SPI scenarios
-        run: bash scripts/gui-a11y.sh target/release/flit
+        run: bash scripts/gui-a11y.sh target/ci/flit
       - name: Golden screenshots
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         env:
           FLIT_SNAPSHOT_OUTPUT: ${{ runner.temp }}/flit-gui-snapshots
-        run: xvfb-run -a cargo test --release -p flit --test gui_snapshots -- gui_snapshots --exact --ignored --test-threads=2
+        run: xvfb-run -a cargo test --profile ci -p flit --test gui_snapshots -- gui_snapshots --exact --ignored --test-threads=2
       - name: Actual screenshots
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
@@ -166,7 +195,7 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [windows, windows-dist, linux, linux-gui, quality]
+    needs: [windows, windows-dist, linux, linux-gui, linux-metrics, linux-dist, quality]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -196,6 +225,6 @@ jobs:
           fi
           gh release view "$GITHUB_REF_NAME" --json body --jq .body > notes.txt
           gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[] | select(.draft == false and .prerelease == false) | {version: .tag_name, notes: .body}' > history.jsonl
-          cargo run --quiet --release -p flit-sign -- manifest "${GITHUB_REF_NAME#v}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "https://github.com/$GH_REPO/releases/download/$GITHUB_REF_NAME" notes.txt *.zip *.tar.gz > manifest.json
+          cargo run --quiet --profile ci -p flit-sign -- manifest "${GITHUB_REF_NAME#v}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "https://github.com/$GH_REPO/releases/download/$GITHUB_REF_NAME" notes.txt *.zip *.tar.gz > manifest.json
           jq --slurpfile history history.jsonl --arg tag "$GITHUB_REF_NAME" '.history = ($history | map(select(.version != $tag)))' manifest.json > latest.json
           gh release upload "$GITHUB_REF_NAME" latest.json --clobber

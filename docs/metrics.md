@@ -182,6 +182,8 @@ FLIT_DATA_DIR=/mnt/hdd/flit-testdata FLIT_RUNS=5 FLIT_SERVER=xvfb bash scripts/m
 
 Record the build revision, OS and kernel, memory assigned to the VM, filesystem, compositor, renderer and refresh rate. Collect medians for startup to first frame, first rows, completed listing, sort and input latency. Label first-run and repeated warm measurements separately. Use the same dataset, compositor and profile for both sides of an A/B comparison.
 
+CI runs the script once per folder under Xvfb and under headless Weston as a smoke test in the `linux-metrics` job. It builds with the `ci` profile, which inherits release optimization without LTO, debug info or the single codegen unit, so its numbers are not comparable with release measurements.
+
 Use the `measure` profile while iterating. It inherits release optimization, disables LTO and enables incremental compilation. Keep comparable output directories and run final comparisons with the profile used for the build being evaluated.
 
 ```bash
