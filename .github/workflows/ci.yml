@@ -83,6 +83,7 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
+          key: ci
           save-if: ${{ github.ref == 'refs/heads/master' }}
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libxkbcommon-x11-0 libegl1 libgles2 libgl1-mesa-dri xvfb weston imagemagick fonts-noto-cjk
       - name: Clippy with warnings denied
@@ -132,6 +133,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
+          key: ci
           save-if: ${{ github.ref == 'refs/heads/master' }}
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libxkbcommon-x11-0 libegl1 libgles2 libgl1-mesa-dri xvfb xauth xdotool dbus-daemon libglib2.0-bin at-spi2-core gir1.2-atspi-2.0 python3-gi
       - id: build
@@ -174,18 +176,26 @@ jobs:
   fuzz:
     if: github.event_name == 'push' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1]
+    env:
+      FUZZ_SHARD: ${{ matrix.shard }}
+      FUZZ_SHARDS: 2
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@nightly
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: fuzz -> target
+          save-if: ${{ matrix.shard == 0 }}
       - name: Install cargo-fuzz
         run: cargo install cargo-fuzz --version 0.13.2 --locked
-      - name: Fuzz each parser for 60 seconds
+      - name: Fuzz each parser of the shard for 60 seconds
         shell: bash
         run: |
-          targets=$(cargo +nightly fuzz list)
+          targets=$(cargo +nightly fuzz list | awk -v shard="$FUZZ_SHARD" -v shards="$FUZZ_SHARDS" '(NR - 1) % shards == shard')
           test -n "$targets"
           status=0
           while IFS= read -r target; do
