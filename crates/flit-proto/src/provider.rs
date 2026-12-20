@@ -138,14 +138,25 @@ fn sets(s: &Scope) -> (HashSet<&[u8]>, HashSet<&[u8]>) {
     (s.sources.iter().map(FsPath::as_bytes).collect(), s.targets.iter().map(FsPath::as_bytes).collect())
 }
 
+fn report_validator(scope: &Scope) -> impl Fn(&(FsPath, FsPath)) -> bool + '_ {
+    let (sources, targets) = sets(scope);
+    move |(from, to)| under(&sources, from) && if scope.trash { to.kind() == PathKind::Unix && to.parent().is_some_and(|p| p.file_name() == b"files") } else { under(&targets, to) }
+}
+
+pub fn replay_report_fits(steps: &[FileOp], items: &[(FsPath, FsPath)]) -> bool {
+    if items.is_empty() {
+        return true;
+    }
+    let scopes: Vec<_> = steps.iter().filter_map(scope).collect();
+    let validators: Vec<_> = scopes.iter().map(report_validator).collect();
+    items.iter().all(|item| validators.iter().any(|fits| fits(item)))
+}
+
 pub fn check_report(op: &FileOp, items: &[(FsPath, FsPath)]) -> Result<(), ProtoError> {
     let Some(scope) = scope(op) else {
         return if items.is_empty() { Ok(()) } else { Err(ProtoError::Invalid("a report for an operation the agent does not run")) };
     };
-    let (sources, targets) = sets(&scope);
-    let trashed = |to: &FsPath| to.kind() == PathKind::Unix && to.parent().is_some_and(|p| p.file_name() == b"files");
-    let fits = |(from, to): &(FsPath, FsPath)| under(&sources, from) && if scope.trash { trashed(to) } else { under(&targets, to) };
-    if items.iter().all(fits) {
+    if items.iter().all(report_validator(&scope)) {
         Ok(())
     } else {
         Err(ProtoError::Invalid("a reported path lies outside the operation"))

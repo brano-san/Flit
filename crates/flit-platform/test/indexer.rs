@@ -131,8 +131,65 @@ fn snapshots_let_a_restart_resume_without_scanning() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+fn snapshot_slot() -> Slot {
+    let info = Fake::new().unwrap().volumes().unwrap().remove(0);
+    Slot::new(info, "T:".into())
+}
+
 #[test]
-#[cfg_attr(debug_assertions, ignore)]
+fn a_busy_volume_finishes_its_snapshot_on_the_second_attempt() {
+    let dir = std::env::temp_dir().join(format!("flit-snapshot-busy-{}", std::process::id()));
+    let shared = SharedIndex::new();
+    let mut v = empty_volume("T:");
+    v.upsert(&IndexRecord { id: 5, parent: 5, name: b".", size: 0, modified: 0, attrs: attr::DIR });
+    v.commit();
+    shared.write().volumes.push(v);
+    let cp = Checkpoint { journal: 7, next: 19 };
+    let mut attempts = 0;
+    snapshot_slot()
+        .save_snapshot(&dir, &shared, cp, |path| {
+            attempts += 1;
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    let mut engine = shared.write();
+                    let v = engine.volume_mut("T:").unwrap();
+                    v.upsert(&IndexRecord { id: 10, parent: 5, name: b"busy.txt", size: attempts, modified: 0, attrs: 0 });
+                    assert!(v.commit());
+                    engine.version += 1;
+                });
+            });
+            std::fs::File::create(path)
+        })
+        .unwrap();
+    assert_eq!(attempts, 2);
+    let (saved, point) = load_snapshot(&dir, "T:", "T:").unwrap();
+    assert_eq!(point, cp);
+    assert_eq!(saved.live(), 1);
+    assert_eq!(saved.sizes[saved.lookup(10).unwrap() as usize], 1);
+    let engine = shared.read();
+    let current = &engine.volumes[0];
+    assert_eq!(current.sizes[current.lookup(10).unwrap() as usize], 2);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn snapshot_io_errors_do_not_trigger_a_locked_retry() {
+    let dir = std::env::temp_dir().join(format!("flit-snapshot-io-error-{}", std::process::id()));
+    let shared = SharedIndex::new();
+    shared.write().volumes.push(empty_volume("T:"));
+    let mut attempts = 0;
+    let error = snapshot_slot()
+        .save_snapshot(&dir, &shared, Checkpoint::default(), |_| {
+            attempts += 1;
+            Err::<std::fs::File, _>(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+        })
+        .unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+    assert_eq!(attempts, 1);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn saving_a_snapshot_does_not_hold_the_index_during_disk_io() {
     let dir = std::env::temp_dir().join(format!("flit-snapshot-lock-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -145,6 +202,7 @@ fn saving_a_snapshot_does_not_hold_the_index_during_disk_io() {
     v.commit();
     let shared = SharedIndex::new();
     shared.write().volumes.push(v);
+    let slot = snapshot_slot();
     let done = std::sync::atomic::AtomicBool::new(false);
     let (saved, waited) = std::thread::scope(|s| {
         let probe = s.spawn(|| {
@@ -158,7 +216,7 @@ fn saving_a_snapshot_does_not_hold_the_index_during_disk_io() {
             worst
         });
         let t = Instant::now();
-        save_snapshot(&dir, &shared, "T:", "T:", Checkpoint::default()).unwrap();
+        slot.save_snapshot(&dir, &shared, Checkpoint::default(), |path| std::fs::File::create(path)).unwrap();
         let saved = t.elapsed();
         done.store(true, std::sync::atomic::Ordering::Release);
         (saved, probe.join().unwrap())

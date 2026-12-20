@@ -12,7 +12,9 @@ use flit_core::tags::{TagCell, Tags};
 use flit_core::{FsError, FsErrorKind, FsPath, Location, ProviderEvent, ProviderRequest, TabId};
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicUsize, Ordering};
+#[cfg(test)]
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -163,112 +165,9 @@ fn quick(op: &FileOp) -> bool {
     matches!(op, FileOp::Rename { .. } | FileOp::NewFolder { .. } | FileOp::NewFile { .. } | FileOp::NewStream { .. } | FileOp::Link { .. } | FileOp::Restore(_) | FileOp::FolderIcon { .. })
 }
 
-#[derive(Default)]
-struct OperationPaths {
-    reads: Vec<FsPath>,
-    writes: Vec<FsPath>,
-}
-
-impl OperationPaths {
-    fn add(&mut self, op: &FileOp) {
-        if let FileOp::Copy { items, dest } = op {
-            self.reads.extend_from_slice(items);
-            self.writes.push(dest.clone());
-            return;
-        }
-        let paths = std::cell::RefCell::new(&mut self.writes);
-        op.all_paths(|path| {
-            paths.borrow_mut().push(path.clone());
-            true
-        });
-        let FileOp::Rename { item, name } = op else { return };
-        if let Some(parent) = item.parent() {
-            self.writes.push(parent.join(name));
-        }
-    }
-
-    fn conflicts(&self, other: &Self) -> bool {
-        let overlap = |a: &FsPath, b: &FsPath| a.same(b) || a.is_inside(b) || b.is_inside(a);
-        self.writes.iter().any(|a| other.writes.iter().chain(&other.reads).any(|b| overlap(a, b))) || self.reads.iter().any(|a| other.writes.iter().any(|b| overlap(a, b)))
-    }
-}
-
-#[derive(Default)]
-struct PathQueue {
-    active: AtomicUsize,
-    pending: Mutex<Vec<Arc<OperationPaths>>>,
-    freed: Condvar,
-}
-
-struct ActiveOp {
-    queue: Arc<PathQueue>,
-}
-
-struct PathTurn {
-    active: ActiveOp,
-    paths: Arc<OperationPaths>,
-}
-
-impl PathQueue {
-    fn accept(self: &Arc<Self>) -> ActiveOp {
-        self.active.fetch_add(1, Ordering::AcqRel);
-        ActiveOp { queue: self.clone() }
-    }
-}
-
-impl Drop for ActiveOp {
-    fn drop(&mut self) {
-        self.queue.active.fetch_sub(1, Ordering::AcqRel);
-    }
-}
-
-impl ActiveOp {
-    fn reserve(self, op: &FileOp, job: &Job) -> (PathTurn, bool) {
-        let mut paths = OperationPaths::default();
-        if let Some(replay) = job.ctl().replay() {
-            for step in &replay.steps {
-                paths.add(step);
-            }
-            paths.reads.extend(replay.checks.iter().map(|(path, _)| path.clone()));
-        } else {
-            paths.add(op);
-        }
-        let paths = Arc::new(paths);
-        let mut pending = self.queue.pending.lock().unwrap_or_else(|e| e.into_inner());
-        let blocked = pending.iter().any(|earlier| paths.conflicts(earlier));
-        pending.push(paths.clone());
-        drop(pending);
-        (PathTurn { active: self, paths }, blocked)
-    }
-}
-
-impl PathTurn {
-    fn wait(&self, job: &Job) -> bool {
-        let mut pending = self.active.queue.pending.lock().unwrap_or_else(|e| e.into_inner());
-        loop {
-            if job.cancelled() {
-                return false;
-            }
-            if !pending.iter().take_while(|earlier| !Arc::ptr_eq(earlier, &self.paths)).any(|earlier| self.paths.conflicts(earlier)) {
-                return true;
-            }
-            if job.progress().stage != Stage::Queued {
-                drop(pending);
-                job.update(|p| p.stage = Stage::Queued);
-                pending = self.active.queue.pending.lock().unwrap_or_else(|e| e.into_inner());
-            } else {
-                pending = self.active.queue.freed.wait_timeout(pending, QUEUE_POLL).unwrap_or_else(|e| e.into_inner()).0;
-            }
-        }
-    }
-}
-
-impl Drop for PathTurn {
-    fn drop(&mut self) {
-        self.active.queue.pending.lock().unwrap_or_else(|e| e.into_inner()).retain(|paths| !Arc::ptr_eq(paths, &self.paths));
-        self.active.queue.freed.notify_all();
-    }
-}
+#[path = "path_queue.rs"]
+mod path_queue;
+use path_queue::{ActiveOp, PathQueue, PathTurn};
 
 enum WatchCmd {
     Bin,
@@ -1067,7 +966,7 @@ fn accessed(path: &FsPath) -> i64 {
 fn file_size<F: Fs + ?Sized>(fs: &F, file: &FsPath) -> Option<u64> {
     let parent = file.parent()?;
     let mut each_batch = |_: &ListingBuilder<'_>| true;
-    let mut b = ListingBuilder::new(CaseMode::Sensitive, &mut each_batch);
+    let mut b = ListingBuilder::entries_only(CaseMode::Sensitive, &mut each_batch);
     fs.read_dir(&parent, &mut b).ok()?;
     let l = &b.listing;
     (0..l.len() as u32).find(|&i| l.name(i) == file.file_name()).map(|i| l.entries[i as usize]).filter(|e| !e.is_dir()).map(|e| e.size)
@@ -1095,7 +994,7 @@ pub fn measure<F: Fs + ?Sized>(fs: &F, items: &[(FsPath, Option<u64>)], keep_goi
                 return t;
             }
             let mut each_batch = |_: &ListingBuilder<'_>| keep_going();
-            let mut b = ListingBuilder::new(CaseMode::Sensitive, &mut each_batch);
+            let mut b = ListingBuilder::entries_only(CaseMode::Sensitive, &mut each_batch);
             if fs.read_dir(&dir, &mut b).is_err() {
                 if let Some(size) = (!packed && dir == *root).then(|| file_size(fs, root)).flatten() {
                     t.size = t.size.saturating_add(size);
@@ -1140,7 +1039,7 @@ pub fn read_deep<F: Fs + ?Sized>(fs: &F, root: &FsPath, b: &mut ListingBuilder<'
             return;
         }
         let mut each_batch = |_: &ListingBuilder<'_>| keep_going();
-        let mut sub = ListingBuilder::new(case, &mut each_batch);
+        let mut sub = ListingBuilder::entries_only(case, &mut each_batch);
         if fs.read_dir(&root.join(&rel), &mut sub).is_err() {
             continue;
         }
@@ -1169,7 +1068,7 @@ fn tree_stats<F: Fs + ?Sized>(fs: &F, root: &FsPath, keep_going: &(dyn Fn() -> b
     let mut stack = vec![root.clone()];
     while let Some(dir) = stack.pop() {
         let mut each_batch = |_: &ListingBuilder<'_>| keep_going();
-        let mut b = ListingBuilder::new(CaseMode::Sensitive, &mut each_batch);
+        let mut b = ListingBuilder::entries_only(CaseMode::Sensitive, &mut each_batch);
         if fs.read_background_dir(&dir, &mut b).is_err() {
             s.partial |= keep_going();
             continue;

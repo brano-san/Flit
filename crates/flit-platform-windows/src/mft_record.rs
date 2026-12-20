@@ -81,6 +81,30 @@ pub(crate) struct RecordMeta {
     pub reparse_tag: u32,
 }
 
+pub(crate) fn feed_records(mut bytes: &mut [u8], size: usize, pending: &mut Vec<u8>, mut visit: impl FnMut(&mut [u8]) -> bool) -> bool {
+    if !pending.is_empty() {
+        let take = bytes.len().min(size - pending.len());
+        pending.extend_from_slice(&bytes[..take]);
+        bytes = &mut bytes[take..];
+        if pending.len() < size {
+            return true;
+        }
+        let more = visit(pending);
+        pending.clear();
+        if !more {
+            return false;
+        }
+    }
+    let mut records = bytes.chunks_exact_mut(size);
+    for record in &mut records {
+        if !visit(record) {
+            return false;
+        }
+    }
+    pending.extend_from_slice(records.into_remainder());
+    true
+}
+
 pub(crate) fn fixup(rec: &mut [u8]) -> bool {
     let (Some(at), Some(count)) = (u16_at(rec, 4), u16_at(rec, 6)) else { return false };
     let (at, count) = (at as usize, count as usize);

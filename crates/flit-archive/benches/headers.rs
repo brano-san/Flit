@@ -33,6 +33,15 @@ fn headers(c: &mut Criterion) {
     let tar = tar.into_inner().unwrap_or_else(measure::fail);
     for (ext, bytes) in [("zip", zip), ("tar", tar)] {
         let file = Fixture::new(&format!("headers.{ext}"), &bytes).unwrap_or_else(measure::fail);
+        let archive = path(&file.0);
+        let items = (0..512).map(|i| archive.join(format!("folder-{}", i % 64).as_bytes()).join(format!("report-{i}.txt").as_bytes())).collect();
+        let op = FileOp::Copy { items, dest: path(&file.0.with_extension("out")) };
+        let env = flit_archive::Env { utc_offset: 0, free_space: &|_| Some(0) };
+        let job = Job::detached(Resolve::Replace);
+        measure::bench(c, &format!("selection_{ext}_512_of_4096"), || {
+            let result = flit_archive::file_op(black_box(&op), &job, &env).unwrap_or_else(|| measure::fail("selection"));
+            assert_eq!(result.error.map(|e| e.code), Some(112));
+        });
         let read = || flit_archive::members(black_box(&file.0)).unwrap_or_else(measure::fail);
         assert_eq!(read().len(), 4096);
         measure::bench(c, &format!("members_{ext}_4096"), read);

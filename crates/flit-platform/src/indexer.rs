@@ -159,22 +159,6 @@ fn load_snapshot(dir: &Path, id: &str, key: &str) -> Option<(VolumeIndex, Checkp
     (v.id == id && (v.root.clone(), v.sep) == root_of(id)).then_some((v, cp))
 }
 
-fn save_snapshot(dir: &Path, shared: &SharedIndex, id: &str, key: &str, cp: Checkpoint) -> std::io::Result<()> {
-    std::fs::create_dir_all(dir)?;
-    let path = dir.join(snapshot::file_name(key));
-    let tmp = path.with_extension("tmp");
-    let written = {
-        let e = shared.read();
-        let Some(v) = e.volumes.iter().find(|v| v.id == id) else { return Ok(()) };
-        std::fs::File::create(&tmp).and_then(|file| snapshot::save_to(v, cp, file))
-    };
-    if let Err(error) = written {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(error);
-    }
-    std::fs::rename(&tmp, &path)
-}
-
 struct Slot {
     info: VolumeInfo,
     key: String,
@@ -191,9 +175,37 @@ impl Slot {
 
     fn save(&mut self, dir: &Path, shared: &SharedIndex) {
         if let Some(cp) = self.point.filter(|_| self.dirty) {
-            self.dirty = save_snapshot(dir, shared, &self.info.id, &self.key, cp).is_err();
+            self.dirty = self.save_snapshot(dir, shared, cp, |path| std::fs::File::create(path)).is_err();
             self.saved_at = Some(Instant::now());
         }
+    }
+
+    fn save_snapshot<W: std::io::Write>(&self, dir: &Path, shared: &SharedIndex, cp: Checkpoint, mut create: impl FnMut(&Path) -> std::io::Result<W>) -> std::io::Result<()> {
+        std::fs::create_dir_all(dir)?;
+        let path = dir.join(snapshot::file_name(&self.key));
+        let tmp = path.with_extension("tmp");
+        let id = self.info.id.as_str();
+        let result = match snapshot::save_shared_to(shared, id, cp, || create(&tmp)) {
+            Ok(Some(_)) => Ok(()),
+            Ok(None) => return Ok(()),
+            Err(snapshot::SaveError::Io(error)) => Err(error),
+            Err(snapshot::SaveError::Changed) => {
+                let bytes = {
+                    let engine = shared.read();
+                    engine.volumes.iter().find(|v| v.id == id).map(|v| snapshot::save_to(v, cp, Vec::new()))
+                };
+                let Some(bytes) = bytes else {
+                    let _ = std::fs::remove_file(&tmp);
+                    return Ok(());
+                };
+                bytes.and_then(|bytes| create(&tmp)?.write_all(&bytes))
+            }
+        };
+        if let Err(error) = result {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(error);
+        }
+        std::fs::rename(&tmp, path)
     }
 
     fn step<S: IndexSource>(&mut self, source: &mut S, shared: &SharedIndex, snapshots: Option<&Path>) {

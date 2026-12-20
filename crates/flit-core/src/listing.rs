@@ -476,11 +476,20 @@ pub struct ListingBuilder<'a> {
     volume: Option<u32>,
     streams: bool,
     labels: bool,
+    sort_keys: bool,
 }
 
 impl<'a> ListingBuilder<'a> {
     pub fn new(case: CaseMode, on_batch: &'a mut dyn FnMut(&ListingBuilder<'_>) -> bool) -> Self {
-        Self { listing: Listing::default(), keys: SortKeys::new(case), on_batch: Some(on_batch), tags: None, volume: None, streams: false, labels: false }
+        Self { listing: Listing::default(), keys: SortKeys::new(case), on_batch: Some(on_batch), tags: None, volume: None, streams: false, labels: false, sort_keys: true }
+    }
+
+    pub fn entries_only(case: CaseMode, on_batch: &'a mut dyn FnMut(&ListingBuilder<'_>) -> bool) -> Self {
+        Self { sort_keys: false, ..Self::new(case, on_batch) }
+    }
+
+    pub fn wants_keys(&self) -> bool {
+        self.sort_keys
     }
 
     pub fn with_streams(mut self, on: bool) -> Self {
@@ -517,7 +526,9 @@ impl<'a> ListingBuilder<'a> {
     #[inline]
     pub fn push_utf16(&mut self, name: &[u16], meta: Meta) {
         let i = self.listing.push_utf16(name, meta);
-        self.keys.push(self.listing.name(i));
+        if self.sort_keys {
+            self.keys.push(self.listing.name(i));
+        }
     }
 
     #[inline]
@@ -532,7 +543,9 @@ impl<'a> ListingBuilder<'a> {
     #[inline]
     pub fn push(&mut self, name: &[u8], meta: Meta) {
         let i = self.listing.push(name, meta);
-        self.keys.push(self.listing.name(i));
+        if self.sort_keys {
+            self.keys.push(self.listing.name(i));
+        }
     }
 
     #[inline]
@@ -546,7 +559,9 @@ impl<'a> ListingBuilder<'a> {
 
     pub fn push_nested(&mut self, name: &[u8], meta: Meta, accessed: i64, folder: &[u8]) {
         let i = self.listing.push_nested(name, meta, accessed, folder);
-        self.keys.push(self.listing.name(i));
+        if self.sort_keys {
+            self.keys.push(self.listing.name(i));
+        }
     }
 
     pub fn set_accessed(&mut self, t: i64) {
@@ -561,7 +576,9 @@ impl<'a> ListingBuilder<'a> {
 
     pub fn append(&mut self, listing: Listing, keys: SortKeys) {
         self.listing.append(listing);
-        self.keys.append(keys);
+        if self.sort_keys {
+            self.keys.append(keys);
+        }
     }
 
     pub fn batch_done(&mut self) -> bool {

@@ -89,5 +89,60 @@ fn operations(c: &mut Criterion) {
     });
 }
 
-criterion_group!(platform, operations);
+use flit_platform::Job;
+const QUEUE_POLL: std::time::Duration = std::time::Duration::from_millis(50);
+#[path = "../src/path_queue.rs"]
+mod path_queue;
+
+fn reservations(c: &mut Criterion) {
+    let queue = std::sync::Arc::new(path_queue::PathQueue::default());
+    let job = Job::detached(flit_core::provider::Resolve::Replace);
+    let dir = FsPath::parse("/work").ok_or("source").unwrap_or_else(measure::fail);
+    let paths = |prefix| (0..1024).map(|i| dir.join(format!("{prefix}-{i}").as_bytes())).collect::<Vec<_>>();
+    let first = FileOp::Delete(paths("a"));
+    for overlap in [false, true] {
+        let mut next = paths("b");
+        if overlap {
+            next.push(dir.join(b"a-1023").join(b"child"));
+        }
+        let second = FileOp::Delete(next);
+        measure::bench(c, &format!("reserve_1024_overlap_{overlap}"), || {
+            let (a, _) = queue.accept().reserve(&first, &job);
+            let (b, blocked) = queue.accept().reserve(&second, &job);
+            assert_eq!(blocked, overlap);
+            if blocked {
+                drop(a);
+            }
+            assert!(b.wait(&job));
+        });
+    }
+}
+
+struct Folder(Vec<String>);
+
+impl Fs for Folder {
+    fn read_dir(&self, _: &FsPath, out: &mut ListingBuilder<'_>) -> Result<(), FsError> {
+        for name in &self.0 {
+            out.push(name.as_bytes(), Meta { size: 42, ..Meta::default() });
+        }
+        Ok(())
+    }
+
+    fn seek_penalty(&self, _: &FsPath) -> Option<bool> {
+        Some(true)
+    }
+}
+
+fn tree(c: &mut Criterion) {
+    let fs = Folder((0..100_000).map(|i| format!("Report-{i:08}-final.txt")).collect());
+    let dir = FsPath::parse("/work").ok_or("source").unwrap_or_else(measure::fail);
+    let items = [(0, b"tree".to_vec())];
+    measure::bench(c, "tree_stats_100k", || {
+        fs.dir_sizes(&dir, &items, &|| true, &|_, stats| {
+            black_box(stats);
+        })
+    });
+}
+
+criterion_group!(platform, operations, reservations, tree);
 criterion_main!(platform);

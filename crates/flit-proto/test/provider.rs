@@ -15,6 +15,19 @@ fn typed_links_are_kept_local_and_are_never_dispatched_to_an_old_agent() {
     }
 }
 
+#[test]
+fn bulk_replay_reports_keep_each_pair_in_one_step() {
+    let items = (0..10_000).map(|i| (unix(format!("/src/{i}").as_bytes()), unix(format!("/trash/files/{i}").as_bytes()))).collect::<Vec<_>>();
+    let steps = [FileOp::Trash(items.iter().map(|(from, _)| from.clone()).collect()), FileOp::MoveTo(vec![(unix(b"/other"), unix(b"/out/moved"))])];
+    assert!(replay_report_fits(&steps, &items));
+    assert!(replay_report_fits(&[], &[]));
+    assert!(!replay_report_fits(&[], &items));
+    for (from, to) in [("/src/1", "/out/moved"), ("/other", "/trash/files/1"), ("/other/a", "/out/moved/a"), ("/src/2", "/trash/files/2"), ("/src/10", "/tmp/x")] {
+        let pair = [(unix(from.as_bytes()), unix(to.as_bytes()))];
+        assert_eq!(replay_report_fits(&steps, &pair), steps.iter().any(|op| check_report(op, &pair).is_ok()));
+    }
+}
+
 fn unix(p: &[u8]) -> FsPath {
     FsPath::parse_bytes(p).unwrap()
 }

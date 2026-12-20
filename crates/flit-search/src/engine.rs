@@ -693,6 +693,7 @@ struct Stream {
     vol: usize,
     kind: Kind,
     pos: usize,
+    checkpoints: Vec<u32>,
 }
 
 struct SummaryRows<'a> {
@@ -786,26 +787,76 @@ impl Stream {
         SummaryRows { volume, indices, kind: &self.kind, order }
     }
 
-    fn peek(&mut self, v: &VolumeIndex, order: Order, descending: bool) -> Option<u32> {
-        match &self.kind {
-            Kind::List(l) => l.get(self.pos).copied(),
-            Kind::Range(bounds) => {
-                let ids = v.perms[order as usize].get(bounds.clone())?;
-                let pos = if descending { ids.len().checked_sub(self.pos + 1)? } else { self.pos };
-                ids.get(pos).copied()
-            }
-            Kind::Masked { bits, .. } => {
-                let perm = &v.perms[order as usize];
-                while self.pos < perm.len() {
-                    let i = if descending { perm[perm.len() - 1 - self.pos] } else { perm[self.pos] };
-                    if marked(bits, i) {
-                        return Some(i);
-                    }
-                    self.pos += 1;
+    fn cursor<'a>(&'a self, v: &'a VolumeIndex, order: Order, descending: bool, reverse: bool) -> Cursor<'a> {
+        let perm = &v.perms[order as usize];
+        let (ids, mask, len) = match &self.kind {
+            Kind::List(ids) => (ids.as_slice(), None, ids.len()),
+            Kind::Range(bounds) => (&perm[bounds.clone()], None, bounds.len()),
+            Kind::Masked { bits, matches } => (perm.as_slice(), Some(bits.as_ref()), *matches),
+        };
+        Cursor { ids, mask, len, vol: self.vol, backwards: reverse ^ (descending && !matches!(self.kind, Kind::List(_))), pos: 0, skipped: 0, checkpoints: &self.checkpoints }
+    }
+
+    fn prepare_seek(&mut self, v: &VolumeIndex, order: Order, cancel: Cancel<'_>) -> Option<()> {
+        let Kind::Masked { bits, .. } = &self.kind else { return Some(()) };
+        if self.checkpoints.is_empty() {
+            let ids = &v.perms[order as usize];
+            let mut checkpoints = Vec::with_capacity(ids.len().div_ceil(SEEK_BLOCK) + 1);
+            let mut count = 0;
+            checkpoints.push(count);
+            for block in ids.chunks(SEEK_BLOCK) {
+                if cancel() {
+                    return None;
                 }
-                None
+                count += block.iter().map(|&i| u32::from(marked(bits, i))).sum::<u32>();
+                checkpoints.push(count);
+            }
+            self.checkpoints = checkpoints;
+        }
+        Some(())
+    }
+}
+
+const SEEK_BLOCK: usize = 256;
+
+struct Cursor<'a> {
+    ids: &'a [u32],
+    mask: Option<&'a [u64]>,
+    checkpoints: &'a [u32],
+    vol: usize,
+    len: usize,
+    backwards: bool,
+    pos: usize,
+    skipped: usize,
+}
+
+impl Cursor<'_> {
+    fn at(&self, rank: usize) -> Option<usize> {
+        let Some(bits) = self.mask else { return Some(rank) };
+        let rank = if self.backwards { self.len - 1 - rank } else { rank };
+        let block = self.checkpoints.partition_point(|&n| n as usize <= rank) - 1;
+        let start = block * SEEK_BLOCK;
+        let skip = rank - self.checkpoints[block] as usize;
+        let (offset, _) = self.ids[start..].iter().enumerate().filter(|&(_, &i)| marked(bits, i)).nth(skip)?;
+        Some(if self.backwards { self.ids.len() - 1 - start - offset } else { start + offset })
+    }
+
+    fn id(&self, pos: usize) -> u32 {
+        self.ids[if self.backwards { self.ids.len() - 1 - pos } else { pos }]
+    }
+
+    fn peek(&mut self, cancel: Cancel<'_>) -> Option<Option<u32>> {
+        while self.pos < self.ids.len() {
+            let id = self.id(self.pos);
+            if self.mask.is_none_or(|bits| marked(bits, id)) {
+                return Some(Some(id));
+            }
+            self.pos += 1;
+            if self.pos.is_multiple_of(MIN_CHUNK) && cancel() {
+                return None;
             }
         }
+        Some(None)
     }
 }
 
@@ -831,33 +882,97 @@ impl ResultSet {
         }
     }
 
-    fn ensure(&mut self, e: &Engine, to: usize) {
+    fn deep_page(&mut self, e: &Engine, range: Range<usize>, cancel: Cancel<'_>) -> Option<Vec<(u32, u32)>> {
         let order = order_of(self.sort.key);
-        let desc = self.sort.descending;
-        while self.rows.len() < to {
-            let mut best: Option<(usize, u32)> = None;
-            for k in 0..self.streams.len() {
-                let vol = self.streams[k].vol;
-                let Some(i) = self.streams[k].peek(&e.volumes[vol], order, desc) else { continue };
-                let better = match best {
-                    None => true,
-                    Some((bk, bi)) => {
-                        let c = e.cmp(order, (vol, i), (self.streams[bk].vol, bi));
-                        if desc {
-                            c == Ordering::Greater
-                        } else {
-                            c == Ordering::Less
-                        }
-                    }
-                };
-                if better {
-                    best = Some((k, i));
+        let tail = self.total as usize - range.end;
+        let reverse = tail < range.start;
+        let desc = self.sort.descending ^ reverse;
+        let mut skip = tail.min(range.start);
+        let threshold = self.streams.len().max(64);
+        let seek = skip >= MIN_CHUNK;
+        if seek {
+            for s in &mut self.streams {
+                s.prepare_seek(&e.volumes[s.vol], order, cancel)?;
+            }
+        }
+        let mut cursors: Vec<_> = self.streams.iter().map(|s| s.cursor(&e.volumes[s.vol], order, self.sort.descending, reverse)).collect();
+        let before = |a, b| e.cmp(order, a, b) == if desc { Ordering::Greater } else { Ordering::Less };
+        while seek && skip >= threshold {
+            if cancel() {
+                return None;
+            }
+            let step = skip / cursors.len();
+            let mut candidate = None;
+            for (k, c) in cursors.iter().enumerate().filter(|(_, c)| c.skipped < c.len) {
+                let n = step.min(c.len - c.skipped);
+                let pos = c.at(c.skipped + n - 1)?;
+                let row = (c.vol, c.id(pos));
+                if candidate.is_none_or(|(_, _, _, b)| before(row, b)) {
+                    candidate = Some((k, pos, n, row));
                 }
             }
-            let Some((k, i)) = best else { break };
-            self.rows.push((self.streams[k].vol as u32, i));
+            let (k, pos, n, _) = candidate?;
+            cursors[k].pos = pos + 1;
+            cursors[k].skipped += n;
+            skip -= n;
+        }
+        let mut page = Vec::with_capacity(range.len());
+        while page.len() < range.len() {
+            if (page.len() + skip).is_multiple_of(MIN_CHUNK) && cancel() {
+                return None;
+            }
+            let mut best = None;
+            for (k, c) in cursors.iter_mut().enumerate() {
+                let Some(i) = c.peek(cancel)? else { continue };
+                let row = (c.vol, i);
+                if best.is_none_or(|(_, b)| before(row, b)) {
+                    best = Some((k, row));
+                }
+            }
+            let (k, (vol, i)) = best?;
+            cursors[k].pos += 1;
+            if skip > 0 {
+                skip -= 1;
+            } else {
+                page.push((vol as u32, i));
+            }
+        }
+        if reverse {
+            page.reverse();
+        }
+        Some(page)
+    }
+
+    fn extend(&mut self, e: &Engine, to: usize, cancel: Cancel<'_>) -> Option<()> {
+        let order = order_of(self.sort.key);
+        let desc = self.sort.descending;
+        let earlier = if desc { Ordering::Greater } else { Ordering::Less };
+        while self.rows.len() < to {
+            if self.rows.len().is_multiple_of(MIN_CHUNK) && cancel() {
+                return None;
+            }
+            let mut best = None;
+            for (k, stream) in self.streams.iter_mut().enumerate() {
+                let mut cursor = stream.cursor(&e.volumes[stream.vol], order, desc, false);
+                cursor.pos = stream.pos;
+                let id = cursor.peek(cancel)?;
+                stream.pos = cursor.pos;
+                let Some(i) = id else { continue };
+                let row = (stream.vol, i);
+                if best.is_none_or(|(_, b)| e.cmp(order, row, b) == earlier) {
+                    best = Some((k, row));
+                }
+            }
+            let (k, (vol, i)) = best?;
+            self.rows.push((vol as u32, i));
             self.streams[k].pos += 1;
         }
+        Some(())
+    }
+
+    #[cfg(test)]
+    fn ensure(&mut self, e: &Engine, to: usize) {
+        assert!(self.extend(e, to, &|| false).is_some());
     }
 }
 
@@ -960,23 +1075,30 @@ impl Engine {
                 }
             };
             if total > before {
-                streams.push(Stream { vol, kind, pos });
+                streams.push(Stream { vol, kind, pos, checkpoints: Vec::new() });
             }
         }
         if cancel() {
             return None;
         }
         let mut rs = ResultSet { total, sort, streams, rows: Vec::new() };
-        rs.ensure(self, 1);
+        rs.extend(self, 1.min(total as usize), cancel)?;
         Some(rs)
     }
 
     pub fn rows(&self, rs: &mut ResultSet, from: u64, to: u64) -> (EntryBatch, Vec<Vec<u8>>) {
+        self.rows_until(rs, from, to, &|| false).unwrap_or_default()
+    }
+
+    pub(crate) fn rows_until(&self, rs: &mut ResultSet, from: u64, to: u64, cancel: Cancel<'_>) -> Option<(EntryBatch, Vec<Vec<u8>>)> {
+        if cancel() {
+            return None;
+        }
         let to = to.min(from.saturating_add(MAX_ROWS)).min(rs.total);
         let mut batch = EntryBatch::default();
         let mut dirs = Vec::new();
         if from >= to {
-            return (batch, dirs);
+            return Some((batch, dirs));
         }
         let rows = (to - from) as usize;
         batch.entries.reserve_exact(rows);
@@ -999,13 +1121,19 @@ impl Engine {
                 ids[from..to].iter().for_each(|&i| push(volume, i));
             }
         } else {
-            rs.ensure(self, to);
-            let end = to.min(rs.rows.len());
-            for &(vol, i) in rs.rows.get(from..end).unwrap_or(&[]) {
+            let page;
+            let ids = if to <= MIN_CHUNK || to <= rs.rows.len() {
+                rs.extend(self, to, cancel)?;
+                &rs.rows[from..to]
+            } else {
+                page = rs.deep_page(self, from..to, cancel)?;
+                &page[..]
+            };
+            for &(vol, i) in ids {
                 push(&self.volumes[vol as usize], i);
             }
         }
-        (batch, dirs)
+        Some((batch, dirs))
     }
 
     pub fn result_folders(&self, rs: &ResultSet, cancel: Cancel<'_>) -> Option<flit_core::query_attrs::FolderCounts> {
@@ -1074,6 +1202,10 @@ impl Engine {
     }
 
     pub fn groups(&self, rs: &mut ResultSet) -> Option<Vec<u64>> {
+        self.groups_until(rs, &|| false)
+    }
+
+    pub(crate) fn groups_until(&self, rs: &mut ResultSet, cancel: Cancel<'_>) -> Option<Vec<u64>> {
         if rs.sort.key != SortKey::Path || rs.total > MAX_GROUPED || rs.total == 0 {
             return None;
         }
@@ -1087,7 +1219,7 @@ impl Engine {
             }
         } else {
             rs.rows.reserve_exact((rs.total as usize).saturating_sub(rs.rows.len()));
-            rs.ensure(self, rs.total as usize);
+            rs.extend(self, rs.total as usize, cancel)?;
             let parent = |&(vol, i): &(u32, u32)| (vol, self.volumes[vol as usize].parents[i as usize]);
             starts.extend(rs.rows.windows(2).enumerate().filter(|(_, w)| parent(&w[0]) != parent(&w[1])).map(|(k, _)| k as u64 + 1));
         }

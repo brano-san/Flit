@@ -308,6 +308,14 @@ fn large_folders_listed_in_parallel_chunks_keep_every_entry_once() {
     }
     drop(b);
     assert!(calls > SERIAL_BUFFERS, "{calls} batches");
+    let mut keep = |_: &ListingBuilder<'_>| true;
+    let mut raw = ListingBuilder::entries_only(flit_core::sort::CaseMode::Insensitive, &mut keep);
+    NtFs.read_dir(&dir, &mut raw).unwrap();
+    assert!(raw.keys.is_empty());
+    let l = &raw.listing;
+    let mut entries: Vec<_> = (0..l.len() as u32).map(|i| (String::from_utf8(l.name(i).to_vec()).unwrap(), l.entries[i as usize].size)).collect();
+    entries.sort();
+    assert_eq!(entries, want);
 
     let mut seen = 0;
     let mut stop = |b: &ListingBuilder<'_>| {

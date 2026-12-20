@@ -37,7 +37,7 @@ fn review<'a>(fs: &dyn Fs, ctl: &OpCtl, mut roots: impl ExactSizeIterator<Item =
         let folder = |attrs| attrs & (attr::DIR | attr::LINK) == attr::DIR;
         if folder(from.attrs) && folder(to.attrs) {
             let mut each = |_: &ListingBuilder<'_>| !ctl.is_cancelled();
-            let mut listing = ListingBuilder::new(CaseMode::Sensitive, &mut each);
+            let mut listing = ListingBuilder::entries_only(CaseMode::Sensitive, &mut each);
             if fs.read_dir(&source, &mut listing).is_ok() {
                 for index in (0..listing.listing.len() as u32).rev() {
                     if listing.listing.entries[index as usize].attrs & attr::STREAM == 0 {

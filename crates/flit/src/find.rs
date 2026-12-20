@@ -3,7 +3,7 @@ use flit_core::sort::CaseMode;
 use flit_core::ui::{SearchKey, SearchRow, SearchSort};
 use flit_core::{attr, FsPath};
 use flit_platform::Fs;
-use flit_search::index::lowercase;
+use flit_search::index::{lowercase, lowercase_into};
 use flit_search::query::{Facts, Filter, Plain, Query};
 use std::cmp::Ordering;
 use std::sync::Mutex;
@@ -68,7 +68,7 @@ fn visit<F: Fs>(fs: &F, dir: &FsPath, query: &Query, keep_going: KeepGoing<'_>, 
         return Vec::new();
     }
     let mut on_batch = |_: &ListingBuilder<'_>| keep_going();
-    let mut b = ListingBuilder::new(CaseMode::Insensitive, &mut on_batch);
+    let mut b = ListingBuilder::entries_only(CaseMode::Insensitive, &mut on_batch);
     let read = fs.read_dir(dir, &mut b);
     let l = std::mem::take(&mut b.listing);
     drop(b);
@@ -80,38 +80,37 @@ fn visit<F: Fs>(fs: &F, dir: &FsPath, query: &Query, keep_going: KeepGoing<'_>, 
     let depth = dir.components().count() as u32 + 1;
     let needs_metadata = query.has_metadata();
     let (mut subdirs, mut hits) = (Vec::new(), Vec::new());
-    let mut path = Vec::new();
+    let mut lower_name = Vec::new();
+    let mut lower_path = Vec::new();
+    let lower_dir = std::cell::OnceCell::new();
     for i in 0..l.len() as u32 {
         if needs_metadata && !keep_going() {
             break;
         }
         let e = &l.entries[i as usize];
         let name = l.name(i);
-        let lower_name = lowercase(name);
-        let lower_path = if needs_path {
-            path.clear();
-            path.extend_from_slice(dir.join(name).as_bytes());
-            lowercase(&path)
-        } else {
-            Vec::new()
-        };
-        let plain = Plain { name, lower_name: &lower_name, path: &path, lower_path: &lower_path, size: e.size, modified: e.modified, dir: e.is_dir() };
+        let item = std::cell::OnceCell::new();
+        let path = || item.get_or_init(|| dir.join(name));
+        lower_name.clear();
+        lowercase_into(name, &mut lower_name);
+        let full = if needs_path { path().as_bytes() } else { &[] };
+        lower_path.clear();
+        lowercase_into(full, &mut lower_path);
+        let plain = Plain { name, lower_name: &lower_name, path: full, lower_path: &lower_path, size: e.size, modified: e.modified, dir: e.is_dir() };
         let children = if needs_children && e.is_dir() && e.attrs & attr::LINK == 0 && keep_going() {
-            let mut b = ListingBuilder::new(CaseMode::Insensitive, &mut on_batch);
-            fs.read_dir(&dir.join(name), &mut b).ok().map(|_| b.listing.len() as u32)
+            let mut b = ListingBuilder::entries_only(CaseMode::Insensitive, &mut on_batch);
+            fs.read_dir(path(), &mut b).ok().map(|_| b.listing.len() as u32)
         } else {
             None
         };
         let facts = Facts { attrs: e.attrs, created: e.created, accessed: e.accessed, children, depth: Some(depth) };
-        let item = std::cell::OnceCell::new();
-        let path = || item.get_or_init(|| dir.join(name));
         let metadata = std::cell::OnceCell::new();
         if query.matches_with(&plain, facts, &|tag| find_tag(path(), tag), &|filter| !e.is_dir() && metadata.get_or_init(|| crate::portable_meta::read(path()).ok()).as_ref().is_some_and(|data| filter.matches_metadata(data))) {
             let row = SearchRow { name: name.to_vec(), dir: dir.as_bytes().to_vec(), meta: e.meta() };
-            hits.push(Hit { lower_name, lower_dir: lowercase(dir.as_bytes()), row });
+            hits.push(Hit { lower_name: lower_name.clone(), lower_dir: lower_dir.get_or_init(|| lowercase(dir.as_bytes())).clone(), row });
         }
         if e.is_dir() && e.attrs & attr::LINK == 0 {
-            subdirs.push(dir.join(name));
+            subdirs.push(item.into_inner().unwrap_or_else(|| dir.join(name)));
         }
     }
     let mut f = found.lock().unwrap_or_else(|e| e.into_inner());

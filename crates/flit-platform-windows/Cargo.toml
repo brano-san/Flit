@@ -115,5 +115,9 @@ harness = false
 name = "digest"
 harness = false
 
+[[bench]]
+name = "mft"
+harness = false
+
 [lints]
 workspace = true

@@ -186,7 +186,7 @@ fn read_mft<S: IndexSink>(volume: HANDLE, sink: &mut S) -> Result<Vec<Meta>, Pla
     let extents = extents.ok_or_else(|| PlatformError::new(-1, "cannot decode the $MFT data runs"))?;
     let mut meta = vec![Meta::default(); count];
     let mut extension: Vec<(usize, u64)> = Vec::new();
-    let mut pending: Vec<u8> = Vec::with_capacity((chunk * cluster) as usize + rec_size);
+    let mut pending = Vec::new();
     let mut next = 0usize;
     'extents: for (lcn, len) in extents {
         let Some(lcn) = lcn else { return Err(PlatformError::new(-1, "sparse $MFT extent")) };
@@ -195,12 +195,10 @@ fn read_mft<S: IndexSink>(volume: HANDLE, sink: &mut S) -> Result<Vec<Meta>, Pla
             let n = chunk.min(len - done);
             let bytes = buf.bytes((n * cluster) as usize);
             read_at(volume, (lcn + done) * cluster, bytes)?;
-            pending.extend_from_slice(bytes);
             done += n;
-            let whole = pending.len() / rec_size * rec_size;
-            for rec in pending[..whole].chunks_exact_mut(rec_size) {
+            if !record::feed_records(bytes, rec_size, &mut pending, |rec| {
                 if next >= count {
-                    break 'extents;
+                    return false;
                 }
                 if let Some(m) = if fixup(rec) { parse_record(rec) } else { None } {
                     if m.base == 0 {
@@ -210,8 +208,10 @@ fn read_mft<S: IndexSink>(volume: HANDLE, sink: &mut S) -> Result<Vec<Meta>, Pla
                     }
                 }
                 next += 1;
+                true
+            }) {
+                break 'extents;
             }
-            pending.drain(..whole);
             sink.progress(next as u64, 2 * count as u64);
             if sink.cancelled() {
                 return Err(cancelled());

@@ -8,7 +8,7 @@ use flit_core::FsPath;
 
 fn listing(fs: &dyn Fs, dir: &FsPath, job: &Job) -> Result<Listing, String> {
     let mut batch = |_: &ListingBuilder<'_>| !job.cancelled();
-    let mut b = ListingBuilder::new(if dir.case_sensitive() { CaseMode::Sensitive } else { CaseMode::Insensitive }, &mut batch);
+    let mut b = ListingBuilder::entries_only(if dir.case_sensitive() { CaseMode::Sensitive } else { CaseMode::Insensitive }, &mut batch);
     fs.read_dir(dir, &mut b).map_err(|e| e.to_string())?;
     if job.cancelled() {
         return Err(crate::CANCELLED.into());

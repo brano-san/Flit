@@ -298,3 +298,43 @@ fn a_drive_that_appears_is_described_and_one_that_leaves_drops_its_mode() {
     drop(m);
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn split_mft_records_match_whole_records_at_every_boundary() {
+    let first = file_record(4, RECORD_IN_USE, 0, &[standard_information(123), resident(ATTR_DATA, 0, &[0xAB; 600])]);
+    let second = file_record(5, RECORD_IN_USE, 42, &[resident(ATTR_DATA, 0, b"extension")]);
+    let mut torn = second.clone();
+    torn[510] ^= 1;
+    let input = [first, second, torn, vec![17; 23]].concat();
+    let decode = |r: &mut [u8]| {
+        let meta = if fixup(r) { parse_record(r) } else { None };
+        (meta, r.to_vec())
+    };
+    let expected = input.clone().as_chunks_mut::<1024>().0.iter_mut().map(|r| decode(r)).collect::<Vec<_>>();
+    for split in 0..=input.len() {
+        let mut bytes = input.clone();
+        let (left, right) = bytes.split_at_mut(split);
+        let mut pending = Vec::new();
+        let mut got = Vec::new();
+        for part in [left, right] {
+            assert!(record::feed_records(part, 1024, &mut pending, |r| {
+                got.push(decode(r));
+                true
+            }));
+            assert!(pending.len() < 1024);
+        }
+        assert_eq!(got, expected, "split {split}");
+        assert_eq!(pending, [17; 23]);
+    }
+    let mut pending = Vec::new();
+    let mut got = Vec::new();
+    for piece in input.clone().chunks_mut(73) {
+        if !record::feed_records(piece, 1024, &mut pending, |r| {
+            got.push(decode(r));
+            got.len() < 2
+        }) {
+            break;
+        }
+    }
+    assert_eq!(got, expected[..2]);
+}

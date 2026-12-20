@@ -28,6 +28,15 @@ impl Scratch {
     }
 }
 
+#[test]
+fn shorter_unicode_names_and_nested_paths_do_not_reuse_scratch_suffixes() {
+    let dir = Scratch::new("find-scratch", &["LONG-ОТЧЁТ.txt", "x", "Folder/ОТЧЁТ.txt", "Folder/z"]);
+    let found = run(&dir.path(), "отчёт", &|| true);
+    assert_eq!(names(&found), ["LONG-ОТЧЁТ.txt", "ОТЧЁТ.txt"]);
+    let nested = run(&dir.path(), "path:folder отчёт", &|| true);
+    assert_eq!(names(&nested), ["ОТЧЁТ.txt"]);
+}
+
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);

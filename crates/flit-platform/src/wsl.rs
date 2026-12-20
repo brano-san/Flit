@@ -8,7 +8,7 @@ use flit_core::provider::{Failure, FileOp, GenToken, OpCtl, OpError, OpId, OpRep
 use flit_core::sort::{SortKeys, ViewSpec};
 use flit_core::{FsError, FsErrorKind, FsPath, Location, ProviderEvent, ProviderRequest, TabId};
 use flit_core::undo::{self, Step};
-use flit_proto::provider::{agent_runs, check_conflict, check_conflicts, check_failure, check_performed, check_replacements, check_report, Event, ReqId, Request, Undo, VERSION};
+use flit_proto::provider::{agent_runs, check_conflict, check_conflicts, check_failure, check_performed, check_replacements, check_report, replay_report_fits, Event, ReqId, Request, Undo, VERSION};
 use flit_proto::transport::{read_frame, read_hello, write_frame, write_frame_buffered, Hello, ProtoError, Protocol};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, Read, Write};
@@ -781,7 +781,7 @@ impl Ctl {
 
     fn finished(&mut self, id: ReqId, error: Option<OpError>, items: Vec<(FsPath, FsPath)>) {
         let Some(Pending::Op(o)) = self.pending.remove(&id) else { return };
-        let valid = if let Some(plan) = o.ctl.replay() { items.iter().all(|item| plan.steps.iter().any(|op| check_report(op, std::slice::from_ref(item)).is_ok())) } else { check_report(&o.request, &items).is_ok() };
+        let valid = if let Some(plan) = o.ctl.replay() { replay_report_fits(&plan.steps, &items) } else { check_report(&o.request, &items).is_ok() };
         if !valid {
             self.emit(ProviderEvent::OpDone { tab: o.tab, id: o.op, error: Some(self.lost().into()), report: None });
             return self.crashed("a reported path lies outside the operation");

@@ -599,29 +599,55 @@ pub fn archives(list: &[FsPath], dest: Option<&FsPath>, place: Place, job: &Job,
     Ok(done)
 }
 
-pub fn entries(archive: &FsPath, items: &[FsPath], dest: &FsPath, job: &Job, env: &Env<'_>) -> Outcome {
-    let index = index::open(archive, env.utc_offset).map_err(|e| (Vec::new(), named(archive, e)))?;
-    let mut steps = Vec::new();
-    let mut sources: HashMap<String, FsPath> = HashMap::new();
-    for item in items {
-        let inner = match crate::locate(item) {
-            Some((a, inner)) if a == *archive && !inner.is_empty() => inner,
-            _ => return Err((Vec::new(), PlatformError::new(-1, "Items from different archives cannot be copied together"))),
-        };
-        let key = fold(&inner);
+struct Selection {
+    steps: Vec<(usize, String)>,
+    sources: HashMap<String, FsPath>,
+}
+
+fn select(archive: &FsPath, items: &[FsPath], members: &[Item], job: &Job) -> Result<Selection, PlatformError> {
+    let mut requests = HashMap::<String, Vec<(usize, usize)>>::new();
+    let mut missing = Vec::with_capacity(items.len());
+    let mut sources = HashMap::new();
+    for (slot, item) in items.iter().enumerate() {
+        if job.cancelled() {
+            return Err(cancelled());
+        }
+        let Some((_, inner)) = archive::splits(item).into_iter().find(|(a, inner)| a == archive && !inner.is_empty()) else { break };
+        let inner = String::from_utf8_lossy(&inner).into_owned();
         let cut = inner.rfind('/').map_or(0, |k| k + 1);
-        let before = steps.len();
-        for (i, it) in index.items.iter().enumerate() {
-            if it.key == key || (it.key.len() > key.len() && it.key.starts_with(&key) && it.key.as_bytes()[key.len()] == b'/') {
-                steps.push((i, it.path[cut..].to_owned()));
+        requests.entry(fold(&inner)).or_default().push((slot, cut));
+        sources.insert(inner[cut..].to_owned(), item.clone());
+        missing.push(Some(inner));
+    }
+    let mut steps = Vec::new();
+    let mut hits = Vec::new();
+    for (i, it) in members.iter().enumerate() {
+        if job.cancelled() {
+            return Err(cancelled());
+        }
+        for end in it.key.match_indices('/').map(|(at, _)| at).chain(std::iter::once(it.key.len())) {
+            if let Some(selected) = requests.get(&it.key[..end]) {
+                hits.extend_from_slice(selected);
             }
         }
-        if steps.len() == before {
-            return Err((Vec::new(), PlatformError::new(2, format!("{inner} is not in the archive"))));
+        hits.sort_unstable();
+        for (slot, cut) in hits.drain(..) {
+            missing[slot] = None;
+            steps.push((i, it.path[cut..].to_owned()));
         }
-        sources.insert(inner[cut..].to_owned(), item.clone());
     }
-    steps.sort_by_key(|&(i, _)| index.items[i].ordinal);
+    if let Some(inner) = missing.iter().flatten().next() {
+        return Err(PlatformError::new(2, format!("{inner} is not in the archive")));
+    }
+    if missing.len() != items.len() {
+        return Err(PlatformError::new(-1, "Items from different archives cannot be copied together"));
+    }
+    Ok(Selection { steps, sources })
+}
+
+pub fn entries(archive: &FsPath, items: &[FsPath], dest: &FsPath, job: &Job, env: &Env<'_>) -> Outcome {
+    let index = index::open(archive, env.utc_offset).map_err(|e| (Vec::new(), named(archive, e)))?;
+    let Selection { steps, sources } = select(archive, items, &index.items, job).map_err(|e| (Vec::new(), e))?;
     let plan = Plan { archive, index: &index, steps, target: dest.clone() };
     job.update(|p| {
         p.stage = Stage::Running;

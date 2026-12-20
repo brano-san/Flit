@@ -1,9 +1,11 @@
 use crate::index::{fold_name, Checkpoint, FreshColumns, IndexAttrs, IndexRecord, IndexSink, Order, VolumeIndex, FRESH_CHUNK, KEPT_ATTRS, ROOT, SAME};
+use crate::session::SharedIndex;
 use flit_core::attr;
 use rayon::prelude::*;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::atomic::Ordering::Relaxed;
+use std::sync::Arc;
 
 const MAGIC: &[u8; 8] = b"FLITIDX\0";
 const VERSION: u32 = 2;
@@ -85,77 +87,122 @@ pub fn save_to<W: Write>(v: &VolumeIndex, cp: Checkpoint, w: W) -> io::Result<W>
     write_snapshot(v, cp, w)
 }
 
-fn write_snapshot<W: Write>(v: &VolumeIndex, cp: Checkpoint, mut w: W) -> io::Result<W> {
-    let mut header = Vec::with_capacity(HEADER_FIXED + v.id.len() + v.root.len());
-    header.extend_from_slice(MAGIC);
-    header.extend_from_slice(&VERSION.to_le_bytes());
-    header.extend_from_slice(&cp.journal.to_le_bytes());
-    header.extend_from_slice(&cp.next.to_le_bytes());
-    put_bytes(&mut header, v.id.as_bytes());
-    put_bytes(&mut header, &v.root);
-    header.push(v.sep);
-    let mut count = 0usize;
-    let mut roots = Vec::new();
-    for (i, attrs) in v.attrs.iter().enumerate() {
-        let bits = attrs.bits();
-        if bits & attr::DELETED == 0 {
-            count += 1;
-            if bits & ROOT != 0 {
-                roots.push(i as u32);
-            }
-        }
+fn write_snapshot<W: Write>(v: &VolumeIndex, cp: Checkpoint, w: W) -> io::Result<W> {
+    let plan = SavePlan::new(v, cp);
+    plan.write(w, |start, bufs| {
+        plan.encode(v, start, bufs);
+        Ok(())
+    })
+}
+
+#[derive(Debug)]
+pub enum SaveError {
+    Changed,
+    Io(io::Error),
+}
+
+impl From<io::Error> for SaveError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
     }
-    header.extend_from_slice(&(count as u64).to_le_bytes());
-    let mut sum = Sum::new(VERSION);
-    let mut write = |bytes: &[u8]| {
-        sum.feed(bytes);
-        w.write_all(bytes)
+}
+
+pub fn save_shared_to<W: Write>(shared: &SharedIndex, id: &str, cp: Checkpoint, create: impl FnOnce() -> io::Result<W>) -> Result<Option<W>, SaveError> {
+    let (revision, epoch, plan) = {
+        let engine = shared.read();
+        let Some(v) = engine.volumes.iter().find(|v| v.id == id) else { return Ok(None) };
+        validate_header(v)?;
+        (v.snapshot_revision().clone(), v.epoch, SavePlan::new(v, cp))
     };
-    write(&header)?;
-    let by_name = &v.perms[Order::Name as usize];
-    if v.pending() == 0 && roots.len() + by_name.len() == count {
-        put_records(&mut write, count, |p, buf| {
-            let (a, b) = (p * BATCH, (p + 1) * BATCH);
-            let r = roots.len();
-            let named = &by_name[a.saturating_sub(r).min(by_name.len())..b.saturating_sub(r).min(by_name.len())];
-            for &i in roots[a.min(r)..b.min(r)].iter().chain(named) {
-                put_record(buf, v, i);
-            }
-        })?;
-    } else {
-        put_records(&mut write, v.len(), |p, buf| {
-            for i in p * BATCH..((p + 1) * BATCH).min(v.len()) {
-                if v.attrs[i].bits() & attr::DELETED == 0 {
-                    put_record(buf, v, i as u32);
-                }
-            }
-        })?;
-    }
-    w.write_all(&sum.value().to_le_bytes())?;
-    Ok(w)
+    let w = create()?;
+    plan.write(w, |start, bufs| {
+        let engine = shared.read();
+        let v = engine.volumes.iter().find(|v| v.id == id).ok_or(SaveError::Changed)?;
+        if v.epoch != epoch || !Arc::ptr_eq(v.snapshot_revision(), &revision) {
+            return Err(SaveError::Changed);
+        }
+        plan.encode(v, start, bufs);
+        Ok(())
+    })
+    .map(Some)
+}
+
+struct SavePlan {
+    header: Vec<u8>,
+    roots: Vec<u32>,
+    ordered: bool,
+    records: usize,
 }
 
 const BATCH: usize = if cfg!(test) { 1 << 9 } else { 1 << 13 };
 
-fn put_records<F>(write: &mut impl FnMut(&[u8]) -> io::Result<()>, records: usize, encode: F) -> io::Result<()>
-where
-    F: Fn(usize, &mut Vec<u8>) + Sync,
-{
-    let pieces = records.div_ceil(BATCH);
-    let wave = rayon::current_num_threads().max(1) * 2;
-    let mut bufs: Vec<Vec<u8>> = Vec::new();
-    for start in (0..pieces).step_by(wave) {
-        bufs.resize_with((start + wave).min(pieces) - start, Vec::new);
-        bufs.par_iter_mut().enumerate().for_each(|(k, buf)| {
-            buf.clear();
-            buf.reserve_exact((records - (start + k) * BATCH).min(BATCH) * RECORD_FIXED);
-            encode(start + k, buf);
-        });
-        for buf in &bufs {
-            write(buf)?;
+impl SavePlan {
+    fn new(v: &VolumeIndex, cp: Checkpoint) -> Self {
+        let mut header = Vec::with_capacity(HEADER_FIXED + v.id.len() + v.root.len());
+        header.extend_from_slice(MAGIC);
+        header.extend_from_slice(&VERSION.to_le_bytes());
+        header.extend_from_slice(&cp.journal.to_le_bytes());
+        header.extend_from_slice(&cp.next.to_le_bytes());
+        put_bytes(&mut header, v.id.as_bytes());
+        put_bytes(&mut header, &v.root);
+        header.push(v.sep);
+        let mut count = 0usize;
+        let mut roots = Vec::new();
+        for (i, attrs) in v.attrs.iter().enumerate() {
+            let bits = attrs.bits();
+            if bits & attr::DELETED == 0 {
+                count += 1;
+                if bits & ROOT != 0 {
+                    roots.push(i as u32);
+                }
+            }
         }
+        header.extend_from_slice(&(count as u64).to_le_bytes());
+        let ordered = v.pending() == 0 && roots.len() + v.perms[Order::Name as usize].len() == count;
+        Self { header, roots, ordered, records: if ordered { count } else { v.len() } }
     }
-    Ok(())
+
+    fn encode(&self, v: &VolumeIndex, start: usize, bufs: &mut [Vec<u8>]) {
+        let by_name = &v.perms[Order::Name as usize];
+        bufs.par_iter_mut().enumerate().for_each(|(k, buf)| {
+            let a = (start + k) * BATCH;
+            let b = (a + BATCH).min(self.records);
+            buf.clear();
+            buf.reserve_exact((b - a) * RECORD_FIXED);
+            if self.ordered {
+                let r = self.roots.len();
+                let named = &by_name[a.saturating_sub(r)..b.saturating_sub(r)];
+                for &i in self.roots[a.min(r)..b.min(r)].iter().chain(named) {
+                    put_record(buf, v, i);
+                }
+            } else {
+                for i in a..b {
+                    if v.attrs[i].bits() & attr::DELETED == 0 {
+                        put_record(buf, v, i as u32);
+                    }
+                }
+            }
+        });
+    }
+
+    fn write<W: Write, E: From<io::Error>>(&self, mut w: W, mut encode: impl FnMut(usize, &mut [Vec<u8>]) -> Result<(), E>) -> Result<W, E> {
+        let mut sum = Sum::new(VERSION);
+        sum.feed(&self.header);
+        w.write_all(&self.header)?;
+        let pieces = self.records.div_ceil(BATCH);
+        let wave = (rayon::current_num_threads() * 2).clamp(1, 16);
+        let mut bufs = Vec::new();
+        for start in (0..pieces).step_by(wave) {
+            bufs.resize_with(wave.min(pieces - start), Vec::new);
+            encode(start, &mut bufs)?;
+            for buf in &bufs {
+                sum.feed(buf);
+                w.write_all(buf)?;
+            }
+        }
+        w.write_all(&sum.value().to_le_bytes())?;
+        Ok(w)
+    }
 }
 
 fn put_record(buf: &mut Vec<u8>, v: &VolumeIndex, i: u32) {

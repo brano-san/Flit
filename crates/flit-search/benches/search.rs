@@ -393,7 +393,58 @@ fn bench_summary_edges(c: &mut Criterion) {
     }
 }
 
+fn snapshot_wait(shared: &SharedIndex) -> Duration {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let done = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let probe = scope.spawn(|| {
+            let mut worst = Duration::ZERO;
+            while !done.load(Ordering::Acquire) {
+                let t = Instant::now();
+                drop(shared.write());
+                worst = worst.max(t.elapsed());
+                std::thread::yield_now();
+            }
+            worst
+        });
+        flit_search::snapshot::save_shared_to(shared, "C:", Default::default(), || Ok(WriteCount::default())).unwrap_or_else(|_| failed("snapshot write failed"));
+        done.store(true, Ordering::Release);
+        probe.join().unwrap_or_else(|_| failed("writer failed"))
+    })
+}
+
+fn bench_paging(c: &mut Criterion) {
+    for volumes in [1, 4] {
+        let mut engine = None;
+        for page in ["first", "middle", "last"] {
+            c.bench_function(&format!("deep_page_{volumes}_{page}"), |b| {
+                let e = engine.get_or_insert_with(|| Engine { volumes: (0..volumes).map(|_| synthetic(1_200_000 / volumes)).collect(), version: 1 });
+                let q = parse("!zzz", Clock { now: NOW, utc_offset_min: 0 }).unwrap_or_else(|_| failed("invalid query"));
+                let sort = Sort { key: SortKey::Name, descending: false };
+                b.iter_batched_ref(
+                    || e.search(&q, sort, &|| false).unwrap_or_else(|| failed("search cancelled")),
+                    |rs| {
+                        let from = match page {
+                            "first" => 0,
+                            "middle" => rs.total / 2,
+                            _ => rs.total - 64,
+                        };
+                        e.rows(rs, from, from + 64)
+                    },
+                    BatchSize::PerIteration,
+                )
+            });
+        }
+    }
+}
+
 fn benches(c: &mut Criterion) {
+    c.bench_function("snapshot_writer_wait", |b| {
+        let shared = SharedIndex::new();
+        shared.write().volumes.push(synthetic(500_000));
+        b.iter_custom(|n| (0..n).map(|_| snapshot_wait(&shared)).sum());
+    });
+    bench_paging(c);
     bench_summary_edges(c);
     grouped(c);
     bench_flat(c);

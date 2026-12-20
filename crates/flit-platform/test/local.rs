@@ -1576,3 +1576,39 @@ fn wait_idle_includes_queued_operations_and_clipboard_resolution() {
     assert!(matches!(rx.try_recv(), Ok(ProviderEvent::OpDone { id: 2, error: None, .. })));
     assert_eq!(provider.paths.active.load(Ordering::Acquire), 0);
 }
+
+#[test]
+fn queued_turns_release_only_their_own_dependents() {
+    let queue = Arc::new(PathQueue::default());
+    let job = Job::detached(flit_core::provider::Resolve::Skip);
+    let reserve = |path: &str| queue.accept().reserve(&FileOp::Delete(vec![FsPath::parse(path).unwrap()]), &job);
+    let mut children = (0..100).map(|i| reserve(&format!("/src/{i}")).0).collect::<Vec<_>>();
+    let (parent, blocked) = reserve("/src");
+    assert!(blocked);
+    let (later, blocked) = reserve("/src/1");
+    assert!(blocked);
+    let (independent, blocked) = reserve("/src2");
+    assert!(!blocked);
+    assert!(independent.wait(&job));
+    children.truncate(1);
+    assert!(parent.blocked());
+    drop(children);
+    assert!(parent.wait(&job));
+    assert!(later.blocked());
+    drop(parent);
+    assert!(later.wait(&job));
+}
+
+#[test]
+fn reserved_paths_follow_filesystem_case_roots_and_component_boundaries() {
+    let queue = Arc::new(PathQueue::default());
+    let job = Job::detached(flit_core::provider::Resolve::Skip);
+    let paths = ["/", "/F", "/f", "/f2", "/f/sub", "/f\\sub", r"C:\", r"C:\A", r"c:\a\B", r"C:\ab", r"D:\A", r"\\host\share\", r"\\HOST\Share\x"].map(|p| FsPath::parse(p).unwrap());
+    for a in &paths {
+        let (_first, _) = queue.accept().reserve(&FileOp::Delete(vec![a.clone()]), &job);
+        for b in &paths {
+            let (_second, blocked) = queue.accept().reserve(&FileOp::Delete(vec![b.clone()]), &job);
+            assert_eq!(blocked, b.same(a) || a.is_inside(b) || b.is_inside(a), "{a:?} {b:?}");
+        }
+    }
+}

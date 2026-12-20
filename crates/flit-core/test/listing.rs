@@ -47,3 +47,23 @@ fn builder_batches_and_cancel() {
     drop(b);
     assert_eq!(batches, 2);
 }
+
+#[test]
+fn entries_only_keeps_raw_names_metadata_and_batch_cancellation() {
+    let mut stop = |_: &ListingBuilder<'_>| false;
+    let mut entries = ListingBuilder::entries_only(CaseMode::Insensitive, &mut stop);
+    let mut keep = |_: &ListingBuilder<'_>| true;
+    let mut ui = ListingBuilder::new(CaseMode::Insensitive, &mut keep);
+    for b in [&mut entries, &mut ui] {
+        let meta = Meta { size: 7, modified: 8, ..Default::default() };
+        b.push_id(b"Report9", meta, 10);
+        b.push_utf16_id(&[0xD800, 49], meta, 11);
+        b.push_nested(b"file10", meta, 9, b"folder");
+    }
+    assert_eq!(entries.listing.names, ui.listing.names);
+    assert_eq!(entries.listing.entries[2].accessed, 9);
+    assert_eq!(entries.listing.total, ui.listing.total);
+    assert!(entries.keys.is_empty());
+    assert_eq!(ui.keys.len(), 3);
+    assert!(!entries.batch_done());
+}

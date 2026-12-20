@@ -804,3 +804,40 @@ fn facets_merge_case_variants_but_keep_invalid_extension_rules() {
     assert_eq!(facets.extensions, [("jpg".into(), 3), ("/".into(), 2), ("док".into(), 2), ("�z".into(), 2), ("".into(), 1)]);
     assert_eq!(facets.sizes[0], 11);
 }
+
+#[test]
+fn deep_pages_match_forward_merge_and_cancel_without_advancing() {
+    let volumes = [("C:", 72000), ("D:", 12000), ("E:", 9000)]
+        .into_iter()
+        .map(|(id, n)| {
+            let mut v = VolumeIndex::new(id, format!("{id}\\").as_bytes(), b'\\');
+            put(&mut v, 5, 5, ".", 0, 0, true);
+            for k in 0..n {
+                let name = if k % 13 == 0 { "omit".to_owned() } else { format!("entry-{}", k % 451) };
+                put(&mut v, k + 100, 5, &name, k % 77, (k % 25) as i64, false);
+            }
+            v.commit();
+            v
+        })
+        .collect();
+    let e = ready(Engine { volumes, version: 1 });
+    for text in ["", "!omit"] {
+        let q = parse(text, clock()).unwrap();
+        for key in [SortKey::Name, SortKey::Path, SortKey::Size, SortKey::Modified] {
+            for descending in [false, true] {
+                let sort = Sort { key, descending };
+                let mut actual = e.search(&q, sort, &|| false).unwrap();
+                let mut forward = e.search(&q, sort, &|| false).unwrap();
+                let n = actual.total;
+                forward.ensure(&e, n as usize);
+                let calls = std::sync::atomic::AtomicUsize::new(0);
+                assert!(e.rows_until(&mut actual, n / 2, n / 2 + 64, &|| calls.fetch_add(1, Relaxed) > 2).is_none());
+                assert_eq!(actual.materialized(), 1);
+                for start in [n - 64, n / 2, 4095, n - 4097, 6123, n - 1, 0] {
+                    assert_eq!(e.rows(&mut actual, start, start + 128), e.rows(&mut forward, start, start + 128), "{sort:?} {text} {start}");
+                    assert!(actual.materialized() <= MIN_CHUNK);
+                }
+            }
+        }
+    }
+}

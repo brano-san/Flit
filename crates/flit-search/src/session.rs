@@ -220,8 +220,8 @@ impl Session {
             search.results = Some(Results { set, facets: None, folders: None });
         }
         let Some(Results { set, .. }) = &mut search.results else { return };
-        let groups = if refresh { engine.groups(set) } else { None };
-        let (entries, dirs) = engine.rows(set, from, to);
+        let groups = if refresh { engine.groups_until(set, &cancel) } else { None };
+        let Some((entries, dirs)) = engine.rows_until(set, from, to, &cancel) else { return };
         drop(engine);
         if cancel() {
             return;

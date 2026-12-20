@@ -6,7 +6,7 @@ use hashbrown::HashTable;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 #[derive(Debug, Clone, Copy)]
 pub struct IndexRecord<'a> {
@@ -163,6 +163,7 @@ pub struct VolumeIndex {
     pub root_lower: Vec<u8>,
     pub sep: u8,
     pub epoch: u64,
+    snapshot_revision: OnceLock<Arc<()>>,
     pub ids: Vec<u64>,
     pub parents: Vec<u32>,
     pub names: Vec<u8>,
@@ -218,6 +219,10 @@ impl VolumeIndex {
 
     pub fn pending(&self) -> usize {
         self.changed.len()
+    }
+
+    pub(crate) fn snapshot_revision(&self) -> &Arc<()> {
+        self.snapshot_revision.get_or_init(Arc::default)
     }
 
     pub fn segments(&self) -> Segments<'_> {
@@ -433,6 +438,7 @@ impl VolumeIndex {
     }
 
     fn touch(&mut self, i: u32) {
+        self.snapshot_revision.take();
         let (w, b) = (i as usize / 64, i as usize % 64);
         if self.changed_bits.len() <= w {
             self.changed_bits.resize(w + 1, 0);
@@ -497,6 +503,7 @@ impl VolumeIndex {
         if !unique {
             return Err(cols);
         }
+        self.snapshot_revision.take();
         let FreshColumns { ids, parents: parent_ids, sizes, modified, mut attrs } = cols;
         let rooted = |i: usize| parent_ids[i] == ids[i];
         let lookup = |id: u64| by_id.find(hash::hash(&id), |&j| ids[j as usize] == id).copied();
@@ -924,6 +931,7 @@ impl VolumeIndex {
         if self.changed.is_empty() {
             return false;
         }
+        self.snapshot_revision.take();
         let mut rebuild_path = std::mem::take(&mut self.hierarchy_changed);
         if rebuild_path {
             self.child_counts = Default::default();

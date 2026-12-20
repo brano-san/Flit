@@ -194,6 +194,63 @@ fn snapshots_larger_than_one_write_chunk_stream_with_the_same_checksum() {
     let (back, cp) = load(&buf).unwrap();
     assert_eq!((cp.journal, cp.next), (3, 4));
     assert_eq!(rows(&back), rows(&v));
+    let shared = SharedIndex::new();
+    shared.write().volumes.push(v);
+    assert_eq!(save_shared_to(&shared, "C:", cp, || Ok(Vec::new())).unwrap().unwrap(), buf);
+}
+
+#[test]
+fn shared_snapshot_ignores_changes_and_removals_on_other_volumes_between_waves() {
+    struct Change<'a>(&'a SharedIndex, Writes);
+    impl Write for Change<'_> {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            if self.1.calls == 1 {
+                let shared = self.0;
+                std::thread::scope(|scope| {
+                    scope.spawn(|| {
+                        shared.remove_volume("B:");
+                        let mut engine = shared.write();
+                        let other = engine.volume_mut("D:").unwrap();
+                        other.upsert(&IndexRecord { id: 1, parent: 1, name: b".", size: 0, modified: 0, attrs: attr::DIR });
+                        assert!(other.commit());
+                        engine.version += 1;
+                    });
+                });
+            }
+            self.1.write(data)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let shared = SharedIndex::new();
+    let mut v = sample();
+    for k in 0..(16 * BATCH) as u64 {
+        v.upsert(&IndexRecord { id: 1000 + k, parent: 10, name: b"item", size: k, modified: 0, attrs: 0 });
+    }
+    v.commit();
+    let cp = Checkpoint::default();
+    let expected = save_to(&v, cp, Vec::new()).unwrap();
+    shared.write().volumes = vec![VolumeIndex::new("B:", br"B:\", b'\\'), v, VolumeIndex::new("D:", br"D:\", b'\\')];
+    let output = save_shared_to(&shared, "C:", cp, || Ok(Change(&shared, Writes::default()))).unwrap().unwrap();
+    assert_eq!(output.1.bytes, expected);
+}
+
+#[test]
+fn shared_snapshot_detects_local_edits_replacements_and_epoch_changes() {
+    let shared = SharedIndex::new();
+    shared.write().volumes.push(sample());
+    let check = |edit: fn(&mut VolumeIndex)| {
+        let result = save_shared_to(&shared, "C:", Checkpoint::default(), || {
+            edit(&mut shared.write().volumes[0]);
+            Ok(Vec::new())
+        });
+        assert!(matches!(result, Err(SaveError::Changed)));
+    };
+    check(|v| v.remove(11));
+    check(|v| *v = sample());
+    check(|v| v.epoch += 1);
 }
 
 #[derive(Default)]

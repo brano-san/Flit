@@ -60,7 +60,7 @@ pub(crate) fn info_file(recycled: &FsPath) -> Option<FsPath> {
 
 fn entries(root: &FsPath) -> Option<Listing> {
     let mut go = |_: &ListingBuilder<'_>| true;
-    let mut b = ListingBuilder::new(CaseMode::Sensitive, &mut go);
+    let mut b = ListingBuilder::entries_only(CaseMode::Sensitive, &mut go);
     NtFs.read_dir(root, &mut b).ok()?;
     Some(b.listing)
 }
@@ -270,7 +270,7 @@ pub(crate) fn trash(paths: &[FsPath]) -> (Vec<(FsPath, FsPath)>, Vec<FsPath>) {
 #[cfg(test)]
 pub(crate) fn count(roots: &[FsPath]) -> usize {
     let mut go = |_: &ListingBuilder<'_>| true;
-    let mut b = ListingBuilder::new(CaseMode::Sensitive, &mut go);
+    let mut b = ListingBuilder::entries_only(CaseMode::Sensitive, &mut go);
     let _ = list(roots, &mut b);
     b.listing.len()
 }

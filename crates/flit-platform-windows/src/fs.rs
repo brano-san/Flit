@@ -454,14 +454,16 @@ pub(crate) fn operation_entry(name: &[u16], mut meta: Meta) -> Option<Meta> {
     Some(meta)
 }
 
-fn list_part(buf: &[u64], used: usize, record: DirectoryRecord, case: flit_core::sort::CaseMode, tagging: &Option<(Arc<flit_core::tags::Tags>, u32)>) -> Result<(flit_core::listing::Listing, flit_core::sort::SortKeys), FsError> {
+fn list_part(buf: &[u64], used: usize, record: DirectoryRecord, case: flit_core::sort::CaseMode, sort_keys: bool, tagging: &Option<(Arc<flit_core::tags::Tags>, u32)>) -> Result<(flit_core::listing::Listing, flit_core::sort::SortKeys), FsError> {
     let mut listing = flit_core::listing::Listing::default();
     let mut keys = flit_core::sort::SortKeys::new(case);
     each_entry(buf, used, record, &mut |name, meta, id, accessed, _| {
         let Some(meta) = operation_entry(name, meta) else { return };
         let i = listing.push_utf16(name, meta);
         listing.set_accessed(i, accessed);
-        keys.push(listing.name(i));
+        if sort_keys {
+            keys.push(listing.name(i));
+        }
         if let Some((tags, volume)) = tagging {
             listing.set_tags(i, tags.mask(flit_core::tags::FileKey { volume: *volume, id }));
         }
@@ -473,7 +475,7 @@ fn list_parallel(h: HANDLE, mut record: DirectoryRecord, out: &mut ListingBuilde
     use std::collections::BTreeMap;
     use std::sync::mpsc;
     let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, LIST_WORKERS);
-    let (case, tagging) = (out.keys.case(), out.tagging());
+    let (case, sort_keys, tagging) = (out.keys.case(), out.wants_keys(), out.tagging());
     let (job_tx, job_rx) = mpsc::sync_channel::<(usize, Vec<u64>, usize)>(workers * 2);
     let job_rx = std::sync::Mutex::new(job_rx);
     let (done_tx, done_rx) = mpsc::channel();
@@ -483,7 +485,7 @@ fn list_parallel(h: HANDLE, mut record: DirectoryRecord, out: &mut ListingBuilde
             s.spawn(move || loop {
                 let job = job_rx.lock().unwrap_or_else(|e| e.into_inner()).recv();
                 let Ok((seq, buf, used)) = job else { return };
-                let part = list_part(&buf, used, record, case, tagging);
+                let part = list_part(&buf, used, record, case, sort_keys, tagging);
                 if done_tx.send((seq, buf, part)).is_err() {
                     return;
                 }
