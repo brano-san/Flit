@@ -6,6 +6,14 @@ use crate::places::{worth_keeping, Reply};
 
 type SizeBatch = (TabId, u64, Vec<(u32, DirStats)>);
 
+fn operation_window(event: &ProviderEvent, owner: Option<WindowId>, active: Option<WindowId>) -> Option<WindowId> {
+    match event {
+        ProviderEvent::OpDone { tab: 0, id: 0, .. } => active,
+        ProviderEvent::OpDone { id: 0, .. } => owner.or(active),
+        _ => owner,
+    }
+}
+
 impl<P: Platform> Handler<P> {
     fn kept_icon(&mut self, req: &IconRequest, image: flit_core::ui::Bitmap) {
         self.kept.keep(req, &image);
@@ -57,7 +65,7 @@ impl<P: Platform> Handler<P> {
         let target = match &ev {
             ProviderEvent::NetworkDiscovery { tab, .. } => self.window_of_tab(*tab),
             ProviderEvent::Changes { tab, .. } | ProviderEvent::Rescan { tab, .. } | ProviderEvent::DirSize { tab, .. } | ProviderEvent::DirSizeBatch { tab, .. } | ProviderEvent::SizesSkipped { tab, .. } => self.window_of_tab(*tab),
-            ProviderEvent::OpDone { tab, .. } | ProviderEvent::Untrashable { tab, .. } | ProviderEvent::Denied { tab, .. } => self.window_of_tab(*tab).or(self.active),
+            ProviderEvent::OpDone { tab, .. } | ProviderEvent::Untrashable { tab, .. } | ProviderEvent::Denied { tab, .. } => operation_window(&ev, self.window_of_tab(*tab), self.active),
             ProviderEvent::Navigate { tab, .. }
             | ProviderEvent::SavedServerConnected { tab, .. }
             | ProviderEvent::WrongPassphrase { tab, .. }
@@ -180,3 +188,7 @@ impl<P: Platform> Handler<P> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../../test/replies.rs"]
+mod tests;

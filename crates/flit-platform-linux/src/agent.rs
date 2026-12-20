@@ -11,7 +11,7 @@ use flit_core::{FsError, FsErrorKind, FsPath};
 use flit_platform::{replay, FileOps, Job, OpOutcome, PlatformError};
 use flit_proto::listing::{check_name, EntryBatch};
 use flit_proto::provider::{check_replay, Event, ReqId, Request, Undo, VERSION};
-use flit_proto::transport::{encode, read_frame, read_hello, Hello, ProtoError, Protocol};
+use flit_proto::transport::{encode, encode_limited, read_frame, read_hello, Hello, ProtoError, Protocol, MAX_FRAME};
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::io::{self, Read, Write};
@@ -75,7 +75,51 @@ impl Ctx {
     }
 }
 
-fn write_loop(mut output: impl Write, ours: Hello, events: crossbeam_channel::Receiver<Event>) {
+#[derive(Default)]
+struct Reports {
+    parts: HashMap<ReqId, Vec<Event>>,
+    failed: std::collections::HashSet<ReqId>,
+}
+
+impl Reports {
+    fn append(&mut self, ev: Event, buf: &mut Vec<u8>, limit: usize) -> Result<(), (Option<ReqId>, ProtoError)> {
+        let id = match &ev {
+            Event::OpPerformed { id, .. } | Event::OpReplaced { id, .. } | Event::OpUndo { id, .. } => {
+                if !self.failed.contains(id) {
+                    self.parts.entry(*id).or_default().push(ev);
+                }
+                return Ok(());
+            }
+            Event::OpDone { id, .. } => {
+                if self.failed.remove(id) {
+                    return Ok(());
+                }
+                let start = buf.len();
+                let parts = self.parts.remove(id).unwrap_or_default();
+                for part in parts.iter().chain([&ev]) {
+                    if let Err(e) = encode_limited(part, buf, limit) {
+                        buf.truncate(start);
+                        return Err((Some(*id), e));
+                    }
+                }
+                return Ok(());
+            }
+            Event::OpProgress { id, .. } | Event::OpConflict { id, .. } | Event::OpConflicts { id, .. } | Event::OpFailure { id, .. } => *id,
+            _ => return encode_limited(&ev, buf, limit).map_err(|e| (None, e)),
+        };
+        if !self.failed.contains(&id) {
+            if let Err(e) = encode_limited(&ev, buf, limit) {
+                self.failed.insert(id);
+                self.parts.remove(&id);
+                return Err((Some(id), e));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn write_loop(mut output: impl Write, ours: Hello, events: crossbeam_channel::Receiver<Event>, ops: &Mutex<HashMap<ReqId, OpCtl>>, lang: &Mutex<Lang>, limit: usize) {
+    let mut reports = Reports::default();
     let mut buf = Vec::new();
     if encode(&ours, &mut buf).is_err() || output.write_all(&buf).and_then(|()| output.flush()).is_err() {
         return;
@@ -83,8 +127,19 @@ fn write_loop(mut output: impl Write, ours: Hello, events: crossbeam_channel::Re
     while let Ok(ev) = events.recv() {
         buf.clear();
         for ev in std::iter::once(ev).chain(events.try_iter()) {
-            if let Err(e) = encode(&ev, &mut buf) {
-                eprintln!("flit-wsl-agent: dropped an event: {e}");
+            if let Err((id, e)) = reports.append(ev, &mut buf, limit) {
+                eprintln!("flit-wsl-agent: cannot encode event: {e}");
+                if let Some(id) = id {
+                    if let Some(ctl) = ops.lock().unwrap_or_else(|e| e.into_inner()).get(&id) {
+                        ctl.cancel();
+                    }
+                    let message = S::ErrorsOpsReportTooLarge.in_lang(*lang.lock().unwrap_or_else(|e| e.into_inner()));
+                    let failed = Event::OpDone { id, error: Some(message.into()), items: Vec::new() };
+                    if let Err(e) = encode(&failed, &mut buf) {
+                        eprintln!("flit-wsl-agent: cannot encode terminal error: {e}");
+                        return;
+                    }
+                }
             }
             if buf.len() >= FLUSH_BYTES {
                 break;
@@ -264,9 +319,10 @@ pub fn serve_with_companions(mut input: impl Read, output: impl Write + Send + '
     let (events, rx) = unbounded();
     let ours = hello(build);
     let theirs = ours.clone();
-    spawn("flit-agent-out", move || write_loop(output, theirs, rx));
-    read_hello(&mut input, &ours)?;
     let ctx = Ctx { events, reads: Arc::default(), ops: Arc::default(), trash: Arc::new(trash), lang: Arc::new(Mutex::new(flit_core::i18n::lang())) };
+    let (ops, lang) = (ctx.ops.clone(), ctx.lang.clone());
+    spawn("flit-agent-out", move || write_loop(output, theirs, rx, &ops, &lang, MAX_FRAME));
+    read_hello(&mut input, &ours)?;
     let sink = ctx.events.clone();
     let notify = Notify::new(move |id, notice| {
         let _ = sink.send(match notice {

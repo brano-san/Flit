@@ -93,3 +93,12 @@ fn the_writer_can_interrupt_an_idle_index_connection() {
     let result = reader.join().unwrap();
     assert!(matches!(result, Ok(0)) || result.is_err_and(|e| e.kind() != io::ErrorKind::TimedOut));
 }
+
+#[test]
+fn a_completed_byte_wins_the_timeout_race_and_only_an_abort_times_out() {
+    let aborted = || Err(ERROR_OPERATION_ABORTED.to_hresult().into());
+    assert_eq!(completion(Ok(()), 1, WAIT_TIMEOUT, None).unwrap(), 1);
+    assert_eq!(completion(aborted(), 0, WAIT_TIMEOUT, None).unwrap_err().kind(), io::ErrorKind::TimedOut);
+    assert_eq!(completion(Err(ERROR_BROKEN_PIPE.to_hresult().into()), 0, WAIT_TIMEOUT, None).unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+    assert_eq!(completion(aborted(), 0, WAIT_FAILED, Some(io::Error::from_raw_os_error(6))).unwrap_err().raw_os_error(), Some(6));
+}

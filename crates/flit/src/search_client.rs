@@ -40,6 +40,7 @@ struct WindowSearch {
 
 enum Cmd {
     Shutdown,
+    Indexing(bool),
     Req(WindowId, Arc<WindowSearch>, SearchRequest),
     Lost(WindowId, String),
     Forget(WindowId),
@@ -62,6 +63,16 @@ impl SearchClient {
         let mut worker = Worker::<P>::new(rx, tx.clone(), out, wake, utc_offset_min, tags);
         std::thread::Builder::new().name("flit-search".into()).spawn(move || worker.run()).map_err(|e| PlatformError::new(-1, format!("cannot start flit-search: {e}")))?;
         Ok(Self { tx, latest: HashMap::new(), events, portable: false, tags_enabled: true })
+    }
+
+    pub fn configure_indexing(&self, values: &[flit_core::ui::Value]) {
+        if let Some(on) = crate::settings::flag(values, "advanced.indexing") {
+            self.set_indexing(on);
+        }
+    }
+
+    pub fn set_indexing(&self, on: bool) {
+        let _ = self.tx.send(Cmd::Indexing(on));
     }
 
     pub fn enable_metadata(&mut self, portable: bool, tags: bool) {
@@ -341,6 +352,7 @@ impl<P: SearchPlatform + FilePlatform + ProfilePlatform + 'static> Worker<P> {
                 None => self.rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
             };
             match message {
+                Ok(Cmd::Indexing(on)) => self.set_indexing(on),
                 Ok(Cmd::Req(window, latest, req)) => self.request(window, latest, req),
                 Ok(Cmd::Lost(window, why)) => self.lost(window, why),
                 Ok(Cmd::Finished(window, gen)) => self.publish(window, gen),

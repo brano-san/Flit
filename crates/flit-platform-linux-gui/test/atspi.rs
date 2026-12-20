@@ -491,3 +491,23 @@ fn font_rendering_changes_of_gnome_are_heard() {
     assert_eq!(look_change(&[s(GNOME_INTERFACE), s("font-hinting"), Arg::L(vec![s("slight")])]), Some(LookChange::FontRendering("font-hinting".into(), "slight".into())));
     assert_eq!(look_change(&[s(GNOME_WM), s("font-hinting"), Arg::L(vec![s("slight")])]), None, "only the interface namespace holds font settings");
 }
+
+#[test]
+fn unix_fds_keep_their_argument_position_without_becoming_integers() {
+    use std::os::fd::AsRawFd;
+    let Some(api) = dbus::load() else { return };
+    let file = std::fs::File::open("/dev/null").unwrap();
+    let decoded = unsafe {
+        let msg = (api.new_signal)(c"/test".as_ptr(), c"org.flit.Test".as_ptr(), c"Changed".as_ptr());
+        assert!(!msg.is_null());
+        let mut it = Iter::new();
+        (api.iter_init_append)(msg, &mut it);
+        basic(api, &mut it, b'i', 7i32);
+        basic(api, &mut it, b'h', file.as_raw_fd());
+        basic(api, &mut it, b'i', 9i32);
+        let decoded = args(api, msg);
+        (api.unref)(msg);
+        decoded
+    };
+    assert_eq!(decoded, [Arg::I(7), Arg::UnixFd, Arg::I(9)]);
+}

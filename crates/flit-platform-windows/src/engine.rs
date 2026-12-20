@@ -1272,7 +1272,8 @@ impl<'a> Engine<'a> {
                         Ok(()) => deleted = self.delete_tree(&path, &m, true),
                         Err(error) if !self.stopped() => {
                             original_available = false;
-                            self.note(format!("{}: {}", item.display(), flit_core::fmt::io_reason(&error)));
+                            let reason = flit_platform::pending::inventory_error(&error, flit_core::i18n::lang()).unwrap_or_else(|| flit_core::fmt::io_reason(&error).to_string());
+                            self.note(format!("{}: {reason}", item.display()));
                         }
                         Err(_) => {}
                     }

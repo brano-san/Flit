@@ -28,10 +28,6 @@ type Caption = (u32, String, String);
 
 const SLOW_DROP_TARGET: Duration = Duration::from_millis(100);
 
-thread_local! {
-    static OLE: Cell<bool> = const { Cell::new(false) };
-}
-
 struct Target {
     hwnd: HWND,
     node: *const (),
@@ -392,8 +388,8 @@ impl IDropTarget_Impl for DropTarget_Impl {
 pub(crate) fn register(hwnd: HWND, node: *const (), call: DragCall) {
     let started = Instant::now();
     unsafe {
-        if !OLE.replace(true) {
-            let _ = OleInitialize(None);
+        if crate::apartment::ensure_ole().is_err() {
+            return;
         }
         let helper = CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER).ok();
         let target = Target::interface(hwnd, node, call, helper);

@@ -299,7 +299,7 @@ pub fn command_items<P: ShellPlatform>(o: &Open) -> Vec<FsPath> {
 }
 
 pub fn run_command<P: FilePlatform + ProfilePlatform + ShellPlatform>(o: &Open) -> Result<String, String> {
-    if let Some(text) = crate::settings::file::<P>().and_then(|path| crate::settings::read(&path)) {
+    if let Some(text) = crate::settings::file::<P>().and_then(|path| crate::settings::read(&path).ok().flatten()) {
         if flit_core::ui::settings::parse(&text).value(flit_core::ui::settings::TAGS_ENABLED) == Some(&flit_core::ui::Value::Bool(false)) {
             return Err(S::ErrorsTagsDisabled.t().to_owned());
         }

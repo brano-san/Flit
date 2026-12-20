@@ -85,6 +85,10 @@ impl From<postcard::Error> for ProtoError {
 }
 
 pub fn encode<T: Serialize>(msg: &T, out: &mut Vec<u8>) -> Result<(), ProtoError> {
+    encode_limited(msg, out, MAX_FRAME)
+}
+
+pub fn encode_limited<T: Serialize>(msg: &T, out: &mut Vec<u8>, limit: usize) -> Result<(), ProtoError> {
     let start = out.len();
     out.extend_from_slice(&[0; 4]);
     if let Err(error) = postcard::to_io(msg, &mut *out) {
@@ -92,7 +96,7 @@ pub fn encode<T: Serialize>(msg: &T, out: &mut Vec<u8>) -> Result<(), ProtoError
         return Err(error.into());
     }
     let len = out.len() - start - 4;
-    if len > MAX_FRAME {
+    if len > limit.min(MAX_FRAME) {
         out.truncate(start);
         return Err(ProtoError::TooLarge(len));
     }

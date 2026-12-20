@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 use windows::core::{BSTR, GUID, HRESULT, PCWSTR};
 use windows::Win32::Foundation::{DISP_E_BADINDEX, E_FAIL, E_INVALIDARG, E_NOINTERFACE, E_NOTIMPL, HWND, LPARAM, LRESULT, POINT, RECT, SHANDLE_PTR, S_FALSE, S_OK, VARIANT_BOOL, VARIANT_FALSE, VARIANT_TRUE, WPARAM};
-use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, IDispatch, IDispatch_Impl, IServiceProvider, IServiceProvider_Impl, IStream, ITypeInfo, CLSCTX_ALL, COINIT_MULTITHREADED, DISPATCH_FLAGS, DISPPARAMS, EXCEPINFO};
+use windows::Win32::System::Com::{CoCreateInstance, IDispatch, IDispatch_Impl, IServiceProvider, IServiceProvider_Impl, IStream, ITypeInfo, CLSCTX_ALL, DISPATCH_FLAGS, DISPPARAMS, EXCEPINFO};
 use windows::Win32::System::Ole::{DispGetIDsOfNames, DispInvoke, IEnumVARIANT, IEnumVARIANT_Impl, IOleWindow_Impl, LoadRegTypeLib, OLECMDEXECOPT, OLECMDF, OLECMDID, OLEMENUGROUPWIDTHS, READYSTATE, READYSTATE_COMPLETE};
 use windows::Win32::System::Variant::{InitVariantFromBuffer, VariantGetElementCount, VariantToBuffer, VariantToInt32, VARENUM, VARIANT, VT_ARRAY, VT_BSTR, VT_BYREF, VT_I2, VT_I4, VT_INT, VT_UI1, VT_UI2, VT_UI4, VT_UINT, VT_VARIANT};
 use windows::Win32::UI::Controls::{LPFNSVADDPROPSHEETPAGE, TBBUTTON};
@@ -143,8 +143,8 @@ struct Registration {
 }
 
 fn work(rx: Receiver<Msg>) {
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    if crate::apartment::enter(crate::apartment::Model::Mta).is_err() {
+        return;
     }
     let mut shell: Option<IShellWindows> = None;
     let mut registered: HashMap<isize, Registration> = HashMap::new();

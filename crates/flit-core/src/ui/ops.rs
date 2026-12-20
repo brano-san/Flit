@@ -138,6 +138,31 @@ pub(super) enum Then {
     Preview,
 }
 
+fn selected_directory(dir: &FsPath, listing: &crate::listing::Listing, items: &[FsPath]) -> bool {
+    let names = items.iter().filter(|path| path.parent().is_some_and(|parent| parent.same(dir))).map(FsPath::file_name);
+    let sensitive = dir.case_sensitive();
+    let mut selected: FxHashSet<_> = names.map(|name| if sensitive { name.to_vec() } else { name.to_ascii_lowercase() }).collect();
+    let mut folded = Vec::new();
+    for (i, entry) in listing.entries.iter().enumerate() {
+        if selected.is_empty() {
+            break;
+        }
+        let name = listing.name(i as u32);
+        let key = if sensitive {
+            name
+        } else {
+            folded.clear();
+            folded.extend_from_slice(name);
+            folded.make_ascii_lowercase();
+            &folded
+        };
+        if selected.remove(key) && entry.is_dir() {
+            return true;
+        }
+    }
+    false
+}
+
 struct Pending {
     id: OpId,
     tab: TabId,
@@ -653,14 +678,13 @@ impl App {
         {
             ctl.attach_companions();
         }
-        self.track_job(id, &provider, &op, &ctl);
+        self.track_job(tab, id, &provider, &op, &ctl);
         let optimistic_removal = ctl.replay().is_none()
             && provider == ProviderId::Local
             && match &op {
                 FileOp::Trash(items) | FileOp::Delete(items) => self.tabs.items.iter().find(|t| t.id == tab).is_some_and(|t| {
                     let (Some(view), Some(dir)) = (&t.view, t.view_loc.to_windows()) else { return false };
-                    let listing = view.listing();
-                    items.iter().any(|path| path.parent().is_some_and(|parent| parent.same(&dir)) && (0..listing.len() as u32).find(|&i| listing.name(i).eq_ignore_ascii_case(path.file_name())).is_some_and(|i| listing.entries[i as usize].is_dir()))
+                    selected_directory(&dir, view.listing(), items)
                 }),
                 _ => false,
             };
@@ -701,6 +725,10 @@ impl App {
         } else {
             self.start_confirmed(provider, op);
         }
+    }
+
+    pub(super) fn pending_op(&self, tab: TabId, id: OpId) -> bool {
+        self.ops.pending.iter().any(|p| p.id == id && p.tab == tab)
     }
 
     pub(super) fn op_ctl(&self, id: OpId) -> Option<OpCtl> {
@@ -1386,6 +1414,9 @@ impl App {
     }
 
     pub(super) fn op_done(&mut self, tab: TabId, id: OpId, error: Option<crate::provider::OpError>, report: Option<OpReport>, now: Instant) {
+        if self.ops.pending.iter().any(|p| p.id == id && p.tab != tab) {
+            return;
+        }
         let error_kind = error.as_ref().map(|e| e.kind);
         let cancelled = error_kind == Some(crate::provider::PlatformErrorKind::Cancelled);
         let error = error.map(|e| crate::redact::passwords(&crate::i18n::localize(&e.message)).into_owned());
@@ -1397,7 +1428,7 @@ impl App {
                 self.ops.jobs.set_bin_total(id, report.items.len());
             }
         }
-        self.job_done(id, error.as_deref().filter(|_| !cancelled), cancelled, now);
+        self.job_done(tab, id, error.as_deref().filter(|_| !cancelled), cancelled, now);
         self.reload_released_preview();
         if report.is_some() {
             self.check_places();

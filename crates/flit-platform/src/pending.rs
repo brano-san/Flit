@@ -123,6 +123,32 @@ impl Record {
     }
 }
 
+#[derive(Debug)]
+struct InventoryLimit;
+
+impl std::fmt::Display for InventoryLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("pending delete inventory limit exceeded")
+    }
+}
+
+impl std::error::Error for InventoryLimit {}
+
+pub fn inventory_error(error: &io::Error, lang: flit_core::i18n::Lang) -> Option<String> {
+    error.get_ref()?.downcast_ref::<InventoryLimit>()?;
+    Some(flit_core::i18n::fill(S::ErrorsOpsDeleteInventoryLimit.in_lang(lang), &[("count", &MAX_OBJECTS), ("mib", &(MAX_INVENTORY >> 20))]))
+}
+
+fn check_inventory(count: usize, bytes: u64, cancelled: bool) -> io::Result<()> {
+    if cancelled {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
+    if count > MAX_OBJECTS || bytes >= MAX_INVENTORY {
+        return Err(io::Error::new(io::ErrorKind::FileTooLarge, InventoryLimit));
+    }
+    Ok(())
+}
+
 fn objects(path: &FsPath, fs: FileSystem, cancelled: impl Fn() -> bool) -> io::Result<Objects> {
     let mut entries = HashMap::new();
     let mut paths = vec![path.clone()];
@@ -130,9 +156,7 @@ fn objects(path: &FsPath, fs: FileSystem, cancelled: impl Fn() -> bool) -> io::R
     let mut device = None;
     while let Some(path) = paths.pop() {
         bytes += path.as_bytes().len() as u64 + 20;
-        if entries.len() >= MAX_OBJECTS || bytes >= MAX_INVENTORY || cancelled() {
-            return Err(io::Error::from(io::ErrorKind::Interrupted));
-        }
+        check_inventory(entries.len() + 1, bytes, cancelled())?;
         let (stamp, directory) = (fs.stamp)(&path)?;
         if *device.get_or_insert(stamp.device) != stamp.device {
             return Err(io::Error::other("the staged tree crosses a mount point"));
@@ -341,3 +365,7 @@ fn remove_tree(record: &Record, path: &FsPath, fs: FileSystem, remove: &impl Fn(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "../test/pending.rs"]
+mod tests;

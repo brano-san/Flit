@@ -221,17 +221,22 @@ fn sources(op: &FileOp) -> Option<Vec<FsPath>> {
     }
 }
 
+pub(crate) fn next_item(items: &IEnumShellItems) -> windows::core::Result<Option<IShellItem>> {
+    let mut one = [None];
+    let mut n = 0;
+    unsafe { items.Next(&mut one, Some(&mut n))? };
+    if n == 0 {
+        return Ok(None);
+    }
+    one[0].take().map(Some).ok_or_else(|| windows::Win32::Foundation::E_POINTER.into())
+}
+
 pub(crate) unsafe fn recycled_items(paths: &[FsPath]) -> Result<Vec<Option<IShellItem>>, PlatformError> {
     let bin: IShellItem = SHGetKnownFolderItem(&FOLDERID_RecycleBinFolder, KF_FLAG_DEFAULT, None).map_err(err)?;
     let items: IEnumShellItems = bin.BindToHandler(None, &BHID_EnumItems).map_err(err)?;
     let mut found: Vec<Option<IShellItem>> = vec![None; paths.len()];
     while found.iter().any(Option::is_none) {
-        let mut one = [None];
-        let mut n = 0;
-        if items.Next(&mut one, Some(&mut n)).is_err() || n == 0 {
-            break;
-        }
-        let Some(item) = one[0].take() else { break };
+        let Some(item) = next_item(&items).map_err(err)? else { break };
         if let Some(k) = item_path(&item).and_then(|p| paths.iter().position(|q| same_path(q, &p))) {
             found[k] = Some(item);
         }

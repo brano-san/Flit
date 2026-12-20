@@ -268,3 +268,36 @@ fn backup_preserves_the_reviewed_settings_and_refuses_an_external_edit() {
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "{}");
     assert_eq!(std::fs::read_dir(file.parent().unwrap()).unwrap().count(), 2);
 }
+
+#[test]
+fn unreadable_settings_are_backed_up_byte_for_byte_before_adopting_defaults() {
+    let d = temp("invalid-utf8");
+    let file = d.0.join("settings.json");
+    let bytes = b"{\xff\xfe}";
+    write_atomic(&file, bytes).unwrap();
+    let (text, doc) = load(Some(&file));
+    assert!(text.is_none() && doc.broken);
+    let mut s = Settings::start::<crate::P>(Some(file.clone()), text, None, false, Arc::new(|| {}));
+    s.adopt(&doc, settings::defaults().to_vec());
+    s.finish();
+    assert_eq!(std::fs::read(backup_path(&file)).unwrap(), bytes);
+    assert_eq!(std::fs::read_to_string(file).unwrap(), s.text());
+}
+
+#[test]
+fn failed_backup_preserves_both_invalid_utf8_and_malformed_json_for_the_session() {
+    let d = temp("failed-backup");
+    let file = d.0.join("settings.json");
+    std::fs::create_dir_all(backup_path(&file)).unwrap();
+    for bytes in [b"{\xff}".as_slice(), b"{ broken"] {
+        write_atomic(&file, bytes).unwrap();
+        let (text, doc) = load(Some(&file));
+        assert!(doc.broken);
+        let mut s = Settings::start::<crate::P>(Some(file.clone()), text, None, false, Arc::new(|| {}));
+        s.adopt(&doc, settings::defaults().to_vec());
+        s.save();
+        s.finish();
+        assert!(s.replies.try_iter().any(|reply| matches!(reply, Reply::SaveFailed(_))));
+        assert_eq!(std::fs::read(&file).unwrap(), bytes);
+    }
+}

@@ -16,7 +16,7 @@ use windows::Win32::System::Com::StructuredStorage::{StgCreateDocfile, IStorage}
 use windows::Win32::System::Com::{IDataObject, IStream, DVASPECT_CONTENT, FORMATETC, STGC_DEFAULT, STGM_FAILIFTHERE, STGM_READWRITE, STGM_SHARE_EXCLUSIVE, TYMED_HGLOBAL, TYMED_ISTORAGE, TYMED_ISTREAM};
 use windows::Win32::System::DataExchange::{IsClipboardFormatAvailable, RegisterClipboardFormatW};
 use windows::Win32::System::Memory::GlobalSize;
-use windows::Win32::System::Ole::{OleGetClipboard, OleInitialize, ReleaseStgMedium};
+use windows::Win32::System::Ole::{OleGetClipboard, ReleaseStgMedium};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{IShellItem, SHCreateItemFromIDList, CFSTR_FILECONTENTS, CFSTR_FILEDESCRIPTORW, CFSTR_INETURLA, CFSTR_INETURLW, CFSTR_PREFERREDDROPEFFECT, CFSTR_SHELLIDLIST};
 
@@ -374,7 +374,9 @@ pub(crate) fn clipboard_content() -> bool {
 
 pub(crate) fn paste(dest: &FsPath, job: &Job) -> OpOutcome {
     unsafe {
-        let _ = OleInitialize(None);
+        if let Err(e) = crate::apartment::ensure_ole() {
+            return failed(err(e));
+        }
         let data = match OleGetClipboard() {
             Ok(d) => d,
             Err(e) => return failed(err(e)),
@@ -428,8 +430,8 @@ fn take_drop(dest: &FsPath) -> Option<Held> {
 }
 
 pub(crate) fn paste_dropped(dest: &FsPath, moving: bool, job: &Job) -> OpOutcome {
-    unsafe {
-        let _ = OleInitialize(None);
+    if let Err(e) = crate::apartment::ensure_ole() {
+        return failed(err(e));
     }
     match take_drop(dest) {
         None => failed(nothing()),

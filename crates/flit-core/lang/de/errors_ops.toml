@@ -10,3 +10,5 @@ saved_file = "Der Eintrag {original} ist unter {saved} erhalten geblieben. {erro
 undo_system = "Das System hat den Vorgang ausgeführt. Das Ergebnis konnte nicht überprüft werden."
 undo_stamp = "Flit konnte die Dateiidentität nicht ermitteln, die zum Rückgängigmachen oder Wiederholen des Vorgangs nötig ist."
 undo_failed = "Flit konnte den Vorgang nicht vollständig rückgängig machen oder wiederholen"
+report_too_large = "Der Vorgangsbericht ist zu groß für die Übertragung."
+delete_inventory_limit = "Der Ordner enthält zu viele Elemente zum endgültigen Löschen mit Wiederherstellung nach einem Absturz. Zulässig sind höchstens {count} Elemente und eine Liste von weniger als {mib} MiB."

@@ -1006,3 +1006,30 @@ fn attribute_changes_touch_only_read_only_and_hidden_and_stop_at_a_missing_item(
     assert_eq!(out.items, [(a.clone(), a)]);
     assert!(out.error.is_some());
 }
+
+#[implement(IEnumShellItems)]
+struct FailedEnumeration;
+
+impl IEnumShellItems_Impl for FailedEnumeration_Impl {
+    fn Next(&self, _: u32, _: *mut Option<IShellItem>, _: *mut u32) -> windows_core::Result<()> {
+        Err(windows::Win32::Foundation::E_FAIL.into())
+    }
+
+    fn Skip(&self, _: u32) -> windows_core::Result<()> {
+        Err(windows::Win32::Foundation::E_NOTIMPL.into())
+    }
+
+    fn Reset(&self) -> windows_core::Result<()> {
+        Err(windows::Win32::Foundation::E_NOTIMPL.into())
+    }
+
+    fn Clone(&self) -> windows_core::Result<IEnumShellItems> {
+        Err(windows::Win32::Foundation::E_NOTIMPL.into())
+    }
+}
+
+#[test]
+fn enumeration_errors_are_not_end_of_list() {
+    let items: IEnumShellItems = FailedEnumeration.into();
+    assert_eq!(next_item(&items).unwrap_err().code(), windows::Win32::Foundation::E_FAIL);
+}

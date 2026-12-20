@@ -64,3 +64,18 @@ fn png_round_trips_its_rows_and_a_zero_size_window_gives_one_black_pixel() {
         assert_eq!(stored(&c[1].1), [0, 0, 0, 0]);
     }
 }
+
+#[test]
+fn failed_growth_keeps_the_old_buffer_and_rejects_oversized_writes() {
+    let dev = D3dDevice::new(true).unwrap();
+    let mut renderer = D3dRenderer::offscreen(&dev, (16, 16), 32).unwrap();
+    let old = renderer.capacity;
+    let original = renderer.instances.clone();
+    assert!(renderer.reserve_instances(usize::MAX).is_err());
+    assert!(renderer.reserve_instances(u32::MAX as usize / size_of::<Instance>() + 1).is_err());
+    assert_eq!(renderer.capacity, old);
+    assert_eq!(renderer.instances, original);
+    assert!(renderer.write(&renderer.globals, &[0u8; size_of::<Globals>() + 1]).is_err());
+    renderer.reserve_instances(old + 1).unwrap();
+    assert_eq!(renderer.capacity, old * 2);
+}

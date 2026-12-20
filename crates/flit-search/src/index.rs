@@ -984,18 +984,23 @@ impl IndexSink for VolumeIndex {
             return self.remove(r.id);
         }
         let attrs = IndexAttrs::new(r.attrs, r.parent == r.id);
-        let found = self.lookup(r.id).or_else(|| self.revive(r.id));
+        let existing = self.lookup(r.id);
+        let found = existing.or_else(|| self.revive(r.id));
         let i = match found {
             Some(i) => {
                 let k = i as usize;
-                if self.name(i) != r.name {
+                let moved = self.parent_id(i) != r.parent;
+                let renamed = self.name(i) != r.name;
+                if existing.is_some() && (self.parents[k] != NONE || r.id == r.parent) && !moved && !renamed && self.sizes[k] == r.size && self.modified[k] == r.modified && self.attrs[k] == attrs {
+                    return;
+                }
+                if renamed {
                     self.dead_bytes += self.lower_len[k] as usize + 1;
                     self.put_name(k, r.name, false);
                 }
                 self.sizes[k] = r.size;
                 self.modified[k] = r.modified;
                 let old = self.attrs[k].bits();
-                let moved = self.parent_id(i) != r.parent;
                 self.attrs[k] = attrs;
                 self.removed_dirs += (old & attr::DIR != 0 && attrs.bits() & attr::DIR == 0) as usize;
                 if (old ^ attrs.bits()) & ROOT != 0 {

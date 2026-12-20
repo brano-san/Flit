@@ -1446,7 +1446,11 @@ impl<'a> Engine<'a> {
                         Ok(()) => self.delete_at(dir, &name, &path, &t.node),
                         Err(error) => {
                             if !self.stopped() {
-                                self.fail(item, &error);
+                                if let Some(message) = flit_platform::pending::inventory_error(&error, self.lang) {
+                                    self.note(format!("{}: {message}", item.display()));
+                                } else {
+                                    self.fail(item, &error);
+                                }
                             }
                             false
                         }

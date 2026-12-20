@@ -73,6 +73,7 @@ impl<P: Platform> Handler<P> {
             match e {
                 Effect::Provider { provider, req } => self.submit(provider, req),
                 Effect::Git(req) => self.git.submit(req),
+                Effect::Search(flit_core::ui::SearchRequest::Indexing(on)) => self.search.set_indexing(on),
                 _ => {}
             }
         }
@@ -162,8 +163,7 @@ pub fn run<P: Platform>(open: Open, instance: Option<P::Instance>, metrics: Opti
     let mut saved = state::load::<P>();
     let picking = picker.is_some();
     let settings_file = settings::file::<P>();
-    let settings_text = settings_file.as_deref().and_then(settings::read);
-    let doc = settings_text.as_deref().map(flit_core::ui::settings::parse).unwrap_or_default();
+    let (settings_text, doc) = settings::load(settings_file.as_deref());
     apply_preferences(&mut saved, &doc);
     let (events_tx, events) = unbounded();
     let (recovery_events, recovery_wake) = (events_tx.clone(), wake.clone());
@@ -277,6 +277,7 @@ pub fn run<P: Platform>(open: Open, instance: Option<P::Instance>, metrics: Opti
     }
     let values = first.setting_values();
     h.settings.adopt(&doc, values);
+    h.search.configure_indexing(&h.settings.values);
     h.follow_quick_sync();
     h.sync_tray();
     #[cfg(target_os = "linux")]

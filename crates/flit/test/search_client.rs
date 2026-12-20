@@ -554,3 +554,23 @@ fn invalid_replies_preserve_the_query_generation() {
         assert!(matches!(to_event(reply, SearchBackend::Service, &None), Some(SearchEvent::QueryError { gen: 1, .. })));
     }
 }
+
+#[test]
+fn background_settings_disable_indexing_before_the_first_window_search() {
+    let (tx, rx) = unbounded();
+    let (out, events) = unbounded();
+    let mut worker = Worker::<crate::P>::new(rx, tx.clone(), out, Arc::new(|| {}), 0, TagCell::default());
+    worker.connect = Box::new(|| panic!("unexpected service connection"));
+    worker.fallback = Box::new(|| panic!("unexpected indexer startup"));
+    let mut client = SearchClient { tx, latest: HashMap::new(), events, portable: false, tags_enabled: true };
+    {
+        let mut first = flit_core::ui::App::new(Default::default(), Vec::new(), 0, false, 1.0, (1100, 720), Instant::now());
+        first.apply_doc(&flit_core::ui::settings::parse(r#"{"advanced.indexing":false}"#));
+        client.configure_indexing(&first.setting_values());
+    }
+    client.submit(7, SearchRequest::Query { gen: 1, text: "report".into(), conditions: Vec::new(), sort: SearchSort::default(), scope: SearchScope::All, paths: Default::default() });
+    client.tx.send(Cmd::Shutdown).unwrap();
+    worker.run();
+    assert!(!worker.indexing && worker.links.is_empty() && worker.local.is_none());
+    assert_eq!(client.events.try_iter().collect::<Vec<_>>(), [(7, SearchEvent::Status { backend: SearchBackend::Off, volumes: Vec::new(), note: None }), (7, SearchEvent::Done { gen: 1, total: 0, version: 0 })]);
+}

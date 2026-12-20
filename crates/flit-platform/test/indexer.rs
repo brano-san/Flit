@@ -238,3 +238,29 @@ fn a_source_with_fixed_volumes_is_never_asked_again() {
     assert_eq!(*script.listed.lock().unwrap(), 1);
     assert_eq!(ids(&shared), (vec!["T:".to_owned()], vec!["T:".to_owned()]));
 }
+
+#[test]
+fn replay_only_changes_the_version_and_snapshot_when_a_record_changes() {
+    let shared = SharedIndex::new();
+    let info = Fake::new().unwrap().volumes().unwrap().remove(0);
+    shared.write().volumes.push(empty_volume(&info.id));
+    let replay = |changed: bool| {
+        let mut feed = Feed::new(&shared, info.clone(), None);
+        feed.next = Instant::now() + Duration::from_secs(60);
+        feed.upsert(&IndexRecord { id: 5, parent: 5, name: b".", size: 0, modified: 0, attrs: attr::DIR });
+        for id in 100..5100 {
+            let name = format!("{id}.txt");
+            let size = id + u64::from(changed && id == 4500);
+            feed.upsert(&IndexRecord { id, parent: 5, name: name.as_bytes(), size, modified: 17, attrs: 0 });
+        }
+        feed.flush(VolumeState::Ready);
+        feed.dirty
+    };
+    assert!(replay(false));
+    let version = shared.read().version;
+    assert!(!replay(false));
+    assert_eq!(shared.read().version, version);
+    assert!(replay(true));
+    assert_eq!(shared.read().version, version + 1);
+    assert!(!replay(true));
+}

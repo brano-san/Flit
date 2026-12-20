@@ -203,7 +203,7 @@ impl Fontconfig {
         static API: OnceLock<Option<Api>> = OnceLock::new();
         let api = API.get_or_init(Api::load).as_ref()?;
         let config = unsafe { (api.init)() };
-        (!config.is_null()).then_some(Self { api, config })
+        (!config.is_null()).then(|| Self { api, config })
     }
 
     fn string(&self, p: *mut c_void, obj: &str, n: c_int) -> Option<&[u8]> {
@@ -227,15 +227,23 @@ impl Fontconfig {
         Some(FontFile { path, index: self.integer(p, INDEX).unwrap_or(0) as u32 })
     }
 
+    fn pattern(&self) -> Option<Pattern<'_>> {
+        let raw = unsafe { (self.api.pattern_create)() };
+        (!raw.is_null()).then(|| Pattern(self.api, raw))
+    }
+
     fn query(&self, family: &str, weight: c_int) -> Option<Pattern<'_>> {
         let name = CString::new(family).ok()?;
-        let p = Pattern(self.api, unsafe { (self.api.pattern_create)() });
+        let p = self.pattern()?;
         unsafe {
-            (self.api.add_string)(p.1, key(FAMILY), name.as_ptr() as *const u8);
-            (self.api.add_integer)(p.1, key(WEIGHT), weight);
-            (self.api.add_integer)(p.1, key(SLANT), 0);
-            (self.api.add_bool)(p.1, key(OUTLINE), 1);
-            (self.api.config_substitute)(self.config, p.1, 0);
+            if (self.api.add_string)(p.1, key(FAMILY), name.as_ptr() as *const u8) == 0
+                || (self.api.add_integer)(p.1, key(WEIGHT), weight) == 0
+                || (self.api.add_integer)(p.1, key(SLANT), 0) == 0
+                || (self.api.add_bool)(p.1, key(OUTLINE), 1) == 0
+                || (self.api.config_substitute)(self.config, p.1, 0) == 0
+            {
+                return None;
+            }
             (self.api.default_substitute)(p.1);
         }
         Some(p)
@@ -268,9 +276,10 @@ impl Fontconfig {
         let Some(q) = self.query("sans-serif", WEIGHT_REGULAR) else { return Vec::new() };
         let mut result = 0;
         let set = unsafe { (self.api.font_sort)(self.config, q.1, 1, std::ptr::null_mut(), &mut result) };
+        let Some(fonts) = (unsafe { set.as_ref() }) else { return Vec::new() };
         let mut out: Vec<FontFile> = Vec::new();
         let mut colored: Vec<FontFile> = Vec::new();
-        for p in self.patterns(set) {
+        for p in Self::patterns(fonts) {
             let sfnt = matches!(self.string(p, FONTFORMAT, 0), Some(b"TrueType" | b"CFF"));
             let color = self.boolean(p, COLOR) == Some(true);
             if !sfnt || (self.boolean(p, OUTLINE) == Some(false) && !color) {
@@ -288,23 +297,26 @@ impl Fontconfig {
         out
     }
 
-    fn patterns(&self, set: *mut FcFontSet) -> impl Iterator<Item = *mut c_void> + '_ {
-        let fonts: &[*mut c_void] = if set.is_null() { &[] } else { unsafe { std::slice::from_raw_parts((*set).fonts, (*set).nfont.max(0) as usize) } };
+    fn patterns(set: &FcFontSet) -> impl Iterator<Item = *mut c_void> + '_ {
+        let fonts: &[*mut c_void] = if set.nfont <= 0 || set.fonts.is_null() { &[] } else { unsafe { std::slice::from_raw_parts(set.fonts, set.nfont as usize) } };
         fonts.iter().copied()
     }
 
     pub fn families(&self) -> Vec<String> {
-        let p = Pattern(self.api, unsafe { (self.api.pattern_create)() });
+        let Some(p) = self.pattern() else { return Vec::new() };
         let os = unsafe { (self.api.object_set_create)() };
-        unsafe {
-            (self.api.add_bool)(p.1, key(OUTLINE), 1);
-            (self.api.object_set_add)(os, key(FAMILY));
-            (self.api.object_set_add)(os, key(FAMILYLANG));
-            (self.api.object_set_add)(os, key(FONTFORMAT));
+        if os.is_null() {
+            return Vec::new();
         }
-        let set = unsafe { (self.api.font_list)(self.config, p.1, os) };
+        let set = unsafe {
+            let ready = (self.api.add_bool)(p.1, key(OUTLINE), 1) != 0 && [FAMILY, FAMILYLANG, FONTFORMAT].iter().all(|obj| (self.api.object_set_add)(os, key(obj)) != 0);
+            let set = ready.then(|| (self.api.font_list)(self.config, p.1, os));
+            (self.api.object_set_destroy)(os);
+            set.filter(|set| !set.is_null())
+        };
+        let Some(set) = set else { return Vec::new() };
         let mut out = Vec::new();
-        for pat in self.patterns(set) {
+        for pat in Self::patterns(unsafe { &*set }) {
             if !matches!(self.string(pat, FONTFORMAT, 0), Some(b"TrueType" | b"CFF")) {
                 continue;
             }
@@ -318,7 +330,6 @@ impl Fontconfig {
         }
         unsafe {
             (self.api.font_set_destroy)(set);
-            (self.api.object_set_destroy)(os);
         }
         out.retain(|s| !s.is_empty());
         out.sort_by_key(|s| s.to_lowercase());

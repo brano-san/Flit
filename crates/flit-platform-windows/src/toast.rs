@@ -6,7 +6,6 @@ use windows::core::{IInspectable, HSTRING};
 use windows::Data::Xml::Dom::XmlDocument;
 use windows::Foundation::TypedEventHandler;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 use windows::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, REG_SZ};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
@@ -115,8 +114,8 @@ fn show(owner: isize, text: &str) -> windows::core::Result<ToastNotification> {
 }
 
 fn work(rx: crossbeam_channel::Receiver<(isize, String)>) {
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    if crate::apartment::enter(crate::apartment::Model::Mta).is_err() {
+        return;
     }
     if !prepare() {
         return;

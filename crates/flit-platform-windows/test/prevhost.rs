@@ -216,7 +216,7 @@ fn the_hole_is_cut_in_the_preview_window_own_coordinates_and_kept_inside_it() {
 #[ignore = "needs a desktop and FLIT_HOLE_FILE, a video or a file with a shell preview handler"]
 fn the_card_hole_shows_what_lies_behind_the_preview() {
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        crate::com_sta();
         let file = std::env::var("FLIT_HOLE_FILE").unwrap();
         let path = FsPath::parse(&file).unwrap();
         let ext = file.rsplit('.').next().unwrap().to_ascii_lowercase();
@@ -260,7 +260,7 @@ fn the_card_hole_shows_what_lies_behind_the_preview() {
 #[ignore = "needs a desktop, about a minute and FLIT_HIDDEN_HANDLER_FILE with its shell preview handler installed"]
 fn a_preview_kept_out_of_sight_comes_back_whole() {
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        crate::com_sta();
         let file = std::env::var("FLIT_HIDDEN_HANDLER_FILE").unwrap();
         let path = FsPath::parse(&file).unwrap();
         let clsid = crate::preview::handler(file.rsplit('.').next().unwrap().as_bytes()).unwrap();
@@ -309,7 +309,7 @@ fn a_preview_kept_out_of_sight_comes_back_whole() {
 #[ignore = "needs a desktop and FLIT_HANDLER_FILE, optionally FLIT_HUNG_HANDLER_FILE, with their shell preview handlers installed"]
 fn installed_handlers_open_or_are_kept_out() {
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        crate::com_sta();
         let _ = CoEnableCallCancellation(None);
         let top = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("flit preview test"), WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 900, 700, None, None, None, None).unwrap();
         let (host, _) = host_window(top, 0xffffff).unwrap();

@@ -400,10 +400,10 @@ fn a_crash_report_without_a_session_only_opens_the_folder() {
 fn operations_longer_than_half_a_second_show_their_duration_in_the_status_block() {
     let mut app = app_at(r"C:\x");
     let (quick, _) = paste(&mut app);
-    app.job_done(quick, None, false, Instant::now());
+    app.job_done(app.tab().id, quick, None, false, Instant::now());
     assert_eq!(app.tab().stats.op, None);
     let (slow, _) = paste(&mut app);
-    app.job_done(slow, None, false, Instant::now() + Duration::from_millis(1500));
+    app.job_done(app.tab().id, slow, None, false, Instant::now() + Duration::from_millis(1500));
     assert!(app.tab().stats.op.is_some_and(|d| d >= Duration::from_millis(1400)));
     assert_eq!(app.bottom_tip(crate::ui::bottom::BottomHit::Elapsed), S::TooltipElapsedOp);
 }
@@ -958,7 +958,7 @@ fn folder_review_defaults_to_merge_and_hides_children_when_the_folder_is_renamed
 fn a_git_transfer_never_offers_a_speed_limit() {
     let mut app = app_at(r"C:\x");
     let job = crate::git::GitJob { id: app.allocate_op_id(), ctl: Default::default() };
-    app.track_git_job(&job, &p(r"C:\x"), "Fetching".into());
+    app.track_git_job(app.tab().id, &job, &p(r"C:\x"), "Fetching".into());
     job.ctl.set_copy_limit_available(true);
     job.ctl.set_copy_limit(5);
     assert!(!app.ops.jobs.menu_keys(0).contains(&S::UiJobCopyLimit));
@@ -1035,7 +1035,7 @@ fn review_short_second_paste_does_not_hide_the_running_transfer() {
 fn tracked_file_jobs_retranslate_titles_without_the_original_operation() {
     let mut app = app_at(r"C:\x");
     let id = app.allocate_op_id();
-    app.track_job(id, &ProviderId::Local, &FileOp::Copy { items: vec![p(r"C:\one"), p(r"C:\two")], dest: p(r"C:\out") }, &OpCtl::default());
+    app.track_job(app.tab().id, id, &ProviderId::Local, &FileOp::Copy { items: vec![p(r"C:\one"), p(r"C:\two")], dest: p(r"C:\out") }, &OpCtl::default());
     let original = crate::i18n::lang();
     for lang in crate::i18n::Lang::ALL {
         crate::i18n::set_lang(lang);
@@ -1050,7 +1050,7 @@ fn git_menu_hit_targets_follow_the_commands_before_and_after_cancellation() {
     use crate::git::{GitEvent, GitOp, GitResult};
     let mut app = app_at(r"C:\x");
     let job = GitJob { id: app.allocate_op_id(), ctl: Default::default() };
-    app.track_git_job(&job, &p(r"C:\x"), "Fetching".into());
+    app.track_git_job(app.tab().id, &job, &p(r"C:\x"), "Fetching".into());
     app.toggle_jobs();
     click(&mut app, |a| Jobs::more_rect(a.ops.jobs.r.rows[0], unscaled));
     assert_eq!(app.ops.jobs.r.menu.len(), app.ops.jobs.menu_keys(0).len());
@@ -1114,4 +1114,23 @@ fn stale_job_rows_are_ignored() {
         assert!(app.ops.jobs.menu_keys(row).is_empty());
     }
     assert!(!ctl.is_cancelled() && !ctl.is_paused());
+}
+
+#[test]
+fn late_replies_from_a_closed_window_cannot_finish_or_prompt_for_the_same_job_id() {
+    let mut first = app_at(r"C:\first");
+    let mut second = App::new(Persisted { path: Location::parse(r"C:\second").unwrap(), ..Default::default() }, Vec::new(), 100_000, false, 1.0, (1000, 600), t0());
+    let tab = first.tab().id;
+    let (id, _) = paste(&mut first);
+    let (other, _) = paste(&mut second);
+    assert_eq!(id, other);
+    assert_ne!(tab, second.tab().id);
+    drop(first);
+    second.on_provider_event(ProviderEvent::Untrashable { tab, id, items: vec![p(r"C:\first\old")] }, t0());
+    assert!(second.asking().is_none());
+    second.on_provider_event(ProviderEvent::OpDone { tab, id, error: Some("late".into()), report: None }, t0());
+    second.job_done(tab, id, None, false, t0());
+    assert_eq!(second.running_jobs(), 1);
+    assert!(second.op_ctl(other).is_some());
+    finish(&mut second, other, None);
 }

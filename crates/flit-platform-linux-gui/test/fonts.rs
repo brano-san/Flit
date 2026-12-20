@@ -184,3 +184,11 @@ fn gnome_like_desktops_still_read_gsettings_and_kde_reads_kdeglobals() {
     let d = desktop_from(Source::Kde, || "[General]\nXftSubPixel=bgr\n".into(), gnome_defaults, &mut Default::default());
     assert_eq!(merged(d.prefs, fc).0, Subpixel::Bgr);
 }
+
+#[test]
+fn empty_font_sets_need_no_storage() {
+    for nfont in [-1, 0, 1] {
+        let set = FcFontSet { nfont, sfont: 0, fonts: std::ptr::null_mut() };
+        assert_eq!(Fontconfig::patterns(&set).count(), 0);
+    }
+}

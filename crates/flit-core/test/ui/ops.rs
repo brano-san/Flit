@@ -3036,3 +3036,33 @@ fn split_plan_checks_the_last_part_and_overflow_before_submission() {
     assert_eq!(crate::segments::part_count(999 * 1024 + 1, 1024), None);
     assert_eq!(crate::segments::part_count(u64::MAX, u64::MAX), Some(1));
 }
+
+#[test]
+fn large_removal_finds_the_directory_at_the_end_only_when_selected() {
+    let mut listing = Listing::default();
+    let items = (0..10_000)
+        .map(|i| {
+            let name = format!("file{i}");
+            listing.push(name.as_bytes(), Meta::default());
+            p(&format!(r"C:\x\{name}"))
+        })
+        .collect::<Vec<_>>();
+    listing.push(b"last", Meta { attrs: attr::DIR, ..Default::default() });
+    let dir = p(r"C:\x");
+    assert!(!selected_directory(&dir, &listing, &items));
+    let mut items = items;
+    items.push(p(r"C:\x\other\last"));
+    assert!(!selected_directory(&dir, &listing, &items));
+    items.push(p(r"C:\X\LAST"));
+    assert!(selected_directory(&dir, &listing, &items));
+}
+
+#[test]
+fn optimistic_removal_matches_the_first_name_with_the_directories_case_rules() {
+    let mut listing = Listing::default();
+    listing.push(b"Foo", Meta::default());
+    listing.push(b"foo", Meta { attrs: attr::DIR, ..Default::default() });
+    assert!(selected_directory(&p("/x"), &listing, &[p("/x/foo")]));
+    assert!(!selected_directory(&p("/x"), &listing, &[p("/x/Foo"), p("/X/foo")]));
+    assert!(!selected_directory(&p(r"C:\x"), &listing, &[p(r"C:\x\foo")]));
+}

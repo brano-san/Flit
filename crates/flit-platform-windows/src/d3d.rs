@@ -10,7 +10,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::thread::ThreadId;
 use windows::core::{Error, Interface, HRESULT, PCSTR};
-use windows::Win32::Foundation::{CloseHandle, E_POINTER, HANDLE, HMODULE};
+use windows::Win32::Foundation::{CloseHandle, E_INVALIDARG, E_POINTER, HANDLE, HMODULE};
 use windows::Win32::Graphics::Direct3D::*;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::DirectComposition::*;
@@ -159,7 +159,8 @@ fn create_device(driver: D3D_DRIVER_TYPE) -> windows::core::Result<(ID3D11Device
 }
 
 fn buffer(device: &ID3D11Device, bytes: usize, bind: D3D11_BIND_FLAG) -> Result<ID3D11Buffer, PlatformError> {
-    let desc = D3D11_BUFFER_DESC { ByteWidth: bytes as u32, Usage: D3D11_USAGE_DYNAMIC, BindFlags: bind.0 as u32, CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32, ..Default::default() };
+    let width = u32::try_from(bytes).map_err(|_| err(E_INVALIDARG.into()))?;
+    let desc = D3D11_BUFFER_DESC { ByteWidth: width, Usage: D3D11_USAGE_DYNAMIC, BindFlags: bind.0 as u32, CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32, ..Default::default() };
     let mut b = None;
     unsafe { device.CreateBuffer(&desc, None, Some(&mut b)).map_err(err)? };
     com_output(b).map_err(err)
@@ -266,11 +267,28 @@ impl D3dRenderer {
         self.draw(list, Some(path)).map_err(|e| self.classify(e))
     }
 
+    fn reserve_instances(&mut self, n: usize) -> Result<(), PlatformError> {
+        if n > self.capacity {
+            let capacity = n.checked_next_power_of_two().ok_or_else(|| err(E_INVALIDARG.into()))?;
+            let bytes = capacity.checked_mul(size_of::<Instance>()).ok_or_else(|| err(E_INVALIDARG.into()))?;
+            let instances = buffer(&self.dev.device, bytes, D3D11_BIND_VERTEX_BUFFER)?;
+            self.instances = instances;
+            self.capacity = capacity;
+        }
+        Ok(())
+    }
+
     fn write<T>(&self, buf: &ID3D11Buffer, data: &[T]) -> Result<(), PlatformError> {
         unsafe {
+            let mut desc = D3D11_BUFFER_DESC::default();
+            buf.GetDesc(&mut desc);
+            let bytes = std::mem::size_of_val(data);
+            if bytes > desc.ByteWidth as usize {
+                return Err(err(E_INVALIDARG.into()));
+            }
             let mut m = D3D11_MAPPED_SUBRESOURCE::default();
             self.dev.ctx.Map(buf, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut m)).map_err(err)?;
-            std::ptr::copy_nonoverlapping(data.as_ptr() as *const u8, m.pData as *mut u8, std::mem::size_of_val(data));
+            std::ptr::copy_nonoverlapping(data.as_ptr() as *const u8, m.pData as *mut u8, bytes);
             self.dev.ctx.Unmap(buf, 0);
         }
         Ok(())
@@ -299,10 +317,7 @@ impl D3dRenderer {
                 self.rtv = rtv;
             }
             let n = list.instances.len();
-            if n > self.capacity {
-                self.capacity = n.next_power_of_two();
-                self.instances = buffer(&self.dev.device, self.capacity * size_of::<Instance>(), D3D11_BIND_VERTEX_BUFFER)?;
-            }
+            self.reserve_instances(n)?;
             if n > 0 {
                 self.write(&self.instances, &list.instances)?;
             }

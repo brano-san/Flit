@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use windows::core::{w, Interface, BSTR, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, RPC_E_CALL_CANCELED, WPARAM};
 use windows::Win32::Foundation::HMODULE;
-use windows::Win32::System::Com::{CoCancelCall, CoEnableCallCancellation, COINIT_MULTITHREADED};
+use windows::Win32::System::Com::{CoCancelCall, CoEnableCallCancellation};
 use windows::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
 use windows::Win32::Graphics::Direct3D10::ID3D10Multithread;
@@ -18,7 +18,7 @@ use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Gdi::{CreateSolidBrush, DeleteObject, FillRect, HDC, HGDIOBJ};
 use windows::Win32::Media::MediaFoundation::*;
-use windows::Win32::System::Com::{CLSIDFromString, CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, STGM_READ, STGM_SHARE_DENY_NONE};
+use windows::Win32::System::Com::{CLSIDFromString, CoCreateInstance, CLSCTX_INPROC_SERVER, CLSCTX_LOCAL_SERVER, STGM_READ, STGM_SHARE_DENY_NONE};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::PropertiesSystem::{IInitializeWithFile, IInitializeWithStream};
 use windows::Win32::UI::Shell::{IInitializeWithItem, IPreviewHandler, IPreviewHandlerVisuals, IShellItem, SHCreateItemFromParsingName, SHCreateStreamOnFileEx};
@@ -205,7 +205,9 @@ pub(crate) fn register(class: PCWSTR, proc: WNDPROC) {
 fn start() -> isize {
     let (tx, rx) = std::sync::mpsc::channel();
     let spawned = std::thread::Builder::new().name("flit-prevhost".into()).spawn(move || unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        if crate::apartment::enter(crate::apartment::Model::Sta).is_err() {
+            return;
+        }
         if let Err(e) = CoEnableCallCancellation(None) {
             tracing::debug!("preview call cancellation: {e}");
         }
@@ -232,8 +234,8 @@ fn start() -> isize {
 }
 
 fn watch() {
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    if crate::apartment::enter(crate::apartment::Model::Mta).is_err() {
+        return;
     }
     loop {
         std::thread::sleep(WATCH_EVERY);

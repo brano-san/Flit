@@ -23,7 +23,7 @@ fn writer_io_probe() {
     tx.send(event.clone()).unwrap();
     drop(tx);
     let mut buf = Vec::with_capacity(256 << 10);
-    let (calls, size) = allocations::count(|| write_loop(&mut buf, hello("abc".into()), rx));
+    let (calls, size) = allocations::count(|| write_loop(&mut buf, hello("abc".into()), rx, &Mutex::default(), &Mutex::default(), MAX_FRAME));
     println!("writer calls={calls} bytes={size} len={}", buf.len());
     assert_eq!(buf.len(), 126873);
     let mut input = buf.as_slice();
@@ -66,7 +66,7 @@ fn queued_frames_flush_in_order_before_the_queue_is_empty() {
     drop(tx);
     let mut out = Output::default();
     let ours = hello("test".into());
-    write_loop(&mut out, ours.clone(), rx);
+    write_loop(&mut out, ours.clone(), rx, &Mutex::default(), &Mutex::default(), MAX_FRAME);
     assert_eq!(out.flushed.len(), 3);
     let mut input = out.bytes.as_slice();
     read_hello(&mut input, &ours).unwrap();
@@ -482,4 +482,53 @@ fn disconnecting_while_a_conflict_is_open_unblocks_the_operation() {
         client.reader.join().unwrap();
         assert_eq!(std::fs::metadata(dir.path().join("dst/a")).unwrap().len(), 2);
     }
+}
+
+#[test]
+fn oversized_reports_send_one_failure_without_undo_and_keep_the_next_operation() {
+    let path = FsPath::parse(&format!("/{}", "x".repeat(200))).unwrap();
+    let (tx, rx) = unbounded();
+    let done = |id| Event::OpDone { id, error: None, items: Vec::new() };
+    tx.send(Event::OpPerformed { id: 1, op: FileOp::Delete(vec![path.clone()]) }).unwrap();
+    tx.send(Event::OpUndo { id: 1, undo: Undo::Unavailable }).unwrap();
+    tx.send(done(1)).unwrap();
+    tx.send(Event::OpUndo { id: 2, undo: Undo::Unavailable }).unwrap();
+    tx.send(Event::OpDone { id: 2, error: None, items: vec![(path.clone(), path.clone())] }).unwrap();
+    tx.send(Event::OpReplaced { id: 3, targets: vec![(path.clone(), None)] }).unwrap();
+    tx.send(done(3)).unwrap();
+    let plan = flit_core::undo::Replay { steps: vec![FileOp::Trash(vec![path])], checks: Vec::new(), recheck_tree: false, captured_ns: None };
+    tx.send(Event::OpUndo { id: 4, undo: Undo::Checked(plan) }).unwrap();
+    tx.send(done(4)).unwrap();
+    tx.send(done(5)).unwrap();
+    drop(tx);
+    let mut out = Vec::new();
+    let ours = hello("test".into());
+    write_loop(&mut out, ours.clone(), rx, &Mutex::default(), &Mutex::default(), 128);
+    let mut input = out.as_slice();
+    read_hello(&mut input, &ours).unwrap();
+    for id in 1..=4 {
+        let event: Event = read_frame(&mut input, &mut Vec::new()).unwrap();
+        assert_eq!(event, Event::OpDone { id, error: Some(S::ErrorsOpsReportTooLarge.en().into()), items: Vec::new() });
+    }
+    assert_eq!(read_frame::<_, Event>(&mut input, &mut Vec::new()).unwrap(), done(5));
+    assert!(input.is_empty());
+}
+
+#[test]
+fn oversized_question_cancels_the_waiter_and_suppresses_late_success() {
+    let ctl = OpCtl::new(None);
+    let ops = Mutex::new(HashMap::from([(8, ctl.clone())]));
+    let (tx, rx) = unbounded();
+    let failure = flit_core::provider::Failure { path: FsPath::parse("/test").unwrap(), error: "x".repeat(256).into(), fatal: false };
+    tx.send(Event::OpFailure { id: 8, failure }).unwrap();
+    tx.send(Event::OpDone { id: 8, error: None, items: Vec::new() }).unwrap();
+    drop(tx);
+    let mut out = Vec::new();
+    let ours = hello("test".into());
+    write_loop(&mut out, ours.clone(), rx, &ops, &Mutex::new(Lang::Ru), 128);
+    assert!(ctl.is_cancelled());
+    let mut input = out.as_slice();
+    read_hello(&mut input, &ours).unwrap();
+    assert_eq!(read_frame::<_, Event>(&mut input, &mut Vec::new()).unwrap(), Event::OpDone { id: 8, error: Some(S::ErrorsOpsReportTooLarge.in_lang(Lang::Ru).into()), items: Vec::new() });
+    assert!(input.is_empty());
 }

@@ -1,6 +1,7 @@
 #![cfg(windows)]
 
 mod access;
+mod apartment;
 pub mod aumid;
 mod busy;
 mod clipboard;
@@ -75,7 +76,7 @@ use flit_platform::{DevicePlatform, FilePlatform, NetworkPlatform, OnClient, Pla
 use windows::core::{w, PCWSTR, PWSTR};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Dwm::{DwmGetCompositionTimingInfo, DWM_TIMING_INFO};
-use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
+use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 use windows::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
 use windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
@@ -129,9 +130,7 @@ pub(crate) fn wheel_lines() -> u32 {
 }
 
 pub(crate) fn com_sta() {
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-    }
+    let _ = apartment::enter(apartment::Model::Sta);
 }
 
 pub(crate) unsafe fn take_pwstr(p: PWSTR) -> Option<Vec<u16>> {

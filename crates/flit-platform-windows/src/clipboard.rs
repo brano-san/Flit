@@ -128,6 +128,9 @@ pub(crate) fn needs_items(paths: &[FsPath]) -> bool {
 }
 
 pub(crate) fn write_items(owner: HWND, paths: &[FsPath], effect: u32) -> bool {
+    if crate::apartment::ensure_ole().is_err() {
+        return false;
+    }
     let data: IDataObject = match crate::context_menu::Pidls::parse_for_ui(paths).and_then(|p| p.ui_object(owner)) {
         Ok(d) => d,
         Err(e) => {
@@ -143,7 +146,12 @@ pub(crate) fn write_items(owner: HWND, paths: &[FsPath], effect: u32) -> bool {
                 let _ = GlobalFree(Some(h));
             }
         }
-        OleSetClipboard(&data).is_ok()
+        if let Err(error) = OleSetClipboard(&data) {
+            tracing::warn!(%error, "OLE clipboard write failed");
+            return false;
+        }
+        crate::apartment::offered_clipboard();
+        true
     }
 }
 

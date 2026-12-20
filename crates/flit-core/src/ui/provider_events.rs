@@ -155,7 +155,7 @@ impl App {
             ProviderEvent::OpConflict { id, conflict, .. } => self.job_conflict(id, conflict),
             ProviderEvent::OpConflicts { id, conflicts, .. } => self.job_conflicts(id, conflicts),
             ProviderEvent::OpFailure { id, failure, .. } => self.job_failure(id, failure),
-            ProviderEvent::Untrashable { id, items, .. } => self.offer_delete(id, items),
+            ProviderEvent::Untrashable { tab, id, items } => self.offer_delete(tab, id, items),
             ProviderEvent::Navigate { tab, path } => {
                 if self.nav.sidebar.places.offline_path(&path) {
                     self.effects.push(Effect::RefreshPlaces);

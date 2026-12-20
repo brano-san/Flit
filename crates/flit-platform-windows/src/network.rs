@@ -177,6 +177,9 @@ pub(crate) fn remembered() -> Vec<(String, String)> {
             }
             let items = std::slice::from_raw_parts(buf.as_ptr() as *const NETRESOURCEW, count as usize);
             for r in items {
+                if r.lpLocalName.is_null() || r.lpRemoteName.is_null() {
+                    continue;
+                }
                 if let (Ok(local), Ok(remote)) = (r.lpLocalName.to_string(), r.lpRemoteName.to_string()) {
                     out.push((local.to_ascii_uppercase(), remote));
                 }

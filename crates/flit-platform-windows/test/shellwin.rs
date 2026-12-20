@@ -46,9 +46,7 @@ fn wait_for<T>(mut f: impl FnMut() -> Option<T>) -> Option<T> {
 
 #[test]
 fn a_registered_flit_window_receives_the_item_the_shell_asks_it_to_select() {
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-    }
+    crate::apartment::enter(crate::apartment::Model::Mta).unwrap();
     let Ok(windows) = (unsafe { CoCreateInstance::<_, IShellWindows>(&ShellWindows, None, CLSCTX_ALL) }) else { return };
     let dir = crate::test_temp().join(format!("flit-shellwin-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -138,9 +136,7 @@ fn a_registered_flit_window_receives_the_item_the_shell_asks_it_to_select() {
 
 #[test]
 fn navigation_reads_paths_id_lists_and_special_folders_and_the_window_flags() {
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-    }
+    crate::apartment::enter(crate::apartment::Model::Mta).unwrap();
     let windows_dir = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
     assert_eq!(navigation_target(&VARIANT::from(BSTR::from(windows_dir.as_str()))), Some(windows_dir.clone()));
     let wide: Vec<u16> = windows_dir.encode_utf16().chain([0]).collect();

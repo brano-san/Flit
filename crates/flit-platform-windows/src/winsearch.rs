@@ -4,7 +4,7 @@ use flit_core::{attr, FsPath, Meta};
 use flit_platform::PlatformError;
 use windows::core::{w, Interface, GUID, HSTRING, PCWSTR};
 use windows::Win32::Foundation::PROPERTYKEY;
-use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::System::Search::{ICondition, IQueryParser, IQueryParserManager, QueryParserManager, SQRO_DONT_SPLIT_WORDS};
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::UI::Shell::{BHID_EnumItems, IEnumShellItems, ISearchFolderItemFactory, IShellItem, IShellItem2, IShellItemArray, SHCreateItemFromParsingName, SHCreateShellItemArrayFromShellItem, SearchFolderItemFactory};
@@ -45,7 +45,7 @@ unsafe fn condition(aqs: &str) -> Result<ICondition, PlatformError> {
 
 pub(crate) fn search(folder: Option<&FsPath>, query: &str, keep_going: &dyn Fn() -> bool, found: &mut dyn FnMut(FsPath, Meta)) -> Result<(), PlatformError> {
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        crate::apartment::enter(crate::apartment::Model::Mta).map_err(err)?;
         let factory: ISearchFolderItemFactory = CoCreateInstance(&SearchFolderItemFactory, None, CLSCTX_INPROC_SERVER).map_err(err)?;
         factory.SetDisplayName(w!("Flit")).map_err(err)?;
         if let Some(f) = folder {
@@ -58,12 +58,7 @@ pub(crate) fn search(folder: Option<&FsPath>, query: &str, keep_going: &dyn Fn()
         let root: IShellItem = factory.GetShellItem().map_err(err)?;
         let items: IEnumShellItems = root.BindToHandler(None, &BHID_EnumItems).map_err(err)?;
         while keep_going() {
-            let mut one = [None];
-            let mut n = 0;
-            if items.Next(&mut one, Some(&mut n)).is_err() || n == 0 {
-                break;
-            }
-            let Some(item) = one[0].take() else { break };
+            let Some(item) = crate::fileops::next_item(&items).map_err(err)? else { break };
             if let Some(path) = item_path(&item) {
                 found(path, meta(&item));
             }

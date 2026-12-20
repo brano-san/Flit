@@ -10,3 +10,5 @@ saved_file = "L’élément {original} est toujours disponible à l’emplacemen
 undo_system = "Le système a effectué l’opération. Le résultat n’a pas pu être vérifié."
 undo_stamp = "Flit n’a pas pu lire l’identité du fichier nécessaire pour annuler ou rétablir cette opération."
 undo_failed = "Flit n’a pas pu annuler ou rétablir entièrement l’opération"
+report_too_large = "Le rapport de l’opération est trop volumineux pour être transmis."
+delete_inventory_limit = "Ce dossier contient trop d’éléments pour une suppression définitive avec récupération après incident. La limite est de {count} éléments et l’inventaire doit faire moins de {mib} Mio."

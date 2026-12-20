@@ -9,3 +9,15 @@ fn oversized_archive_sizes_do_not_overflow_addition_progress() {
     assert_eq!(progress.stage, Stage::Running);
     assert_eq!((progress.total_items, progress.total_bytes), (u64::MAX, u64::MAX));
 }
+
+#[test]
+fn short_tar_source_stops_before_the_next_member() {
+    let mut builder = tar::Builder::new(Vec::new());
+    let mut attempted = Vec::new();
+    let result = [("first", "short", 1024), ("second", "ok", 2)].into_iter().try_for_each(|(name, data, size)| {
+        attempted.push(name);
+        append_tar_file(&mut builder, &mut tar::Header::new_gnu(), name, data.as_bytes(), size)
+    });
+    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+    assert_eq!(attempted, ["first"]);
+}

@@ -12,7 +12,7 @@ use crate::location::{Location, ProviderId};
 use crate::name;
 use crate::open::OpenTarget;
 use crate::path::FsPath;
-use crate::provider::{Conflict, Failure, FileOp, OpCtl, OpId, OpProgress, PlatformErrorKind, Recover, Resolve, Stage};
+use crate::provider::{Conflict, Failure, FileOp, OpCtl, OpId, OpProgress, PlatformErrorKind, Recover, Resolve, Stage, TabId};
 use crate::git::{GitIndexLock, GitJob, GitPhase, GitProgress};
 use crate::render::Rect;
 use crate::text::{FontFamily, FontStyle, Gfx, TextBackend};
@@ -115,6 +115,7 @@ pub enum JobState {
 }
 
 struct Job {
+    tab: TabId,
     id: OpId,
     kind: JobKind,
     dest: Option<Location>,
@@ -458,20 +459,20 @@ fn can_delete_instead(ask: &Ask) -> bool {
 }
 
 impl App {
-    pub(super) fn track_job(&mut self, id: OpId, provider: &ProviderId, op: &FileOp, ctl: &OpCtl) {
+    pub(super) fn track_job(&mut self, tab: TabId, id: OpId, provider: &ProviderId, op: &FileOp, ctl: &OpCtl) {
         if let Some((summary, dest)) = FileJob::describe(provider, op) {
-            self.track_job_kind(id, JobKind::File(summary), dest, ctl);
+            self.track_job_kind(tab, id, JobKind::File(summary), dest, ctl);
         }
     }
 
-    pub(super) fn track_git_job(&mut self, job: &GitJob, dir: &FsPath, title: String) {
-        self.track_job_kind(job.id, JobKind::Git { title, phase: None, lock: None, lock_error: None }, Some(Location::from_local(dir.clone())), &job.ctl);
+    pub(super) fn track_git_job(&mut self, tab: TabId, job: &GitJob, dir: &FsPath, title: String) {
+        self.track_job_kind(tab, job.id, JobKind::Git { title, phase: None, lock: None, lock_error: None }, Some(Location::from_local(dir.clone())), &job.ctl);
     }
 
-    fn track_job_kind(&mut self, id: OpId, kind: JobKind, dest: Option<Location>, ctl: &OpCtl) {
+    fn track_job_kind(&mut self, tab: TabId, id: OpId, kind: JobKind, dest: Option<Location>, ctl: &OpCtl) {
         let created = Instant::now();
         let started = matches!(kind, JobKind::Git { .. }).then_some(created);
-        let job = Job { id, kind, dest, ctl: ctl.clone(), state: JobState::Running, progress: OpProgress::default(), asking: false, erred: false, created, started, finished: None, mark: None, speed: 0.0, samples: VecDeque::new() };
+        let job = Job { tab, id, kind, dest, ctl: ctl.clone(), state: JobState::Running, progress: OpProgress::default(), asking: false, erred: false, created, started, finished: None, mark: None, speed: 0.0, samples: VecDeque::new() };
         if let Some(k) = self.ops.jobs.list.iter().position(|j| j.state != JobState::Running).filter(|_| self.ops.jobs.list.len() >= MAX_JOBS) {
             self.ops.jobs.list.remove(k);
         }
@@ -676,7 +677,10 @@ impl App {
         self.dirty = true;
     }
 
-    pub(super) fn job_done(&mut self, id: OpId, error: Option<&str>, cancelled: bool, now: Instant) {
+    pub(super) fn job_done(&mut self, tab: TabId, id: OpId, error: Option<&str>, cancelled: bool, now: Instant) {
+        if !self.pending_op(tab, id) && !self.ops.jobs.list.iter().any(|j| j.id == id && j.tab == tab) {
+            return;
+        }
         let asked = |a: &Ask| a.of_job(id);
         if self.dialogs.asks.front().is_some_and(asked) {
             self.dialogs.all = false;
@@ -740,8 +744,8 @@ impl App {
         self.push_ask(Ask::Confirm(op, provider));
     }
 
-    pub(super) fn offer_delete(&mut self, id: OpId, items: Vec<FsPath>) {
-        if items.is_empty() || self.job_mut(id).is_some_and(|j| j.ctl.is_cancelled()) {
+    pub(super) fn offer_delete(&mut self, tab: TabId, id: OpId, items: Vec<FsPath>) {
+        if items.is_empty() || self.job_mut(id).is_none_or(|j| j.tab != tab || j.state != JobState::Running || j.ctl.is_cancelled()) {
             return;
         }
         self.push_ask(Ask::Untrashable(items));

@@ -199,6 +199,7 @@ impl V {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Arg {
+    UnixFd,
     S(String),
     I(i64),
     D(f64),
@@ -862,7 +863,8 @@ unsafe fn read(api: &Api, it: &mut Iter) -> Vec<Arg> {
         out.push(match t as u8 {
             b's' | b'o' | b'g' => Arg::S(text(get::<usize>(api, it) as *const c_char)),
             b'i' => Arg::I(get::<i32>(api, it).into()),
-            b'u' | b'b' | b'h' => Arg::I(get::<u32>(api, it).into()),
+            b'h' => Arg::UnixFd,
+            b'u' | b'b' => Arg::I(get::<u32>(api, it).into()),
             b'n' => Arg::I(get::<i16>(api, it).into()),
             b'q' => Arg::I(get::<u16>(api, it).into()),
             b'y' => Arg::I(get::<u8>(api, it).into()),

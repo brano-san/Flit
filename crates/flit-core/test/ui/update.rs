@@ -89,7 +89,7 @@ fn skipped_version_is_remembered_and_only_the_start_up_check_honours_it() {
 fn running_file_operations_hold_the_install_back() {
     let mut a = app();
     let op = FileOp::Copy { items: vec![FsPath::parse(r"C:\Work\a.txt").unwrap()], dest: FsPath::parse(r"D:\").unwrap() };
-    a.track_job(1, &ProviderId::Local, &op, &OpCtl::default());
+    a.track_job(a.tab().id, 1, &ProviderId::Local, &op, &OpCtl::default());
     a.on_update(found(false, Some("9.0.0")));
     a.drain_effects().for_each(drop);
     key(&mut a, Key::Enter);
@@ -97,7 +97,7 @@ fn running_file_operations_hold_the_install_back() {
     assert!(requests(&mut a).is_empty(), "nothing downloads while a copy runs");
     let f = a.dialogs.form.as_ref().unwrap();
     assert!(f.error && f.note == crate::trn!(P::UpdateDialogJobs, 1), "{}", f.note);
-    a.job_done(1, None, false, Instant::now());
+    a.job_done(a.tab().id, 1, None, false, Instant::now());
     key(&mut a, Key::Enter);
     assert_eq!(stage(&a), Some(Stage::Busy));
     assert_eq!(requests(&mut a), vec![UpdateRequest::Install(release("9.0.0"))]);

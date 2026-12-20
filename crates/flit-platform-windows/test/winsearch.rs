@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn queries_parse_into_conditions() {
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        crate::apartment::enter(crate::apartment::Model::Mta).unwrap();
         for q in ["kind:music", "author:\"Ann\" size:>1MB", "report datemodified:today"] {
             assert!(condition(q).is_ok(), "{q}");
         }

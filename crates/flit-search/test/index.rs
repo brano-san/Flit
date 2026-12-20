@@ -615,3 +615,26 @@ fn distant_neighbor_swaps_and_partial_repairs_keep_inverse_ranks() {
         }
     }
 }
+
+#[test]
+fn unchanged_records_skip_touch_but_orphans_and_revivals_do_not() {
+    let mut v = volume();
+    let file = rec(7, 5, "file", false);
+    v.upsert(&file);
+    assert!(v.commit());
+    v.upsert(&file);
+    v.upsert(&rec(5, 5, ".", true));
+    assert!(!v.commit());
+    v.remove(7);
+    v.upsert(&file);
+    assert!(v.commit());
+    assert!(v.knows(7));
+    let orphan = rec(8, 9, "orphan", false);
+    v.upsert(&orphan);
+    v.commit();
+    v.upsert(&orphan);
+    assert_eq!(v.pending(), 1);
+    v.upsert(&rec(9, 5, "parent", true));
+    v.commit();
+    assert_eq!(v.parents[v.lookup(8).unwrap() as usize], v.lookup(9).unwrap());
+}

@@ -74,8 +74,22 @@ pub fn file<P: ProfilePlatform>() -> Option<PathBuf> {
     P::config_dir().map(|d| d.join("settings.json"))
 }
 
-pub fn read(path: &Path) -> Option<String> {
-    std::fs::read_to_string(path).ok()
+pub fn read(path: &Path) -> std::io::Result<Option<String>> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+pub fn load(path: Option<&Path>) -> (Option<String>, Doc) {
+    match path.map_or(Ok(None), read) {
+        Ok(text) => {
+            let doc = text.as_deref().map(settings::parse).unwrap_or_default();
+            (text, doc)
+        }
+        Err(error) => (None, Doc { broken: true, problems: vec![error.to_string()], ..Doc::default() }),
+    }
 }
 
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -140,6 +154,7 @@ fn locked(c: &Mutex<ThumbCache>) -> std::sync::MutexGuard<'_, ThumbCache> {
 
 fn work<P: ProfilePlatform>(path: Option<PathBuf>, cache: Option<Arc<Mutex<ThumbCache>>>, integrate: Option<Integrate>, first: String, jobs: Receiver<Job>, replies: Sender<Reply>, wake: Wake) {
     let mut last = first;
+    let mut writable = true;
     let reply = |r: Reply| {
         let _ = replies.send(r);
         wake();
@@ -150,7 +165,7 @@ fn work<P: ProfilePlatform>(path: Option<PathBuf>, cache: Option<Arc<Mutex<Thumb
         let newest_write = batch.iter().rposition(|j| matches!(j, Job::Write(_)));
         for (k, job) in batch.into_iter().enumerate() {
             match job {
-                Job::Write(_) if Some(k) != newest_write => {}
+                Job::Write(_) if !writable || Some(k) != newest_write => {}
                 Job::Write(text) => {
                     if let Some(p) = path.as_deref() {
                         match write_atomic(p, text.as_bytes()) {
@@ -165,13 +180,23 @@ fn work<P: ProfilePlatform>(path: Option<PathBuf>, cache: Option<Arc<Mutex<Thumb
                 Job::SaveState(path, saved) => crate::state::save_to(&path, &saved),
                 Job::Backup => {
                     if let Some(p) = &path {
-                        let _ = std::fs::copy(p, backup_path(p));
+                        if let Err(error) = std::fs::read(p).and_then(|bytes| write_atomic(&backup_path(p), &bytes)) {
+                            writable = false;
+                            tracing::warn!(%error, path = %p.display(), "settings backup failed, keeping changes in memory for this session");
+                            reply(Reply::SaveFailed(error.to_string()));
+                        }
                     }
                 }
                 Job::Check => {
-                    if let Some(text) = path.as_deref().and_then(read).filter(|t| *t != last) {
-                        last.clone_from(&text);
-                        reply(Reply::Changed(text));
+                    if let Some(p) = &path {
+                        match read(p) {
+                            Ok(Some(text)) if text != last => {
+                                last.clone_from(&text);
+                                reply(Reply::Changed(text));
+                            }
+                            Err(error) => tracing::warn!(%error, path = %p.display(), "cannot read settings"),
+                            _ => {}
+                        }
                     }
                 }
                 #[cfg(target_os = "linux")]

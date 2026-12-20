@@ -976,6 +976,7 @@ impl WindowSystem for Win32 {
     }
 
     fn run<H: WindowHandler<Self>>(self, first: Option<WindowOptions>, tray: Option<flit_platform::tray::Tray>, handler: H) -> Result<(), PlatformError> {
+        let _ole = crate::apartment::OleGuard;
         unsafe {
             let wc = WNDCLASSEXW {
                 cbSize: size_of::<WNDCLASSEXW>() as u32,

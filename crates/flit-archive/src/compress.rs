@@ -328,6 +328,16 @@ fn write_tar<W: Write>(w: W, sources: &[Source], job: &Job) -> Result<W, Platfor
     t.into_inner().map_err(write_error)
 }
 
+fn append_tar_file<W: Write>(t: &mut tar::Builder<W>, header: &mut tar::Header, name: &str, reader: impl Read, size: u64) -> io::Result<()> {
+    header.set_size(size);
+    let mut body = reader.take(size);
+    t.append_data(header, name, &mut body)?;
+    if body.limit() != 0 {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    Ok(())
+}
+
 fn tar_entries<W: Write>(t: &mut tar::Builder<W>, sources: &[Source], job: &Job) -> Result<(), PlatformError> {
     for s in sources {
         if job.cancelled() {
@@ -342,8 +352,7 @@ fn tar_entries<W: Write>(t: &mut tar::Builder<W>, sources: &[Source], job: &Job)
                 continue;
             };
             let size = file.metadata().map_or(s.size, |m| m.len());
-            h.set_size(size);
-            t.append_data(&mut h, &s.name, Progress { inner: file.take(size), job }).map_err(write_error)?;
+            append_tar_file(t, &mut h, &s.name, Progress { inner: file, job }, size).map_err(write_error)?;
         }
         job.update(|p| p.items += 1);
     }

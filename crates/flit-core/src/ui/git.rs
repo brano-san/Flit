@@ -286,7 +286,7 @@ impl App {
                     GitResult::Failed { error, .. } => Some(error.as_str()),
                     _ => None,
                 };
-                self.job_done(id, error, matches!(result, GitResult::Cancelled | GitResult::CancelledWithLock(_)), now);
+                self.job_done(tab, id, error, matches!(result, GitResult::Cancelled | GitResult::CancelledWithLock(_)), now);
                 match result {
                     GitResult::Success => self.on_git(GitEvent::Done { tab, op, error: None, url: None }),
                     GitResult::Failed { error, auth: Some((dir, github)) } => self.on_git(GitEvent::AuthFailed { tab, dir, op, error, github }),
@@ -372,7 +372,7 @@ impl App {
                 GitOp::Clone { url } => crate::tr!(S::GitOpCloningName, name = crate::git::repo_name(url).unwrap_or_default()),
                 _ => started_text(&op),
             };
-            self.track_git_job(&job, &dir, title);
+            self.track_git_job(tab, &job, &dir, title);
             GitRequest::RunTracked { tab, dir, op, job }
         } else {
             GitRequest::Run { tab, dir, op }

@@ -75,15 +75,23 @@ impl PipeConn {
             }
         }
         let mut n = 0u32;
-        if unsafe { WaitForSingleObject(self.event.0, wait_ms(timeout)) } != WAIT_OBJECT_0 {
+        let wait = unsafe { WaitForSingleObject(self.event.0, wait_ms(timeout)) };
+        let failed = (wait == WAIT_FAILED).then(io::Error::last_os_error);
+        if wait != WAIT_OBJECT_0 {
             unsafe {
                 let _ = CancelIoEx(h, Some(&ov));
-                let _ = GetOverlappedResult(h, &ov, &mut n, true);
             }
-            return Err(io::ErrorKind::TimedOut.into());
         }
-        unsafe { GetOverlappedResult(h, &ov, &mut n, false) }.map_err(io_err)?;
-        Ok(n as usize)
+        let result = unsafe { GetOverlappedResult(h, &ov, &mut n, wait != WAIT_OBJECT_0) };
+        completion(result, n, wait, failed)
+    }
+}
+
+fn completion(result: windows::core::Result<()>, n: u32, wait: WAIT_EVENT, failed: Option<io::Error>) -> io::Result<usize> {
+    match result {
+        Ok(()) => Ok(n as usize),
+        Err(e) if wait == WAIT_TIMEOUT && e.code() == ERROR_OPERATION_ABORTED.to_hresult() => Err(io::ErrorKind::TimedOut.into()),
+        Err(e) => Err(failed.unwrap_or_else(|| io_err(e))),
     }
 }
 
