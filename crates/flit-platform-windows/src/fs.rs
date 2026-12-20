@@ -390,6 +390,10 @@ fn query_records(first: bool, record: &mut DirectoryRecord, mut query: impl FnMu
 
 type EntryVisit<'a> = dyn FnMut(&[u16], Meta, u64, i64, bool) + 'a;
 
+pub(crate) fn each_id_entry(buf: &[u64], used: usize, visit: &mut EntryVisit) -> Result<(), FsError> {
+    each_entry(buf, used, DirectoryRecord::WithId, visit)
+}
+
 fn each_entry(buf: &[u64], used: usize, record: DirectoryRecord, f: &mut EntryVisit) -> Result<(), FsError> {
     let invalid = || fs_error(ERROR_INVALID_DATA);
     let name_offset = match record {

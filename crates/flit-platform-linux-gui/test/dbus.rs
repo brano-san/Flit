@@ -227,3 +227,50 @@ fn dbus_uses_the_same_initialized_api_for_all_callers() {
     let second = std::thread::spawn(|| load().unwrap()).join().unwrap();
     assert!(std::ptr::eq(first, second));
 }
+
+#[test]
+fn failed_writes_discard_the_message_and_abandon_only_unfinished_containers() {
+    use crate::atspi::V;
+    use std::cell::{Cell, RefCell};
+
+    thread_local! {
+        static FAIL: Cell<usize> = const { Cell::new(0) };
+        static TRACE: RefCell<String> = const { RefCell::new(String::new()) };
+    }
+
+    fn step(op: char) -> u32 {
+        TRACE.with_borrow_mut(|trace| {
+            trace.push(op);
+            u32::from(trace.len() != FAIL.get())
+        })
+    }
+
+    unsafe extern "C" fn open(_: *mut Iter, _: c_int, _: *const c_char, _: *mut Iter) -> u32 {
+        step('o')
+    }
+    unsafe extern "C" fn close(_: *mut Iter, _: *mut Iter) -> u32 {
+        step('c')
+    }
+    unsafe extern "C" fn basic(_: *mut Iter, _: c_int, _: *const c_void) -> u32 {
+        step('b')
+    }
+    unsafe extern "C" fn abandon(_: *mut Iter, _: *mut Iter) {
+        step('a');
+    }
+
+    let Some(mut api) = Api::load() else { return };
+    api.open_container = open;
+    api.close_container = close;
+    api.iter_append_basic = basic;
+    api.abandon_container = abandon;
+    let values = [V::Props(vec![("key".into(), V::U(42))]), V::B(true)];
+    for (fail, expected) in ["oobobcccb", "o", "ooa", "oobaa", "ooboaa", "oobobaaa", "oobobcaa", "oobobcca", "oobobccc", "oobobcccb"].into_iter().enumerate() {
+        FAIL.set(fail);
+        let message = unsafe {
+            let raw = (api.new_signal)(c"/test".as_ptr(), c"org.flit.Test".as_ptr(), c"Changed".as_ptr());
+            Message::encode(&api, raw, "", &values)
+        };
+        assert_eq!(message.is_some(), fail == 0);
+        assert_eq!(TRACE.take(), expected);
+    }
+}

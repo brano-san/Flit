@@ -146,9 +146,17 @@ pub(crate) struct FrameSync {
     pub composition: RefCell<Option<crate::d3d::Composition>>,
 }
 
+#[derive(Default)]
+struct OpenQueue {
+    pending: RefCell<VecDeque<WindowOptions>>,
+    posted: Cell<bool>,
+    draining: Cell<bool>,
+}
+
 pub struct Win32Window {
     id: WindowId,
     hub: HWND,
+    opens: Rc<OpenQueue>,
     hwnd: Cell<HWND>,
     redraw: Cell<bool>,
     size: Cell<(u32, u32)>,
@@ -165,10 +173,11 @@ pub struct Win32Window {
 }
 
 impl Win32Window {
-    fn new(id: WindowId, hub: HWND) -> Self {
+    fn new(id: WindowId, hub: HWND, opens: Rc<OpenQueue>) -> Self {
         Self {
             id,
             hub,
+            opens,
             hwnd: Cell::new(HWND::default()),
             redraw: Cell::new(true),
             size: Cell::new((0, 0)),
@@ -341,10 +350,11 @@ impl WindowControls for Win32Window {
     }
 
     fn open_window(&self, opts: WindowOptions) {
-        let p = Box::into_raw(Box::new(opts));
-        unsafe {
-            if PostMessageW(Some(self.hub), WM_OPEN_WINDOW, WPARAM(0), LPARAM(p as isize)).is_err() {
-                drop(Box::from_raw(p));
+        self.opens.pending.borrow_mut().push_back(opts);
+        if !self.opens.posted.replace(true) {
+            if let Err(e) = unsafe { PostMessageW(Some(self.hub), WM_OPEN_WINDOW, WPARAM(0), LPARAM(0)) } {
+                self.opens.posted.set(false);
+                tracing::error!("cannot post window request: {e}");
             }
         }
     }
@@ -634,6 +644,7 @@ type WindowNodes<H> = Rc<Vec<Rc<Node<H>>>>;
 
 struct Shared<H> {
     handler: RefCell<H>,
+    opens: Rc<OpenQueue>,
     nodes: RefCell<WindowNodes<H>>,
     dead: RefCell<Vec<Rc<Node<H>>>>,
     woken: Cell<bool>,
@@ -748,10 +759,29 @@ impl<H: WindowHandler<Win32>> Shared<H> {
         }
     }
 
+    fn drain_opens(&self) {
+        self.drain_opens_with(|opts| {
+            if let Err(e) = unsafe { self.open(opts) } {
+                tracing::error!("cannot open window: {e}");
+            }
+        });
+    }
+
+    fn drain_opens_with(&self, mut open: impl FnMut(WindowOptions)) {
+        if self.opens.posted.get() || self.opens.pending.borrow().is_empty() || self.handler.try_borrow_mut().is_err() || self.opens.draining.replace(true) {
+            return;
+        }
+        while !self.opens.posted.get() {
+            let Some(opts) = self.opens.pending.borrow_mut().pop_front() else { break };
+            open(opts);
+        }
+        self.opens.draining.set(false);
+    }
+
     unsafe fn open(&self, opts: WindowOptions) -> Result<(), PlatformError> {
         let id = self.next_id.get();
         self.next_id.set(id + 1);
-        let node = Rc::new(Node { window: Win32Window::new(id, self.hub), queue: RefCell::default(), ready: Cell::new(false), shared: self });
+        let node = Rc::new(Node { window: Win32Window::new(id, self.hub, self.opens.clone()), queue: RefCell::default(), ready: Cell::new(false), shared: self });
         let sys = GetDpiForSystem() as f32 / 96.0;
         let title = wide(&opts.title);
         let hidden = crate::d3d::hidden();
@@ -882,10 +912,7 @@ unsafe extern "system" fn hub_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             DEFERRED_WAKE.set(Some(hwnd));
             LRESULT(0)
         }
-        None if msg == WM_OPEN_WINDOW => {
-            drop(Box::from_raw(lp.0 as *mut WindowOptions));
-            LRESULT(0)
-        }
+        None if msg == WM_OPEN_WINDOW => LRESULT(0),
         None if msg == WM_CLOSE => {
             HUB_QUIT.set(true);
             LRESULT(0)
@@ -936,14 +963,8 @@ unsafe fn hub_dispatch<H: WindowHandler<Win32>>(ctx: *const (), msg: u32, wp: WP
     if msg != WM_OPEN_WINDOW {
         return false;
     }
-    if sh.handler.try_borrow_mut().is_err() {
-        let _ = PostMessageW(Some(sh.hub), WM_OPEN_WINDOW, WPARAM(0), lp);
-        return true;
-    }
-    let opts = *Box::from_raw(lp.0 as *mut WindowOptions);
-    if let Err(e) = sh.open(opts) {
-        tracing::error!("cannot open window: {e}");
-    }
+    sh.opens.posted.set(false);
+    sh.drain_opens();
     true
 }
 
@@ -988,6 +1009,7 @@ impl WindowSystem for Win32 {
             RegisterClassExW(&wc);
             let shared = Shared {
                 handler: RefCell::new(handler),
+                opens: Rc::default(),
                 nodes: RefCell::default(),
                 dead: RefCell::default(),
                 woken: Cell::new(false),
@@ -1054,6 +1076,7 @@ unsafe fn message_loop<H: WindowHandler<Win32>>(sh: &Shared<H>) -> Result<(), Pl
         if !pump(&mut msg) && sh.nodes().is_empty() {
             return Ok(());
         }
+        sh.drain_opens();
         if let Some((icon, tray)) = &sh.tray {
             icon.refresh(tray, crate::tray::Refresh::Normal);
         }

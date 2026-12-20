@@ -186,10 +186,11 @@ fn content_type_results_are_freed_even_if_conversion_is_unknown() {
             FREED.fetch_add(1, Ordering::Relaxed);
         }
     }
-    let api = ContentApi { guess, mime, free, _gio: 0, _glib: 0 };
+    let library = || libloading::os::unix::Library::this().into();
+    let mut api = ContentApi { gio: Gio { guess, mime, _library: library() }, glib: Glib { free, _library: library() } };
     assert_eq!(content_mime_with(b"image bytes", Some(&api)).as_deref(), Some("image/png"));
     assert_eq!(FREED.load(Ordering::Relaxed), 2);
-    let api = ContentApi { mime: unknown, ..api };
+    api.gio.mime = unknown;
     assert_eq!(content_mime_with(b"image bytes", Some(&api)), None);
     assert_eq!(FREED.load(Ordering::Relaxed), 3);
 }

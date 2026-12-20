@@ -169,14 +169,9 @@ fn pump(api: &Api, conn: *mut c_void, waiting: &mut Vec<u32>, held: &mut Vec<*mu
 fn call(api: &Api, conn: *mut c_void, to: &(String, String), member: &str, values: &[V]) -> u32 {
     unsafe {
         let msg = (api.new_method_call)(CString::new(to.0.clone()).unwrap().as_ptr(), CString::new(to.1.clone()).unwrap().as_ptr(), c"org.gtk.vfs.MountOperation".as_ptr(), CString::new(member).unwrap().as_ptr());
-        let mut it = Iter::new();
-        (api.iter_init_append)(msg, &mut it);
-        for v in values {
-            put(api, &mut it, "", v);
-        }
+        let msg = Message::encode(api, msg, "", values).unwrap();
         let mut serial = 0;
-        assert!((api.send)(conn, msg, &mut serial) != 0);
-        (api.unref)(msg);
+        assert!((api.send)(conn, msg.as_ptr(), &mut serial) != 0);
         serial
     }
 }

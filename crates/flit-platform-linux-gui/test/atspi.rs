@@ -83,8 +83,7 @@ fn the_private_settings_read_reply_unwraps_both_variants_and_preserves_empty() {
                     assert_eq!(args(api, message), vec![Arg::S(GNOME_WM.to_owned()), Arg::S("button-layout".to_owned())]);
                     let reply = (api.new_return)(message);
                     let value = if answered == 0 { "close:" } else { "" };
-                    conn.append(reply, &[V::Var(Box::new(V::Var(Box::new(V::S(value.to_owned())))))]);
-                    conn.send(reply);
+                    conn.send(reply, &[V::Var(Box::new(V::Var(Box::new(V::S(value.to_owned())))))]);
                     conn.flush();
                     answered += 1;
                 }
@@ -502,9 +501,9 @@ fn unix_fds_keep_their_argument_position_without_becoming_integers() {
         assert!(!msg.is_null());
         let mut it = Iter::new();
         (api.iter_init_append)(msg, &mut it);
-        basic(api, &mut it, b'i', 7i32);
-        basic(api, &mut it, b'h', file.as_raw_fd());
-        basic(api, &mut it, b'i', 9i32);
+        for (kind, value) in [(b'i', 7), (b'h', file.as_raw_fd()), (b'i', 9)] {
+            assert_ne!((api.iter_append_basic)(&mut it, kind.into(), std::ptr::from_ref(&value).cast()), 0);
+        }
         let decoded = args(api, msg);
         (api.unref)(msg);
         decoded

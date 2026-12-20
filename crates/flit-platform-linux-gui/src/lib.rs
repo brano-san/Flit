@@ -59,7 +59,7 @@ mod temp;
 mod frame;
 
 pub use fonts::prefetch as prefetch_fonts;
-pub use gl::{GlDevice, GlRenderer};
+pub use gl::{GlDevice, GlRenderer, PreparedGlDevice};
 pub use thumb::decode_webp;
 pub use window::{LinuxWaker, LinuxWindow, LinuxWindows};
 
@@ -283,19 +283,26 @@ fn handle_error(e: impl std::fmt::Display) -> PlatformError {
 
 impl Renderer for LinuxRenderer {
     type Window = LinuxWindow;
+    type PreparedDevice = PreparedGlDevice;
     type Device = GlDevice;
 
-    fn device(software: bool) -> Result<GlDevice, PlatformError> {
+    fn activate(prepared: PreparedGlDevice) -> GlDevice {
+        prepared.activate()
+    }
+
+    fn prepare(software: bool) -> Result<PreparedGlDevice, PlatformError> {
         if software {
             return Err(PlatformError::new(-1, "OpenGL ES has no separate software device, Mesa picks the driver for the display"));
         }
         let display = window::display().ok_or_else(|| PlatformError::new(-1, "no display connection"))?;
-        GlDevice::new(display.display_handle().map_err(handle_error)?.as_raw())
+        let handle = display.display_handle().map_err(handle_error)?;
+        unsafe { PreparedGlDevice::from_live_display(handle.as_raw()) }
     }
 
     fn new(device: &GlDevice, window: &LinuxWindow, atlas_size: u32) -> Result<Self, PlatformError> {
         let raw = window.winit().clone();
-        let gl = GlRenderer::new(device, raw.window_handle().map_err(handle_error)?.as_raw(), window.size(), atlas_size)?;
+        let handle = raw.window_handle().map_err(handle_error)?;
+        let gl = unsafe { GlRenderer::from_live_window(device, handle.as_raw(), window.size(), atlas_size)? };
         if let Err(e) = gl.set_swap_interval(if window.is_wayland() { 0 } else { 1 }) {
             tracing::warn!("swap interval: {e:?}");
         }

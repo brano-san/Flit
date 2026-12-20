@@ -135,7 +135,7 @@ struct FcFontSet {
 }
 
 crate::symbols::library_api! {
-    struct Api from c"libfontconfig.so.1" {
+    struct Api from ["libfontconfig.so.1"] with libc::RTLD_NODELETE {
         init = c"FcInitLoadConfigAndFonts": fn() -> *mut c_void;
         pattern_create = c"FcPatternCreate": fn() -> *mut c_void;
         pattern_destroy = c"FcPatternDestroy": fn(*mut c_void);

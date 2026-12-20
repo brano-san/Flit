@@ -4,7 +4,6 @@ use std::process::Command;
 use windows::Win32::Foundation::S_OK;
 use windows::Win32::Graphics::Gdi::{CreateCompatibleDC, CreateDIBSection, DeleteDC, GdiFlush, SelectObject, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS};
 use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
-use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 
 const WIDTH: usize = 640;
 const HEIGHT: usize = 360;
@@ -15,7 +14,7 @@ struct MediaThread;
 
 impl MediaThread {
     unsafe fn start() -> Self {
-        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
+        crate::apartment::enter(crate::apartment::Model::Sta).unwrap();
         let thread = Self;
         start_mf().unwrap();
         thread
@@ -28,18 +27,19 @@ impl Drop for MediaThread {
             if MF.replace(false) {
                 MFShutdown().unwrap();
             }
-            CoUninitialize();
         }
     }
 }
 
-struct TestEngine(IMFMediaEngine);
-
-impl Drop for TestEngine {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = self.0.Shutdown();
-        }
+#[test]
+fn dropping_a_player_shuts_down_the_engine_even_with_another_reference() {
+    unsafe {
+        let _thread = MediaThread::start();
+        let player = create_player(None, false, None).unwrap();
+        let engine = player.engine.clone();
+        engine.SetVolume(0.25).unwrap();
+        drop(player);
+        assert_eq!(engine.SetVolume(0.5).unwrap_err().code(), MF_E_SHUTDOWN);
     }
 }
 
@@ -170,8 +170,8 @@ fn transferred_preview_matches_reference() {
         for clip in CLIPS {
             let path = FsPath::parse(&fixture(clip).to_string_lossy()).unwrap();
             let expected = reference(clip);
-            let player = TestEngine(create_engine(None, true, Some(&gpu)).unwrap());
-            let engine = &player.0;
+            let player = create_player(None, true, Some(&gpu)).unwrap();
+            let engine = &player.engine;
             load_media(engine, &path, 0.25).unwrap();
             assert!((engine.GetVolume() - 0.25).abs() < 0.0001);
             engine.Load().unwrap();
@@ -223,16 +223,16 @@ unsafe fn legacy_window_frame(path: &FsPath, rect: Option<Rect>) -> Vec<u8> {
     let window = TestWindow::new();
     let (child, _) = host_window(window.0, 0).unwrap();
     place(child, rect);
-    let player = TestEngine(create_engine(Some(child), true, None).unwrap());
-    load_media(&player.0, path, 0.0).unwrap();
-    player.0.Load().unwrap();
+    let player = create_player(Some(child), true, None).unwrap();
+    load_media(&player.engine, path, 0.0).unwrap();
+    player.engine.Load().unwrap();
     wait_for("legacy video preroll", || {
-        if let Ok(error) = player.0.GetError() {
+        if let Ok(error) = player.engine.GetError() {
             panic!("legacy playback error {}", error.GetErrorCode());
         }
-        (player.0.GetReadyState() >= 2).then_some(())
+        (player.engine.GetReadyState() >= 2).then_some(())
     });
-    player.0.cast::<IMFMediaEngineEx>().unwrap().UpdateVideoStream(None, Some(&client(child)), None).unwrap();
+    player.engine.cast::<IMFMediaEngineEx>().unwrap().UpdateVideoStream(None, Some(&client(child)), None).unwrap();
     first_window_frame(child)
 }
 
@@ -385,7 +385,6 @@ fn a_failed_video_effect_reopens_once_and_restores_playback() {
         });
         player.engine.SetErrorCode(MF_MEDIA_ENGINE_ERR_DECODE).unwrap();
         assert!(player.update(&path, host, at).is_err());
-        player.engine.Shutdown().unwrap();
         drop(player);
         std::fs::remove_file(&copy.0).unwrap();
     }

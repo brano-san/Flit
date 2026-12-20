@@ -229,8 +229,13 @@ pub enum RenderError {
 
 pub trait Renderer: Sized {
     type Window;
-    type Device: Send + 'static;
-    fn device(software: bool) -> Result<Self::Device, PlatformError>;
+    type PreparedDevice: Send + 'static;
+    type Device: 'static;
+    fn prepare(software: bool) -> Result<Self::PreparedDevice, PlatformError>;
+    fn activate(prepared: Self::PreparedDevice) -> Self::Device;
+    fn device(software: bool) -> Result<Self::Device, PlatformError> {
+        Self::prepare(software).map(Self::activate)
+    }
     fn new(device: &Self::Device, window: &Self::Window, atlas_size: u32) -> Result<Self, PlatformError>;
     fn resize(&mut self, width: u32, height: u32);
     fn upload(&mut self, slot: Slot, rgba: &[u8]);

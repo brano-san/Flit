@@ -49,15 +49,15 @@ pub fn shown() -> bool {
 
 type Gpu<D> = (bool, Result<D, PlatformError>);
 
-pub(super) struct Graphics<D> {
+pub(super) struct Graphics<D, Prepared> {
     started: Instant,
-    replies: Receiver<Gpu<D>>,
+    replies: Receiver<Gpu<Prepared>>,
     hw: Option<D>,
     sw: Option<D>,
     pending: usize,
 }
 
-impl<D> Default for Graphics<D> {
+impl<D, Prepared> Default for Graphics<D, Prepared> {
     fn default() -> Self {
         Self { started: Instant::now(), replies: crossbeam_channel::never(), hw: None, sw: None, pending: 0 }
     }
@@ -86,8 +86,8 @@ fn gpu_choice(windows: bool, hardware: bool, software: bool, pending: usize, ela
     }
 }
 
-impl<D> Graphics<D> {
-    fn poll(&mut self, block: bool, windows: bool) -> bool {
+impl<D, Prepared> Graphics<D, Prepared> {
+    fn poll(&mut self, block: bool, windows: bool, activate: fn(Prepared) -> D) -> bool {
         use crossbeam_channel::{RecvTimeoutError, TryRecvError};
         let mut received_device = false;
         while self.pending > 0 {
@@ -118,8 +118,8 @@ impl<D> Graphics<D> {
             self.pending -= 1;
             received_device |= result.is_ok();
             match result {
-                Ok(d) if software => self.sw = Some(d),
-                Ok(d) => self.hw = Some(d),
+                Ok(d) if software => self.sw = Some(activate(d)),
+                Ok(d) => self.hw = Some(activate(d)),
                 Err(e) => tracing::warn!("graphics device (software: {software}): {e}"),
             }
         }
@@ -131,13 +131,13 @@ impl<D> Graphics<D> {
     }
 }
 
-pub(super) fn start<P: WindowPlatform>(wake: Wake) -> Result<Graphics<Device<P>>, PlatformError> {
+pub(super) fn start<P: WindowPlatform>(wake: Wake) -> Result<Devices<P>, PlatformError> {
     const SOFTWARE_FIRST: [bool; 2] = [true, false];
     let started = Instant::now();
     let (tx, rx) = unbounded();
     spawn("flit-gpu", move || {
         for software in SOFTWARE_FIRST {
-            if tx.send((software, P::Renderer::device(software))).is_err() {
+            if tx.send((software, P::Renderer::prepare(software))).is_err() {
                 break;
             }
             wake();
@@ -157,7 +157,7 @@ impl<P: Platform> Handler<P> {
     }
 
     pub(super) fn poll_gpu(&mut self, block: bool) -> bool {
-        self.graphics.poll(block, cfg!(windows))
+        self.graphics.poll(block, cfg!(windows), P::Renderer::activate)
     }
 
     pub(super) fn needs_device_redraw(&self, id: WindowId, received_device: bool) -> bool {

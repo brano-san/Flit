@@ -62,80 +62,32 @@ struct EndFile {
 
 type Callback = unsafe extern "C" fn(*mut c_void);
 
-struct Api {
-    create: unsafe extern "C" fn() -> *mut c_void,
-    set_option_string: unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char) -> c_int,
-    initialize: unsafe extern "C" fn(*mut c_void) -> c_int,
-    command: unsafe extern "C" fn(*mut c_void, *mut *const c_char) -> c_int,
-    set_property: unsafe extern "C" fn(*mut c_void, *const c_char, c_int, *mut c_void) -> c_int,
-    get_property: unsafe extern "C" fn(*mut c_void, *const c_char, c_int, *mut c_void) -> c_int,
-    get_property_string: unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_char,
-    free: unsafe extern "C" fn(*mut c_void),
-    observe_property: unsafe extern "C" fn(*mut c_void, u64, *const c_char, c_int) -> c_int,
-    wait_event: unsafe extern "C" fn(*mut c_void, f64) -> *mut Event,
-    set_wakeup_callback: unsafe extern "C" fn(*mut c_void, Option<Callback>, *mut c_void),
-    terminate_destroy: unsafe extern "C" fn(*mut c_void),
-    render_create: unsafe extern "C" fn(*mut *mut c_void, *mut c_void, *mut Param) -> c_int,
-    render_set_update_callback: unsafe extern "C" fn(*mut c_void, Option<Callback>, *mut c_void),
-    render_update: unsafe extern "C" fn(*mut c_void) -> u64,
-    render: unsafe extern "C" fn(*mut c_void, *mut Param) -> c_int,
-    render_free: unsafe extern "C" fn(*mut c_void),
-}
-
-unsafe impl Send for Api {}
-unsafe impl Sync for Api {}
-
-unsafe fn cast<T: Copy>(p: *mut c_void) -> T {
-    std::mem::transmute_copy(&p)
-}
-
-fn table(lib: *mut c_void) -> Option<Api> {
-    let sym = |name: &CStr| {
-        let p = unsafe { libc::dlsym(lib, name.as_ptr()) };
-        (!p.is_null()).then_some(p)
-    };
-    unsafe {
-        Some(Api {
-            create: cast(sym(c"mpv_create")?),
-            set_option_string: cast(sym(c"mpv_set_option_string")?),
-            initialize: cast(sym(c"mpv_initialize")?),
-            command: cast(sym(c"mpv_command")?),
-            set_property: cast(sym(c"mpv_set_property")?),
-            get_property: cast(sym(c"mpv_get_property")?),
-            get_property_string: cast(sym(c"mpv_get_property_string")?),
-            free: cast(sym(c"mpv_free")?),
-            observe_property: cast(sym(c"mpv_observe_property")?),
-            wait_event: cast(sym(c"mpv_wait_event")?),
-            set_wakeup_callback: cast(sym(c"mpv_set_wakeup_callback")?),
-            terminate_destroy: cast(sym(c"mpv_terminate_destroy")?),
-            render_create: cast(sym(c"mpv_render_context_create")?),
-            render_set_update_callback: cast(sym(c"mpv_render_context_set_update_callback")?),
-            render_update: cast(sym(c"mpv_render_context_update")?),
-            render: cast(sym(c"mpv_render_context_render")?),
-            render_free: cast(sym(c"mpv_render_context_free")?),
-        })
+crate::symbols::library_api! {
+    struct Api from LIBRARIES {
+        create = c"mpv_create": fn() -> *mut c_void;
+        set_option_string = c"mpv_set_option_string": fn(*mut c_void, *const c_char, *const c_char) -> c_int;
+        initialize = c"mpv_initialize": fn(*mut c_void) -> c_int;
+        command = c"mpv_command": fn(*mut c_void, *mut *const c_char) -> c_int;
+        set_property = c"mpv_set_property": fn(*mut c_void, *const c_char, c_int, *mut c_void) -> c_int;
+        get_property = c"mpv_get_property": fn(*mut c_void, *const c_char, c_int, *mut c_void) -> c_int;
+        get_property_string = c"mpv_get_property_string": fn(*mut c_void, *const c_char) -> *mut c_char;
+        free = c"mpv_free": fn(*mut c_void);
+        observe_property = c"mpv_observe_property": fn(*mut c_void, u64, *const c_char, c_int) -> c_int;
+        wait_event = c"mpv_wait_event": fn(*mut c_void, f64) -> *mut Event;
+        set_wakeup_callback = c"mpv_set_wakeup_callback": fn(*mut c_void, Option<Callback>, *mut c_void);
+        terminate_destroy = c"mpv_terminate_destroy": fn(*mut c_void);
+        render_create = c"mpv_render_context_create": fn(*mut *mut c_void, *mut c_void, *mut Param) -> c_int;
+        render_set_update_callback = c"mpv_render_context_set_update_callback": fn(*mut c_void, Option<Callback>, *mut c_void);
+        render_update = c"mpv_render_context_update": fn(*mut c_void) -> u64;
+        render = c"mpv_render_context_render": fn(*mut c_void, *mut Param) -> c_int;
+        render_free = c"mpv_render_context_free": fn(*mut c_void);
     }
-}
-
-fn open() -> Option<Api> {
-    LIBRARIES.iter().find_map(|name| {
-        let name = CString::new(*name).ok()?;
-        let lib = unsafe { libc::dlopen(name.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
-        if lib.is_null() {
-            return None;
-        }
-        let api = table(lib);
-        if api.is_none() {
-            unsafe { libc::dlclose(lib) };
-        }
-        api
-    })
 }
 
 static API: OnceLock<Option<Api>> = OnceLock::new();
 
 fn api() -> Option<&'static Api> {
-    API.get_or_init(open).as_ref()
+    API.get_or_init(Api::load).as_ref()
 }
 
 pub(crate) fn known() -> Option<bool> {

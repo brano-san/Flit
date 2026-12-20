@@ -130,6 +130,27 @@ fn renderer(dev: &GlDevice, side: (u32, u32)) -> GlRenderer {
 }
 
 #[test]
+fn only_the_prepared_device_crosses_threads() {
+    trait AmbiguousIfSend<T> {
+        fn check() {}
+    }
+    impl<T> AmbiguousIfSend<()> for T {}
+    impl<T: Send> AmbiguousIfSend<u8> for T {}
+    let _ = <GlDevice as AmbiguousIfSend<_>>::check;
+
+    for _ in 0..2 {
+        let prepared = std::thread::spawn(PreparedGlDevice::headless).join().unwrap().unwrap();
+        let dev = prepared.activate();
+        let mut first = renderer(&dev, (SIDE, SIDE));
+        let mut second = renderer(&dev, (SIDE, SIDE));
+        drop(dev);
+        first.render(&DrawList::default()).unwrap();
+        drop(first);
+        second.render(&DrawList::default()).unwrap();
+    }
+}
+
+#[test]
 fn texture_upload_checks_the_buffer_before_calling_gl() {
     let slot = Slot { x: 0, y: 0, w: 2, h: 3 };
     assert_eq!(upload_pixels(slot, &[1; 25]), Some(&[1; 24][..]));
@@ -140,8 +161,8 @@ fn texture_upload_checks_the_buffer_before_calling_gl() {
 #[test]
 fn inspector_respects_the_device_texture_limit() {
     let mut dev = GlDevice::headless().unwrap();
-    assert!(dev.shared.max_texture_size >= 2048);
-    Rc::get_mut(&mut dev.shared).unwrap().max_texture_size = 2048;
+    assert!(dev.shared.resources.max_texture_size >= 2048);
+    Rc::get_mut(&mut dev.shared).unwrap().resources.max_texture_size = 2048;
     let mut r = renderer(&dev, (SIDE, SIDE));
     let image = Bitmap { width: 16, height: 8192, rgba: [40, 90, 200, 255].repeat(16 * 8192) };
     r.upload_preview(Some(&image), true);
@@ -239,8 +260,8 @@ fn presents_to_an_x11_window() {
         let window = (xlib.XCreateSimpleWindow)(display, (xlib.XRootWindow)(display, screen), 0, 0, 160, 120, 0, 0, 0);
         (xlib.XMapWindow)(display, window);
         (xlib.XFlush)(display);
-        let dev = GlDevice::new(RawDisplayHandle::Xlib(XlibDisplayHandle::new(std::ptr::NonNull::new(display.cast()), screen))).unwrap();
-        let mut r = GlRenderer::new(&dev, RawWindowHandle::Xlib(XlibWindowHandle::new(window)), (160, 120), ATLAS).unwrap();
+        let dev = PreparedGlDevice::from_live_display(RawDisplayHandle::Xlib(XlibDisplayHandle::new(std::ptr::NonNull::new(display.cast()), screen))).unwrap().activate();
+        let mut r = GlRenderer::from_live_window(&dev, RawWindowHandle::Xlib(XlibWindowHandle::new(window)), (160, 120), ATLAS).unwrap();
         r.set_swap_interval(1).unwrap();
         let dl = scenes().into_iter().find(|s| s.0 == "shapes").unwrap().1;
         let mut times = Vec::new();
@@ -251,7 +272,7 @@ fn presents_to_an_x11_window() {
         }
         r.resize(200, 150);
         r.render(&dl).unwrap();
-        println!("{}: 60 presented frames, render() with swap p50 {:.3} ms", r.shared.gl.get_parameter_string(glow::RENDERER), percentile(&mut times, 0.5));
+        println!("{}: 60 presented frames, render() with swap p50 {:.3} ms", r.shared.resources.gl.get_parameter_string(glow::RENDERER), percentile(&mut times, 0.5));
         drop(r);
         drop(dev);
         (xlib.XDestroyWindow)(display, window);
@@ -294,13 +315,13 @@ fn measures_draw_cpu_time_for_a_listing() {
     let dev = GlDevice::headless().unwrap();
     let mut r = renderer(&dev, (1920, 1080));
     let dl = listing(147, 1900.0);
-    let renderer_name = unsafe { r.shared.gl.get_parameter_string(glow::RENDERER) };
+    let renderer_name = unsafe { r.shared.resources.gl.get_parameter_string(glow::RENDERER) };
     let (mut cpu, mut total) = (Vec::new(), Vec::new());
     for frame in 0..320 {
         let t = Instant::now();
         r.render(&dl).unwrap();
         let cpu_ms = t.elapsed().as_secs_f64() * 1e3;
-        unsafe { r.shared.gl.finish() };
+        unsafe { r.shared.resources.gl.finish() };
         if frame >= 20 {
             cpu.push(cpu_ms);
             total.push(t.elapsed().as_secs_f64() * 1e3);
@@ -314,8 +335,8 @@ const LCD: Slot = Slot { x: 40, y: 0, w: 4, h: 4 };
 #[test]
 fn subpixel_glyphs_blend_each_colour_channel_on_its_own_and_plain_glyphs_do_not() {
     let dev = GlDevice::headless().unwrap();
-    let supported = dev.shared.gl.supported_extensions().contains(LCD_EXTENSION);
-    assert_eq!(dev.shared.lcd_program.is_some(), supported, "the per-channel shader builds wherever the extension is offered");
+    let supported = dev.shared.resources.gl.supported_extensions().contains(LCD_EXTENSION);
+    assert_eq!(dev.shared.resources.lcd_program.is_some(), supported, "the per-channel shader builds wherever the extension is offered");
     let mut r = renderer(&dev, (SIDE, SIDE));
     r.upload(LCD, &[255u8, 128, 0, 128].repeat(16));
     let mut dl = DrawList::default();

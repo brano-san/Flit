@@ -25,13 +25,8 @@ fn tray_responds_with_the_wire_signatures_for_layout_and_properties() {
     let check = |reply: Vec<V>, expected: &CStr| unsafe {
         let msg = (api.new_signal)(MENU_PATH.as_ptr(), MENU.as_ptr(), c"TestReply".as_ptr());
         assert!(!msg.is_null());
-        let mut it = crate::dbus::Iter::new();
-        (api.iter_init_append)(msg, &mut it);
-        for value in &reply {
-            crate::atspi::put(api, &mut it, "", value);
-        }
-        let actual = CStr::from_ptr((api.signature)(msg)).to_owned();
-        (api.unref)(msg);
+        let msg = crate::dbus::Message::encode(api, msg, "", &reply).unwrap();
+        let actual = CStr::from_ptr((api.signature)(msg.as_ptr())).to_owned();
         assert_eq!(actual.as_c_str(), expected);
     };
     check(layout, c"u(ia{sv}av)");

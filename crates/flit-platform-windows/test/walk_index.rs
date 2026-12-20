@@ -203,7 +203,8 @@ fn bench_walk_of_every_fixed_drive() {
         let fixed = mode.strip_prefix("fixed").and_then(|n| n.trim_end_matches(|c: char| !c.is_ascii_digit()).parse().ok());
         let throttle = fixed.map_or_else(|| Throttle::new(media(&root), DIR_BUFFER), Throttle::fixed);
         let at = Instant::now();
-        let done = walk_with(&root, file_id(&root).unwrap(), &mut v, &AtomicU64::new(1), throttle);
+        let synthetic = AtomicU64::new(1);
+        let done = walk_with(&root, file_id(&root).unwrap(), &mut v, throttle, |job| read_dir_ids(job, &synthetic));
         let mut trail = done.trail().to_vec();
         eprintln!("trail: {id} {trail:?}");
         trail.sort();
@@ -233,4 +234,140 @@ fn drives_that_come_and_go_change_the_volumes_and_drop_their_watches() {
     assert!(!w.refresh(), "an index of chosen folders never follows the drives");
     let _ = std::fs::remove_dir_all(&a);
     let _ = std::fs::remove_dir_all(&b);
+}
+
+#[test]
+fn index_pages_reject_offsets_and_names_past_information() {
+    use windows::Wdk::Storage::FileSystem::FILE_ID_BOTH_DIR_INFORMATION as Entry;
+    let header = offset_of!(Entry, FileName);
+    let length = offset_of!(Entry, FileNameLength);
+    for (next, len) in [(128, 2), (0, 4)] {
+        let result = list_pages(
+            &mut Vec::new(),
+            1,
+            &AtomicU64::new(1),
+            || "bad".into(),
+            |buf, first| {
+                buf[0] = next;
+                buf[length / 8] = len << (length % 8 * 8);
+                first.then_some(header + 2)
+            },
+        );
+        assert!(result.is_none());
+    }
+}
+
+#[test]
+fn a_zero_byte_index_page_retries_once_without_replaying_the_buffer() {
+    let mut sizes = Vec::new();
+    let result = list_pages(
+        &mut Vec::new(),
+        1,
+        &AtomicU64::new(1),
+        || "empty".into(),
+        |buf, _| {
+            sizes.push(size_of_val(buf));
+            assert!(sizes.len() <= 2);
+            Some(0)
+        },
+    );
+    assert!(result.unwrap().items.is_empty());
+    assert_eq!(sizes, [DIR_BUFFER, 2 * DIR_BUFFER]);
+}
+
+#[test]
+fn the_index_retries_an_empty_page_at_the_same_position() {
+    let mut pages = [Some(b'a'), None, Some(b'b')].into_iter();
+    let mut requests = Vec::new();
+    let batch = list_pages(
+        &mut Vec::new(),
+        7,
+        &AtomicU64::new(1),
+        || "retry".into(),
+        |buf, first| {
+            requests.push((first, size_of_val(buf)));
+            let Some(name) = pages.next()? else { return Some(0) };
+            Some(index_page(buf, name, 0, false))
+        },
+    )
+    .unwrap();
+    assert_eq!(requests, [(true, DIR_BUFFER), (false, DIR_BUFFER), (false, 2 * DIR_BUFFER), (false, 2 * DIR_BUFFER)]);
+    assert_eq!(batch.names, b"ab");
+    assert_eq!(batch.items[0].0, SYNTHETIC | 1);
+    assert_eq!(batch.items[1].0, SYNTHETIC | 2);
+}
+
+fn index_page(buf: &mut [u64], name: u8, id: u64, directory: bool) -> usize {
+    use windows::Wdk::Storage::FileSystem::FILE_ID_BOTH_DIR_INFORMATION as Entry;
+    let header = offset_of!(Entry, FileName);
+    let length = offset_of!(Entry, FileNameLength);
+    let attrs = offset_of!(Entry, FileAttributes);
+    buf[attrs / 8] = u64::from(if directory { FILE_ATTRIBUTE_DIRECTORY.0 } else { 0 }) << (attrs % 8 * 8);
+    buf[length / 8] |= 2 << (length % 8 * 8);
+    buf[offset_of!(Entry, FileId) / 8] = id;
+    buf[header / 8] = u64::from(name) << (header % 8 * 8);
+    header + 2
+}
+
+#[test]
+fn an_empty_retry_or_end_of_directory_keeps_the_completed_pages() {
+    for retry in [None, Some(0)] {
+        let mut requests = Vec::new();
+        let batch = list_pages(
+            &mut Vec::new(),
+            1,
+            &AtomicU64::new(1),
+            || "end".into(),
+            |buf, first| {
+                requests.push((first, size_of_val(buf)));
+                assert!(requests.len() <= 3);
+                match requests.len() {
+                    1 => Some(index_page(buf, b'x', 9, false)),
+                    2 => Some(0),
+                    _ => retry,
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(requests, [(true, DIR_BUFFER), (false, DIR_BUFFER), (false, 2 * DIR_BUFFER)]);
+        assert_eq!(batch.names, b"x");
+        assert_eq!(batch.items.len(), 1);
+        assert_eq!(batch.items[0].0, 9);
+    }
+}
+
+#[test]
+fn malformed_listings_are_skipped_in_walks_and_journal_updates() {
+    let root = FsPath::parse(r"C:\tree").unwrap();
+    let folders = || Batch { parent: 1, names: b"abc".to_vec(), items: vec![(2, 1, 0, 0, attr::DIR), (3, 2, 0, 0, attr::DIR), (4, 3, 0, 0, attr::DIR)] };
+    let read = |id| {
+        assert!((2..=4).contains(&id), "unexpected descent into {id}");
+        list_pages(
+            &mut Vec::new(),
+            id,
+            &AtomicU64::new(1),
+            || format!("directory {id}"),
+            |buf, first| {
+                if first {
+                    Some(index_page(buf, b'x', id + 10, id == 3))
+                } else {
+                    (id == 3).then_some(1)
+                }
+            },
+        )
+    };
+    for journal in [false, true] {
+        let mut index = VolumeIndex::new("x", root.display().as_bytes(), b'\\');
+        index.upsert(&IndexRecord { id: 1, parent: 1, name: b".", size: 0, modified: 0, attrs: attr::DIR });
+        if journal {
+            folders().feed(&mut index);
+            index.commit();
+            relist(Touched { dirs: vec![2, 3, 4], ..Default::default() }, &mut index, read);
+        } else {
+            walk_with(&root, 1, &mut index, Throttle::fixed(1), |job| if job.id == 1 { Some(folders()) } else { read(job.id) });
+        }
+        index.commit();
+        assert_eq!(paths(&index), [r"C:\tree\a", r"C:\tree\a\x", r"C:\tree\b", r"C:\tree\c", r"C:\tree\c\x"]);
+        assert!(index.lookup(13).is_none());
+    }
 }

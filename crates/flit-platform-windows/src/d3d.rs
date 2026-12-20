@@ -454,9 +454,14 @@ impl Drop for Presentation {
 
 impl Renderer for D3dRenderer {
     type Window = Win32Window;
+    type PreparedDevice = D3dDevice;
     type Device = D3dDevice;
 
-    fn device(software: bool) -> Result<D3dDevice, PlatformError> {
+    fn activate(prepared: D3dDevice) -> D3dDevice {
+        prepared
+    }
+
+    fn prepare(software: bool) -> Result<D3dDevice, PlatformError> {
         D3dDevice::new(software)
     }
 

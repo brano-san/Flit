@@ -135,14 +135,26 @@ fn the_windowless_hub_saves_on_confirmed_end_session_before_returning() {
 }
 
 fn test_hub() -> Shared<HubHandler> {
-    Shared { handler: RefCell::default(), nodes: RefCell::default(), dead: RefCell::default(), woken: Cell::new(false), quit_requested: Cell::new(false), next_id: Cell::new(1), hinst: HINSTANCE::default(), hub: HWND::default(), wake_pending: Arc::default(), tray: None }
+    Shared {
+        handler: RefCell::default(),
+        opens: Rc::default(),
+        nodes: RefCell::default(),
+        dead: RefCell::default(),
+        woken: Cell::new(false),
+        quit_requested: Cell::new(false),
+        next_id: Cell::new(1),
+        hinst: HINSTANCE::default(),
+        hub: HWND::default(),
+        wake_pending: Arc::default(),
+        tray: None,
+    }
 }
 
 #[path = "../../../tools/measure/allocations.rs"]
 mod allocations;
 
 fn add_window(hub: &Shared<HubHandler>, id: WindowId) {
-    let node = Rc::new(Node { window: Win32Window::new(id, hub.hub), queue: RefCell::default(), ready: Cell::new(true), shared: hub });
+    let node = Rc::new(Node { window: Win32Window::new(id, hub.hub, hub.opens.clone()), queue: RefCell::default(), ready: Cell::new(true), shared: hub });
     Rc::make_mut(&mut hub.nodes.borrow_mut()).push(node);
 }
 
@@ -256,4 +268,44 @@ fn a_failed_wake_post_allows_a_retry_and_subsequent_wakes_coalesce() {
         DestroyWindow(current).unwrap();
         assert_eq!(received, 1);
     }
+}
+
+fn open_options(title: &str) -> WindowOptions {
+    WindowOptions { title: title.into(), placement: None, dark: false, server_decorations: false }
+}
+
+#[test]
+fn nested_open_wakes_wait_for_the_handler_without_reposting() {
+    let hub = test_hub();
+    add_window(&hub, 1);
+    let handler = hub.handler.borrow_mut();
+    let nodes = hub.nodes();
+    for title in ["first", "second"] {
+        nodes[0].window.open_window(open_options(title));
+    }
+    let ctx = &hub as *const Shared<HubHandler> as *const ();
+    let mut msg = MSG::default();
+    unsafe {
+        assert!(PeekMessageW(&mut msg, None, WM_OPEN_WINDOW, WM_OPEN_WINDOW, PM_REMOVE).as_bool());
+        assert_eq!(msg.lParam.0, 0);
+        assert!(hub_dispatch::<HubHandler>(ctx, msg.message, msg.wParam, msg.lParam));
+        assert!(!PeekMessageW(&mut msg, None, WM_OPEN_WINDOW, WM_OPEN_WINDOW, PM_REMOVE).as_bool());
+    }
+    assert_eq!(hub.next_id.get(), 1);
+    assert_eq!(hub.opens.pending.borrow().iter().map(|o| o.title.clone()).collect::<Vec<_>>(), ["first", "second"]);
+    drop(handler);
+    let mut titles = Vec::new();
+    hub.drain_opens_with(|opts| titles.push(opts.title));
+    assert_eq!(titles, ["first", "second"]);
+    assert!(hub.opens.pending.borrow().is_empty());
+}
+
+#[test]
+fn shutdown_drops_the_pending_open_queue() {
+    let hub = test_hub();
+    add_window(&hub, 1);
+    hub.opens.pending.borrow_mut().push_back(open_options("pending"));
+    let opens = Rc::downgrade(&hub.opens);
+    drop(hub);
+    assert!(opens.upgrade().is_none());
 }

@@ -28,12 +28,39 @@ fn forgetting_a_window_drops_its_undelivered_events() {
     forget(HWND(-9isize as _));
 }
 
+#[implement(IPreviewHandler)]
+struct TestPreview;
+
+impl windows::Win32::UI::Shell::IPreviewHandler_Impl for TestPreview_Impl {
+    fn SetWindow(&self, _: HWND, _: *const RECT) -> windows_core::Result<()> {
+        Ok(())
+    }
+    fn SetRect(&self, _: *const RECT) -> windows_core::Result<()> {
+        Ok(())
+    }
+    fn DoPreview(&self) -> windows_core::Result<()> {
+        Ok(())
+    }
+    fn Unload(&self) -> windows_core::Result<()> {
+        Ok(())
+    }
+    fn SetFocus(&self) -> windows_core::Result<()> {
+        Ok(())
+    }
+    fn QueryFocus(&self) -> windows_core::Result<HWND> {
+        Ok(HWND::default())
+    }
+    fn TranslateAccelerator(&self, _: *const MSG) -> windows_core::Result<()> {
+        Ok(())
+    }
+}
+
 #[test]
 fn delayed_release_cannot_reach_a_reused_window_handle() {
     let hwnd = HWND(-10isize as _);
     let path = FsPath::parse(r"C:\docs\one.pdf").unwrap();
     let first = listen(-10);
-    let session = Session { host: HWND::default(), gen: 1, path: path.clone(), bg: 0, handler: None, media: None, shown: (0.0, 0.0, false) };
+    let session = Session { host: HWND::default(), gen: 1, path: path.clone(), bg: 0, content: Content::Handler(Handler { preview: TestPreview.into(), stage: HWND::default(), clsid: String::new() }), shown: (0.0, 0.0, false) };
     SESSIONS.with(|sessions| sessions.borrow_mut().insert(first, session));
     forget(hwnd);
     post(listen(-10), HostEvent::Ready { gen: 1, ms: 1 });
@@ -233,7 +260,7 @@ fn the_card_hole_shows_what_lies_behind_the_preview() {
         };
         show(parent, host, 1, what, &path, 0.0, 0xffffff);
         SESSIONS.with(|s| {
-            if let Some(player) = s.borrow_mut().get_mut(&parent).and_then(|s| s.media.as_mut()) {
+            if let Some(Session { content: Content::Media(player), .. }) = s.borrow_mut().get_mut(&parent) {
                 player.command(MediaCmd::Play);
             }
         });
@@ -325,7 +352,7 @@ fn installed_handlers_open_or_are_kept_out() {
             assert!(children(host).into_iter().all(|c| answers(c, 1000)));
             let shown = descendants(host).into_iter().filter(|&w| IsWindowVisible(w).as_bool()).collect::<Vec<_>>();
             assert!(!shown.is_empty() && shown.iter().all(|&w| inside(w, host)), "every visible window of the preview lies within the pane");
-            close(Session { host, gen: 1, path: FsPath::parse(&file).unwrap(), bg: 0xffffff, handler: Some(h), media: None, shown: (0.0, 0.0, false) });
+            close(Session { host, gen: 1, path: FsPath::parse(&file).unwrap(), bg: 0xffffff, content: Content::Handler(h), shown: (0.0, 0.0, false) });
             assert!(!crate::prevguard::blocked(&clsid));
         }
         if let Ok(file) = std::env::var("FLIT_HUNG_HANDLER_FILE") {

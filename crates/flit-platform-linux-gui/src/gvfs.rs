@@ -1,9 +1,9 @@
-use crate::atspi::{args, put, Arg, V};
-use crate::dbus::{self, Api, Iter};
+use crate::atspi::{args, Arg, V};
+use crate::dbus::{self, Api, Message};
 use flit_core::i18n::S;
 use flit_core::provider::{LoginAsk, MountAsk, MountReply};
 use flit_platform::MountPrompt;
-use std::ffi::{c_char, c_int, c_void, CString};
+use std::ffi::{c_int, c_void, CString};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -236,22 +236,6 @@ pub enum Outcome {
     Unavailable,
 }
 
-pub(crate) unsafe fn append_text(api: &Api, it: &mut Iter, t: u8, s: &[u8]) -> bool {
-    let mut buf: Vec<u8> = s.iter().copied().filter(|&b| b != 0).collect();
-    buf.push(0);
-    let p = buf.as_ptr() as *const c_char;
-    let ok = (api.iter_append_basic)(it, t as c_int, (&p as *const *const c_char).cast()) != 0;
-    for b in buf.iter_mut() {
-        std::ptr::write_volatile(b, 0);
-    }
-    std::sync::atomic::compiler_fence(Ordering::SeqCst);
-    ok
-}
-
-pub(crate) unsafe fn append_flag(api: &Api, it: &mut Iter, t: u8, v: u32) -> bool {
-    (api.iter_append_basic)(it, t as c_int, (&v as *const u32).cast()) != 0
-}
-
 pub(crate) fn spec_values(spec: &Spec) -> V {
     let z = |b: &[u8]| {
         let mut v: Vec<u8> = b.iter().copied().filter(|&c| c != 0).collect();
@@ -261,17 +245,11 @@ pub(crate) fn spec_values(spec: &Spec) -> V {
     V::Tuple(vec![V::Bytes(z(&spec.prefix)), V::Props(spec.items.iter().map(|(k, v)| ((*k).to_owned(), V::Bytes(z(v)))).collect())])
 }
 
-pub(crate) fn mount_location_message(api: &Api, spec: &Spec, me: &str, path: &str) -> *mut c_void {
+fn mount_location_message<'a>(api: &'a Api, spec: &Spec, me: &str, path: &str) -> Option<Message<'a>> {
     let cs = |s: &str| CString::new(s).unwrap_or_default();
     unsafe {
         let msg = (api.new_method_call)(cs(DAEMON).as_ptr(), cs(TRACKER_PATH).as_ptr(), cs(TRACKER).as_ptr(), c"MountLocation".as_ptr());
-        if !msg.is_null() {
-            let mut it = Iter::new();
-            (api.iter_init_append)(msg, &mut it);
-            put(api, &mut it, "", &spec_values(spec));
-            put(api, &mut it, "", &V::Tuple(vec![V::S(me.to_owned()), V::O(path.to_owned())]));
-        }
-        msg
+        Message::encode(api, msg, "", &[spec_values(spec), V::Tuple(vec![V::S(me.to_owned()), V::O(path.to_owned())])])
     }
 }
 
@@ -281,33 +259,33 @@ pub(crate) enum Asked {
     Question,
 }
 
-pub(crate) fn reply_message(api: &Api, call: *mut c_void, asked: Asked, reply: Option<&MountReply>) -> *mut c_void {
+fn reply_message<'a>(api: &'a Api, call: *mut c_void, asked: Asked, reply: Option<&MountReply>) -> Option<Message<'a>> {
     unsafe {
-        let r = (api.new_return)(call);
-        if r.is_null() {
-            return r;
-        }
-        let mut it = Iter::new();
-        (api.iter_init_append)(r, &mut it);
-        let aborted = matches!(reply, None | Some(MountReply::Cancel));
-        let mut ok = append_flag(api, &mut it, b'b', 1) && append_flag(api, &mut it, b'b', u32::from(aborted));
-        ok &= match (asked, reply) {
-            (Asked::Login, Some(MountReply::Login { user, domain, password, anonymous, remember })) => {
-                append_text(api, &mut it, b's', password.as_str().as_bytes())
-                    && append_text(api, &mut it, b's', user.as_bytes())
-                    && append_text(api, &mut it, b's', domain.as_bytes())
-                    && append_flag(api, &mut it, b'b', u32::from(*anonymous))
-                    && append_flag(api, &mut it, b'u', u32::from(*remember))
+        Message::build(api, (api.new_return)(call), |writer| {
+            let aborted = matches!(reply, None | Some(MountReply::Cancel));
+            writer.put("", &V::B(true))?;
+            writer.put("", &V::B(aborted))?;
+            match asked {
+                Asked::Login => {
+                    let (password, user, domain, anonymous, remember) = match reply {
+                        Some(MountReply::Login { user, domain, password, anonymous, remember }) => (password.as_str(), user.as_str(), domain.as_str(), *anonymous, *remember),
+                        _ => ("", "", "", false, false),
+                    };
+                    for text in [password, user, domain] {
+                        writer.sensitive_text(text)?;
+                    }
+                    writer.put("", &V::B(anonymous))?;
+                    writer.put("", &V::U(u32::from(remember)))
+                }
+                Asked::Question => {
+                    let choice = match reply {
+                        Some(MountReply::Choice(k)) => u32::try_from(*k).unwrap_or(u32::MAX),
+                        _ => 0,
+                    };
+                    writer.put("", &V::U(choice))
+                }
             }
-            (Asked::Login, _) => append_text(api, &mut it, b's', b"") && append_text(api, &mut it, b's', b"") && append_text(api, &mut it, b's', b"") && append_flag(api, &mut it, b'b', 0) && append_flag(api, &mut it, b'u', 0),
-            (Asked::Question, Some(MountReply::Choice(k))) => append_flag(api, &mut it, b'u', u32::try_from(*k).unwrap_or(u32::MAX)),
-            (Asked::Question, _) => append_flag(api, &mut it, b'u', 0),
-        };
-        if !ok {
-            (api.unref)(r);
-            return std::ptr::null_mut();
-        }
-        r
+        })
     }
 }
 
@@ -363,25 +341,22 @@ impl<'a> Conn<'a> {
         }
     }
 
-    fn send(&self, msg: *mut c_void) -> Option<u32> {
-        if msg.is_null() {
-            return None;
-        }
+    fn send(&self, msg: Option<Message<'_>>) -> Option<u32> {
+        let msg = msg?;
         let mut serial = 0u32;
-        let sent = unsafe { (self.api.send)(self.raw, msg, &mut serial) != 0 };
-        unsafe { (self.api.unref)(msg) };
+        let sent = unsafe { (self.api.send)(self.raw, msg.as_ptr(), &mut serial) != 0 };
         sent.then_some(serial)
     }
 
     fn error(&self, call: *mut c_void, name: &str, text: &str) {
         let cs = |s: &str| CString::new(s).unwrap_or_default();
         let r = unsafe { (self.api.new_error)(call, cs(name).as_ptr(), cs(text).as_ptr()) };
-        self.send(r);
+        self.send(unsafe { Message::encode(self.api, r, "", &[]) });
     }
 
     fn empty(&self, call: *mut c_void) {
         let r = unsafe { (self.api.new_return)(call) };
-        self.send(r);
+        self.send(unsafe { Message::encode(self.api, r, "", &[]) });
     }
 }
 

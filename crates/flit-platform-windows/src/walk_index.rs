@@ -1,4 +1,4 @@
-use crate::fs::{map_attrs, open_dir, NtFs};
+use crate::fs::{each_id_entry, map_attrs, open_dir, NtFs};
 use crate::mft::{query_journal, usn_records, UsnRecord};
 use crossbeam_channel::bounded;
 use flit_core::listing::attr;
@@ -15,7 +15,7 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use windows::core::PCWSTR;
-use windows::Wdk::Storage::FileSystem::{FileIdBothDirectoryInformation, NtQueryDirectoryFile, FILE_ID_BOTH_DIR_INFORMATION};
+use windows::Wdk::Storage::FileSystem::{FileIdBothDirectoryInformation, NtQueryDirectoryFile};
 use windows::Win32::Foundation::*;
 use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::Ioctl::{FSCTL_READ_UNPRIVILEGED_USN_JOURNAL, READ_USN_JOURNAL_DATA_V0, USN_JOURNAL_DATA_V0, USN_REASON_FILE_DELETE, USN_REASON_RENAME_NEW_NAME};
@@ -175,16 +175,14 @@ impl Batch {
     }
 }
 
-fn read_dir_ids(job: &Job, synthetic: &AtomicU64, subdirs: &mut Vec<Job>) -> Batch {
+fn read_dir_ids(job: &Job, synthetic: &AtomicU64) -> Option<Batch> {
     if BACKGROUND_WALK.load(Ordering::Relaxed) && !IN_BACKGROUND.replace(true) {
         unsafe {
             let _ = SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
         }
     }
-    let Ok(h) = open_dir(&job.path, FILE_LIST_DIRECTORY.0, false) else { return Batch { parent: job.id, ..Default::default() } };
-    let batch = list(&h, job.id, synthetic);
-    subdirs.extend(batch.subdirs().map(|(name, id)| Job { path: job.path.join(name), id }));
-    batch
+    let h = open_dir(&job.path, FILE_LIST_DIRECTORY.0, false).ok()?;
+    list(&h, job.id, synthetic, || job.path.display().into_owned())
 }
 
 thread_local! {
@@ -194,54 +192,57 @@ thread_local! {
 
 static BACKGROUND_WALK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
-fn list(h: &OwnedHandle, parent: u64, synthetic: &AtomicU64) -> Batch {
+fn list(h: &OwnedHandle, parent: u64, synthetic: &AtomicU64, path: impl FnOnce() -> String) -> Option<Batch> {
     crate::io_priority::idle(HANDLE(h.as_raw_handle()));
-    let mut batch = Batch { parent, ..Default::default() };
     LIST_BUFFER.with_borrow_mut(|buf| {
-        if buf.is_empty() {
-            *buf = vec![0u64; DIR_BUFFER / 8];
-        }
-        let mut first = true;
-        loop {
+        list_pages(buf, parent, synthetic, path, |buf, first| {
             let mut iosb = IO_STATUS_BLOCK::default();
-            let st = unsafe { NtQueryDirectoryFile(HANDLE(h.as_raw_handle()), None, None, None, &mut iosb, buf.as_mut_ptr() as _, DIR_BUFFER as u32, FileIdBothDirectoryInformation, 0, None, u8::from(first)) };
-            if st.is_err() || st == STATUS_NO_MORE_FILES {
+            let st = unsafe { NtQueryDirectoryFile(HANDLE(h.as_raw_handle()), None, None, None, &mut iosb, buf.as_mut_ptr() as _, size_of_val(buf) as u32, FileIdBothDirectoryInformation, 0, None, u8::from(first)) };
+            (st.is_ok() && st != STATUS_NO_MORE_FILES).then_some(iosb.Information)
+        })
+    })
+}
+
+fn list_pages(buf: &mut Vec<u64>, parent: u64, synthetic: &AtomicU64, path: impl FnOnce() -> String, mut query: impl FnMut(&mut [u64], bool) -> Option<usize>) -> Option<Batch> {
+    let mut batch = Batch { parent, ..Default::default() };
+    buf.resize(DIR_BUFFER / 8, 0);
+    let mut first = true;
+    while let Some(used) = query(buf, first) {
+        if used == 0 {
+            if buf.len() > DIR_BUFFER / 8 {
+                tracing::warn!(path = %path(), "ending directory listing after another zero-byte response");
                 break;
             }
-            first = false;
-            let base = buf.as_ptr() as *const u8;
-            let mut off = 0usize;
-            loop {
-                let e = unsafe { base.add(off) } as *const FILE_ID_BOTH_DIR_INFORMATION;
-                let (next, wide, id, size, modified, attrs) = unsafe {
-                    let at = base.add(off + offset_of!(FILE_ID_BOTH_DIR_INFORMATION, FileName)) as *const u16;
-                    let wide = std::slice::from_raw_parts(at, (*e).FileNameLength as usize / 2);
-                    ((*e).NextEntryOffset, wide, (*e).FileId as u64, (*e).EndOfFile as u64, (*e).LastWriteTime, map_attrs((*e).FileAttributes, (*e).EaSize))
-                };
-                let dots = wide == [b'.' as u16] || wide == [b'.' as u16, b'.' as u16];
-                if !dots {
-                    let id = if id == 0 { SYNTHETIC | synthetic.fetch_add(1, Ordering::Relaxed) } else { id };
-                    name::push_utf16(&mut batch.names, wide);
-                    batch.items.push((id, batch.names.len(), size, modified, attrs));
-                }
-                if next == 0 {
-                    break;
-                }
-                off += next as usize;
-            }
+            buf.resize(2 * DIR_BUFFER / 8, 0);
+            continue;
         }
-    });
-    batch
+        first = false;
+        if let Err(error) = each_id_entry(buf, used, &mut |wide, meta, id, _, _| {
+            let id = if id == 0 { SYNTHETIC | synthetic.fetch_add(1, Ordering::Relaxed) } else { id };
+            name::push_utf16(&mut batch.names, wide);
+            batch.items.push((id, batch.names.len(), meta.size, meta.modified, meta.attrs));
+        }) {
+            tracing::warn!(path = %path(), %error, "skipping malformed directory listing");
+            return None;
+        }
+    }
+    Some(batch)
 }
 
 fn walk<S: IndexSink>(root: &FsPath, root_id: u64, sink: &mut S, synthetic: &AtomicU64) {
-    walk_with(root, root_id, sink, synthetic, Throttle::new(media(root), DIR_BUFFER));
+    walk_with(root, root_id, sink, Throttle::new(media(root), DIR_BUFFER), |job| read_dir_ids(job, synthetic));
 }
 
-fn walk_with<S: IndexSink>(root: &FsPath, root_id: u64, sink: &mut S, synthetic: &AtomicU64, throttle: Throttle) -> Throttle {
-    let list = |job: &Job, subdirs: &mut Vec<Job>| read_dir_ids(job, synthetic, subdirs);
+fn walk_with<S: IndexSink>(root: &FsPath, root_id: u64, sink: &mut S, throttle: Throttle, read: impl Fn(&Job) -> Option<Batch> + Sync) -> Throttle {
+    let list = |job: &Job, subdirs: &mut Vec<Job>| {
+        let batch = read(job)?;
+        subdirs.extend(batch.subdirs().map(|(name, id)| Job { path: job.path.join(name), id }));
+        Some(batch)
+    };
     flit_platform::walk::walk(Job { path: root.clone(), id: root_id }, throttle, list, |batch, done, total| {
-        batch.feed(sink);
+        if let Some(batch) = batch {
+            batch.feed(sink);
+        }
         sink.progress(done, total);
         !sink.cancelled()
     })
@@ -330,7 +331,7 @@ fn read_journal(dir: &OwnedHandle, from: Checkpoint, touched: &mut Touched) -> O
     }
 }
 
-fn relist<S: IndexSink>(dir: &OwnedHandle, touched: Touched, sink: &mut S, synthetic: &AtomicU64) {
+fn relist<S: IndexSink>(touched: Touched, sink: &mut S, mut read: impl FnMut(u64) -> Option<Batch>) {
     for &id in &touched.removed {
         sink.remove(id);
     }
@@ -345,8 +346,7 @@ fn relist<S: IndexSink>(dir: &OwnedHandle, touched: Touched, sink: &mut S, synth
         if !listed.insert(d) {
             continue;
         }
-        let Ok(h) = crate::fs::open_by_id(dir, d, FILE_LIST_DIRECTORY.0) else { continue };
-        let batch = list(&h, d, synthetic);
+        let Some(batch) = read(d) else { continue };
         queue.extend(batch.subdirs().map(|(_, id)| id).filter(|&id| !sink.knows(id)));
         batch.feed(sink);
     }
@@ -383,7 +383,10 @@ impl WalkIndex {
         }
         let mut touched = Touched::default();
         let next = read_journal(dir, from, &mut touched)?;
-        relist(dir, touched, sink, &self.synthetic);
+        relist(touched, sink, |id| {
+            let h = crate::fs::open_by_id(dir, id, FILE_LIST_DIRECTORY.0).ok()?;
+            list(&h, id, &self.synthetic, || crate::tags::final_path(&h).map_or_else(|| format!("file ID {id}"), |path| path.display().into_owned()))
+        });
         Some(Checkpoint { journal: from.journal, next })
     }
 

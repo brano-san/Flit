@@ -5,7 +5,7 @@ use flit_core::ui::Bitmap;
 use flit_platform::{PlatformError, RenderError};
 use glow::HasContext;
 use glutin::api::egl::config::Config;
-use glutin::api::egl::context::PossiblyCurrentContext;
+use glutin::api::egl::context::{NotCurrentContext, PossiblyCurrentContext};
 use glutin::api::egl::device::Device;
 use glutin::api::egl::display::Display;
 use glutin::api::egl::surface::Surface;
@@ -15,13 +15,11 @@ use glutin::error::ErrorKind;
 use glutin::prelude::*;
 use glutin::surface::{SurfaceAttributesBuilder, SwapInterval, WindowSurface};
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
-use std::cell::Cell;
 use std::fs::File;
 use std::io::BufWriter;
 use std::num::NonZeroU32;
 use std::path::Path;
 use std::rc::Rc;
-use std::thread::ThreadId;
 
 mod shader {
     include!(concat!(env!("OUT_DIR"), "/ui_glsl.rs"));
@@ -51,25 +49,32 @@ impl ResetStatus {
     }
 }
 
-struct Shared {
+struct GlResources {
     gl: glow::Context,
     max_texture_size: u32,
-    context: PossiblyCurrentContext,
     display: Display,
     config: Config,
     program: glow::Program,
     lcd_program: Option<glow::Program>,
     empty: glow::Texture,
     reset_status: Option<ResetStatus>,
-    render_thread: Cell<Option<ThreadId>>,
+}
+
+pub struct PreparedGlDevice {
+    context: NotCurrentContext,
+    resources: GlResources,
+    software: bool,
+}
+
+struct Shared {
+    context: PossiblyCurrentContext,
+    resources: GlResources,
 }
 
 pub struct GlDevice {
     shared: Rc<Shared>,
     pub software: bool,
 }
-
-unsafe impl Send for GlDevice {}
 
 fn err(e: impl std::fmt::Display) -> PlatformError {
     PlatformError::new(-1, e.to_string())
@@ -177,21 +182,17 @@ unsafe fn update(gl: &glow::Context, tex: glow::Texture, slot: Slot, rgba: &[u8]
     true
 }
 
-impl GlDevice {
-    pub fn new(display: RawDisplayHandle) -> Result<Self, PlatformError> {
+impl PreparedGlDevice {
+    pub(crate) unsafe fn from_live_display(display: RawDisplayHandle) -> Result<Self, PlatformError> {
         let display = unsafe { Display::new(display) }.map_err(err)?;
         Self::with_display(display, ConfigSurfaceTypes::WINDOW)
     }
 
-    pub fn headless() -> Result<Self, PlatformError> {
+    fn headless() -> Result<Self, PlatformError> {
         let devices: Vec<Device> = Device::query_devices().map_err(err)?.collect();
         let device = devices.iter().find(|d| d.extensions().contains("EGL_MESA_device_software")).or(devices.first()).ok_or_else(|| PlatformError::new(-1, "no EGL device"))?;
         let display = unsafe { Display::with_device(device, None) }.map_err(err)?;
         Self::with_display(display, ConfigSurfaceTypes::empty())
-    }
-
-    pub fn config(&self) -> &Config {
-        &self.shared.config
     }
 
     fn with_display(display: Display, surfaces: ConfigSurfaceTypes) -> Result<Self, PlatformError> {
@@ -231,21 +232,26 @@ impl GlDevice {
             gl.disable(glow::DITHER);
             gl.enable(glow::BLEND);
             gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
-            context.make_not_current_in_place().map_err(err)?;
+            let context = context.make_not_current().map_err(err)?;
             tracing::info!(renderer, robust, lcd = lcd_program.is_some(), "gl device ready");
-            let shared = Shared { gl, max_texture_size, context, display, config, program, lcd_program, empty, reset_status, render_thread: Cell::new(None) };
-            Ok(Self { shared: Rc::new(shared), software })
+            let resources = GlResources { gl, max_texture_size, display, config, program, lcd_program, empty, reset_status };
+            Ok(Self { context, resources, software })
         }
     }
 
-    fn bind_to_current_thread(&self) -> Result<(), PlatformError> {
-        let me = std::thread::current().id();
-        let owner = *self.shared.render_thread.get().get_or_insert(me);
-        self.shared.render_thread.set(Some(owner));
-        if owner != me {
-            return Err(PlatformError::new(-1, "the graphics device already renders on another thread"));
-        }
-        Ok(())
+    pub(crate) fn activate(self) -> GlDevice {
+        let shared = Shared { context: self.context.treat_as_possibly_current(), resources: self.resources };
+        GlDevice { shared: Rc::new(shared), software: self.software }
+    }
+}
+
+impl GlDevice {
+    pub fn headless() -> Result<Self, PlatformError> {
+        PreparedGlDevice::headless().map(PreparedGlDevice::activate)
+    }
+
+    pub fn config(&self) -> &Config {
+        &self.shared.resources.config
     }
 }
 
@@ -283,31 +289,29 @@ pub struct GlRenderer {
 }
 
 impl GlRenderer {
-    pub fn new(dev: &GlDevice, window: RawWindowHandle, (w, h): (u32, u32), atlas_size: u32) -> Result<Self, PlatformError> {
+    pub(crate) unsafe fn from_live_window(dev: &GlDevice, window: RawWindowHandle, (w, h): (u32, u32), atlas_size: u32) -> Result<Self, PlatformError> {
         let _span = tracing::info_span!("renderer_new", software = dev.software).entered();
-        dev.bind_to_current_thread()?;
         let s = &dev.shared;
         let attrs = SurfaceAttributesBuilder::<WindowSurface>::new().with_srgb(Some(false)).build(window, size(w), size(h));
-        let surface = unsafe { s.display.create_window_surface(&s.config, &attrs) }.map_err(err)?;
+        let surface = unsafe { s.resources.display.create_window_surface(&s.resources.config, &attrs) }.map_err(err)?;
         s.context.make_current(&surface).map_err(err)?;
         Self::with_target(dev, Target::Window(surface), (w, h), atlas_size)
     }
 
     pub fn offscreen(dev: &GlDevice, (w, h): (u32, u32), atlas_size: u32) -> Result<Self, PlatformError> {
-        dev.bind_to_current_thread()?;
         let s = &dev.shared;
         s.context.make_current_surfaceless().map_err(err)?;
         unsafe {
-            let fbo = s.gl.create_framebuffer().map_err(err)?;
-            let tex = texture(&s.gl, w.max(1), h.max(1), 1)?;
-            s.gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
-            s.gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(tex), 0);
+            let fbo = s.resources.gl.create_framebuffer().map_err(err)?;
+            let tex = texture(&s.resources.gl, w.max(1), h.max(1), 1)?;
+            s.resources.gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
+            s.resources.gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(tex), 0);
             Self::with_target(dev, Target::Offscreen(fbo, tex), (w, h), atlas_size)
         }
     }
 
     fn with_target(dev: &GlDevice, target: Target, (w, h): (u32, u32), atlas_size: u32) -> Result<Self, PlatformError> {
-        let gl = &dev.shared.gl;
+        let gl = &dev.shared.resources.gl;
         unsafe {
             let instances = gl.create_buffer().map_err(err)?;
             let globals = gl.create_buffer().map_err(err)?;
@@ -352,13 +356,13 @@ impl GlRenderer {
                 if !s.has_context() {
                     return;
                 }
-                s.gl.delete_texture(*tex);
-                match texture(&s.gl, width, height, 1) {
+                s.resources.gl.delete_texture(*tex);
+                match texture(&s.resources.gl, width, height, 1) {
                     Ok(t) => *tex = t,
                     Err(e) => return tracing::warn!("offscreen texture: {e}"),
                 }
-                s.gl.bind_framebuffer(glow::FRAMEBUFFER, Some(*fbo));
-                s.gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(*tex), 0);
+                s.resources.gl.bind_framebuffer(glow::FRAMEBUFFER, Some(*fbo));
+                s.resources.gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(*tex), 0);
             },
         }
     }
@@ -372,19 +376,19 @@ impl GlRenderer {
 
     pub fn upload(&mut self, slot: Slot, rgba: &[u8]) {
         if self.shared.has_context() {
-            unsafe { update(&self.shared.gl, self.atlas, slot, rgba) };
+            unsafe { update(&self.shared.resources.gl, self.atlas, slot, rgba) };
         }
     }
 
     pub fn max_texture_size(&self) -> u32 {
-        self.shared.max_texture_size
+        self.shared.resources.max_texture_size
     }
 
     pub fn upload_thumb(&mut self, slot: Slot, rgba: &[u8]) {
         if !self.shared.has_context() {
             return;
         }
-        let gl = &self.shared.gl;
+        let gl = &self.shared.resources.gl;
         if self.thumbs.is_none() {
             match unsafe { cleared_texture(gl, atlas_size(self.max_texture_size())) } {
                 Ok(t) => self.thumbs = Some(t),
@@ -400,14 +404,14 @@ impl GlRenderer {
         if !self.shared.has_context() {
             return;
         }
-        let limit = self.shared.max_texture_size;
+        let limit = self.shared.resources.max_texture_size;
         let reduced = image.filter(|b| b.width.max(b.height) > limit).and_then(|b| flit_core::preview::reduced_raster(b, limit));
         let image = reduced.as_ref().or(image).filter(|b| b.width.max(b.height) <= limit);
         let size = image.map_or((0, 0, false), |b| (b.width, b.height, mipmaps));
         match (self.preview, image) {
-            (Some(tex), Some(b)) if size == self.preview_size => unsafe { update_image(&self.shared.gl, tex, b, mipmaps) },
+            (Some(tex), Some(b)) if size == self.preview_size => unsafe { update_image(&self.shared.resources.gl, tex, b, mipmaps) },
             _ => {
-                unsafe { replace_image(&self.shared.gl, &mut self.preview, image, mipmaps) };
+                unsafe { replace_image(&self.shared.resources.gl, &mut self.preview, image, mipmaps) };
                 self.preview_size = size;
             }
         }
@@ -415,7 +419,7 @@ impl GlRenderer {
 
     pub fn upload_backdrop(&mut self, image: Option<&Bitmap>) {
         if self.shared.has_context() {
-            unsafe { replace_image(&self.shared.gl, &mut self.backdrop, image, false) };
+            unsafe { replace_image(&self.shared.resources.gl, &mut self.backdrop, image, false) };
         }
     }
 
@@ -423,7 +427,7 @@ impl GlRenderer {
         let _span = tracing::trace_span!("render", n = list.instances.len()).entered();
         self.make_current()?;
         let s = &*self.shared;
-        let gl = &s.gl;
+        let gl = &s.resources.gl;
         let (w, h) = self.size;
         unsafe {
             let fbo = match &self.target {
@@ -435,8 +439,8 @@ impl GlRenderer {
             let [r, g, b, a] = list.clear.to_f32();
             gl.clear_color(r, g, b, a);
             gl.clear(glow::COLOR_BUFFER_BIT);
-            let lcd = s.lcd_program.filter(|_| list.has_lcd());
-            gl.use_program(Some(lcd.unwrap_or(s.program)));
+            let lcd = s.resources.lcd_program.filter(|_| list.has_lcd());
+            gl.use_program(Some(lcd.unwrap_or(s.resources.program)));
             let dst = if lcd.is_some() { glow::ONE_MINUS_SRC1_COLOR } else { glow::ONE_MINUS_SRC_ALPHA };
             gl.blend_func_separate(glow::ONE, dst, glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
             let globals = Globals { viewport: [w as f32, h as f32], text_contrast: 0.5, pad: 0.0 };
@@ -445,7 +449,7 @@ impl GlRenderer {
             gl.bind_buffer_base(glow::UNIFORM_BUFFER, 0, Some(self.globals));
             for (unit, tex) in [Some(self.atlas), self.thumbs, self.preview, self.backdrop].into_iter().enumerate() {
                 gl.active_texture(glow::TEXTURE0 + unit as u32);
-                gl.bind_texture(glow::TEXTURE_2D, Some(tex.unwrap_or(s.empty)));
+                gl.bind_texture(glow::TEXTURE_2D, Some(tex.unwrap_or(s.resources.empty)));
             }
             let n = list.instances.len();
             if n > 0 {
@@ -455,7 +459,7 @@ impl GlRenderer {
                 gl.draw_arrays_instanced(glow::TRIANGLE_STRIP, 0, 4, n as i32);
                 gl.bind_vertex_array(None);
             }
-            if s.reset_status.as_ref().is_some_and(|status| status.lost(&s.context)) {
+            if s.resources.reset_status.as_ref().is_some_and(|status| status.lost(&s.context)) {
                 return Err(RenderError::DeviceLost);
             }
         }
@@ -486,7 +490,7 @@ impl GlRenderer {
         let len = rgba_len(w, h).ok_or_else(|| RenderError::Other(err("pixel buffer size overflow")))?;
         let row = w as usize * 4;
         let mut pixels = vec![0; len];
-        let gl = &self.shared.gl;
+        let gl = &self.shared.resources.gl;
         let error = unsafe {
             gl.read_pixels(0, 0, w as i32, h as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut pixels)));
             gl.get_error()
@@ -505,7 +509,7 @@ impl Drop for GlRenderer {
         if !s.has_context() {
             return;
         }
-        let gl = &s.gl;
+        let gl = &s.resources.gl;
         unsafe {
             gl.delete_vertex_array(self.vao);
             gl.delete_buffer(self.instances);

@@ -2,40 +2,20 @@ use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::ptr::{null, null_mut, NonNull};
 use std::sync::OnceLock;
 
-type Parse = unsafe extern "C" fn(*const c_char, *const c_char, *const c_char, *mut *const c_char, *mut *mut c_void) -> *mut c_void;
-type Compare = unsafe extern "C" fn(*const c_void, *const c_void) -> c_int;
-
-struct Api {
-    parse: Parse,
-    kind: unsafe extern "C" fn(*mut c_void) -> *const c_char,
-    equal: Compare,
-    compare: Compare,
-    double: unsafe extern "C" fn(*mut c_void) -> f64,
-    unref: unsafe extern "C" fn(*mut c_void),
+crate::symbols::library_api! {
+    struct Api from ["libglib-2.0.so.0"] {
+        parse = c"g_variant_parse": fn(*const c_char, *const c_char, *const c_char, *mut *const c_char, *mut *mut c_void) -> *mut c_void;
+        kind = c"g_variant_get_type_string": fn(*mut c_void) -> *const c_char;
+        equal = c"g_variant_equal": fn(*const c_void, *const c_void) -> c_int;
+        compare = c"g_variant_compare": fn(*const c_void, *const c_void) -> c_int;
+        double = c"g_variant_get_double": fn(*mut c_void) -> f64;
+        unref = c"g_variant_unref": fn(*mut c_void);
+    }
 }
 
 fn api() -> Option<&'static Api> {
     static API: OnceLock<Option<Api>> = OnceLock::new();
-    API.get_or_init(|| unsafe {
-        let lib = NonNull::new(libc::dlopen(c"libglib-2.0.so.0".as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL))?;
-        let symbol = |name: &CStr| NonNull::new(libc::dlsym(lib.as_ptr(), name.as_ptr()));
-        let load = || {
-            Some(Api {
-                parse: std::mem::transmute_copy(&symbol(c"g_variant_parse")?),
-                kind: std::mem::transmute_copy(&symbol(c"g_variant_get_type_string")?),
-                equal: std::mem::transmute_copy(&symbol(c"g_variant_equal")?),
-                compare: std::mem::transmute_copy(&symbol(c"g_variant_compare")?),
-                double: std::mem::transmute_copy(&symbol(c"g_variant_get_double")?),
-                unref: std::mem::transmute_copy(&symbol(c"g_variant_unref")?),
-            })
-        };
-        let api = load();
-        if api.is_none() {
-            libc::dlclose(lib.as_ptr());
-        }
-        api
-    })
-    .as_ref()
+    API.get_or_init(Api::load).as_ref()
 }
 
 struct Value<'a> {

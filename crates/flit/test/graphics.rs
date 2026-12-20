@@ -23,10 +23,10 @@ fn polling_reports_only_new_successful_device_replies() {
     let (tx, rx) = unbounded();
     let mut graphics = Graphics { replies: rx, pending: 2, ..Default::default() };
     tx.send((true, Ok(()))).unwrap();
-    assert!(graphics.poll(false, true));
-    assert!(!graphics.poll(false, true));
+    assert!(graphics.poll(false, true, std::convert::identity));
+    assert!(!graphics.poll(false, true, std::convert::identity));
     tx.send((false, Err(PlatformError::new(0, "test")))).unwrap();
-    assert!(!graphics.poll(false, true));
+    assert!(!graphics.poll(false, true, std::convert::identity));
 }
 
 #[test]
@@ -46,7 +46,7 @@ fn windows_poll_waits_for_the_delayed_hardware_reply() {
         std::thread::sleep(delay);
         tx.send((false, Ok(())))
     });
-    let received = graphics.poll(true, true);
+    let received = graphics.poll(true, true, std::convert::identity);
     let elapsed = started.elapsed();
     let sent = hardware.join().unwrap();
     assert!(received && graphics.hw.is_some() && graphics.sw.is_some());
@@ -64,12 +64,12 @@ fn linux_poll_returns_with_warp_while_the_hardware_reply_is_pending() {
         let _ = wait.recv_timeout(HARDWARE_WAIT);
         tx.send((false, Ok(())))
     });
-    assert!(graphics.poll(true, false));
+    assert!(graphics.poll(true, false, std::convert::identity));
     let only_software = graphics.sw.is_some() && graphics.hw.is_none();
     let _ = resume.send(());
     hardware.join().unwrap().unwrap();
     assert!(only_software);
-    assert!(graphics.poll(false, false) && graphics.hw.is_some());
+    assert!(graphics.poll(false, false, std::convert::identity) && graphics.hw.is_some());
 }
 
 #[test]
@@ -83,7 +83,7 @@ fn windows_uses_warp_when_hardware_fails() {
     let mut graphics = Graphics { replies: rx, pending: 2, ..Default::default() };
     tx.send((false, Err(PlatformError::new(0, "test")))).unwrap();
     tx.send((true, Ok(()))).unwrap();
-    graphics.poll(true, true);
+    graphics.poll(true, true, std::convert::identity);
     assert_eq!(gpu_choice(true, graphics.hw.is_some(), graphics.sw.is_some(), graphics.pending, Duration::ZERO), GpuChoice::Software);
 }
 
@@ -92,10 +92,10 @@ fn timed_out_windows_startup_keeps_warp_when_hardware_finishes_later() {
     let (tx, rx) = unbounded();
     let mut graphics = Graphics { replies: rx, pending: 2, started: Instant::now() - HARDWARE_WAIT, ..Default::default() };
     tx.send((true, Ok(()))).unwrap();
-    graphics.poll(true, true);
+    graphics.poll(true, true, std::convert::identity);
     assert!(graphics.sw.is_some());
     assert!(tx.send((false, Ok(()))).is_err());
-    graphics.poll(false, true);
+    graphics.poll(false, true, std::convert::identity);
     assert!(graphics.hw.is_none());
 }
 
@@ -109,6 +109,6 @@ fn a_closed_graphics_channel_stops_the_first_frame_wait() {
     let (tx, rx) = unbounded::<Gpu<()>>();
     let mut graphics = Graphics { replies: rx, pending: 2, ..Default::default() };
     drop(tx);
-    graphics.poll(true, true);
+    graphics.poll(true, true, std::convert::identity);
     assert_eq!(gpu_choice(true, false, false, graphics.pending, Duration::ZERO), GpuChoice::Unavailable);
 }

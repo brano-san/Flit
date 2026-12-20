@@ -1,5 +1,5 @@
-use crate::atspi::{args, put, Arg, V};
-use crate::dbus::{self, text, Api, Iter};
+use crate::atspi::{args, Arg, V};
+use crate::dbus::{self, text, Api};
 use flit_core::i18n::S;
 use std::ffi::{c_int, c_void, CString, OsStr};
 use std::os::unix::ffi::OsStrExt;
@@ -325,18 +325,11 @@ impl Bus {
         let api = self.api;
         unsafe {
             let msg = (api.new_method_call)(cstr(dest).as_ptr(), cstr(path).as_ptr(), cstr(iface).as_ptr(), cstr(member).as_ptr());
-            if msg.is_null() {
-                return Err(Failure::new("org.freedesktop.DBus.Error.NoMemory", "cannot build a D-Bus call"));
-            }
-            let mut it = Iter::new();
-            (api.iter_init_append)(msg, &mut it);
-            for v in values {
-                put(api, &mut it, "", v);
-            }
+            let msg = dbus::Message::encode(api, msg, "", values).ok_or_else(|| Failure::new("org.freedesktop.DBus.Error.NoMemory", "cannot build a D-Bus call"))?;
             let mut err = dbus::Error::new();
             (api.error_init)(&mut err);
-            let reply = (api.call)(self.raw, msg, timeout, &mut err);
-            (api.unref)(msg);
+            let reply = (api.call)(self.raw, msg.as_ptr(), timeout, &mut err);
+            drop(msg);
             if reply.is_null() {
                 let f = Failure::new(&err.name(), err.message());
                 (api.error_free)(&mut err);

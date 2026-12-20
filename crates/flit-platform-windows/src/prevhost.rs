@@ -64,9 +64,13 @@ struct Session {
     gen: u64,
     path: FsPath,
     bg: u32,
-    handler: Option<Handler>,
-    media: Option<Player>,
+    content: Content,
     shown: (f64, f64, bool),
+}
+
+enum Content {
+    Handler(Handler),
+    Media(Player),
 }
 
 struct Handler {
@@ -718,12 +722,12 @@ unsafe fn start_mf() -> windows::core::Result<()> {
 unsafe fn open_media(path: &FsPath, host: HWND, video: bool, volume: f32) -> windows::core::Result<Player> {
     start_mf()?;
     let host = video.then_some(host);
-    let (engine, gpu) = if video { video_or_legacy(video_device(), |gpu| Ok((create_engine(host, true, gpu)?, gpu.cloned())))? } else { (create_engine(None, false, None)?, None) };
-    load_media(&engine, path, volume)?;
-    Ok(Player { engine, gpu, resume_at: None, play_requested: false })
+    let player = if video { video_or_legacy(video_device(), |gpu| create_player(host, true, gpu))? } else { create_player(None, false, None)? };
+    load_media(&player.engine, path, volume)?;
+    Ok(player)
 }
 
-unsafe fn create_engine(host: Option<HWND>, video: bool, gpu: Option<&VideoDevice>) -> windows::core::Result<IMFMediaEngine> {
+unsafe fn create_player(host: Option<HWND>, video: bool, gpu: Option<&VideoDevice>) -> windows::core::Result<Player> {
     let factory: IMFMediaEngineClassFactory = windows::core::create_instance(&CLSID_MFMediaEngineClassFactory)?;
     let mut attrs = None;
     MFCreateAttributes(&mut attrs, 4)?;
@@ -738,29 +742,23 @@ unsafe fn create_engine(host: Option<HWND>, video: bool, gpu: Option<&VideoDevic
         attrs.SetUINT32(&MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM.0 as u32)?;
     }
     let flags = if video { 0 } else { MF_MEDIA_ENGINE_AUDIOONLY.0 as u32 };
-    let engine = factory.CreateInstance(flags, &attrs)?;
+    let player = Player { engine: factory.CreateInstance(flags, &attrs)?, gpu: gpu.cloned(), resume_at: None, play_requested: false, stopped: false };
     if let Some(gpu) = gpu {
-        let insert = crate::hdr_effect::create(&gpu.device, Arc::clone(&gpu.effect_failed)).and_then(|effect| engine.cast::<IMFMediaEngineEx>()?.InsertVideoEffect(&effect, true));
-        if let Err(error) = insert {
-            let _ = engine.Shutdown();
-            return Err(error);
-        }
+        let effect = crate::hdr_effect::create(&gpu.device, Arc::clone(&gpu.effect_failed))?;
+        player.engine.cast::<IMFMediaEngineEx>()?.InsertVideoEffect(&effect, true)?;
     }
-    Ok(engine)
+    Ok(player)
 }
 
 unsafe fn load_media(engine: &IMFMediaEngine, path: &FsPath, volume: f32) -> windows::core::Result<()> {
-    let result = engine.SetVolume(volume as f64).and_then(|()| engine.SetSource(&BSTR::from(path.display().as_ref())));
-    if result.is_err() {
-        let _ = engine.Shutdown();
-    }
-    result
+    engine.SetVolume(volume as f64)?;
+    engine.SetSource(&BSTR::from(path.display().as_ref()))
 }
 
 fn close(s: Session) {
     unwatch(s.host, s.gen);
     unsafe {
-        if let Some(h) = s.handler {
+        if let Content::Handler(h) = s.content {
             let unloaded = calling(|| h.preview.Unload());
             let stuck = unloaded.is_err_and(|e| e.code() == RPC_E_CALL_CANCELED) || !settled(s.host, UNLOAD_WAIT);
             if stuck {
@@ -778,26 +776,18 @@ fn close(s: Session) {
                 let _ = DestroyWindow(h.stage);
             }
         }
-        if let Some(m) = s.media {
-            let _ = m.engine.Shutdown();
-        }
     }
 }
 
 fn abandon(s: Session) {
     unwatch(s.host, s.gen);
-    if let Some(h) = s.handler {
+    if let Content::Handler(h) = s.content {
         unsafe {
             if children(h.stage).is_empty() {
                 let _ = DestroyWindow(h.stage);
             }
         }
         std::mem::forget(h.preview);
-    }
-    if let Some(m) = s.media {
-        unsafe {
-            let _ = m.engine.Shutdown();
-        }
     }
 }
 
@@ -821,7 +811,12 @@ fn silenced(parent: Registration, gen: u64, clsid: &str, ended: bool) {
 }
 
 unsafe fn reopen(parent: Registration, gen: u64) {
-    let found = SESSIONS.with(|all| all.borrow().get(&parent).filter(|s| s.gen == gen).and_then(|s| s.handler.as_ref().map(|h| (s.host, h.clsid.clone(), s.path.clone(), s.bg))));
+    let found = SESSIONS.with(|all| {
+        all.borrow().get(&parent).filter(|s| s.gen == gen).and_then(|s| match &s.content {
+            Content::Handler(h) => Some((s.host, h.clsid.clone(), s.path.clone(), s.bg)),
+            Content::Media(_) => None,
+        })
+    });
     let Some((host, clsid, path, bg)) = found else { return };
     tracing::info!("preview handler {} ({clsid}) was out of sight for {HIDDEN_LIMIT:?} or longer, opening it again", crate::prevguard::name(&clsid));
     show(parent, host, gen, Hosted::Handler(clsid), &path, 1.0, bg);
@@ -833,16 +828,16 @@ unsafe fn show(parent: Registration, host: HWND, gen: u64, what: Hosted, path: &
     }
     let t = Instant::now();
     let opened = match &what {
-        Hosted::Handler(clsid) => open_handler(clsid, path, host, bg).map(|h| (Some(h), None)),
-        Hosted::Media { video } => open_media(path, host, *video, volume).map(|m| (None, Some(m))).map_err(OpenError::Failed),
+        Hosted::Handler(clsid) => open_handler(clsid, path, host, bg).map(Content::Handler),
+        Hosted::Media { video } => open_media(path, host, *video, volume).map(Content::Media).map_err(OpenError::Failed),
     };
     match opened {
-        Ok((handler, media)) => {
+        Ok(content) => {
             post(parent, HostEvent::Ready { gen, ms: t.elapsed().as_millis() as u32 });
-            if let (Some(_), Hosted::Handler(clsid)) = (&handler, &what) {
+            if let Content::Handler(Handler { clsid, .. }) = &content {
                 WATCHED.lock().unwrap_or_else(|e| e.into_inner()).push(Watched { parent, gen, host: host.0 as isize, clsid: clsid.clone(), silent_since: None, hidden_since: None, reported: false });
             }
-            SESSIONS.with(|s| s.borrow_mut().insert(parent, Session { host, gen, path: path.clone(), bg, handler, media, shown: (-1.0, -1.0, false) }));
+            SESSIONS.with(|s| s.borrow_mut().insert(parent, Session { host, gen, path: path.clone(), bg, content, shown: (-1.0, -1.0, false) }));
         }
         Err(OpenError::Failed(_)) if matches!(what, Hosted::Handler(_)) && crate::preview::blocked(path) => post(parent, HostEvent::FromWeb { gen }),
         Err(OpenError::Failed(e)) => post(parent, HostEvent::Failed { gen, message: format!("The preview could not be shown: {}", crate::error_reason(&e)) }),
@@ -858,9 +853,25 @@ struct Player {
     gpu: Option<VideoDevice>,
     resume_at: Option<f64>,
     play_requested: bool,
+    stopped: bool,
+}
+
+impl Drop for Player {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
 }
 
 impl Player {
+    fn shutdown(&mut self) {
+        if !self.stopped {
+            self.stopped = true;
+            unsafe {
+                let _ = self.engine.Shutdown();
+            }
+        }
+    }
+
     unsafe fn resize(&self, rect: &RECT) {
         if let Ok(ex) = self.engine.cast::<IMFMediaEngineEx>() {
             let _ = ex.UpdateVideoStream(None, Some(rect), None);
@@ -873,9 +884,11 @@ impl Player {
             let current = self.engine.GetCurrentTime();
             let position = if current.is_finite() && current > 0.0 { current } else { last_position.max(0.0) };
             let volume = self.engine.GetVolume();
-            let _ = self.engine.Shutdown();
+            self.shutdown();
             self.gpu = None;
-            self.engine = create_engine(Some(host), true, None).map_err(|e| crate::error_reason(&e))?;
+            let mut replacement = create_player(Some(host), true, None).map_err(|e| crate::error_reason(&e))?;
+            replacement.play_requested = self.play_requested;
+            *self = replacement;
             load_media(&self.engine, path, volume as f32).map_err(|e| crate::error_reason(&e))?;
             self.resume_at = Some(position);
             return Ok(false);
@@ -933,7 +946,7 @@ unsafe fn poll(worker: HWND) {
     let (dead, any) = SESSIONS.with(|all| {
         let mut all = all.borrow_mut();
         for (&parent, s) in all.iter_mut() {
-            let Some(player) = &mut s.media else { continue };
+            let Content::Media(player) = &mut s.content else { continue };
             match player.update(&s.path, s.host, s.shown.0) {
                 Ok(true) => {}
                 Ok(false) => continue,
@@ -956,7 +969,7 @@ unsafe fn poll(worker: HWND) {
             }
         }
         let dead: Vec<_> = failed.into_iter().map(|(parent, gen, message)| (parent, gen, message, all.remove(&parent))).collect();
-        (dead, all.values().any(|s| s.media.is_some()))
+        (dead, all.values().any(|s| matches!(s.content, Content::Media(_))))
     });
     for (parent, gen, message, session) in dead {
         if let Some(s) = session {
@@ -993,16 +1006,16 @@ unsafe fn process(worker: HWND) {
                 Job::Place { parent } => SESSIONS.with(|s| {
                     if let Some(s) = s.borrow().get(&parent) {
                         let rc = client(s.host);
-                        if let Some(h) = &s.handler {
-                            let _ = calling(|| h.preview.SetRect(&rc));
-                        }
-                        if let Some(player) = &s.media {
-                            player.resize(&rc);
+                        match &s.content {
+                            Content::Handler(h) => {
+                                let _ = calling(|| h.preview.SetRect(&rc));
+                            }
+                            Content::Media(player) => player.resize(&rc),
                         }
                     }
                 }),
                 Job::Media { parent, cmd } => SESSIONS.with(|s| {
-                    if let Some(player) = s.borrow_mut().get_mut(&parent).and_then(|s| s.media.as_mut()) {
+                    if let Some(Session { content: Content::Media(player), .. }) = s.borrow_mut().get_mut(&parent) {
                         player.command(cmd);
                     }
                 }),

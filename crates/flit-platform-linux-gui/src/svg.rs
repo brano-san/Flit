@@ -1,5 +1,5 @@
 use flit_core::ui::Bitmap;
-use std::ffi::{c_int, c_void, CStr};
+use std::ffi::{c_int, c_void};
 use std::sync::OnceLock;
 
 #[repr(C)]
@@ -10,48 +10,18 @@ struct Viewport {
     height: f64,
 }
 
-struct Rsvg {
-    new_from_data: unsafe extern "C" fn(*const u8, usize, *mut *mut c_void) -> *mut c_void,
-    render_document: unsafe extern "C" fn(*mut c_void, *mut c_void, *const Viewport, *mut *mut c_void) -> c_int,
-    unref: unsafe extern "C" fn(*mut c_void),
-    surface_create: unsafe extern "C" fn(c_int, c_int, c_int) -> *mut c_void,
-    surface_flush: unsafe extern "C" fn(*mut c_void),
-    surface_data: unsafe extern "C" fn(*mut c_void) -> *mut u8,
-    surface_stride: unsafe extern "C" fn(*mut c_void) -> c_int,
-    surface_destroy: unsafe extern "C" fn(*mut c_void),
-    cairo_create: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
-    cairo_destroy: unsafe extern "C" fn(*mut c_void),
-}
-
-unsafe impl Send for Rsvg {}
-unsafe impl Sync for Rsvg {}
-
-unsafe fn cast<T: Copy>(p: *mut c_void) -> T {
-    std::mem::transmute_copy(&p)
-}
-
-fn load() -> Option<Rsvg> {
-    let lib = unsafe { libc::dlopen(c"librsvg-2.so.2".as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
-    if lib.is_null() {
-        return None;
-    }
-    let sym = |name: &CStr| {
-        let p = unsafe { libc::dlsym(lib, name.as_ptr()) };
-        (!p.is_null()).then_some(p)
-    };
-    unsafe {
-        Some(Rsvg {
-            new_from_data: cast(sym(c"rsvg_handle_new_from_data")?),
-            render_document: cast(sym(c"rsvg_handle_render_document")?),
-            unref: cast(sym(c"g_object_unref")?),
-            surface_create: cast(sym(c"cairo_image_surface_create")?),
-            surface_flush: cast(sym(c"cairo_surface_flush")?),
-            surface_data: cast(sym(c"cairo_image_surface_get_data")?),
-            surface_stride: cast(sym(c"cairo_image_surface_get_stride")?),
-            surface_destroy: cast(sym(c"cairo_surface_destroy")?),
-            cairo_create: cast(sym(c"cairo_create")?),
-            cairo_destroy: cast(sym(c"cairo_destroy")?),
-        })
+crate::symbols::library_api! {
+    struct Rsvg from ["librsvg-2.so.2"] {
+        new_from_data = c"rsvg_handle_new_from_data": fn(*const u8, usize, *mut *mut c_void) -> *mut c_void;
+        render_document = c"rsvg_handle_render_document": fn(*mut c_void, *mut c_void, *const Viewport, *mut *mut c_void) -> c_int;
+        unref = c"g_object_unref": fn(*mut c_void);
+        surface_create = c"cairo_image_surface_create": fn(c_int, c_int, c_int) -> *mut c_void;
+        surface_flush = c"cairo_surface_flush": fn(*mut c_void);
+        surface_data = c"cairo_image_surface_get_data": fn(*mut c_void) -> *mut u8;
+        surface_stride = c"cairo_image_surface_get_stride": fn(*mut c_void) -> c_int;
+        surface_destroy = c"cairo_surface_destroy": fn(*mut c_void);
+        cairo_create = c"cairo_create": fn(*mut c_void) -> *mut c_void;
+        cairo_destroy = c"cairo_destroy": fn(*mut c_void);
     }
 }
 
@@ -61,7 +31,7 @@ pub fn available() -> bool {
 
 fn api() -> Option<&'static Rsvg> {
     static API: OnceLock<Option<Rsvg>> = OnceLock::new();
-    API.get_or_init(load).as_ref()
+    API.get_or_init(Rsvg::load).as_ref()
 }
 
 pub fn render(data: &[u8], size: u32) -> Option<Bitmap> {

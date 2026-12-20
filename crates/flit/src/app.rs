@@ -48,7 +48,7 @@ mod agents {
 
 type Ws<P> = <P as WindowPlatform>::WindowSystem;
 type Win<P> = <Ws<P> as WindowSystem>::Window;
-type Device<P> = <<P as WindowPlatform>::Renderer as Renderer>::Device;
+type Devices<P> = Graphics<<<P as WindowPlatform>::Renderer as Renderer>::Device, <<P as WindowPlatform>::Renderer as Renderer>::PreparedDevice>;
 
 fn owns_tab(app: &App, tab: TabId) -> bool {
     app.tabs().first().is_some_and(|first| first.id / TAB_STRIDE == tab / TAB_STRIDE)
@@ -103,7 +103,7 @@ struct Handler<P: Platform> {
     state_path: Option<std::path::PathBuf>,
     command_usage: Arc<Mutex<flit_core::ui::CommandUsage>>,
     metrics: Option<Metrics>,
-    graphics: Graphics<Device<P>>,
+    graphics: Devices<P>,
     injection: Option<(Instant, Event)>,
     wake: Wake,
     device_gen: u64,

@@ -146,43 +146,27 @@ pub fn type_name(ext: &[u8]) -> Option<String> {
 const CONTENT_HEAD: usize = 16 * 1024;
 const CONTENT_CACHE_LIMIT: usize = 2048;
 
+crate::symbols::library_api! {
+    struct Gio from ["libgio-2.0.so.0"] {
+        guess = c"g_content_type_guess": fn(*const libc::c_char, *const u8, usize, *mut libc::c_int) -> *mut libc::c_char;
+        mime = c"g_content_type_get_mime_type": fn(*const libc::c_char) -> *mut libc::c_char;
+    }
+}
+
+crate::symbols::library_api! {
+    struct Glib from ["libglib-2.0.so.0"] {
+        free = c"g_free": fn(*mut libc::c_void);
+    }
+}
+
 struct ContentApi {
-    guess: unsafe extern "C" fn(*const libc::c_char, *const u8, usize, *mut libc::c_int) -> *mut libc::c_char,
-    mime: unsafe extern "C" fn(*const libc::c_char) -> *mut libc::c_char,
-    free: unsafe extern "C" fn(*mut libc::c_void),
-    _gio: usize,
-    _glib: usize,
+    gio: Gio,
+    glib: Glib,
 }
 
 fn content_api() -> Option<&'static ContentApi> {
     static API: OnceLock<Option<ContentApi>> = OnceLock::new();
-    API.get_or_init(|| unsafe {
-        let gio = libc::dlopen(c"libgio-2.0.so.0".as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL);
-        if gio.is_null() {
-            return None;
-        }
-        let glib = libc::dlopen(c"libglib-2.0.so.0".as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL);
-        if glib.is_null() {
-            libc::dlclose(gio);
-            return None;
-        }
-        let guess = libc::dlsym(gio, c"g_content_type_guess".as_ptr());
-        let mime = libc::dlsym(gio, c"g_content_type_get_mime_type".as_ptr());
-        let free = libc::dlsym(glib, c"g_free".as_ptr());
-        if guess.is_null() || mime.is_null() || free.is_null() {
-            libc::dlclose(glib);
-            libc::dlclose(gio);
-            return None;
-        }
-        Some(ContentApi {
-            guess: std::mem::transmute::<*mut libc::c_void, unsafe extern "C" fn(*const libc::c_char, *const u8, usize, *mut libc::c_int) -> *mut libc::c_char>(guess),
-            mime: std::mem::transmute::<*mut libc::c_void, unsafe extern "C" fn(*const libc::c_char) -> *mut libc::c_char>(mime),
-            free: std::mem::transmute::<*mut libc::c_void, unsafe extern "C" fn(*mut libc::c_void)>(free),
-            _gio: gio as usize,
-            _glib: glib as usize,
-        })
-    })
-    .as_ref()
+    API.get_or_init(|| Some(ContentApi { gio: Gio::load()?, glib: Glib::load()? })).as_ref()
 }
 
 fn content_mime(data: &[u8]) -> Option<String> {
@@ -199,14 +183,14 @@ fn guess_mime(name: Option<&std::ffi::CStr>, data: Option<&[u8]>, api: Option<&C
     let name = name.map_or(std::ptr::null(), std::ffi::CStr::as_ptr);
     let (data, len) = data.map_or((std::ptr::null(), 0), |bytes| (bytes.as_ptr(), bytes.len()));
     unsafe {
-        let content = (api.guess)(name, data, len, &mut uncertain);
+        let content = (api.gio.guess)(name, data, len, &mut uncertain);
         if content.is_null() {
             return None;
         }
-        let mime = (api.mime)(content);
+        let mime = (api.gio.mime)(content);
         let out = (!mime.is_null()).then(|| std::ffi::CStr::from_ptr(mime).to_str().ok().map(str::to_owned)).flatten();
-        (api.free)(mime.cast());
-        (api.free)(content.cast());
+        (api.glib.free)(mime.cast());
+        (api.glib.free)(content.cast());
         out.map(|mime| (mime, uncertain == 0))
     }
 }

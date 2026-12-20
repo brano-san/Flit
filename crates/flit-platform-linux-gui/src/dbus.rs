@@ -4,6 +4,8 @@ use flit_platform::{OpenSink, Wake};
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::ptr::NonNull;
 
+mod writer;
+
 #[path = "tray.rs"]
 pub(crate) mod tray;
 
@@ -35,15 +37,12 @@ impl Bus {
         unsafe {
             let api = self.api;
             let msg = (api.new_method_call)(dest.as_ptr(), path.as_ptr(), interface.as_ptr(), member.as_ptr());
-            if msg.is_null() {
-                return None;
-            }
-            self.append(msg, args);
+            let msg = Message::encode(api, msg, "", args)?;
             let mut err = Error::new();
             (api.error_init)(&mut err);
-            let result = (api.call)(self.conn, msg, 1000, &mut err);
+            let result = (api.call)(self.conn, msg.as_ptr(), 1000, &mut err);
             (api.error_free)(&mut err);
-            (api.unref)(msg);
+            drop(msg);
             if result.is_null() {
                 return None;
             }
@@ -53,19 +52,11 @@ impl Bus {
         }
     }
 
-    unsafe fn append(&self, msg: *mut c_void, args: &[crate::atspi::V]) {
-        let mut iter = Iter::new();
-        (self.api.iter_init_append)(msg, &mut iter);
-        for arg in args {
-            crate::atspi::put(self.api, &mut iter, "", arg);
-        }
-    }
-
     pub(crate) unsafe fn send(&self, msg: *mut c_void, args: &[crate::atspi::V]) {
-        if !msg.is_null() {
-            self.append(msg, args);
-            (self.api.send)(self.conn, msg, std::ptr::null_mut());
-            (self.api.unref)(msg);
+        if let Some(msg) = Message::encode(self.api, msg, "", args) {
+            (self.api.send)(self.conn, msg.as_ptr(), std::ptr::null_mut());
+        } else {
+            tracing::warn!("cannot encode D-Bus message");
         }
     }
 
@@ -154,7 +145,7 @@ type WatchFunction = unsafe extern "C" fn(*mut c_void, *mut c_void);
 type FreeData = unsafe extern "C" fn(*mut c_void);
 
 crate::symbols::library_api! {
-    pub(crate) struct Api from c"libdbus-1.so.3" {
+    pub(crate) struct Api from ["libdbus-1.so.3"] with libc::RTLD_NODELETE {
         threads_init = c"dbus_threads_init_default": fn() -> u32;
         pub(crate) error_init = c"dbus_error_init": fn(*mut Error);
         pub(crate) error_free = c"dbus_error_free": fn(*mut Error);
@@ -182,8 +173,9 @@ crate::symbols::library_api! {
         pub(crate) new_signal = c"dbus_message_new_signal": fn(*const c_char, *const c_char, *const c_char) -> *mut c_void;
         pub(crate) new_error = c"dbus_message_new_error": fn(*mut c_void, *const c_char, *const c_char) -> *mut c_void;
         pub(crate) call = c"dbus_connection_send_with_reply_and_block": fn(*mut c_void, *mut c_void, c_int, *mut Error) -> *mut c_void;
-        pub(crate) open_container = c"dbus_message_iter_open_container": fn(*mut Iter, c_int, *const c_char, *mut Iter) -> u32;
-        pub(crate) close_container = c"dbus_message_iter_close_container": fn(*mut Iter, *mut Iter) -> u32;
+        open_container = c"dbus_message_iter_open_container": fn(*mut Iter, c_int, *const c_char, *mut Iter) -> u32;
+        abandon_container = c"dbus_message_iter_abandon_container_if_open": fn(*mut Iter, *mut Iter);
+        close_container = c"dbus_message_iter_close_container": fn(*mut Iter, *mut Iter) -> u32;
         pub(crate) add_match = c"dbus_bus_add_match": fn(*mut c_void, *const c_char, *mut Error);
         pub(crate) path = c"dbus_message_get_path": fn(*mut c_void) -> *const c_char;
         pub(crate) unique_name = c"dbus_bus_get_unique_name": fn(*mut c_void) -> *const c_char;
@@ -323,7 +315,7 @@ impl Drop for Connection<'_> {
     }
 }
 
-struct Message<'a> {
+pub(crate) struct Message<'a> {
     api: &'a Api,
     raw: NonNull<c_void>,
 }
@@ -340,14 +332,8 @@ impl Message<'_> {
 
     fn method_return(&self, xml: Option<&CStr>) -> Option<Self> {
         unsafe {
-            let raw = NonNull::new((self.api.new_return)(self.raw.as_ptr()))?;
-            if let Some(xml) = xml {
-                let mut it = Iter::new();
-                (self.api.iter_init_append)(raw.as_ptr(), &mut it);
-                let p = xml.as_ptr();
-                (self.api.iter_append_basic)(&mut it, TYPE_STRING, (&p as *const *const c_char).cast());
-            }
-            Some(Self { api: self.api, raw })
+            let raw = (self.api.new_return)(self.raw.as_ptr());
+            Self::build(self.api, raw, |writer| xml.map_or(Some(()), |text| writer.text(text)))
         }
     }
 
@@ -420,16 +406,11 @@ fn launcher_updates(rx: crossbeam_channel::Receiver<Option<u32>>, mut send: impl
 }
 
 fn launcher_signal(api: &Api, percent: (f64, bool)) -> Option<Message<'_>> {
-    use crate::atspi::{put, V};
+    use crate::atspi::V;
     let path = CString::new(format!("/com/canonical/unity/launcherentry/{}", std::process::id())).ok()?;
     unsafe {
-        let raw = NonNull::new((api.new_signal)(path.as_ptr(), c"com.canonical.Unity.LauncherEntry".as_ptr(), c"Update".as_ptr()))?;
-        let msg = Message { api, raw };
-        let mut it = Iter::new();
-        (api.iter_init_append)(raw.as_ptr(), &mut it);
-        put(api, &mut it, "", &V::S("application://flit.desktop".into()));
-        put(api, &mut it, "", &V::Props(vec![("progress".into(), V::D(percent.0)), ("progress-visible".into(), V::B(percent.1))]));
-        Some(msg)
+        let raw = (api.new_signal)(path.as_ptr(), c"com.canonical.Unity.LauncherEntry".as_ptr(), c"Update".as_ptr());
+        Message::encode(api, raw, "", &[V::S("application://flit.desktop".into()), V::Props(vec![("progress".into(), V::D(percent.0)), ("progress-visible".into(), V::B(percent.1))])])
     }
 }
 

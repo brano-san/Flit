@@ -138,7 +138,7 @@ impl Ref {
         Some(Ref::Node(w.parse().ok()?, u64::from_str_radix(id, 16).ok()?))
     }
 
-    fn bus<'a>(&'a self, me: &'a str) -> &'a str {
+    pub(crate) fn bus<'a>(&'a self, me: &'a str) -> &'a str {
         match self {
             Ref::Other(bus, _) => bus,
             _ => me,
@@ -171,7 +171,7 @@ pub(crate) enum V {
 }
 
 impl V {
-    fn sig(&self) -> String {
+    pub(crate) fn sig(&self) -> String {
         match self {
             V::S(_) => "s".into(),
             V::I(_) => "i".into(),
@@ -784,69 +784,6 @@ impl V {
     }
 }
 
-unsafe fn basic<T>(api: &Api, it: &mut Iter, t: u8, v: T) {
-    (api.iter_append_basic)(it, t as c_int, (&v as *const T).cast());
-}
-
-unsafe fn string(api: &Api, it: &mut Iter, t: u8, s: &str) {
-    let c = CString::new(s.replace('\0', "")).unwrap_or_default();
-    basic(api, it, t, c.as_ptr());
-}
-
-unsafe fn open(api: &Api, it: &mut Iter, t: u8, sig: Option<&str>, body: impl FnOnce(&mut Iter)) {
-    let sig = sig.map(|s| CString::new(s).unwrap_or_default());
-    let mut sub = Iter::new();
-    (api.open_container)(it, t as c_int, sig.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()), &mut sub);
-    body(&mut sub);
-    (api.close_container)(it, &mut sub);
-}
-
-pub(crate) unsafe fn put(api: &Api, it: &mut Iter, me: &str, v: &V) {
-    match v {
-        V::S(s) => string(api, it, b's', s),
-        V::I(i) => basic(api, it, b'i', *i),
-        V::U(u) => basic(api, it, b'u', *u),
-        V::N(n) => basic(api, it, b'n', *n),
-        V::B(b) => basic(api, it, b'b', u32::from(*b)),
-        V::D(d) => basic(api, it, b'd', *d),
-        V::Ref(r) => open(api, it, b'r', None, |s| {
-            string(api, s, b's', r.bus(me));
-            string(api, s, b'o', &r.path());
-        }),
-        V::Refs(rs) => open(api, it, b'a', Some("(so)"), |s| rs.iter().for_each(|r| put(api, s, me, &V::Ref(r.clone())))),
-        V::Strs(v) => open(api, it, b'a', Some("s"), |s| v.iter().for_each(|x| string(api, s, b's', x))),
-        V::Words(w) => open(api, it, b'a', Some("u"), |s| w.iter().for_each(|&x| basic(api, s, b'u', x))),
-        V::Ints(v) => open(api, it, b'a', Some("i"), |s| v.iter().for_each(|&x| basic(api, s, b'i', x))),
-        V::Dict(d) => open(api, it, b'a', Some("{ss}"), |s| {
-            for (k, x) in d {
-                open(api, s, b'e', None, |e| {
-                    string(api, e, b's', k);
-                    string(api, e, b's', x);
-                });
-            }
-        }),
-        V::Tuple(vs) => open(api, it, b'r', None, |s| vs.iter().for_each(|x| put(api, s, me, x))),
-        V::Var(inner) => open(api, it, b'v', Some(&inner.sig()), |s| put(api, s, me, inner)),
-        V::Actions(a) => open(api, it, b'a', Some("(sss)"), |s| {
-            for (x, y, z) in a {
-                open(api, s, b'r', None, |r| [x, y, z].iter().for_each(|w| string(api, r, b's', w)));
-            }
-        }),
-        V::Empty(item) => open(api, it, b'a', Some(item), |_| {}),
-        V::Bytes(b) => open(api, it, b'a', Some("y"), |s| b.iter().for_each(|&x| basic(api, s, b'y', x))),
-        V::Array(item, vs) => open(api, it, b'a', Some(item), |s| vs.iter().for_each(|x| put(api, s, me, x))),
-        V::O(path) => string(api, it, b'o', path),
-        V::Props(p) => open(api, it, b'a', Some("{sv}"), |s| {
-            for (k, x) in p {
-                open(api, s, b'e', None, |e| {
-                    string(api, e, b's', k);
-                    put(api, e, me, &V::Var(Box::new(x.clone())));
-                });
-            }
-        }),
-    }
-}
-
 unsafe fn get<T: Default>(api: &Api, it: &mut Iter) -> T {
     let mut v = T::default();
     (api.iter_basic)(it, (&mut v as *mut T).cast());
@@ -930,18 +867,11 @@ impl<'a> Conn<'a> {
         unsafe { (self.api.dispatch_status)(self.raw) == DATA_REMAINS }
     }
 
-    unsafe fn append(&self, msg: *mut c_void, values: &[V]) {
-        let mut it = Iter::new();
-        (self.api.iter_init_append)(msg, &mut it);
-        for v in values {
-            put(self.api, &mut it, &self.me, v);
-        }
-    }
-
-    unsafe fn send(&self, msg: *mut c_void) {
-        if !msg.is_null() {
-            (self.api.send)(self.raw, msg, std::ptr::null_mut());
-            (self.api.unref)(msg);
+    unsafe fn send(&self, msg: *mut c_void, values: &[V]) {
+        if let Some(msg) = dbus::Message::encode(self.api, msg, &self.me, values) {
+            (self.api.send)(self.raw, msg.as_ptr(), std::ptr::null_mut());
+        } else {
+            tracing::warn!("cannot encode AT-SPI message");
         }
     }
 
@@ -949,14 +879,11 @@ impl<'a> Conn<'a> {
         let api = self.api;
         unsafe {
             let msg = (api.new_method_call)(cstr(dest).as_ptr(), cstr(path).as_ptr(), cstr(iface).as_ptr(), cstr(member).as_ptr());
-            if msg.is_null() {
-                return None;
-            }
-            self.append(msg, values);
+            let msg = dbus::Message::encode(api, msg, &self.me, values)?;
             let mut err = dbus::Error::new();
             (api.error_init)(&mut err);
-            let reply = (api.call)(self.raw, msg, CALL_TIMEOUT_MS, &mut err);
-            (api.unref)(msg);
+            let reply = (api.call)(self.raw, msg.as_ptr(), CALL_TIMEOUT_MS, &mut err);
+            drop(msg);
             if reply.is_null() {
                 tracing::debug!("{iface}.{member}: {}", err.message());
                 (api.error_free)(&mut err);
@@ -996,11 +923,7 @@ impl<'a> Conn<'a> {
     fn emit(&self, e: &Ev) {
         unsafe {
             let msg = (self.api.new_signal)(cstr(&e.at.path()).as_ptr(), cstr(e.iface).as_ptr(), cstr(e.member).as_ptr());
-            if msg.is_null() {
-                return;
-            }
-            self.append(msg, &[V::S(e.detail.into()), V::I(e.d1), V::I(0), V::Var(Box::new(e.any.clone())), V::Props(Vec::new())]);
-            self.send(msg);
+            self.send(msg, &[V::S(e.detail.into()), V::I(e.d1), V::I(0), V::Var(Box::new(e.any.clone())), V::Props(Vec::new())]);
         }
     }
 
@@ -1052,12 +975,9 @@ impl<'a> Bridge<'a> {
             match reply {
                 Ok(values) => {
                     let r = (api.new_return)(msg);
-                    if !r.is_null() {
-                        conn.append(r, &values);
-                    }
-                    conn.send(r);
+                    conn.send(r, &values);
                 }
-                Err(name) => conn.send((api.new_error)(msg, cstr(name).as_ptr(), cstr(&format!("{iface}.{member}")).as_ptr())),
+                Err(name) => conn.send((api.new_error)(msg, cstr(name).as_ptr(), cstr(&format!("{iface}.{member}")).as_ptr()), &[]),
             }
         });
         let events = std::mem::take(&mut hub().events);

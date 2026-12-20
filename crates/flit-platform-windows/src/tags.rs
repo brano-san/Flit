@@ -56,7 +56,7 @@ fn time(t: FILETIME) -> i64 {
     ((t.dwHighDateTime as i64) << 32) | t.dwLowDateTime as i64
 }
 
-fn final_path(h: &OwnedHandle) -> Option<FsPath> {
+pub(crate) fn final_path(h: &OwnedHandle) -> Option<FsPath> {
     let mut buf = vec![0u16; 1024];
     loop {
         let n = unsafe { GetFinalPathNameByHandleW(HANDLE(h.as_raw_handle()), &mut buf, GETFINALPATHNAMEBYHANDLE_FLAGS(FILE_NAME_NORMALIZED.0 | VOLUME_NAME_DOS.0)) } as usize;

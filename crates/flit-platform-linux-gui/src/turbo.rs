@@ -13,39 +13,30 @@ struct Factor {
     denom: c_int,
 }
 
+crate::symbols::library_api! {
+    struct Turbo from ["libturbojpeg.so.0"] {
+        init = c"tjInitDecompress": fn() -> *mut c_void;
+        header = c"tjDecompressHeader3": fn(*mut c_void, *const u8, c_ulong, *mut c_int, *mut c_int, *mut c_int, *mut c_int) -> c_int;
+        decompress = c"tjDecompress2": fn(*mut c_void, *const u8, c_ulong, *mut u8, c_int, c_int, c_int, c_int, c_int) -> c_int;
+        destroy = c"tjDestroy": fn(*mut c_void) -> c_int;
+        scaling_factors = c"tjGetScalingFactors": fn(*mut c_int) -> *const Factor;
+    }
+}
+
 struct Api {
-    init: unsafe extern "C" fn() -> *mut c_void,
-    header: unsafe extern "C" fn(*mut c_void, *const u8, c_ulong, *mut c_int, *mut c_int, *mut c_int, *mut c_int) -> c_int,
-    decompress: unsafe extern "C" fn(*mut c_void, *const u8, c_ulong, *mut u8, c_int, c_int, c_int, c_int, c_int) -> c_int,
-    destroy: unsafe extern "C" fn(*mut c_void) -> c_int,
+    turbo: Turbo,
     factors: Vec<Factor>,
 }
 
-unsafe impl Send for Api {}
-unsafe impl Sync for Api {}
-
-unsafe fn cast<T: Copy>(p: *mut c_void) -> T {
-    std::mem::transmute_copy(&p)
-}
-
 fn load() -> Option<Api> {
-    let lib = unsafe { libc::dlopen(c"libturbojpeg.so.0".as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
-    if lib.is_null() {
+    let turbo = Turbo::load()?;
+    let mut n = 0;
+    let list = unsafe { (turbo.scaling_factors)(&mut n) };
+    if list.is_null() || n <= 0 {
         return None;
     }
-    let sym = |name: &std::ffi::CStr| {
-        let p = unsafe { libc::dlsym(lib, name.as_ptr()) };
-        (!p.is_null()).then_some(p)
-    };
-    unsafe {
-        let factors: unsafe extern "C" fn(*mut c_int) -> *const Factor = cast(sym(c"tjGetScalingFactors")?);
-        let mut n = 0;
-        let list = factors(&mut n);
-        if list.is_null() || n <= 0 {
-            return None;
-        }
-        Some(Api { init: cast(sym(c"tjInitDecompress")?), header: cast(sym(c"tjDecompressHeader3")?), decompress: cast(sym(c"tjDecompress2")?), destroy: cast(sym(c"tjDestroy")?), factors: std::slice::from_raw_parts(list, n as usize).to_vec() })
-    }
+    let factors = unsafe { std::slice::from_raw_parts(list, n as usize) }.to_vec();
+    Some(Api { turbo, factors })
 }
 
 fn api() -> Option<&'static Api> {
@@ -71,22 +62,22 @@ pub fn scale_for(width: c_int, height: c_int, size: u32, factors: &[(c_int, c_in
 pub fn decode(data: &[u8], size: u32) -> Option<Bitmap> {
     let api = api()?;
     unsafe {
-        let handle = (api.init)();
+        let handle = (api.turbo.init)();
         if handle.is_null() {
             return None;
         }
         let (mut w, mut h, mut sub, mut space) = (0, 0, 0, 0);
         let mut out = None;
-        if (api.header)(handle, data.as_ptr(), data.len() as c_ulong, &mut w, &mut h, &mut sub, &mut space) == 0 && w > 0 && h > 0 {
+        if (api.turbo.header)(handle, data.as_ptr(), data.len() as c_ulong, &mut w, &mut h, &mut sub, &mut space) == 0 && w > 0 && h > 0 {
             let factors: Vec<(c_int, c_int)> = api.factors.iter().map(|f| (f.num, f.denom)).collect();
             let (sw, sh) = scale_for(w, h, size, &factors);
             let mut rgba = vec![0u8; sw as usize * sh as usize * 4];
             let flags = if size >= flit_core::preview::RASTER_PX { 0 } else { FAST_UPSAMPLE | FAST_DCT };
-            if (api.decompress)(handle, data.as_ptr(), data.len() as c_ulong, rgba.as_mut_ptr(), sw, sw * 4, sh, PIXEL_RGBA, flags) == 0 {
+            if (api.turbo.decompress)(handle, data.as_ptr(), data.len() as c_ulong, rgba.as_mut_ptr(), sw, sw * 4, sh, PIXEL_RGBA, flags) == 0 {
                 out = Some(Bitmap { width: sw as u32, height: sh as u32, rgba });
             }
         }
-        (api.destroy)(handle);
+        (api.turbo.destroy)(handle);
         out
     }
 }
