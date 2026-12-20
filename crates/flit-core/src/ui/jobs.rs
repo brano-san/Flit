@@ -268,7 +268,7 @@ pub(super) enum Ask {
     Confirm(FileOp, ProviderId),
     Untrashable(Vec<FsPath>),
     Restore { session: bool, dump: Option<FsPath> },
-    ReplaceExport { path: FsPath, existing: crate::listing::Meta },
+    ReplaceExport { path: FsPath, text: String, existing: crate::listing::Meta },
     ExtensionChange(String),
 }
 
@@ -755,8 +755,8 @@ impl App {
         self.push_ask(Ask::ExtensionChange(name));
     }
 
-    pub fn ask_replace_export(&mut self, path: FsPath, size: u64, modified: i64) {
-        self.push_ask(Ask::ReplaceExport { path, existing: crate::listing::Meta { size, modified, ..Default::default() } });
+    pub fn ask_replace_export(&mut self, path: FsPath, text: String, size: u64, modified: i64) {
+        self.push_ask(Ask::ReplaceExport { path, text, existing: crate::listing::Meta { size, modified, ..Default::default() } });
     }
 
     pub fn offer_restore(&mut self) {
@@ -1019,8 +1019,7 @@ impl App {
                 }
                 _ => {}
             },
-            Ask::ReplaceExport { path, .. } if button == 0 => {
-                let text = self.export_text();
+            Ask::ReplaceExport { path, text, .. } if button == 0 => {
                 self.effects.push(super::Effect::Settings(super::SettingsCmd::Export { path, text, replace: true }));
             }
             Ask::ExtensionChange(_) => self.extension_change_answered(button == 0),
@@ -1546,7 +1545,7 @@ impl App {
                 };
                 (S::UiConfirmDelete.t().into(), vec![text, S::UiConfirmNoteUndo.t().into()])
             }
-            Some(Ask::ReplaceExport { path, existing }) => {
+            Some(Ask::ReplaceExport { path, existing, .. }) => {
                 (crate::tr!(S::UiExportReplaceTitle, name = quoted(path)), vec![crate::tr!(S::UiExportReplace, folder = path.parent().map(|p| quoted(&p)).unwrap_or_default()), meta_line(S::UiConflictExisting, existing, offset, &self.style)])
             }
             Some(Ask::ExtensionChange(name)) => (S::UiOpsExtensionTitle.t().into(), vec![crate::tr!(S::UiOpsExtensionWarning, name = name)]),

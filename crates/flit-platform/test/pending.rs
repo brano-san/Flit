@@ -9,7 +9,7 @@ fn inventory_accepts_the_last_object_but_not_the_byte_ceiling() {
         assert_eq!(error.kind(), io::ErrorKind::FileTooLarge);
         for lang in Lang::ALL {
             let message = inventory_error(&error, lang).unwrap();
-            assert!(message.contains("100000") && message.contains("64"));
+            assert!(message.contains(&MAX_OBJECTS.to_string()) && message.contains(&(MAX_INVENTORY >> 20).to_string()));
         }
     }
 }
@@ -20,4 +20,130 @@ fn cancellation_still_interrupts_inventory() {
     assert_eq!(error.kind(), io::ErrorKind::Interrupted);
     assert!(inventory_error(&error, Lang::En).is_none());
     assert!(inventory_error(&io::ErrorKind::FileTooLarge.into(), Lang::En).is_none());
+}
+
+use std::cell::Cell;
+
+fn stamp(path: &FsPath) -> io::Result<(Stamp, bool)> {
+    let dir = is_delete_name(path.file_name());
+    Ok((Stamp { device: 1, file: if dir { 1 } else { 2 }, size: 0, modified: 0, access: None }, dir))
+}
+
+fn tree(count: usize) -> FileSystem {
+    let children: fn(&FsPath) -> io::Result<Vec<FsPath>> = match count {
+        1 => |p| Ok(vec![p.join(b"one")]),
+        2 => |p| Ok(vec![p.join(b"one"), p.join(b"added")]),
+        _ => |p| Ok((0..100_001).map(|i| p.join(i.to_string().as_bytes())).collect()),
+    };
+    FileSystem { stamp, children }
+}
+
+fn staged() -> (PathBuf, FsPath, Record) {
+    let state = std::env::temp_dir().join(format!("flit-test-{}", id()));
+    let original = FsPath::parse("/original").unwrap();
+    let root = Stamp { device: 1, file: 1, size: 0, modified: 0, access: None };
+    let (path, record) = stage_delete(&state, &original, root, false, |_, _| Ok(())).unwrap();
+    (state, path, record)
+}
+
+fn replay(state: &Path, fs: FileSystem) -> (usize, bool) {
+    let removed = Cell::new(0);
+    let restored = Cell::new(false);
+    recover(
+        state,
+        |_| false,
+        fs,
+        |_| {
+            removed.set(removed.get() + 1);
+            Ok(())
+        },
+        |_, _, _| {
+            restored.set(true);
+            Ok(())
+        },
+        |_| Ok(()),
+    );
+    fs::remove_dir_all(state).unwrap();
+    (removed.get(), restored.get())
+}
+
+#[test]
+fn large_trees_span_many_validated_chunks() {
+    let (state, path, record) = staged();
+    let list = record.prepare(&path, true, tree(0), || false).unwrap().unwrap();
+    assert!(list.contains(&path.join(b"100000"), 1, 2));
+    assert!(!list.contains(&path.join(b"added"), 1, 2));
+    drop(record);
+    assert_eq!(replay(&state, tree(0)), (100_002, false));
+}
+
+#[test]
+fn cancellation_after_a_full_chunk_restores_the_original() {
+    let (state, path, record) = staged();
+    let n = Cell::new(0);
+    assert!(record
+        .prepare(&path, true, tree(0), || {
+            n.set(n.get() + 1);
+            n.get() > CHUNK_ENTRIES + 5
+        })
+        .is_err());
+    assert!(!record.log.with_extension("delete").exists());
+    drop(record);
+    assert_eq!(replay(&state, tree(0)), (0, true));
+}
+
+#[test]
+fn a_missing_footer_or_damaged_chunk_cannot_arm_recovery() {
+    for truncate in [true, false] {
+        let (state, path, record) = staged();
+        record.prepare(&path, true, tree(1), || false).unwrap();
+        let file = record.log.with_extension("objects");
+        let mut bytes = fs::read(&file).unwrap();
+        if truncate {
+            bytes.truncate(bytes.len() - 12);
+        } else {
+            bytes[22] ^= 1;
+        }
+        fs::write(file, bytes).unwrap();
+        drop(record);
+        assert_eq!(replay(&state, tree(1)), (0, true));
+    }
+}
+
+#[test]
+fn a_late_addition_stops_recovery_before_any_removal() {
+    let (state, path, record) = staged();
+    record.prepare(&path, true, tree(1), || false).unwrap();
+    drop(record);
+    assert_eq!(replay(&state, tree(2)), (0, false));
+}
+
+#[test]
+fn legacy_inventory_is_still_recoverable() {
+    let (state, path, record) = staged();
+    let mut bytes = 2u32.to_le_bytes().to_vec();
+    for p in [path.clone(), path.join(b"one")] {
+        bytes.extend_from_slice(&(p.as_bytes().len() as u32).to_le_bytes());
+        bytes.extend_from_slice(p.as_bytes());
+        bytes.extend_from_slice(&1u64.to_le_bytes());
+        bytes.extend_from_slice(&stamp(&p).unwrap().0.file.to_le_bytes());
+    }
+    fs::write(record.log.with_extension("objects"), bytes).unwrap();
+    record.begin_delete().unwrap();
+    drop(record);
+    assert_eq!(replay(&state, tree(1)), (2, false));
+}
+
+#[test]
+fn an_unstaged_tree_is_inventoried_but_never_armed_for_deletion_on_restart() {
+    let state = std::env::temp_dir().join(format!("flit-test-{}", id()));
+    let original = FsPath::parse("/original").unwrap();
+    let mut system = tree(1);
+    system.stamp = |p| Ok((stamp(p)?.0, p.file_name() == b"original"));
+    let (record, inventory) = in_place(Some(&state), &original, system, || false).unwrap();
+    assert!(inventory.contains(&original.join(b"one"), 1, 2));
+    assert!(!record.log.with_extension("delete").exists());
+    drop(record);
+    system.stamp = |_| Err(io::ErrorKind::NotFound.into());
+    assert_eq!(replay(&state, system), (0, false));
 }

@@ -1,11 +1,12 @@
 use crate::extract::{cancelled, meta_of, numbered, numbered_by, ticks, Outcome};
 use crate::index;
+use crate::security;
 use crate::names::fold;
 use crate::{corrupt, io_error, std_path, Env};
 use flit_core::archive::{self, Compression, Format};
 use flit_core::listing::Meta;
 use flit_core::path::FsPath;
-use flit_core::provider::{Conflict, Resolve, Stage};
+use flit_core::provider::{Conflict, Failure, Recover, Resolve, Stage};
 use flit_platform::{Job, PlatformError, CANCELLED};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
@@ -21,33 +22,52 @@ pub(crate) struct Source {
     pub(crate) dir: bool,
     pub(crate) size: u64,
     pub(crate) modified: i64,
+    required: bool,
 }
 
-fn collect(items: &[FsPath], prefix: &str) -> Result<Vec<Source>, PlatformError> {
+fn collect(items: &[FsPath], prefix: &str, job: &Job) -> Result<Vec<Source>, PlatformError> {
     let mut out = Vec::new();
     for item in items {
         let name = flit_core::name::display(item.file_name()).into_owned();
-        walk(std_path(item), item.clone(), format!("{prefix}{name}"), &mut out)?;
+        let before = out.len();
+        loop {
+            if job.cancelled() {
+                return Err(cancelled());
+            }
+            let Err((path, error)) = walk(std_path(item), item.clone(), format!("{prefix}{name}"), &mut out) else { break };
+            out.truncate(before);
+            if !job.asks_failures() {
+                return Err(error);
+            }
+            match job.fail(Failure { path, error: error.operation_error(), fatal: false }) {
+                Some(Recover::Retry) => continue,
+                Some(Recover::Skip) => break,
+                None => return Err(cancelled()),
+            }
+        }
     }
     Ok(out)
 }
 
-fn walk(path: PathBuf, from: FsPath, name: String, out: &mut Vec<Source>) -> Result<(), PlatformError> {
-    let link = fs::symlink_metadata(&path).map_err(io_error)?;
-    let meta = if link.file_type().is_symlink() { fs::metadata(&path).unwrap_or(link) } else { link };
+fn children(entries: io::Result<impl Iterator<Item = io::Result<fs::DirEntry>>>) -> io::Result<Vec<std::ffi::OsString>> {
+    entries?.map(|entry| entry.map(|e| e.file_name())).collect()
+}
+
+fn walk(path: PathBuf, from: FsPath, name: String, out: &mut Vec<Source>) -> Result<(), (FsPath, PlatformError)> {
+    let fail = |e| (from.clone(), io_error(e));
+    let link = fs::symlink_metadata(&path).map_err(fail)?;
+    let symlink = link.file_type().is_symlink();
+    let meta = if symlink { fs::metadata(&path).map_err(fail)? } else { link };
     let modified = meta.modified().map_or(0, ticks);
     if !meta.is_dir() {
-        out.push(Source { path, from, name, dir: false, size: meta.len(), modified });
+        out.push(Source { path, from, name, dir: false, size: meta.len(), modified, required: false });
         return Ok(());
     }
-    out.push(Source { path: path.clone(), from: from.clone(), name: name.clone(), dir: true, size: 0, modified });
-    if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
+    out.push(Source { path: path.clone(), from: from.clone(), name: name.clone(), dir: true, size: 0, modified, required: false });
+    if symlink {
         return Ok(());
     }
-    let mut children: Vec<_> = match fs::read_dir(&path) {
-        Ok(rd) => rd.filter_map(Result::ok).map(|e| e.file_name()).collect(),
-        Err(_) => return Ok(()),
-    };
+    let mut children = children(fs::read_dir(&path)).map_err(fail)?;
     children.sort();
     for c in children {
         let text = c.to_string_lossy().into_owned();
@@ -146,11 +166,129 @@ impl Split {
     }
 }
 
+impl Drop for Split {
+    fn drop(&mut self) {
+        for (k, file) in self.parts.drain(..).enumerate() {
+            let path = Self::name(&self.base, k);
+            if security::version(&file).and_then(|v| security::check(&path, v)).is_ok() {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+}
+
+fn volume(target: &FsPath, k: usize) -> FsPath {
+    let mut name = target.as_bytes().to_vec();
+    name.extend_from_slice(format!(".{:03}", k + 1).as_bytes());
+    FsPath::parse_exact(&name).unwrap_or_else(|| target.clone())
+}
+
+fn publish_split(mut split: Split, source: &FsPath, archive: &FsPath, job: &Job) -> Result<Vec<(FsPath, FsPath)>, PlatformError> {
+    let count = split.parts.len();
+    let mut target = archive.clone();
+    let mut replace = HashMap::new();
+    for file in &split.parts {
+        if job.cancelled() {
+            return Err(cancelled());
+        }
+        file.sync_all().map_err(io_error)?;
+    }
+    for (k, file) in split.parts.iter().enumerate() {
+        let dest = volume(archive, k);
+        let path = std_path(&dest);
+        let Some(to) = meta_of(&path) else { continue };
+        let expected = security::current(&path);
+        let from = Meta { size: file.metadata().map_err(io_error)?.len(), ..Meta::default() };
+        match job.resolve(Conflict { source: source.clone(), target: dest, from, to }) {
+            Some(Resolve::Replace) => {
+                replace.insert(k, expected.map_err(io_error)?);
+            }
+            Some(Resolve::KeepBoth) => {
+                let parent = archive.parent().unwrap_or_else(|| archive.clone());
+                let name = numbered_by(&flit_core::name::display(archive.file_name()), false, |n| {
+                    let base = std_path(&parent.join(n.as_bytes()));
+                    (0..count).any(|i| Split::name(&base, i).symlink_metadata().is_ok())
+                });
+                target = parent.join(name.as_bytes());
+                replace.clear();
+                break;
+            }
+            Some(_) => return Ok(Vec::new()),
+            None => return Err(cancelled()),
+        }
+    }
+    let mut end = count;
+    if !replace.is_empty() {
+        loop {
+            if job.cancelled() {
+                return Err(cancelled());
+            }
+            match security::current(&std_path(&volume(&target, end))) {
+                Ok(expected) => {
+                    replace.insert(end, expected);
+                    end += 1;
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => break,
+                Err(e) => return Err(io_error(e)),
+            }
+        }
+    }
+    let mut backups = Vec::new();
+    let mut published = Vec::new();
+    let result = (|| {
+        for k in (0..end).rev() {
+            if job.cancelled() {
+                return Err(cancelled());
+            }
+            let dest = volume(&target, k);
+            let path = std_path(&dest);
+            if let Some(&expected) = replace.get(&k) {
+                let backup = Split::name(&split.base, count + k);
+                security::publish(&path, &backup).map_err(io_error)?;
+                backups.push((backup.clone(), path.clone()));
+                security::check(&backup, expected).map_err(io_error)?;
+            }
+            if k >= count {
+                continue;
+            }
+            let staged = Split::name(&split.base, k);
+            let version = security::version(&split.parts[k]).map_err(io_error)?;
+            security::check(&staged, version).map_err(io_error)?;
+            security::publish(&staged, &path).map_err(io_error)?;
+            let file = split.parts.pop().ok_or_else(|| io_error(io::ErrorKind::InvalidData.into()))?;
+            published.push((file, dest));
+        }
+        Ok(())
+    })();
+    if let Err(e) = result {
+        for (file, dest) in published {
+            let path = std_path(&dest);
+            if security::version(&file).and_then(|v| security::check(&path, v)).is_ok() {
+                let _ = fs::remove_file(path);
+            }
+        }
+        let mut failure = e;
+        for (backup, path) in backups {
+            if let Err(error) = security::publish(&backup, &path) {
+                failure = PlatformError::new(-1, flit_core::tr_en!(flit_core::i18n::S::ErrorsOpsSavedFile, original = path.display(), saved = backup.display(), error = error));
+            }
+        }
+        return Err(failure);
+    }
+    for (backup, _) in backups {
+        let _ = fs::remove_file(backup);
+    }
+    for k in replace.keys() {
+        job.replaced(volume(&target, *k), None);
+    }
+    Ok(published.into_iter().rev().map(|(_, dest)| (source.clone(), dest)).collect())
+}
+
 impl Write for Split {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let k = (self.pos / self.size) as usize;
         while self.parts.len() <= k {
-            self.parts.push(File::options().read(true).write(true).create(true).truncate(true).open(Self::name(&self.base, self.parts.len()))?);
+            self.parts.push(File::options().read(true).write(true).create_new(true).open(Self::name(&self.base, self.parts.len()))?);
         }
         let off = self.pos % self.size;
         let n = buf.len().min((self.size - off) as usize);
@@ -217,6 +355,17 @@ pub(crate) fn zip_time(ticks: i64, offset: i32) -> zip::DateTime {
     zip::DateTime::from_date_and_time(y.min(2107) as u16, m as u8, d as u8, (rem / 3600) as u8, (rem % 3600 / 60) as u8, (rem % 60) as u8).unwrap_or_default()
 }
 
+fn open_source(source: &Source, job: &Job) -> Result<Option<File>, PlatformError> {
+    match File::open(&source.path) {
+        Ok(file) => Ok(Some(file)),
+        Err(e) if source.required => Err(io_error(e)),
+        Err(_) => {
+            unreadable(source, job)?;
+            Ok(None)
+        }
+    }
+}
+
 fn zip_entries<W: Write + Seek>(z: &mut zip::ZipWriter<W>, sources: &[Source], level: u8, password: Option<&str>, job: &Job, env: &Env<'_>) -> Result<(), PlatformError> {
     let method = if level == 0 { zip::CompressionMethod::Stored } else { zip::CompressionMethod::Deflated };
     let zerr = |e: zip::result::ZipError| match e {
@@ -234,13 +383,7 @@ fn zip_entries<W: Write + Seek>(z: &mut zip::ZipWriter<W>, sources: &[Source], l
             job.update(|p| p.items += 1);
             continue;
         }
-        let file = match File::open(&s.path) {
-            Ok(f) => f,
-            Err(_) => {
-                unreadable(s, job)?;
-                continue;
-            }
-        };
+        let Some(file) = open_source(s, job)? else { continue };
         z.start_file(&s.name, opts).map_err(zerr)?;
         io::copy(&mut Progress { inner: file, job }, z).map_err(write_error)?;
         job.update(|p| p.items += 1);
@@ -347,10 +490,7 @@ fn tar_entries<W: Write>(t: &mut tar::Builder<W>, sources: &[Source], job: &Job)
         if s.dir {
             t.append_data(&mut h, &s.name, io::empty()).map_err(write_error)?;
         } else {
-            let Ok(file) = File::open(&s.path) else {
-                unreadable(s, job)?;
-                continue;
-            };
+            let Some(file) = open_source(s, job)? else { continue };
             let size = file.metadata().map_or(s.size, |m| m.len());
             append_tar_file(t, &mut h, &s.name, Progress { inner: file, job }, size).map_err(write_error)?;
         }
@@ -398,20 +538,31 @@ pub fn compress(items: &[FsPath], archive: &FsPath, options: &Compression, job: 
     if items.is_empty() {
         return Ok(Vec::new());
     }
-    let sources = collect(items, "").map_err(fail)?;
+    let sources = collect(items, "", job).map_err(fail)?;
+    if sources.is_empty() {
+        return Ok(Vec::new());
+    }
     let format = effective(options.format, items);
     job.update(|p| {
         p.stage = Stage::Running;
         p.total_items = sources.len() as u64;
         p.total_bytes = sources.iter().map(|s| s.size).sum();
     });
-    let split = options.volume > 0;
+    if options.volume > 0 {
+        let base = std_path(archive).with_file_name(format!("~{}-{}.flit-part", std::process::id(), crate::extract::next_part()));
+        let split = Split { base, size: options.volume.max(64 << 10), parts: Vec::new(), pos: 0, len: 0 };
+        let Sink::Split(split) = write_all(Sink::Split(split), sources, format, options, job, env).map_err(fail)? else {
+            return Err(fail(io_error(io::ErrorKind::InvalidData.into())));
+        };
+        return publish_split(split, &items[0], archive, job).map_err(fail);
+    }
     let mut target = archive.clone();
-    let first_name = |t: &FsPath| if split { Split::name(&std_path(t), 0) } else { std_path(t) };
-    if let Some(existing) = meta_of(&first_name(&target)) {
+    let mut replace = None;
+    if let Some(existing) = meta_of(&std_path(&target)) {
+        let expected = security::current(&std_path(&target));
         let from = Meta { size: job.progress().total_bytes, ..Meta::default() };
         match job.resolve(Conflict { source: items[0].clone(), target: target.clone(), from, to: existing }) {
-            Some(Resolve::Replace) => {}
+            Some(Resolve::Replace) => replace = Some(expected.map_err(|e| fail(io_error(e)))?),
             Some(Resolve::KeepBoth) => {
                 let dir = std_path(&target.parent().unwrap_or_else(|| target.clone()));
                 let name = numbered(&dir, &flit_core::name::display(target.file_name()), false);
@@ -422,31 +573,21 @@ pub fn compress(items: &[FsPath], archive: &FsPath, options: &Compression, job: 
         }
     }
     let path = std_path(&target);
-    if split {
-        let s = Split { base: path.clone(), size: options.volume.max(64 << 10), parts: Vec::new(), pos: 0, len: 0 };
-        let result = write_all(Sink::Split(s), sources, format, options, job, env);
-        let made = match &result {
-            Ok(Sink::Split(s)) => s.parts.len(),
-            _ => (0..).take_while(|&k| Split::name(&path, k).exists()).count(),
-        };
-        let volume = |k: usize| {
-            let mut b = target.as_bytes().to_vec();
-            b.extend_from_slice(format!(".{:03}", k + 1).as_bytes());
-            FsPath::parse_exact(&b).unwrap_or_else(|| target.clone())
-        };
-        return match result {
-            Ok(_) => Ok((0..made).map(|k| (items[0].clone(), volume(k))).collect()),
-            Err(e) => {
-                (0..made).for_each(|k| drop(fs::remove_file(Split::name(&path, k))));
-                Err(fail(e))
-            }
-        };
-    }
     let part = path.with_file_name(format!("~{}-{}.flit-part", std::process::id(), crate::extract::next_part()));
     let file = File::create_new(&part).map_err(|e| fail(io_error(e)))?;
     let result = write_all(Sink::One(file), sources, format, options, job, env).and_then(|sink| {
         drop(sink);
-        fs::rename(&part, &path).map_err(io_error)
+        if job.cancelled() {
+            return Err(cancelled());
+        }
+        if let Some(expected) = replace {
+            security::check(&path, expected).map_err(io_error)?;
+            fs::rename(&part, &path).map_err(io_error)?;
+            job.replaced(target.clone(), None);
+            Ok(())
+        } else {
+            security::publish(&part, &path).map_err(io_error)
+        }
     });
     match result {
         Ok(()) => Ok(vec![(items[0].clone(), target)]),
@@ -470,6 +611,7 @@ pub fn add(items: &[FsPath], archive: &FsPath, inner: &str, job: &Job, env: &Env
     }
     let real = if fs::symlink_metadata(&path).map_err(|e| fail(io_error(e)))?.file_type().is_symlink() { fs::canonicalize(&path).map_err(|e| fail(io_error(e)))? } else { path.clone() };
     let original = File::open(&real).map_err(|e| fail(io_error(e)))?;
+    let expected = security::version(&original).map_err(|e| fail(io_error(e)))?;
     if format != Format::Zip && original.metadata().map_err(|e| fail(io_error(e)))?.permissions().readonly() {
         return Err(fail(io_error(io::Error::from_raw_os_error(if cfg!(windows) { 5 } else { 13 }))));
     }
@@ -480,7 +622,7 @@ pub fn add(items: &[FsPath], archive: &FsPath, inner: &str, job: &Job, env: &Env
         return Err(fail(PlatformError::new(-1, "Items inside archives cannot be added to an archive; extract them first")));
     }
     let prefix = if inner.is_empty() { String::new() } else { format!("{inner}/") };
-    let mut sources = collect(items, &prefix).map_err(fail)?;
+    let mut sources = collect(items, &prefix, job).map_err(fail)?;
     let key_prefix = fold(&prefix);
     let mut drop_roots: HashSet<String> = HashSet::new();
     let mut rename: HashMap<String, String> = HashMap::new();
@@ -489,7 +631,7 @@ pub fn add(items: &[FsPath], archive: &FsPath, inner: &str, job: &Job, env: &Env
     for item in items {
         let name = flit_core::name::display(item.file_name()).into_owned();
         let key = format!("{key_prefix}{}", fold(&name));
-        if !taken(&key) {
+        if !sources.iter().any(|s| s.from == *item) || !taken(&key) {
             continue;
         }
         let existing = Meta { attrs: 0, ..Meta::default() };
@@ -512,9 +654,13 @@ pub fn add(items: &[FsPath], archive: &FsPath, inner: &str, job: &Job, env: &Env
     for s in &mut sources {
         let rest = &s.name[prefix.len()..];
         let root = rest.split('/').next().unwrap_or(rest);
+        s.required = drop_roots.contains(&format!("{key_prefix}{}", fold(root)));
         if let Some(new) = rename.get(root) {
             s.name = format!("{prefix}{new}{}", &rest[root.len()..]);
         }
+    }
+    if sources.is_empty() {
+        return Ok(Vec::new());
     }
     let dropped = |key: &str| drop_roots.iter().any(|r| key == r || (key.starts_with(r.as_str()) && key.as_bytes().get(r.len()) == Some(&b'/')));
     add_progress(job, &sources, if format == Format::Zip { 0 } else { index.entries as u64 }, if format == Format::Zip { 0 } else { index.unpacked });
@@ -565,6 +711,7 @@ pub fn add(items: &[FsPath], archive: &FsPath, inner: &str, job: &Job, env: &Env
             }
         }
         crate::security::finish(&original, &part).map_err(io_error)?;
+        security::check(&real, expected).map_err(io_error)?;
         fs::rename(&part, &real).map_err(io_error)
     });
     crate::forget(archive);
@@ -646,16 +793,10 @@ fn rewrite_7z<W: Write + Seek>(w: W, path: &Path, sources: &[Source], dropped: &
         }
         let mut entry = ArchiveEntry::from_path(&source.path, source.name.clone());
         entry.is_directory = source.dir;
-        if source.dir || source.size == 0 {
+        if source.dir || (source.size == 0 && !source.required) {
             writer.push_archive_entry::<&[u8]>(entry, None).map_err(sevenz_write_error)?;
         } else {
-            let file = match File::open(&source.path) {
-                Ok(file) => file,
-                Err(_) => {
-                    unreadable(source, job)?;
-                    continue;
-                }
-            };
+            let Some(file) = open_source(source, job)? else { continue };
             writer.push_archive_entry(entry, Some(Progress { inner: file, job })).map_err(sevenz_write_error)?;
         }
         job.update(|p| p.items += 1);

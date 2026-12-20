@@ -455,5 +455,8 @@ fn shift_delete_in_the_shortcut_and_layout_pickers_cuts_query_text_and_plain_del
     press(&mut a, Key::Delete, Mods { shift: true, ..NONE });
     assert_eq!(a.layouts(), ["home", "work"], "Shift+Delete deletes no layout");
     press(&mut a, Key::Delete, NONE);
-    assert_eq!(a.layouts(), ["work"]);
+    assert!(a.drain_effects().any(|e| matches!(e,Effect::Layout(crate::ui::LayoutCmd::Delete(name)) if name=="home")));
+    assert_eq!(a.layouts(), ["home", "work"]);
+    a.set_layouts(vec!["work".into()]);
+    assert_eq!(a.nav.palette.as_ref().unwrap().titles, ["work"]);
 }

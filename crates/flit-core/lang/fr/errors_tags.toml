@@ -9,3 +9,4 @@ not_taggable = "Les balises ne fonctionnent que pour les éléments des lecteurs
 not_taggable_linux = "Les balises ne fonctionnent que pour les éléments des disques locaux en ext4, Btrfs, XFS ou un système de fichiers similaire"
 no_tag = "Aucune balise nommée « {name} »"
 disabled = "Les balises sont désactivées dans les paramètres."
+write_failed = "Impossible d’enregistrer les étiquettes: {error}"

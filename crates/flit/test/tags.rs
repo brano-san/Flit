@@ -216,8 +216,8 @@ fn moves_and_copies_keep_tags_and_rechecks_follow_the_disk() {
     remove(r"c:\t\gone.txt");
     rename(r"c:\t\two.txt", r"c:\t\renamed.txt");
     b.store.files.insert(FileKey { volume: 9, id: 1 }, Tagged { mask: 1, path: path(r"c:\offline\x") });
-    assert!(b.recheck());
-    assert!(!b.recheck(), "nothing changed since");
+    assert!(b.recheck().unwrap());
+    assert!(!b.recheck().unwrap(), "nothing changed since");
     let want = [r"c:\offline\x", r"c:\t\moved", r"c:\t\moved\in.txt", r"c:\t\renamed.txt", r"d:\one.txt"];
     assert_eq!(masks(&b), want.map(|p| (p.to_owned(), 1)));
     let t = b.publish();
@@ -384,4 +384,64 @@ fn tagging_tells_the_platform_which_names_a_file_carries_and_which_flit_owns() {
     let mut quiet = Book::load(None, unix_key, by_hint).on_unix(true);
     quiet.apply(TagRequest::Create { name: "red".into(), color: 1, assign: vec![path("/disk/abc")] });
     assert!(synced().is_empty(), "books that do not sync leave files alone");
+}
+
+#[test]
+fn independent_books_apply_edits_to_the_latest_store() {
+    let f = TempFile::new("shared");
+    let mut app = book(Some(f.0.clone()));
+    let mut cli = book(Some(f.0.clone()));
+    for (editor, name) in [(&mut app, "first"), (&mut cli, "second")] {
+        assert!(editor.apply(TagRequest::Create { name: name.into(), color: 2, assign: vec![] }).changed);
+    }
+    assert!(app.apply(TagRequest::Create { name: "third".into(), color: 1, assign: vec![] }).changed);
+    let loaded = book(Some(f.0.clone()));
+    for name in ["first", "second", "third"] {
+        assert!(tags::find(&loaded.store.tags, name).is_some());
+    }
+}
+
+#[test]
+fn recheck_reports_only_new_errors_until_the_next_success() {
+    let mut b = book(None);
+    let mut last = None;
+    for reason in ["unavailable", "busy"] {
+        b.unavailable = Some(reason.into());
+        let report = TagWorker::recheck(&mut b, &mut last);
+        assert!(report.status.is_some_and(|s| s.contains(reason)));
+        assert_eq!(TagWorker::recheck(&mut b, &mut last), Outcome::default());
+    }
+    b.unavailable = None;
+    assert_eq!(TagWorker::recheck(&mut b, &mut last), Outcome::default());
+    b.unavailable = Some("busy".into());
+    assert!(TagWorker::recheck(&mut b, &mut last).status.is_some());
+}
+
+#[test]
+fn unavailable_tag_database_never_reports_success_or_overwrites_after_load() {
+    let f = TempFile::new("blocked");
+    fs::create_dir_all(&f.0).unwrap();
+    let mut b = book(Some(f.0.clone()));
+    fs::remove_dir(&f.0).unwrap();
+    fs::write(&f.0, b"later").unwrap();
+    let out = b.apply(TagRequest::Command { name: "Important".into(), items: vec![path(r"c:\a")] });
+    assert!(!out.changed && !out.tagged && out.files.is_empty() && out.status.is_some());
+    assert_eq!(fs::read(&f.0).unwrap(), b"later");
+}
+
+#[test]
+fn failed_tag_publication_rolls_back_and_a_retry_persists() {
+    let f = TempFile::new("rename-failed");
+    let mut b = book(Some(f.0.clone()));
+    let before = b.store.clone();
+    let transaction = b.refresh().unwrap();
+    b.store.add("project", 2).unwrap();
+    fs::create_dir(&f.0).unwrap();
+    assert!(b.commit(transaction).is_err());
+    assert_eq!(b.store, before);
+    assert!(!fs::read_dir(f.0.parent().unwrap()).unwrap().flatten().any(|e| e.path().extension().is_some_and(|ext| ext == "tmp")));
+    fs::remove_dir(&f.0).unwrap();
+    let request = TagRequest::Create { name: "project".into(), color: 2, assign: vec![] };
+    assert!(b.apply(request).changed);
+    assert_eq!(book(Some(f.0.clone())).store, b.store);
 }

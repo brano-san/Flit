@@ -5,7 +5,6 @@ use flit_platform::{Placement, ProfilePlatform, SystemPlatform};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::io::Write;
 use std::thread::JoinHandle;
 
 const VERSION: u32 = 1;
@@ -151,37 +150,14 @@ impl Files {
 
 const MIGRATIONS: [crate::schema::Step; 0] = [];
 
-pub fn load(path: &Path) -> Option<Session> {
+pub fn load(path: &Path) -> crate::schema::Loaded<Session> {
     crate::schema::load(path, VERSION, &MIGRATIONS, Session::decode)
 }
 
 pub fn write(path: &Path, s: &Session) -> bool {
-    store(path, s, true)
-}
-
-fn store(path: &Path, s: &Session, durable: bool) -> bool {
     let Some(bytes) = s.encode() else { return false };
-    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-    let result = (|| -> std::io::Result<()> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let mut file = std::fs::File::create(&tmp)?;
-        file.write_all(&bytes)?;
-        if durable {
-            file.sync_all()?;
-        }
-        drop(file);
-        std::fs::rename(&tmp, path)?;
-        #[cfg(unix)]
-        if let Some(dir) = path.parent().filter(|_| durable) {
-            std::fs::File::open(dir)?.sync_all()?;
-        }
-        Ok(())
-    })();
-    if let Err(e) = result {
+    if let Err(e) = crate::settings::write_atomic(path, &bytes) {
         tracing::warn!("cannot save the session: {e}");
-        let _ = std::fs::remove_file(tmp);
         return false;
     }
     true
@@ -204,7 +180,7 @@ impl Writer {
                         s = newer;
                         acks.extend(ack);
                     }
-                    store(&path, &s, !acks.is_empty());
+                    write(&path, &s);
                     for ack in acks {
                         let _ = ack.send(());
                     }

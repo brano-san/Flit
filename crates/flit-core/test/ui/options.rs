@@ -249,7 +249,8 @@ fn a_saved_layout_restores_tabs_and_quick_access() {
     a.save_layout("  work  ");
     let saved = a.drain_effects().find_map(|e| if let Effect::Layout(LayoutCmd::Save(n, l)) = e { Some((n, l)) } else { None }).expect("saving writes a layout file");
     assert_eq!(saved.0, "work");
-    assert_eq!(a.layouts(), ["work"]);
+    assert!(a.layouts().is_empty());
+    a.set_layouts(vec!["work".into()]);
     let mut b = harness::app(&[]);
     b.run_action("tab.new", Instant::now());
     b.apply_layout(&saved.1, Instant::now());
@@ -258,7 +259,7 @@ fn a_saved_layout_restores_tabs_and_quick_access() {
     assert_eq!(clean_layout_name("a/b:c"), Some("abc".into()));
     assert_eq!(clean_layout_name(" . "), None);
     a.delete_layout("work");
-    assert!(a.layouts().is_empty());
+    assert_eq!(a.layouts(), ["work"]);
 }
 
 #[test]

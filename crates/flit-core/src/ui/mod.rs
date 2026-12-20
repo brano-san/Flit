@@ -641,6 +641,7 @@ enum Hit {
     QuickToggle,
     PanelSep(usize),
     Bottom(bottom::BottomHit),
+    SearchField,
     SearchRow(u64),
     NetworkSettings,
 }

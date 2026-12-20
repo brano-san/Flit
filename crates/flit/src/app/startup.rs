@@ -160,10 +160,15 @@ pub fn run<P: Platform>(open: Open, instance: Option<P::Instance>, metrics: Opti
     let waker = ws.waker();
     let wake: Wake = Arc::new(move || waker.wake());
     let graphics = if background { Graphics::default() } else { graphics::start::<P>(wake.clone())? };
-    let mut saved = state::load::<P>();
+    let (mut saved, state_path) = state::load::<P>();
     let picking = picker.is_some();
     let settings_file = settings::file::<P>();
-    let (settings_text, doc) = settings::load(settings_file.as_deref());
+    let mut settings_error = None;
+    let (settings_text, doc) = settings::load(settings_file.as_deref()).unwrap_or_else(|e| {
+        tracing::warn!("cannot read settings: {e}");
+        settings_error = Some(e.to_string());
+        (None, flit_core::ui::settings::Doc { broken: true, problems: vec![e.to_string()], ..Default::default() })
+    });
     apply_preferences(&mut saved, &doc);
     let (events_tx, events) = unbounded();
     let (recovery_events, recovery_wake) = (events_tx.clone(), wake.clone());
@@ -190,7 +195,7 @@ pub fn run<P: Platform>(open: Open, instance: Option<P::Instance>, metrics: Opti
     let capture = std::env::var_os("FLIT_HIDDEN_CAPTURE").is_some();
     let integrate = !headless && !capture;
     let about = About { file: settings_file.clone().and_then(fs_path), logs: P::state_dir().map(|d| d.join("logs")).and_then(fs_path), store_managed: update::store_managed(), system_integration_unavailable: !integrate, ..Default::default() };
-    let settings = Settings::start::<P>(settings_file.filter(|_| !picking && metrics.is_none() && !pseudo), settings_text, workers.thumb_cache.clone(), integrate, wake.clone());
+    let settings = Settings::start::<P>(settings_file.filter(|_| settings_error.is_none() && !picking && metrics.is_none() && !pseudo), settings_text, workers.thumb_cache.clone(), integrate, wake.clone());
     let search = SearchClient::start::<P>(wake.clone(), P::utc_offset_minutes(), local.tags().clone())?;
     let open = if activated { opens.recv_timeout(ACTIVATION_WAIT).unwrap_or(open) } else { open };
     let unix = P::caps().unix_paths;
@@ -198,7 +203,13 @@ pub fn run<P: Platform>(open: Open, instance: Option<P::Instance>, metrics: Opti
     let files = if integrate { Files::of::<P>() } else { None };
     let crashed = files.as_ref().is_some_and(Files::crashed);
     let dump = files.as_ref().filter(|_| crashed).and_then(Files::marked_at).zip(P::state_dir()).and_then(|(t, d)| crate::logs::crash_report(&d.join("logs"), t)).and_then(fs_path);
-    let previous = files.as_ref().and_then(|f| session::load(&f.session));
+    let (files, previous) = match files.as_ref().map(|f| session::load(&f.session)).transpose() {
+        Ok(previous) => (files, previous.flatten()),
+        Err(e) => {
+            tracing::warn!("cannot load session: {e}");
+            (None, None)
+        }
+    };
     let settled = files.as_ref().is_some_and(Files::settled_before_exit);
     if let Some(f) = files.as_ref().filter(|_| !background) {
         f.mark();
@@ -226,6 +237,7 @@ pub fn run<P: Platform>(open: Open, instance: Option<P::Instance>, metrics: Opti
         workers,
         command_usage: Arc::new(Mutex::new(saved.tools.commands.clone().sanitized())),
         saved,
+        state_path,
         metrics: metrics.map(|m| Metrics::new(m, started, P::refresh_period())),
         places: PlacesWorker::new::<P>(wake.clone(), P::cache_dir().map(|d| d.join(PLACES_FILE))),
         quick: crate::quick_sync::QuickSyncWorker::new::<P>(integrate, wake.clone()),
@@ -272,6 +284,9 @@ pub fn run<P: Platform>(open: Open, instance: Option<P::Instance>, metrics: Opti
         h.startup_app(open, restore)
     };
     first.apply_doc(&doc);
+    if let Some(error) = settings_error {
+        first.status_error(flit_core::tr!(S::ErrorsSettingsWriteFailed, error = error));
+    }
     if let Some(request) = pick_request {
         first.start_picker(request);
     }

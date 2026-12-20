@@ -3,7 +3,7 @@ use flit_core::library::LibraryOp;
 use flit_core::ui::{Bitmap, IconKind, IconRequest, KnownFolder, Places};
 use flit_core::path::PathKind;
 use flit_core::{FsPath, Location};
-use flit_platform::{DevicePlatform, FilePlatform, Fs, ShellPlatform, Wake};
+use flit_platform::{DevicePlatform, FilePlatform, Fs, ShellPlatform, Wake, WindowId};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -20,15 +20,15 @@ pub const ICONS_FILE: &str = "icons.bin";
 
 enum Job {
     Refresh,
-    Library(LibraryOp),
-    Pin(Vec<FsPath>),
+    Library(WindowId, LibraryOp),
+    Pin(WindowId, Vec<FsPath>),
     Check(Vec<FsPath>),
 }
 
 pub enum Reply {
     Places(Arc<Places>),
-    Failed(String),
-    Pin(Vec<Location>, Vec<Location>),
+    Failed(WindowId, String),
+    Pin(WindowId, Vec<Location>, Vec<Location>),
     Missing(Vec<FsPath>),
 }
 
@@ -75,10 +75,10 @@ impl PlacesWorker {
                 for job in std::iter::once(first).chain(jobs.try_iter()) {
                     match job {
                         Job::Refresh => refresh = true,
-                        Job::Library(op) => match P::library(&op) {
+                        Job::Library(window, op) => match P::library(&op) {
                             Ok(()) => refresh = true,
                             Err(e) => {
-                                if !send(Reply::Failed(e.to_string())) {
+                                if !send(Reply::Failed(window, e.to_string())) {
                                     return;
                                 }
                             }
@@ -94,10 +94,10 @@ impl PlacesWorker {
                                 return;
                             }
                         }
-                        Job::Pin(paths) => {
+                        Job::Pin(window, paths) => {
                             let kinds: Vec<_> = paths.into_iter().filter_map(|p| std::fs::metadata(flit_platform::std_path(&p)).ok().map(|m| (m.is_dir(), Location::from_local(p)))).collect();
                             let (folders, files): (Vec<_>, Vec<_>) = kinds.into_iter().partition(|(dir, _)| *dir);
-                            if !send(Reply::Pin(folders.into_iter().map(|(_, l)| l).collect(), files.into_iter().map(|(_, l)| l).collect())) {
+                            if !send(Reply::Pin(window, folders.into_iter().map(|(_, l)| l).collect(), files.into_iter().map(|(_, l)| l).collect())) {
                                 return;
                             }
                         }
@@ -152,16 +152,16 @@ impl PlacesWorker {
         let _ = self.requests.send(Job::Refresh);
     }
 
-    pub fn library(&self, op: LibraryOp) {
-        let _ = self.requests.send(Job::Library(op));
+    pub fn library(&self, window: WindowId, op: LibraryOp) {
+        let _ = self.requests.send(Job::Library(window, op));
     }
 
     pub fn check(&self, paths: Vec<FsPath>) {
         let _ = self.requests.send(Job::Check(paths));
     }
 
-    pub fn pin(&self, paths: Vec<FsPath>) {
-        let _ = self.requests.send(Job::Pin(paths));
+    pub fn pin(&self, window: WindowId, paths: Vec<FsPath>) {
+        let _ = self.requests.send(Job::Pin(window, paths));
     }
 
     pub fn poll(&mut self) -> Vec<Reply> {

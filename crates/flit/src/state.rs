@@ -553,27 +553,32 @@ pub fn file<P: ProfilePlatform>() -> Option<PathBuf> {
 
 const MIGRATIONS: [crate::schema::Step; 0] = [];
 
-fn load_from(f: &std::path::Path) -> Option<Saved> {
-    crate::schema::load(f, VERSION, &MIGRATIONS, Saved::decode).map(Saved::sanitized)
+fn load_from(f: &std::path::Path) -> crate::schema::Loaded<Saved> {
+    crate::schema::load(f, VERSION, &MIGRATIONS, Saved::decode).map(|s| s.map(Saved::sanitized))
 }
 
-pub fn load<P: ProfilePlatform + ShellPlatform>() -> Saved {
-    file::<P>().as_deref().and_then(load_from).unwrap_or_else(|| {
-        let pinned = if flit_platform::isolated_gui_test() { Vec::new() } else { P::bookmarks() };
-        Saved::new(Persisted { path: Location::from_local(P::home()), ..Default::default() }, None).with_nav(NavState { pinned, ..NavState::default() })
-    })
+pub fn load<P: ProfilePlatform + ShellPlatform>() -> (Saved, Option<PathBuf>) {
+    let mut path = file::<P>();
+    let saved = match path.as_deref().map(load_from).transpose() {
+        Ok(saved) => saved.flatten(),
+        Err(e) => {
+            tracing::warn!("cannot load window state: {e}");
+            path = None;
+            None
+        }
+    };
+    (
+        saved.unwrap_or_else(|| {
+            let pinned = if flit_platform::isolated_gui_test() { Vec::new() } else { P::bookmarks() };
+            Saved::new(Persisted { path: Location::from_local(P::home()), ..Default::default() }, None).with_nav(NavState { pinned, ..NavState::default() })
+        }),
+        path,
+    )
 }
 
-pub fn save<P: ProfilePlatform>(s: &Saved) {
-    let Some(f) = file::<P>() else { return };
-    save_to(&f, s);
-}
-
-pub fn save_to(f: &std::path::Path, s: &Saved) {
-    let Some(bytes) = s.encode() else { return };
-    if let Err(e) = crate::settings::write_atomic(f, &bytes) {
-        tracing::warn!("cannot save the window state: {e}");
-    }
+pub fn save_to(f: &std::path::Path, s: &Saved) -> std::io::Result<()> {
+    let bytes = s.encode().ok_or(std::io::ErrorKind::InvalidData)?;
+    crate::settings::write_atomic(f, &bytes)
 }
 
 #[cfg(test)]

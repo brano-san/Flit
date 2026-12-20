@@ -56,3 +56,33 @@ fn the_sidebar_asks_before_unpinning_and_pins_at_once() {
     assert!(!is_pinned(&a, &loc), "Enter confirms");
     assert_eq!(a.hover, Hit::None);
 }
+
+#[test]
+fn accessibility_confirmations_are_modal_and_reject_stale_buttons() {
+    use crate::a11y::Role;
+    let (mut a, loc) = pinned();
+    let background = a.accessibility().by_name(S::A11yButtonNewTab.t()).unwrap().id;
+    let now = Instant::now();
+    for action in [Confirmed::Quit, Confirmed::Pick(crate::FsPath::parse("/file").unwrap()), Confirmed::Unpin(loc.clone())] {
+        a.ask(Rect::default(), ("Question", "Yes"), true, action, now);
+        let tree = a.accessibility();
+        let dialog = tree.by_name("Question").unwrap();
+        assert_eq!(dialog.role, Role::Dialog);
+        assert_eq!(dialog.children.len(), 2);
+        a.on_event(&Event::Invoke(background), now);
+        assert_eq!(a.tabs.items.len(), 1);
+        assert!(a.dialogs.confirm.is_some());
+        a.on_event(&Event::Invoke(tree.nodes[dialog.children[1]].id), now);
+        assert!(a.dialogs.confirm.is_none());
+        assert!(is_pinned(&a, &loc));
+    }
+    ask(&mut a, &loc);
+    let stale = a.accessibility().by_name("Yes").unwrap().id;
+    a.dismiss_confirm();
+    ask(&mut a, &loc);
+    a.on_event(&Event::Invoke(stale), now);
+    assert!(is_pinned(&a, &loc));
+    let yes = a.accessibility().by_name("Yes").unwrap().id;
+    a.on_event(&Event::Invoke(yes), now);
+    assert!(!is_pinned(&a, &loc));
+}

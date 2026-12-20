@@ -400,7 +400,7 @@ fn exporting_over_an_existing_file_asks_first_and_cancel_writes_nothing() {
     let mut a = app();
     a.open_settings(Some(Page::Advanced));
     let path = FsPath::parse(r"C:\x\notes.txt").unwrap();
-    a.ask_replace_export(path.clone(), 1500, 0);
+    a.ask_replace_export(path.clone(), "original".into(), 1500, 0);
     assert_eq!(a.asking(), Some("replace"));
     assert_eq!(a.dialog_buttons(), ["Replace", "Cancel"]);
     a.frame(&mut Gfx::new(Mono, 1024), Instant::now());
@@ -409,9 +409,9 @@ fn exporting_over_an_existing_file_asks_first_and_cancel_writes_nothing() {
     assert_eq!(a.asking(), None);
     assert!(a.settings_open(), "the dialog answers before the settings window");
     assert!(!a.drain_effects().any(|e| matches!(e, Effect::Settings(SettingsCmd::Export { .. }))), "Cancel writes nothing");
-    a.ask_replace_export(path.clone(), 1500, 0);
+    a.ask_replace_export(path.clone(), "original".into(), 1500, 0);
     key(&mut a, Key::Enter, NO);
-    assert!(a.drain_effects().any(|e| matches!(e, Effect::Settings(SettingsCmd::Export { path: p, replace: true, .. }) if p == path)), "Replace writes over the file");
+    assert!(a.drain_effects().any(|e| matches!(e, Effect::Settings(SettingsCmd::Export { path: p, replace: true, text }) if p == path && text == "original")), "Replace writes over the file");
 }
 
 #[test]

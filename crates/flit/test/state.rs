@@ -34,11 +34,13 @@ fn window_state_is_written_only_when_the_profile_has_a_state_directory() {
     let state = classic();
     let file = scratch.0.join("state.bin");
 
-    save::<TestProfile<false>>(&state);
+    if let Some(path) = super::file::<TestProfile<false>>() {
+        save_to(&path, &state).unwrap();
+    }
     assert!(!file.exists());
     assert!(super::file::<TestProfile<false>>().is_none());
 
-    save::<TestProfile<true>>(&state);
+    save_to(&super::file::<TestProfile<true>>().unwrap(), &state).unwrap();
     let saved = Saved::decode(&std::fs::read(file).unwrap()).unwrap();
     assert_eq!(saved.persisted, state.persisted);
     assert_eq!(saved.placement(), state.placement());
@@ -343,16 +345,16 @@ fn state_files_round_trip_and_newer_or_broken_ones_are_set_aside() {
     let s = Saved::new(Persisted { path: loc(r"D:\kept"), show_hidden: true, ..Default::default() }, None);
     let bytes = older_encode(&s);
     std::fs::write(&f, &bytes).unwrap();
-    let back = load_from(&f).unwrap();
+    let back = load_from(&f).unwrap().unwrap();
     assert_eq!((back.persisted.path, back.persisted.show_hidden), (loc(r"D:\kept"), true));
     let mut newer = s.clone();
     newer.version = VERSION + 1;
     let newer = older_encode(&newer);
     std::fs::write(&f, &newer).unwrap();
-    assert!(load_from(&f).is_none());
+    assert!(load_from(&f).unwrap().is_none());
     assert_eq!(std::fs::read(crate::schema::aside(&f, crate::schema::NEWER)).unwrap(), newer);
     std::fs::write(&f, [VERSION as u8, 0xFF]).unwrap();
-    assert!(load_from(&f).is_none());
+    assert!(load_from(&f).unwrap().is_none());
     assert!(crate::schema::aside(&f, crate::schema::BAD).exists());
 }
 
@@ -705,7 +707,7 @@ fn saved_servers_round_trip_without_passwords_and_older_state_keeps_every_other_
     let bytes = state.encode().unwrap();
     assert!(!bytes.windows(b"private".len()).any(|w| w == b"private"));
     std::fs::write(&file, &bytes).unwrap();
-    let restored = load_from(&file).unwrap();
+    let restored = load_from(&file).unwrap().unwrap();
     assert_eq!(restored.side.saved_servers, servers);
     assert_eq!(restored.persisted, state.persisted);
     assert!(restored.side.compact && restored.side.quick.show_paths);
@@ -714,7 +716,7 @@ fn saved_servers_round_trip_without_passwords_and_older_state_keeps_every_other_
     state.side.saved_servers.clear();
     assert_eq!(prefix, state.encode().unwrap().strip_suffix(&[0][..]).unwrap());
     std::fs::write(&file, prefix).unwrap();
-    let old = load_from(&file).unwrap();
+    let old = load_from(&file).unwrap().unwrap();
     assert_eq!((old.side, old.persisted), (legacy_side, state.persisted));
 }
 

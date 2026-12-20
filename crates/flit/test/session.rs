@@ -48,11 +48,11 @@ fn quitting_in_the_tray_keeps_the_closed_session_and_quitting_before_opening_kee
     writer.send(Session::new(vec![(window(&["/tmp"], 0), None)], Vec::new()));
     drop(writer);
     files.finish(Some(&snapshot));
-    assert_eq!(load(&files.session), Some(saved.clone()));
+    assert_eq!(load(&files.session).unwrap(), Some(saved.clone()));
     assert!(!files.crashed());
 
     files.finish(None);
-    assert_eq!(load(&files.session), Some(saved));
+    assert_eq!(load(&files.session).unwrap(), Some(saved));
 }
 
 #[test]
@@ -113,14 +113,14 @@ fn session_files_from_a_newer_flit_are_set_aside_and_broken_ones_go_to_bad() {
     let f = d.0.join("session.bin");
     let s = Session::new(vec![(window(&[r"C:\a"], 0), None)], vec!["typed".into()]);
     write(&f, &s);
-    assert_eq!(load(&f), Some(s.clone()));
+    assert_eq!(load(&f).unwrap(), Some(s.clone()));
     let mut newer = s.clone();
     newer.version = VERSION + 1;
     write(&f, &newer);
-    assert_eq!(load(&f), None);
+    assert_eq!(load(&f).unwrap(), None);
     assert_eq!(std::fs::read(crate::schema::aside(&f, crate::schema::NEWER)).unwrap(), newer.encode().unwrap());
     std::fs::write(&f, [1u8, 0xFF, 0xFF]).unwrap();
-    assert_eq!(load(&f), None);
+    assert_eq!(load(&f).unwrap(), None);
     assert!(crate::schema::aside(&f, crate::schema::BAD).exists());
 }
 
@@ -136,10 +136,10 @@ fn the_writer_keeps_the_latest_session_and_the_marker_tells_a_crash() {
         w.send(Session::new(vec![(window(&[r"C:\x"], 0), None)], vec![format!("{k}")]));
     }
     w.finish();
-    assert_eq!(load(&files.session).map(|s| s.typed), Some(vec!["49".to_owned()]));
+    assert_eq!(load(&files.session).unwrap().map(|s| s.typed), Some(vec!["49".to_owned()]));
     files.unmark();
     assert!(!files.crashed());
-    assert!(load(&d.0.join("missing.bin")).is_none());
+    assert!(load(&d.0.join("missing.bin")).unwrap().is_none());
 }
 
 #[test]
@@ -149,11 +149,11 @@ fn linux_locations_are_durable_before_teardown_and_writer_drop_drains_pending_sn
     let first = Session::new(vec![(window(&["/home/alice", "/tmp", "/"], 1), None)], vec!["/var/log".into()]);
     let writer = Writer::start(f.clone());
     writer.flush(first.clone());
-    assert_eq!(load(&f), Some(first), "flush persists the snapshot before the window is destroyed");
+    assert_eq!(load(&f).unwrap(), Some(first), "flush persists the snapshot before the window is destroyed");
     let last = Session::new(vec![(window(&["/home/alice/Documents", "/tmp"], 0), None)], Vec::new());
     writer.send(last.clone());
     drop(writer);
-    assert_eq!(load(&f), Some(last), "dropping a writer joins its final write");
+    assert_eq!(load(&f).unwrap(), Some(last), "dropping a writer joins its final write");
     assert!(!f.with_extension(format!("{}.tmp", std::process::id())).exists());
 }
 

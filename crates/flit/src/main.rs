@@ -238,6 +238,7 @@ fn main() {
             tracing::error!("cannot tag the files: {e}");
             logs::flush();
             P::fatal_error(&flit_core::tr!(flit_core::i18n::S::UiAppTagFailed, error = flit_core::i18n::localize(&e.to_string())));
+            std::process::exit(1);
         }
         return logs::flush();
     }

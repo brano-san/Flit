@@ -38,32 +38,6 @@ fn apply_bookmark_effect<'a>(effect: Effect, nav: &mut NavState, windows: impl I
 }
 
 impl<P: Platform> Handler<P> {
-    fn layout_cmd(&mut self, id: WindowId, cmd: flit_core::ui::LayoutCmd) {
-        use flit_core::ui::LayoutCmd;
-        let Some(dir) = crate::layouts::dir(P::state_dir()) else { return };
-        let written = match &cmd {
-            LayoutCmd::Save(name, layout) => crate::layouts::save(&dir, name, layout),
-            LayoutCmd::Delete(name) => crate::layouts::delete(&dir, name),
-            LayoutCmd::Load(name) => {
-                let layout = crate::layouts::load(&dir, name);
-                if let Some(st) = self.windows.get_mut(&id) {
-                    match layout {
-                        Some(l) => st.app.apply_layout(&l, Instant::now()),
-                        None => st.app.status_error(flit_core::tr!(S::MenusLayoutMissing, name = name)),
-                    }
-                }
-                return;
-            }
-        };
-        if let Err(e) = written {
-            tracing::warn!("layout file: {e}");
-        }
-        let names = crate::layouts::list(&dir);
-        for st in self.windows.values_mut() {
-            st.app.set_layouts(names.clone());
-        }
-    }
-
     pub(super) fn flush(&mut self, window: &Win<P>) {
         let id = window.id();
         loop {
@@ -229,7 +203,7 @@ impl<P: Platform> Handler<P> {
                     window.shell_warm(menus);
                 }
             }
-            Effect::Layout(cmd) => self.layout_cmd(id, cmd),
+            Effect::Layout(cmd) => self.settings.send(Job::Layout(id, cmd)),
             Effect::Properties(paths) => window.properties(paths),
             Effect::Share(paths) => window.share(paths),
             Effect::SetVolumeLabel { drive, label } => window.set_volume_label(drive, label),
@@ -264,9 +238,9 @@ impl<P: Platform> Handler<P> {
                 }
                 (self.wake)();
             }
-            Effect::PinFolders(paths) => self.places.pin(paths),
+            Effect::PinFolders(paths) => self.places.pin(id, paths),
             Effect::CheckPlaces(paths) => self.places.check(paths),
-            Effect::Library(op) => self.places.library(op),
+            Effect::Library(op) => self.places.library(id, op),
             Effect::Timer(d) => window.set_timer(d.as_millis().clamp(1, u32::MAX as u128) as u32),
             Effect::Tags(req) => self.tags.submit(Some(id), req),
             Effect::Git(req) => self.git.submit(req),

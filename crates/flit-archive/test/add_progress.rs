@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn oversized_archive_sizes_do_not_overflow_addition_progress() {
     let job = Job::detached(Resolve::Replace);
-    let source = Source { path: PathBuf::new(), from: FsPath::parse("/new.txt").unwrap(), name: "new.txt".into(), dir: false, size: 1, modified: 0 };
+    let source = Source { path: PathBuf::new(), from: FsPath::parse("/new.txt").unwrap(), name: "new.txt".into(), dir: false, size: 1, modified: 0, required: false };
     add_progress(&job, &[source], u64::MAX, u64::MAX);
     let progress = job.progress();
     assert_eq!(progress.stage, Stage::Running);
@@ -20,4 +20,11 @@ fn short_tar_source_stops_before_the_next_member() {
     });
     assert_eq!(result.unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
     assert_eq!(attempted, ["first"]);
+}
+
+#[test]
+fn enumeration_errors_never_become_empty_or_partial_directories() {
+    assert!(children(Err::<fs::ReadDir, _>(io::ErrorKind::PermissionDenied.into())).is_err());
+    let first = fs::read_dir(".").unwrap().next().unwrap();
+    assert!(children(Ok([first, Err(io::ErrorKind::PermissionDenied.into())].into_iter())).is_err());
 }

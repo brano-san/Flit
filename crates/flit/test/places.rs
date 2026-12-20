@@ -136,3 +136,19 @@ fn content_and_emblems_do_not_pollute_the_persisted_icon_cache() {
     }
     assert!(worth_keeping(&request(0, 0, IconKind::Type)));
 }
+
+#[test]
+fn places_requests_and_results_retain_distinct_window_ids() {
+    let (requests, jobs) = unbounded();
+    let (send, results) = unbounded();
+    let mut worker = PlacesWorker { requests, results, current: Arc::default(), pending: None };
+    worker.pin(1, vec![]);
+    worker.pin(2, vec![]);
+    for job in jobs.try_iter() {
+        if let Job::Pin(id, _) = job {
+            send.send(Reply::Pin(id, vec![], vec![])).unwrap();
+        }
+    }
+    send.send(Reply::Failed(1, "failed".into())).unwrap();
+    assert!(matches!(worker.poll().as_slice(), [Reply::Pin(1, ..), Reply::Pin(2, ..), Reply::Failed(1, _)]));
+}

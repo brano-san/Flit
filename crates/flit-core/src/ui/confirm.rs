@@ -26,6 +26,7 @@ pub(super) enum Confirmed {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Confirm {
+    instance: u64,
     pub(super) question: String,
     pub(super) yes: String,
     no: &'static str,
@@ -37,6 +38,23 @@ pub(super) struct Confirm {
     hot: Option<usize>,
     pressed: Option<usize>,
     opened: Instant,
+}
+
+impl Confirm {
+    fn accessible_id(&self, index: usize) -> u64 {
+        crate::hash::hash(&("confirm", self.instance, index)) | super::a11y::LEAF
+    }
+
+    pub(super) fn accessibility(&self, tree: &mut crate::a11y::Tree, active: bool) {
+        use crate::a11y::Role;
+        let dialog = tree.add(0, self.accessible_id(2), Role::Dialog, &self.question, self.rect);
+        for (index, label) in [self.yes.as_str(), self.no].into_iter().enumerate() {
+            let button = tree.add(dialog, self.accessible_id(index), Role::Button, label, self.buttons[index]);
+            if active && self.hot.unwrap_or(0) == index {
+                tree.focus = Some(button);
+            }
+        }
+    }
 }
 
 impl App {
@@ -52,7 +70,10 @@ impl App {
         let bw = ((w - 2.0 * s(PAD) - s(GAP)) / 2.0).floor();
         let by = rect.bottom() - s(PAD) - s(BUTTON_H);
         let buttons = [Rect::new(x + s(PAD), by, bw, s(BUTTON_H)), Rect::new(rect.right() - s(PAD) - bw, by, bw, s(BUTTON_H))];
-        self.dialogs.confirm = Some(Confirm { question: question.to_owned(), yes: yes.to_owned(), no, destructive, then, anchor, rect, buttons, hot: None, pressed: None, opened: now });
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        self.a11y_targets.clear();
+        self.dialogs.confirm = Some(Confirm { instance: NEXT.fetch_add(1, Ordering::Relaxed), question: question.to_owned(), yes: yes.to_owned(), no, destructive, then, anchor, rect, buttons, hot: None, pressed: None, opened: now });
         self.tip_hide();
         self.dirty = true;
     }
@@ -60,6 +81,16 @@ impl App {
     pub(super) fn confirm_event(&mut self, ev: &Event, now: Instant) -> bool {
         let Some(c) = &mut self.dialogs.confirm else { return false };
         match *ev {
+            Event::Invoke(id) | Event::A11ySelect(id) | Event::A11yFocus(id) => {
+                if let Some(k) = (0..2).find(|&k| c.accessible_id(k) == id) {
+                    if matches!(ev, Event::Invoke(_)) {
+                        self.finish_confirm(k == 0, now);
+                    } else {
+                        c.hot = Some(k);
+                        self.dirty = true;
+                    }
+                }
+            }
             Event::MouseMove { x, y } => {
                 let hot = c.buttons.iter().position(|b| b.contains(x, y));
                 if hot != c.hot {

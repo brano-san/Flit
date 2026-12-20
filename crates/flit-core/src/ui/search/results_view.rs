@@ -84,6 +84,56 @@ impl App {
         (self.search.lines().div_ceil(sl.tiles) as f64 * f64::from(sl.row_h) - f64::from(sl.list.h)).max(0.0)
     }
 
+    pub(in crate::ui) fn accessible_search_id(&self, row: u64) -> Option<u64> {
+        let s = &self.search;
+        let item = s.rows.get(&row)?;
+        (s.active && row < s.total).then(|| crate::hash::hash(&("search", self.tab().id, s.gen, row, &item.dir, &item.name)) | crate::ui::a11y::LEAF)
+    }
+
+    pub(in crate::ui) fn search_accessibility(&self, tree: &mut crate::a11y::Tree, targets: &mut Vec<(u64, Hit)>) -> usize {
+        use crate::a11y::Role;
+        let s = &self.search;
+        let sl = self.search_layout();
+        const FIELD: u64 = 22;
+        const RESULTS: u64 = 23;
+        let edit = tree.add(0, FIELD, Role::Edit, self.search_title(), sl.field);
+        tree.nodes[edit].value = self.search_text().to_owned();
+        targets.push((FIELD, Hit::SearchField));
+        let list = tree.add(0, RESULTS, Role::List, trn!(P::SearchResults, s.total), sl.list);
+        let mut focus = edit;
+        let (first, last) = self.search_range();
+        for line in first..last {
+            let cell = sl.cell(line, s.scroll);
+            let row = match s.line_at(line) {
+                SLine::Header(k) => {
+                    let start = s.groups[k];
+                    if let Some(item) = s.rows.get(&start) {
+                        let id = crate::hash::hash(&("search-group", s.gen, start, &item.dir)) | crate::ui::a11y::LEAF;
+                        tree.add(list, id, Role::Group, name::display(&item.dir), cell);
+                    }
+                    continue;
+                }
+                SLine::Row(row) => row,
+            };
+            let Some(item) = s.rows.get(&row) else { continue };
+            let Some(id) = self.accessible_search_id(row) else { continue };
+            let entry = tree.add(list, id, Role::ListItem, name::display(&item.name), cell);
+            tree.nodes[entry].help = name::display(&item.dir).into_owned();
+            targets.push((id, Hit::SearchRow(row)));
+            if s.focus == Some(row) {
+                tree.nodes[entry].selected = true;
+                focus = entry;
+            }
+        }
+        focus
+    }
+
+    pub(in crate::ui) fn focus_search_result(&mut self, row: Option<u64>) {
+        self.search.focus = row;
+        self.search.recent_open = false;
+        self.dirty = true;
+    }
+
     pub(super) fn search_range(&self) -> (u64, u64) {
         let sl = self.search_layout();
         let rh = f64::from(sl.row_h);

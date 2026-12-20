@@ -9,13 +9,14 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 pub enum Job {
+    Layout(WindowId, flit_core::ui::LayoutCmd),
     Write(String),
     SaveState(PathBuf, Box<crate::state::Saved>),
     Backup,
     Check,
     #[cfg(target_os = "linux")]
     CheckTray,
-    Export(PathBuf, String, bool),
+    Export(WindowId, PathBuf, String, bool),
     Import(WindowId, PathBuf),
     Portable(WindowId, u64, flit_core::portable_meta::Request),
     SpaceMap(WindowId, u64, flit_core::path::FsPath, flit_core::provider::OpCtl),
@@ -35,6 +36,7 @@ pub enum Job {
 }
 
 pub enum Reply {
+    Layout(WindowId, String, std::io::Result<crate::layouts::Applied>),
     System {
         os: String,
         dates: (String, String),
@@ -50,8 +52,10 @@ pub enum Reply {
     SpaceMap(WindowId, u64, Result<flit_core::ui::space_map::Report, String>),
     DiskChanges(WindowId, u64, flit_core::disk_changes::Reply),
     ImportBackedUp(WindowId, Box<settings::ImportPlan>, Result<PathBuf, String>),
-    Exported(Result<PathBuf, String>),
+    Exported(WindowId, Result<PathBuf, String>),
     ExportExists {
+        window: WindowId,
+        text: String,
         path: PathBuf,
         size: u64,
         modified: i64,
@@ -75,42 +79,55 @@ pub fn file<P: ProfilePlatform>() -> Option<PathBuf> {
 }
 
 pub fn read(path: &Path) -> std::io::Result<Option<String>> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => Ok(Some(text)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
-    }
+    crate::schema::read(path)?.map(|bytes| String::from_utf8(bytes).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))).transpose()
 }
 
-pub fn load(path: Option<&Path>) -> (Option<String>, Doc) {
-    match path.map_or(Ok(None), read) {
+pub fn load(path: Option<&Path>) -> std::io::Result<(Option<String>, Doc)> {
+    let bytes = path.map(crate::schema::read).transpose()?.flatten();
+    Ok(match bytes.map(String::from_utf8).transpose() {
         Ok(text) => {
             let doc = text.as_deref().map(settings::parse).unwrap_or_default();
             (text, doc)
         }
         Err(error) => (None, Doc { broken: true, problems: vec![error.to_string()], ..Doc::default() }),
-    }
+    })
 }
 
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path).inspect_err(|_| {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let (tmp, mut file) = loop {
+        let tmp = path.with_extension(format!("{}-{}.tmp", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        match std::fs::File::create_new(&tmp) {
+            Ok(file) => break (tmp, file),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    };
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    written.and_then(|()| std::fs::rename(&tmp, path)).inspect_err(|_| {
         let _ = std::fs::remove_file(&tmp);
-    })
+    })?;
+    #[cfg(unix)]
+    if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+        std::fs::File::open(dir)?.sync_all()?;
+    }
+    Ok(())
 }
 
-fn export(to: PathBuf, text: &str, replace: bool) -> Reply {
+fn export(window: WindowId, to: PathBuf, text: String, replace: bool) -> Reply {
     match std::fs::metadata(&to) {
-        Ok(m) if m.is_dir() => Reply::Exported(Err(flit_core::tr_en!(flit_core::i18n::S::ErrorsSettingsIsFolder, path = to.display()))),
+        Ok(m) if m.is_dir() => Reply::Exported(window, Err(flit_core::tr_en!(flit_core::i18n::S::ErrorsSettingsIsFolder, path = to.display()))),
         Ok(m) if !replace => {
             let modified = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| (d.as_secs() as i64 + 11_644_473_600) * 10_000_000 + i64::from(d.subsec_nanos() / 100));
-            Reply::ExportExists { path: to, size: m.len(), modified }
+            Reply::ExportExists { window, text, path: to, size: m.len(), modified }
         }
-        _ => Reply::Exported(write_atomic(&to, text.as_bytes()).map(|_| to).map_err(|e| e.to_string())),
+        _ => Reply::Exported(window, write_atomic(&to, text.as_bytes()).map(|_| to).map_err(|e| e.to_string())),
     }
 }
 
@@ -154,7 +171,7 @@ fn locked(c: &Mutex<ThumbCache>) -> std::sync::MutexGuard<'_, ThumbCache> {
 
 fn work<P: ProfilePlatform>(path: Option<PathBuf>, cache: Option<Arc<Mutex<ThumbCache>>>, integrate: Option<Integrate>, first: String, jobs: Receiver<Job>, replies: Sender<Reply>, wake: Wake) {
     let mut last = first;
-    let mut writable = true;
+    let mut blocked: Option<String> = None;
     let reply = |r: Reply| {
         let _ = replies.send(r);
         wake();
@@ -165,9 +182,11 @@ fn work<P: ProfilePlatform>(path: Option<PathBuf>, cache: Option<Arc<Mutex<Thumb
         let newest_write = batch.iter().rposition(|j| matches!(j, Job::Write(_)));
         for (k, job) in batch.into_iter().enumerate() {
             match job {
-                Job::Write(_) if !writable || Some(k) != newest_write => {}
+                Job::Write(_) if Some(k) != newest_write => {}
                 Job::Write(text) => {
-                    if let Some(p) = path.as_deref() {
+                    if let Some(error) = &blocked {
+                        reply(Reply::SaveFailed(error.clone()));
+                    } else if let Some(p) = path.as_deref() {
                         match write_atomic(p, text.as_bytes()) {
                             Ok(()) => last = text,
                             Err(e) => {
@@ -177,11 +196,19 @@ fn work<P: ProfilePlatform>(path: Option<PathBuf>, cache: Option<Arc<Mutex<Thumb
                         }
                     }
                 }
-                Job::SaveState(path, saved) => crate::state::save_to(&path, &saved),
+                Job::Layout(window, cmd) => {
+                    let (name, result) = crate::layouts::apply(crate::layouts::dir(P::state_dir()), cmd);
+                    reply(Reply::Layout(window, name, result));
+                }
+                Job::SaveState(path, saved) => {
+                    if let Err(e) = crate::state::save_to(&path, &saved) {
+                        reply(Reply::SaveFailed(e.to_string()));
+                    }
+                }
                 Job::Backup => {
                     if let Some(p) = &path {
-                        if let Err(error) = std::fs::read(p).and_then(|bytes| write_atomic(&backup_path(p), &bytes)) {
-                            writable = false;
+                        if let Err(error) = crate::schema::preserve(p, &backup_path(p)) {
+                            blocked = Some(error.to_string());
                             tracing::warn!(%error, path = %p.display(), "settings backup failed, keeping changes in memory for this session");
                             reply(Reply::SaveFailed(error.to_string()));
                         }
@@ -201,7 +228,7 @@ fn work<P: ProfilePlatform>(path: Option<PathBuf>, cache: Option<Arc<Mutex<Thumb
                 }
                 #[cfg(target_os = "linux")]
                 Job::CheckTray => reply(Reply::TrayAvailable(flit_platform_linux_gui::tray_host_available())),
-                Job::Export(to, text, replace) => reply(export(to, &text, replace)),
+                Job::Export(window, to, text, replace) => reply(export(window, to, text, replace)),
                 Job::Import(id, from) => reply(Reply::Imported(id, read_import(&from))),
                 Job::Portable(id, request, req) => reply(Reply::Portable(id, request, crate::portable_meta::request(req).map_err(|e| e.to_string()))),
                 Job::SpaceMap(id, request, path, ctl) => {

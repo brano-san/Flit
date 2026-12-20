@@ -40,7 +40,7 @@ impl<P: Platform> Handler<P> {
             match ev {
                 Some(ProviderEvent::DirSize { tab, gen, idx, stats }) => sizes = Some((tab, gen, vec![(idx, stats)])),
                 Some(ProviderEvent::Rescan { tab: LocalProvider::BIN_WATCH, gen: 0 }) => {
-                    for app in self.windows.values_mut().map(|st| &mut st.app).chain(self.pending.iter_mut()) {
+                    for app in self.apps_mut() {
                         app.bin_changed();
                     }
                 }
@@ -95,7 +95,7 @@ impl<P: Platform> Handler<P> {
         while let Ok(done) = self.workers.done.try_recv() {
             match done {
                 Done::FolderLabels => {
-                    for app in self.windows.values_mut().map(|st| &mut st.app).chain(self.pending.iter_mut()) {
+                    for app in self.apps_mut() {
                         app.refresh_folder_labels();
                     }
                 }
@@ -105,8 +105,8 @@ impl<P: Platform> Handler<P> {
                 Done::Thumb { window, key, result } => self.with_window(window, |st| st.app.on_thumb(&mut st.gfx, key, result)),
                 Done::Overlays { window, reply } => self.with_window(window, |st| st.app.on_overlays(&mut st.gfx, reply)),
                 Done::TypeName(ext, name) => {
-                    for st in self.windows.values_mut() {
-                        st.app.on_type_name(ext.clone(), name.clone());
+                    for app in self.apps_mut() {
+                        app.on_type_name(ext.clone(), name.clone());
                     }
                 }
                 Done::LinkChoices { window, generation, choices } => self.with_window(window, |st| st.app.on_event(&Event::LinkChoices { generation, choices }, Instant::now())),
@@ -135,16 +135,16 @@ impl<P: Platform> Handler<P> {
         self.worker_replies();
         self.take_opens();
         while let Ok((window, ev)) = self.tags.events.try_recv() {
-            let wanted = |id: &WindowId| window.is_none_or(|w| w == *id);
-            for (_, st) in self.windows.iter_mut().filter(|(id, _)| wanted(id)) {
-                st.app.on_tags(ev.clone(), now);
-            }
-            for app in self.pending.iter_mut().filter(|_| window.is_none()) {
-                app.on_tags(ev.clone(), now);
+            if let Some(id) = window {
+                self.with_window(id, |st| st.app.on_tags(ev, now));
+            } else {
+                for app in self.apps_mut() {
+                    app.on_tags(ev.clone(), now);
+                }
             }
         }
         while let Ok(ev) = self.git.events.try_recv() {
-            let target = self.windows.values_mut().map(|st| &mut st.app).chain(self.pending.iter_mut()).find(|app| owns_tab(app, ev.tab()));
+            let target = self.apps_mut().find(|app| owns_tab(app, ev.tab()));
             if let Some(app) = target {
                 app.on_git(ev);
             }
@@ -154,7 +154,7 @@ impl<P: Platform> Handler<P> {
         }
         for change in self.quick.poll() {
             let Some(list) = flit_core::quick_sync::apply_incoming(&self.saved.nav.pinned, &change) else { continue };
-            for app in self.windows.values_mut().map(|st| &mut st.app).chain(self.pending.iter_mut()) {
+            for app in self.apps_mut() {
                 app.set_pinned(list.clone());
             }
             self.saved.nav.pinned = list;
@@ -164,23 +164,23 @@ impl<P: Platform> Handler<P> {
             match reply {
                 Reply::Places(places) => {
                     self.distros = Some(places.wsl.clone());
-                    for st in self.windows.values_mut() {
-                        st.app.set_places(places.clone());
+                    for app in self.apps_mut() {
+                        app.set_places(places.clone());
                     }
                 }
-                Reply::Failed(message) => {
+                Reply::Failed(window, message) => {
                     tracing::warn!("library: {message}");
-                    if let Some(st) = self.active.and_then(|id| self.windows.get_mut(&id)) {
+                    if let Some(st) = self.windows.get_mut(&window) {
                         st.app.library_failed(&message);
                     }
                 }
                 Reply::Missing(gone) => {
-                    for st in self.windows.values_mut() {
-                        st.app.forget_missing(&gone);
+                    for app in self.apps_mut() {
+                        app.forget_missing(&gone);
                     }
                 }
-                Reply::Pin(folders, files) => {
-                    if let Some(st) = self.active.and_then(|id| self.windows.get_mut(&id)) {
+                Reply::Pin(window, folders, files) => {
+                    if let Some(st) = self.windows.get_mut(&window) {
                         st.app.pin_entries(folders, files);
                     }
                 }

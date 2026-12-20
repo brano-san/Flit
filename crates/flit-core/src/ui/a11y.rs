@@ -55,6 +55,11 @@ impl App {
         let mut focus: Option<usize> = None;
         let (w, h) = self.size;
         let mut t = Tree::new(self.tab().title(), Rect::new(0.0, 0.0, w, h));
+        if let Some(confirm) = &self.dialogs.confirm {
+            confirm.accessibility(&mut t, self.active);
+            self.a11y_targets.clear();
+            return t;
+        }
         let l = self.layout.clone();
         let kb = matches!(self.focus, Focus::TabBar | Focus::Nav).then_some(self.kb);
 
@@ -154,7 +159,9 @@ impl App {
             }
         }
 
-        if !self.on_home() && l.list.w > 0.0 {
+        if self.search.active {
+            focus = Some(self.search_accessibility(&mut t, &mut targets));
+        } else if !self.on_home() && l.list.w > 0.0 {
             let details = l.mode == LayoutMode::Details;
             let files = t.add(0, FILES, if details { Role::DataGrid } else { Role::List }, S::A11yRegionFiles.t(), union([l.header, l.list]));
             if self.focus == Focus::List {
@@ -286,6 +293,31 @@ impl App {
 
     fn a11y_hit(&self, id: u64) -> Option<Hit> {
         let hit = self.a11y_targets.iter().find(|(k, _)| *k == id).map(|&(_, h)| h)?;
+        if self.dialogs.confirm.is_some() {
+            return None;
+        }
+        let allowed = if self.own_menu.is_some() {
+            matches!(hit, Hit::DropdownItem(_))
+        } else if self.dialogs.form.is_some() {
+            matches!(hit, Hit::Form(_) | Hit::FormFlag(..) | Hit::FormInfo(_) | Hit::FormTile(..))
+        } else if !self.dialogs.asks.is_empty() {
+            matches!(hit, Hit::DialogButton(_))
+        } else if self.nav.palette.is_some() {
+            matches!(hit, Hit::PaletteRow(_) | Hit::PaletteClose | Hit::PaletteDescribe)
+        } else if self.settings_open() {
+            matches!(hit, Hit::Settings(_))
+        } else {
+            match hit {
+                Hit::Row(_) | Hit::Header(_) => !self.search.active,
+                Hit::SearchRow(row) => self.accessible_search_id(row) == Some(id),
+                Hit::SearchField => self.search.active,
+                Hit::DialogButton(_) | Hit::Form(_) | Hit::FormFlag(..) | Hit::FormInfo(_) | Hit::FormTile(..) => false,
+                _ => true,
+            }
+        };
+        if !allowed {
+            return None;
+        }
         if let Hit::PaletteRow(row) = hit {
             return self.palette_has_accessible_command(row, id).then_some(hit);
         }
@@ -294,6 +326,11 @@ impl App {
 
     pub(super) fn a11y_invoke(&mut self, id: u64, now: Instant) {
         match self.a11y_hit(id) {
+            Some(Hit::SearchRow(row)) => {
+                self.focus_search_result(Some(row));
+                self.open_search_row(row, now);
+            }
+            Some(Hit::SearchField) => self.focus_search_result(None),
             Some(Hit::Preview(hit)) => self.preview_click(hit),
             Some(Hit::OpsButton) => self.toggle_jobs(),
             Some(Hit::DropdownItem(k)) => self.dropdown_a11y_item(k, true, now),
@@ -318,6 +355,8 @@ impl App {
             Hit::FormInfo(k) => self.form_a11y_focus(k),
             Hit::FormTile(k, i) => self.form_tile(k, i, false),
             Hit::DialogButton(k) => self.dialogs.sel = k,
+            Hit::SearchRow(row) => self.focus_search_result(Some(row)),
+            Hit::SearchField => self.focus_search_result(None),
             Hit::PaletteRow(row) => {
                 if let Some(p) = &mut self.nav.palette {
                     p.select_row(row);
@@ -351,7 +390,7 @@ impl App {
                 self.tabs.items[self.tabs.cur].focus_row(row, crate::input::Mods::default());
                 self.dirty = true;
             }
-            Some(Hit::PaletteRow(_) | Hit::Preview(super::preview_pane::PaneHit::JsonAction(..))) => self.a11y_focus(id),
+            Some(Hit::SearchRow(_) | Hit::SearchField | Hit::PaletteRow(_) | Hit::Preview(super::preview_pane::PaneHit::JsonAction(..))) => self.a11y_focus(id),
             Some(Hit::FormTile(k, i)) => self.form_tile(k, i, false),
             Some(_) => self.a11y_invoke(id, now),
             None => {}

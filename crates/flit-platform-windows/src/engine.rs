@@ -1173,14 +1173,18 @@ impl<'a> Engine<'a> {
             if engine.stopped() {
                 break;
             }
-            if engine.delete_tree(&path, &meta, false) {
+            if engine.delete_tree(&path, &meta, false, None) {
                 engine.done.push((path.clone(), path));
             }
         }
         flit_platform::OpOutcome { error: engine.error(), items: engine.done }
     }
 
-    fn delete_tree(&mut self, p: &FsPath, m: &Meta, top: bool) -> bool {
+    fn delete_tree(&mut self, p: &FsPath, m: &Meta, top: bool, inventory: Option<&flit_platform::pending::Inventory>) -> bool {
+        if inventory.is_some_and(|list| !undo_stamp(p).is_ok_and(|(stamp, _)| list.contains(p, stamp.device, stamp.file))) {
+            self.note(format!("{}: {}", p.display(), flit_core::fmt::io_reason(&std::io::ErrorKind::WouldBlock.into())));
+            return false;
+        }
         if self.stopped() {
             return false;
         }
@@ -1207,7 +1211,7 @@ impl<'a> Engine<'a> {
                         if self.stopped() {
                             return false;
                         }
-                        self.delete_tree(&p.join(l.name(i)), &l.entries[i as usize].meta(), false);
+                        self.delete_tree(&p.join(l.name(i)), &l.entries[i as usize].meta(), false, inventory);
                     }
                 }
                 Err(e) => self.note(tr_en!(S::ErrorsEngineUnreadable, path = p.display(), code = e.code)),
@@ -1227,7 +1231,7 @@ impl<'a> Engine<'a> {
             }
             Err(e) => {
                 let explained = code(&e) == ERROR_DIR_NOT_EMPTY && self.failed > before;
-                !explained && self.trouble(p, &e, top) && self.delete_tree(p, m, top)
+                !explained && self.trouble(p, &e, top) && self.delete_tree(p, m, top, inventory)
             }
         }
     }
@@ -1268,9 +1272,8 @@ impl<'a> Engine<'a> {
             if let Some((path, record, hidden)) = stage {
                 let matches = || undo_stamp(&path).is_ok_and(|(stamp, _)| record.matches(stamp));
                 if matches() && !self.stopped() {
-                    let prepared = if is_dir(&m) && !is_dir_link(&m) { record.inventory(&path, undo_fs(), || self.stopped()) } else { Ok(()) };
-                    match prepared.and_then(|()| record.begin_delete()) {
-                        Ok(()) => deleted = self.delete_tree(&path, &m, true),
+                    match record.prepare(&path, is_dir(&m) && !is_dir_link(&m), undo_fs(), || self.stopped()) {
+                        Ok(inventory) => deleted = self.delete_tree(&path, &m, true, inventory.as_ref()),
                         Err(error) if !self.stopped() => {
                             original_available = false;
                             let reason = flit_platform::pending::inventory_error(&error, flit_core::i18n::lang()).unwrap_or_else(|| flit_core::fmt::io_reason(&error).to_string());
@@ -1299,7 +1302,22 @@ impl<'a> Engine<'a> {
                 }
             } else if !self.stopped() {
                 self.touch(item.parent());
-                deleted = self.delete_tree(item, &m, true);
+                if is_dir(&m) && !is_dir_link(&m) {
+                    match flit_platform::pending::in_place(state, item, undo_fs(), || self.stopped()) {
+                        Ok((record, inventory)) => {
+                            deleted = self.delete_tree(item, &m, true, Some(&inventory));
+                            record.finish();
+                        }
+                        Err(error) if !self.stopped() => {
+                            original_available = false;
+                            let reason = flit_platform::pending::inventory_error(&error, flit_core::i18n::lang()).unwrap_or_else(|| flit_core::fmt::io_reason(&error).to_string());
+                            self.note(format!("{}: {reason}", item.display()));
+                        }
+                        Err(_) => {}
+                    }
+                } else {
+                    deleted = self.delete_tree(item, &m, true, None);
+                }
             }
             if deleted {
                 self.done.push((item.clone(), item.clone()));

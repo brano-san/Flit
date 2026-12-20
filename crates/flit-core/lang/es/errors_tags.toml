@@ -9,3 +9,4 @@ not_taggable = "Las etiquetas solo funcionan con elementos de unidades NTFS loca
 not_taggable_linux = "Las etiquetas solo funcionan con elementos de discos locales con ext4, Btrfs, XFS o un sistema de archivos similar"
 no_tag = "No hay ninguna etiqueta llamada «{name}»"
 disabled = "Las etiquetas están desactivadas en los ajustes."
+write_failed = "No se pudieron guardar las etiquetas: {error}"

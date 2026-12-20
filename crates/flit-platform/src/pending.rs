@@ -18,8 +18,12 @@ const FORMAT: &[u8; 8] = b"FLITPD1\0";
 const DELETE_FORMAT: &[u8; 8] = b"FLITPD2\0";
 const DELETE_PREFIX: &[u8] = b".flit-deleting-";
 const MAX_RECORD: u64 = 131_072;
-const MAX_OBJECTS: usize = 100_000;
-const MAX_INVENTORY: u64 = 64 << 20;
+const MAX_OBJECTS: usize = 1_000_000;
+const MAX_INVENTORY: u64 = 256 << 20;
+const CHUNK_SIZE: usize = 1 << 20;
+const CHUNK_ENTRIES: usize = 4096;
+const CHUNKED: &[u8; 4] = b"INV2";
+const COMPLETE: &[u8; 4] = b"DONE";
 type Objects = HashMap<FsPath, (u64, u64)>;
 type RecoveryReporter = Box<dyn Fn(String) + Send + Sync>;
 
@@ -83,7 +87,8 @@ impl Record {
     }
 
     pub fn begin_delete(&self) -> io::Result<()> {
-        fs::File::create_new(self.log.with_extension("delete"))?.sync_all()
+        fs::File::create_new(self.log.with_extension("delete"))?.sync_all()?;
+        sync_parent(&self.log)
     }
 
     pub fn keep(&self) {
@@ -104,22 +109,89 @@ impl Record {
         }
     }
 
-    pub fn inventory(&self, path: &FsPath, file_system: FileSystem, cancelled: impl Fn() -> bool) -> io::Result<()> {
-        let entries = objects(path, file_system, cancelled)?;
+    pub fn prepare(&self, path: &FsPath, directory: bool, fs: FileSystem, cancelled: impl Fn() -> bool) -> io::Result<Option<Inventory>> {
+        let inventory = directory.then(|| self.checked_inventory(path, fs, &cancelled)).transpose()?;
+        if cancelled() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        self.begin_delete()?;
+        Ok(inventory)
+    }
+
+    fn checked_inventory(&self, path: &FsPath, fs: FileSystem, cancelled: impl Fn() -> bool) -> io::Result<Inventory> {
+        self.inventory(path, fs, cancelled)?;
+        let entries = recorded_objects(&self.log).ok_or(io::ErrorKind::InvalidData)?;
         if entries.get(path) != Some(&self.identity) {
-            return Err(io::Error::from(io::ErrorKind::WouldBlock));
+            return Err(io::ErrorKind::WouldBlock.into());
         }
+        Ok(Inventory(entries))
+    }
+
+    pub fn inventory(&self, path: &FsPath, file_system: FileSystem, cancelled: impl Fn() -> bool) -> io::Result<()> {
         let manifest = self.log.with_extension("objects");
-        let mut writer = io::BufWriter::new(fs::File::create_new(manifest)?);
-        writer.write_all(&(entries.len() as u32).to_le_bytes())?;
-        for (path, (device, file)) in entries {
-            writer.write_all(&(path.as_bytes().len() as u32).to_le_bytes())?;
-            writer.write_all(path.as_bytes())?;
-            writer.write_all(&device.to_le_bytes())?;
-            writer.write_all(&file.to_le_bytes())?;
+        let mut writer = fs::File::create_new(&manifest)?;
+        writer.write_all(CHUNKED)?;
+        let mut chunk = Vec::new();
+        let mut count = 0usize;
+        let mut total = 0usize;
+        let mut chunks = 0u32;
+        let mut flush = |writer: &mut fs::File, data: &mut Vec<u8>, count: &mut usize| -> io::Result<()> {
+            writer.write_all(&chunks.to_le_bytes())?;
+            writer.write_all(&(*count as u32).to_le_bytes())?;
+            writer.write_all(&(data.len() as u32).to_le_bytes())?;
+            writer.write_all(&crc32fast::hash(data).to_le_bytes())?;
+            writer.write_all(data)?;
+            data.clear();
+            *count = 0;
+            chunks += 1;
+            Ok(())
+        };
+        walk(path, file_system, &cancelled, |item, identity| {
+            if total == 0 && identity != self.identity {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            let name = item.as_bytes();
+            if name.len() + 20 > CHUNK_SIZE {
+                return Err(io::Error::new(io::ErrorKind::FileTooLarge, InventoryLimit));
+            }
+            if count == CHUNK_ENTRIES || chunk.len() + 20 + name.len() > CHUNK_SIZE {
+                flush(&mut writer, &mut chunk, &mut count)?;
+            }
+            chunk.extend_from_slice(&(name.len() as u32).to_le_bytes());
+            chunk.extend_from_slice(name);
+            chunk.extend_from_slice(&identity.0.to_le_bytes());
+            chunk.extend_from_slice(&identity.1.to_le_bytes());
+            count += 1;
+            total += 1;
+            Ok(())
+        })?;
+        flush(&mut writer, &mut chunk, &mut count)?;
+        if cancelled() {
+            return Err(io::ErrorKind::Interrupted.into());
         }
-        writer.flush()?;
-        writer.get_ref().sync_all()
+        writer.write_all(COMPLETE)?;
+        writer.write_all(&chunks.to_le_bytes())?;
+        writer.write_all(&(total as u32).to_le_bytes())?;
+        writer.sync_all()?;
+        sync_parent(&manifest)
+    }
+}
+
+fn sync_parent(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    if let Some(parent) = path.parent() {
+        fs::File::open(parent)?.sync_all()?;
+    }
+    #[cfg(windows)]
+    let _ = path;
+    Ok(())
+}
+
+pub struct Inventory(Objects);
+
+impl Inventory {
+    pub fn contains(&self, path: &FsPath, device: u64, file: u64) -> bool {
+        self.0.get(path) == Some(&(device, file))
     }
 }
 
@@ -149,14 +221,15 @@ fn check_inventory(count: usize, bytes: u64, cancelled: bool) -> io::Result<()> 
     Ok(())
 }
 
-fn objects(path: &FsPath, fs: FileSystem, cancelled: impl Fn() -> bool) -> io::Result<Objects> {
-    let mut entries = HashMap::new();
+fn walk(path: &FsPath, fs: FileSystem, cancelled: impl Fn() -> bool, mut visit: impl FnMut(FsPath, (u64, u64)) -> io::Result<()>) -> io::Result<()> {
+    let mut count = 0;
     let mut paths = vec![path.clone()];
     let mut bytes = 0u64;
     let mut device = None;
     while let Some(path) = paths.pop() {
         bytes += path.as_bytes().len() as u64 + 20;
-        check_inventory(entries.len() + 1, bytes, cancelled())?;
+        count += 1;
+        check_inventory(count, bytes, cancelled())?;
         let (stamp, directory) = (fs.stamp)(&path)?;
         if *device.get_or_insert(stamp.device) != stamp.device {
             return Err(io::Error::other("the staged tree crosses a mount point"));
@@ -164,20 +237,61 @@ fn objects(path: &FsPath, fs: FileSystem, cancelled: impl Fn() -> bool) -> io::R
         if directory {
             paths.extend((fs.children)(&path)?);
         }
-        entries.insert(path, (stamp.device, stamp.file));
+        visit(path, (stamp.device, stamp.file))?;
     }
-    Ok(entries)
+    Ok(())
+}
+
+fn word(input: &mut impl Read) -> Option<u32> {
+    let mut bytes = [0; 4];
+    input.read_exact(&mut bytes).ok()?;
+    Some(u32::from_le_bytes(bytes))
 }
 
 fn recorded_objects(log: &Path) -> Option<Objects> {
-    let mut bytes = Vec::new();
-    fs::File::open(log.with_extension("objects")).ok()?.take(MAX_INVENTORY + 4).read_to_end(&mut bytes).ok()?;
-    let count = u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?) as usize;
-    if count == 0 || count > MAX_OBJECTS || bytes.len() as u64 >= MAX_INVENTORY + 4 {
-        return None;
+    let mut input = io::BufReader::new(fs::File::open(log.with_extension("objects")).ok()?);
+    let header = word(&mut input)?;
+    let mut entries = HashMap::new();
+    if header != u32::from_le_bytes(*CHUNKED) {
+        if header == 0 || header > 100_000 {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        input.take(64 << 20).read_to_end(&mut bytes).ok()?;
+        if bytes.len() >= 64 << 20 {
+            return None;
+        }
+        decode_chunk(&bytes, header as usize, &mut entries)?;
+        return Some(entries);
     }
-    let mut data = bytes.get(4..)?;
-    let mut entries = HashMap::with_capacity(count);
+    let mut chunk = Vec::new();
+    let mut total = 0u64;
+    for index in 0u32.. {
+        let marker = word(&mut input)?;
+        if marker == u32::from_le_bytes(*COMPLETE) {
+            if index == 0 || word(&mut input)? != index || word(&mut input)? as usize != entries.len() || input.read(&mut [0]).ok()? != 0 {
+                return None;
+            }
+            return Some(entries);
+        }
+        let count = word(&mut input)? as usize;
+        let size = word(&mut input)? as usize;
+        let crc = word(&mut input)?;
+        total += size as u64;
+        if marker != index || count == 0 || count > CHUNK_ENTRIES || size > CHUNK_SIZE || check_inventory(entries.len() + count, total, false).is_err() {
+            return None;
+        }
+        chunk.resize(size, 0);
+        input.read_exact(&mut chunk).ok()?;
+        if crc32fast::hash(&chunk) != crc {
+            return None;
+        }
+        decode_chunk(&chunk, count, &mut entries)?;
+    }
+    None
+}
+
+fn decode_chunk(mut data: &[u8], count: usize, entries: &mut Objects) -> Option<()> {
     for _ in 0..count {
         let len = u32::from_le_bytes(data.get(..4)?.try_into().ok()?) as usize;
         let end = len.checked_add(4)?;
@@ -190,7 +304,7 @@ fn recorded_objects(log: &Path) -> Option<Objects> {
             return None;
         }
     }
-    data.is_empty().then_some(entries)
+    data.is_empty().then_some(())
 }
 
 fn remember(state: &Path, id: &str, path: &FsPath, stamp: Stamp, hidden: Option<bool>) -> io::Result<Record> {
@@ -206,12 +320,29 @@ fn remember(state: &Path, id: &str, path: &FsPath, stamp: Stamp, hidden: Option<
             file.write_all(&[u8::from(hidden)])?;
         }
         file.write_all(path.as_bytes())?;
-        file.sync_all()
+        file.sync_all()?;
+        sync_parent(&log)
     })();
     drop(file);
     let record = Record { log, identity: (stamp.device, stamp.file), active: None };
     match result {
         Ok(()) => Ok(record),
+        Err(error) => {
+            record.finish();
+            Err(error)
+        }
+    }
+}
+
+pub fn in_place(state: Option<&Path>, path: &FsPath, fs: FileSystem, cancelled: impl Fn() -> bool) -> io::Result<(Record, Inventory)> {
+    let state = state.ok_or(io::ErrorKind::NotFound)?;
+    let (stamp, directory) = (fs.stamp)(path)?;
+    if !directory {
+        return Err(io::ErrorKind::NotADirectory.into());
+    }
+    let record = remember(state, &id(), path, stamp, Some(false))?;
+    match record.checked_inventory(path, fs, cancelled) {
+        Ok(inventory) => Ok((record, inventory)),
         Err(error) => {
             record.finish();
             Err(error)
@@ -321,7 +452,16 @@ pub fn recover(state: &Path, live: impl Fn(u32) -> bool, fs: FileSystem, remove:
                 let armed = record.log.with_extension("delete").is_file() && !record.log.with_extension("restore").is_file();
                 match &original {
                     Some((original, hidden)) if !armed => restore(&path, original, *hidden),
-                    _ if deleting && directory => remove_tree(&record, &path, fs, &remove),
+                    _ if deleting && directory => match recorded_objects(&record.log) {
+                        Some(entries) if entries.get(&path) == Some(&record.identity) => remove_tree(entries, &path, fs, &remove),
+                        _ => match &original {
+                            Some((original, hidden)) => {
+                                record.keep();
+                                restore(&path, original, *hidden)
+                            }
+                            None => Err(io::ErrorKind::InvalidData.into()),
+                        },
+                    },
                     Some(_) => remove(&path),
                     None if deleting => Err(io::Error::from(io::ErrorKind::Unsupported)),
                     None => remove(&path),
@@ -347,14 +487,22 @@ pub fn recover(state: &Path, live: impl Fn(u32) -> bool, fs: FileSystem, remove:
     }
 }
 
-fn remove_tree(record: &Record, path: &FsPath, fs: FileSystem, remove: &impl Fn(&FsPath) -> io::Result<()>) -> io::Result<()> {
+fn remove_tree(mut before: Objects, path: &FsPath, fs: FileSystem, remove: &impl Fn(&FsPath) -> io::Result<()>) -> io::Result<()> {
     let changed = || io::Error::other("the staged tree contains objects outside its original inventory");
-    let before = recorded_objects(&record.log).ok_or_else(changed)?;
-    let now = objects(path, fs, || false)?;
-    if now.get(path) != Some(&record.identity) || now.iter().any(|(path, id)| before.get(path) != Some(id)) {
-        return Err(changed());
-    }
-    let mut entries: Vec<_> = now.into_iter().collect();
+    let mut entries = Vec::new();
+    walk(
+        path,
+        fs,
+        || false,
+        |path, identity| {
+            if before.remove(&path) != Some(identity) {
+                return Err(changed());
+            }
+            entries.push((path, identity));
+            Ok(())
+        },
+    )?;
+    drop(before);
     entries.sort_unstable_by_key(|(path, _)| std::cmp::Reverse(path.as_bytes().len()));
     for (path, identity) in entries {
         match (fs.stamp)(&path) {

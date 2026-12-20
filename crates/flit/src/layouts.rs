@@ -24,17 +24,42 @@ pub fn list(dir: &Path) -> Vec<String> {
 }
 
 pub fn save(dir: &Path, name: &str, layout: &SavedLayout) -> std::io::Result<()> {
-    std::fs::create_dir_all(dir)?;
+    load(dir, name)?;
     let text = serde_json::to_string_pretty(layout).map_err(std::io::Error::other)?;
-    std::fs::write(file(dir, name), text)
+    crate::settings::write_atomic(&file(dir, name), text.as_bytes())
 }
 
-pub fn load(dir: &Path, name: &str) -> Option<SavedLayout> {
-    serde_json::from_str(&std::fs::read_to_string(file(dir, name)).ok()?).ok()
+pub fn load(dir: &Path, name: &str) -> crate::schema::Loaded<SavedLayout> {
+    crate::schema::read(&file(dir, name))?.map(|bytes| serde_json::from_slice(&bytes).map_err(std::io::Error::other)).transpose()
 }
 
 pub fn delete(dir: &Path, name: &str) -> std::io::Result<()> {
+    load(dir, name)?;
     std::fs::remove_file(file(dir, name))
+}
+
+pub enum Applied {
+    Loaded(Option<Box<SavedLayout>>),
+    Changed { saved: bool, names: Vec<String> },
+}
+
+pub fn apply(dir: Option<PathBuf>, cmd: flit_core::ui::LayoutCmd) -> (String, std::io::Result<Applied>) {
+    use flit_core::ui::LayoutCmd;
+    let name = match &cmd {
+        LayoutCmd::Load(n) | LayoutCmd::Delete(n) | LayoutCmd::Save(n, _) => n.clone(),
+    };
+    let run = || {
+        let dir = dir.as_deref().ok_or(std::io::ErrorKind::NotFound)?;
+        let saved = matches!(cmd, LayoutCmd::Save(..));
+        match cmd {
+            LayoutCmd::Load(_) => return load(dir, &name).map(|layout| Applied::Loaded(layout.map(Box::new))),
+            LayoutCmd::Save(_, layout) => save(dir, &name, &layout)?,
+            LayoutCmd::Delete(_) => delete(dir, &name)?,
+        }
+        Ok(Applied::Changed { saved, names: list(dir) })
+    };
+    let result = run();
+    (name, result)
 }
 
 #[cfg(test)]

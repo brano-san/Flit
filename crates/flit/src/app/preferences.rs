@@ -6,7 +6,7 @@ use flit_core::update::UpdateEvent;
 impl<P: Platform> Handler<P> {
     pub(super) fn settings_cmd(&mut self, id: WindowId, cmd: SettingsCmd) {
         match cmd {
-            SettingsCmd::Export { path, text, replace } => self.settings.send(Job::Export(crate::preview::std_path(&path), text, replace)),
+            SettingsCmd::Export { path, text, replace } => self.settings.send(Job::Export(id, crate::preview::std_path(&path), text, replace)),
             SettingsCmd::Import(path) => self.settings.send(Job::Import(id, crate::preview::std_path(&path))),
             SettingsCmd::ConfirmImport(plan) => {
                 if self.settings.read_only {
@@ -117,7 +117,7 @@ impl<P: Platform> Handler<P> {
                 settings::Reply::ResolvedLink(target, link) => self.with_window(target, |st| crate::system_link::open_in(&mut st.app, link)),
                 settings::Reply::WatchLimit(outcome) => {
                     let now = Instant::now();
-                    for app in self.windows.values_mut().map(|st| &mut st.app) {
+                    for app in self.apps_mut() {
                         app.watch_limit_raised(&outcome, now);
                     }
                 }
@@ -156,6 +156,22 @@ impl<P: Platform> Handler<P> {
                         }
                     }
                 },
+                settings::Reply::Layout(target, name, result) => {
+                    use crate::layouts::Applied;
+                    match result {
+                        Ok(Applied::Loaded(Some(layout))) => self.with_window(target, |st| st.app.apply_layout(&layout, Instant::now())),
+                        Ok(Applied::Loaded(None)) => self.status_error(target, flit_core::tr!(S::MenusLayoutMissing, name = name)),
+                        Ok(Applied::Changed { saved, names }) => {
+                            for app in self.apps_mut() {
+                                app.set_layouts(names.clone());
+                            }
+                            if saved {
+                                self.status(target, flit_core::tr!(S::MenusLayoutSaved, name = name));
+                            }
+                        }
+                        Err(e) => self.status_error(target, flit_core::tr!(S::MenusLayoutFailed, name = name, error = e)),
+                    }
+                }
                 settings::Reply::SaveFailed(e) => {
                     tracing::warn!("cannot save the settings: {e}");
                     self.status_error(id, flit_core::tr!(S::ErrorsSettingsWriteFailed, error = flit_core::i18n::localize(&e)));
@@ -189,14 +205,14 @@ impl<P: Platform> Handler<P> {
                 settings::Reply::SpaceProgress(target, request, count, size) => self.with_window(target, |st| st.app.on_space_progress(request, count, size)),
                 settings::Reply::SpaceMap(target, request, result) => self.with_window(target, |st| st.app.on_space_map(request, result)),
                 settings::Reply::DiskChanges(target, request, result) => self.with_window(target, |st| st.app.on_disk_changes(request, result)),
-                settings::Reply::Exported(Ok(path)) => self.status(id, flit_core::tr!(S::UiAppExported, path = path.display())),
-                settings::Reply::Exported(Err(e)) => {
+                settings::Reply::Exported(target, Ok(path)) => self.status(target, flit_core::tr!(S::UiAppExported, path = path.display())),
+                settings::Reply::Exported(target, Err(e)) => {
                     tracing::warn!("cannot export settings: {e}");
-                    self.status_error(id, flit_core::tr!(S::UiAppExportFailed, error = flit_core::i18n::localize(&e.to_string())));
+                    self.status_error(target, flit_core::tr!(S::UiAppExportFailed, error = flit_core::i18n::localize(&e.to_string())));
                 }
-                settings::Reply::ExportExists { path, size, modified } => {
-                    if let (Some(st), Some(path)) = (self.windows.get_mut(&id), FsPath::parse(&path.to_string_lossy())) {
-                        st.app.ask_replace_export(path, size, modified);
+                settings::Reply::ExportExists { window, text, path, size, modified } => {
+                    if let (Some(st), Some(path)) = (self.windows.get_mut(&window), FsPath::parse(&path.to_string_lossy())) {
+                        st.app.ask_replace_export(path, text, size, modified);
                     }
                 }
             }

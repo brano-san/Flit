@@ -80,10 +80,10 @@ fn edits_from_outside_are_reported_once_and_broken_files_are_backed_up() {
     jobs.send(Job::Backup).unwrap();
     jobs.send(Job::Write("{\"fresh\": 1}".into())).unwrap();
     let export = d.0.join("out").join("flit-settings.json");
-    jobs.send(Job::Export(export.clone(), "{\"tags\": []}".into(), false)).unwrap();
+    jobs.send(Job::Export(7, export.clone(), "{\"tags\": []}".into(), false)).unwrap();
     jobs.send(Job::Import(7, export.clone())).unwrap();
     jobs.send(Job::Import(7, d.0.join("missing.json"))).unwrap();
-    assert!(matches!(reply(&replies), Reply::Exported(Ok(p)) if p == export));
+    assert!(matches!(reply(&replies), Reply::Exported(7,Ok(p)) if p == export));
     assert!(matches!(reply(&replies), Reply::Imported(7, Ok(doc)) if !doc.broken && doc.values.is_empty() && doc.tags.is_empty()));
     assert!(matches!(reply(&replies), Reply::Imported(7, Err(_))));
     drop(jobs);
@@ -97,13 +97,13 @@ fn edits_from_outside_are_reported_once_and_broken_files_are_backed_up() {
 fn export_writes_a_new_file_but_asks_before_replacing_and_refuses_folders() {
     let d = temp("export");
     let to = d.0.join("out.json");
-    assert!(matches!(export(to.clone(), "one", false), Reply::Exported(Ok(p)) if p == to));
+    assert!(matches!(export(7,to.clone(), "one".into(), false), Reply::Exported(7,Ok(p)) if p == to));
     assert_eq!(std::fs::read_to_string(&to).unwrap(), "one");
-    assert!(matches!(export(to.clone(), "two", false), Reply::ExportExists { size: 3, modified, .. } if modified > 0));
+    assert!(matches!(export(7,to.clone(), "two".into(), false), Reply::ExportExists { size: 3, modified, .. } if modified > 0));
     assert_eq!(std::fs::read_to_string(&to).unwrap(), "one", "an existing file is not touched without an answer");
-    assert!(matches!(export(to.clone(), "two", true), Reply::Exported(Ok(_))));
+    assert!(matches!(export(7, to.clone(), "two".into(), true), Reply::Exported(7, Ok(_))));
     assert_eq!(std::fs::read_to_string(&to).unwrap(), "two");
-    assert!(matches!(export(d.0.clone(), "three", true), Reply::Exported(Err(e)) if e.ends_with("is a folder")));
+    assert!(matches!(export(7,d.0.clone(), "three".into(), true), Reply::Exported(7,Err(e)) if e.ends_with("is a folder")));
 }
 
 #[test]
@@ -211,10 +211,14 @@ fn a_failed_write_reaches_the_window_and_changes_are_not_silently_lost() {
     jobs.send(Job::Write("{\"n\": 1}".into())).unwrap();
     assert!(matches!(reply(&replies), Reply::SaveFailed(_)), "the failure reaches the window");
     jobs.send(Job::Check).unwrap();
-    assert!(replies.recv_timeout(Duration::from_secs(1)).is_err(), "the old settings stay in memory, so no phantom change");
+    jobs.send(Job::Import(7, d.0.join("missing.json"))).unwrap();
+    assert!(matches!(reply(&replies), Reply::Imported(7, Err(_))));
+    std::fs::remove_file(&blocker).unwrap();
+    jobs.send(Job::Write("{\"n\": 2}".into())).unwrap();
     drop(jobs);
     thread.join().unwrap();
     assert!(replies.try_recv().is_err());
+    assert_eq!(std::fs::read_to_string(blocker.join("settings.json")).unwrap(), "{\"n\": 2}");
 }
 
 #[test]
@@ -275,7 +279,7 @@ fn unreadable_settings_are_backed_up_byte_for_byte_before_adopting_defaults() {
     let file = d.0.join("settings.json");
     let bytes = b"{\xff\xfe}";
     write_atomic(&file, bytes).unwrap();
-    let (text, doc) = load(Some(&file));
+    let (text, doc) = load(Some(&file)).unwrap();
     assert!(text.is_none() && doc.broken);
     let mut s = Settings::start::<crate::P>(Some(file.clone()), text, None, false, Arc::new(|| {}));
     s.adopt(&doc, settings::defaults().to_vec());
@@ -291,7 +295,7 @@ fn failed_backup_preserves_both_invalid_utf8_and_malformed_json_for_the_session(
     std::fs::create_dir_all(backup_path(&file)).unwrap();
     for bytes in [b"{\xff}".as_slice(), b"{ broken"] {
         write_atomic(&file, bytes).unwrap();
-        let (text, doc) = load(Some(&file));
+        let (text, doc) = load(Some(&file)).unwrap();
         assert!(doc.broken);
         let mut s = Settings::start::<crate::P>(Some(file.clone()), text, None, false, Arc::new(|| {}));
         s.adopt(&doc, settings::defaults().to_vec());
@@ -300,4 +304,37 @@ fn failed_backup_preserves_both_invalid_utf8_and_malformed_json_for_the_session(
         assert!(s.replies.try_iter().any(|reply| matches!(reply, Reply::SaveFailed(_))));
         assert_eq!(std::fs::read(&file).unwrap(), bytes);
     }
+}
+
+#[test]
+fn export_replies_keep_the_requesting_window_and_original_snapshot() {
+    let dir = temp("export-origins");
+    let path = dir.0.join("file");
+    write_atomic(&path, b"old").unwrap();
+    let (jobs, replies, thread) = worker(&dir.0.join("settings.json"), "");
+    for id in [1, 2] {
+        jobs.send(Job::Export(id, path.clone(), format!("settings-{id}"), false)).unwrap();
+    }
+    drop(jobs);
+    thread.join().unwrap();
+    for id in [1, 2] {
+        assert!(matches!(reply(&replies), Reply::ExportExists { window,text,.. } if window == id && text == format!("settings-{id}")));
+    }
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "old");
+}
+
+#[test]
+fn repeated_backups_never_replace_previous_settings() {
+    let d = temp("backups");
+    let path = d.0.join("settings.json");
+    for broken in ["{ first", "{ second"] {
+        write_atomic(&path, broken.as_bytes()).unwrap();
+        let (jobs, _, worker) = worker(&path, broken);
+        jobs.send(Job::Backup).unwrap();
+        jobs.send(Job::Write("{}".into())).unwrap();
+        drop(jobs);
+        worker.join().unwrap();
+    }
+    assert_eq!(std::fs::read_to_string(backup_path(&path)).unwrap(), "{ first");
+    assert_eq!(std::fs::read_to_string(crate::schema::aside(&backup_path(&path), "2")).unwrap(), "{ second");
 }

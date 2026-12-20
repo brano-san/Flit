@@ -119,3 +119,60 @@ pub(crate) fn finish(from: &File, path: &Path) -> io::Result<()> {
 pub(crate) fn finish(_: &File, _: &Path) -> io::Result<()> {
     Ok(())
 }
+
+#[cfg(windows)]
+pub(crate) fn publish(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::FileSystem::MoveFileExW;
+    let wide = |path: &Path| path.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
+    unsafe { MoveFileExW(PCWSTR(wide(from).as_ptr()), PCWSTR(wide(to).as_ptr()), Default::default()) }.map_err(|e| io::Error::from_raw_os_error(e.code().0 & 0xFFFF))
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn publish(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let from = std::ffi::CString::new(from.as_os_str().as_bytes())?;
+    let to = std::ffi::CString::new(to.as_os_str().as_bytes())?;
+    if unsafe { libc::renameat2(libc::AT_FDCWD, from.as_ptr(), libc::AT_FDCWD, to.as_ptr(), libc::RENAME_NOREPLACE) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[derive(PartialEq, Eq, Clone, Copy)]
+pub(crate) struct Version(u64, u64, u64, std::time::SystemTime);
+
+pub(crate) fn version(file: &File) -> io::Result<Version> {
+    let meta = file.metadata()?;
+    #[cfg(unix)]
+    let (device, id) = {
+        use std::os::unix::fs::MetadataExt;
+        (meta.dev(), meta.ino())
+    };
+    #[cfg(windows)]
+    let (device, id) = {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::Storage::FileSystem::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION};
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }.map_err(|e| io::Error::from_raw_os_error(e.code().0 & 0xFFFF))?;
+        (info.dwVolumeSerialNumber as u64, (info.nFileIndexHigh as u64) << 32 | info.nFileIndexLow as u64)
+    };
+    Ok(Version(device, id, meta.len(), meta.modified()?))
+}
+
+pub(crate) fn current(path: &Path) -> io::Result<Version> {
+    if !path.symlink_metadata()?.is_file() {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    version(&File::open(path)?)
+}
+
+pub(crate) fn check(path: &Path, expected: Version) -> io::Result<()> {
+    if current(path)? != expected {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    Ok(())
+}

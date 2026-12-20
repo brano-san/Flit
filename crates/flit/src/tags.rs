@@ -9,7 +9,8 @@ use flit_platform::{FilePlatform, PlatformError, ProfilePlatform, Resolved, Shel
 use flit_search::index::lowercase;
 use flit_search::query::{Filter, Plain, Query};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::{fs, io};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -32,11 +33,20 @@ pub struct Outcome {
     tagged: bool,
 }
 
+#[derive(Default)]
+struct Transaction {
+    lock: Option<fs::File>,
+    previous: Option<TagStore>,
+    refreshed: bool,
+    stale: bool,
+}
+
 pub struct Book {
     pub store: TagStore,
     seen: FxHashMap<FileKey, (Meta, bool)>,
     version: u64,
     file: Option<PathBuf>,
+    unavailable: Option<String>,
     key_of: fn(&FsPath) -> Option<FileKey>,
     resolve: fn(&[(FileKey, &FsPath)]) -> Vec<Resolved>,
     unix: bool,
@@ -57,9 +67,57 @@ fn moved_path(path: &FsPath, from: &FsPath, to: &FsPath) -> Option<FsPath> {
 
 impl Book {
     pub fn load(file: Option<PathBuf>, key_of: fn(&FsPath) -> Option<FileKey>, resolve: fn(&[(FileKey, &FsPath)]) -> Vec<Resolved>) -> Self {
+        let (store, unavailable) = match file.as_deref().map(Self::locked_store).transpose() {
+            Ok(loaded) => (loaded.map(|(_, store)| store).unwrap_or_default(), None),
+            Err(e) => (TagStore::default(), Some(e.to_string())),
+        };
+        Self { store, unavailable, seen: FxHashMap::default(), version: 0, file, key_of, resolve, unix: false, sync: |_, _, _| {} }
+    }
+
+    fn persistent<P: FilePlatform + ProfilePlatform>() -> Self {
+        let mut book = Self::load(state_file::<P>(), P::file_key, P::resolve_files).on_unix(P::caps().unix_paths).syncing(P::sync_tag_names);
+        if book.file.is_none() {
+            book.unavailable = Some(io::Error::from(io::ErrorKind::NotFound).to_string());
+        }
+        book
+    }
+
+    fn locked_store(path: &Path) -> io::Result<(fs::File, TagStore)> {
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        let lock = fs::File::options().create(true).truncate(false).read(true).write(true).open(path.with_extension("lock"))?;
+        lock.lock()?;
         let decode = |b: &[u8]| postcard::from_bytes::<TagFile<TagStore>>(b).ok().filter(|t| t.version == FILE_VERSION && t.store.tags.len() <= tags::MAX_TAGS).map(|t| t.store);
-        let store = file.as_deref().and_then(|f| crate::schema::load(f, FILE_VERSION, &MIGRATIONS, decode)).unwrap_or_default();
-        Self { store, seen: FxHashMap::default(), version: 0, file, key_of, resolve, unix: false, sync: |_, _, _| {} }
+        let store = crate::schema::load(path, FILE_VERSION, &MIGRATIONS, decode)?.unwrap_or_default();
+        Ok((lock, store))
+    }
+
+    fn refresh(&mut self) -> io::Result<Transaction> {
+        if let Some(error) = &self.unavailable {
+            return Err(io::Error::other(error.clone()));
+        }
+        let Some(path) = &self.file else { return Ok(Transaction::default()) };
+        let (lock, store) = Self::locked_store(path)?;
+        let refreshed = store != self.store;
+        let stale = !store.tags.starts_with(&self.store.tags);
+        if refreshed {
+            self.seen.clear();
+        }
+        let previous = Some(std::mem::replace(&mut self.store, store));
+        Ok(Transaction { lock: Some(lock), previous, refreshed, stale })
+    }
+
+    fn commit(&mut self, transaction: Transaction) -> io::Result<()> {
+        let saved = self.save();
+        if saved.is_err() {
+            if let Some(previous) = transaction.previous {
+                self.store = previous;
+                self.seen.clear();
+            }
+        }
+        drop(transaction.lock);
+        saved
     }
 
     pub fn syncing(mut self, sync: fn(&FsPath, &[String], &[String])) -> Self {
@@ -83,16 +141,10 @@ impl Book {
         self
     }
 
-    fn save(&self) {
-        let Some(f) = &self.file else { return };
-        let Ok(bytes) = postcard::to_stdvec(&TagFile { version: FILE_VERSION, store: &self.store }) else { return };
-        if let Some(dir) = f.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let tmp = f.with_extension(format!("{}.tmp", std::process::id()));
-        if std::fs::write(&tmp, bytes).is_ok() && std::fs::rename(&tmp, f).is_err() {
-            let _ = std::fs::remove_file(&tmp);
-        }
+    fn save(&self) -> io::Result<()> {
+        let Some(path) = &self.file else { return Ok(()) };
+        let bytes = postcard::to_stdvec(&TagFile { version: FILE_VERSION, store: &self.store }).map_err(io::Error::other)?;
+        crate::settings::write_atomic(path, &bytes)
     }
 
     pub fn publish(&mut self) -> Arc<Tags> {
@@ -141,14 +193,16 @@ impl Book {
         trim(&mut self.seen);
     }
 
-    pub fn recheck(&mut self) -> bool {
+    pub fn recheck(&mut self) -> io::Result<bool> {
+        let transaction = self.refresh()?;
+        let refreshed = transaction.refreshed;
         let all: Vec<FileKey> = self.store.files.keys().copied().collect();
         let changed = !all.is_empty() && self.learn(all);
         if changed {
             self.trim_file_tables();
-            self.save();
+            self.commit(transaction)?;
         }
-        changed
+        Ok(changed || refreshed)
     }
 
     fn set(&mut self, items: Vec<FsPath>, tag: usize, on: Option<bool>, out: &mut Outcome) {
@@ -199,6 +253,18 @@ impl Book {
     }
 
     pub fn apply(&mut self, req: TagRequest) -> Outcome {
+        match self.try_apply(req) {
+            Ok(out) => out,
+            Err(e) => Outcome { status: Some(flit_core::tr!(S::ErrorsTagsWriteFailed, error = e)), ..Outcome::default() },
+        }
+    }
+
+    fn try_apply(&mut self, req: TagRequest) -> io::Result<Outcome> {
+        let transaction = self.refresh()?;
+        let refreshed = transaction.refreshed;
+        if transaction.stale && matches!(req, TagRequest::Set { .. } | TagRequest::Rename { .. } | TagRequest::Recolor { .. } | TagRequest::Delete(_)) {
+            return Ok(Outcome { changed: true, status: Some(S::ErrorsTagsGone.en().into()), ..Outcome::default() });
+        }
         let mut out = Outcome::default();
         let renamed = match &req {
             TagRequest::Rename { tag, .. } | TagRequest::Delete(tag) => self.store.tags.get(*tag).map(|t| (*tag, t.name.clone())),
@@ -263,13 +329,14 @@ impl Book {
             let gone: Vec<String> = renamed.map(|(_, name)| name).into_iter().collect();
             let edited = out.files.iter().map(|(path, mask)| (path, *mask));
             let renamed = holders.iter().map(|(key, path)| (path, self.store.files.get(key).map_or(0, |t| t.mask)));
-            self.sync_files(edited.chain(renamed), &gone);
-            drop(holders);
+            let sync: Vec<_> = edited.chain(renamed).collect();
             self.learn_new();
             self.trim_file_tables();
-            self.save();
+            self.commit(transaction)?;
+            self.sync_files(sync.into_iter(), &gone);
         }
-        out
+        out.changed |= refreshed;
+        Ok(out)
     }
 
     fn command(&mut self, name: &str, items: Vec<FsPath>, out: &mut Outcome) {
@@ -304,7 +371,7 @@ pub fn run_command<P: FilePlatform + ProfilePlatform + ShellPlatform>(o: &Open) 
             return Err(S::ErrorsTagsDisabled.t().to_owned());
         }
     }
-    let mut book = Book::load(state_file::<P>(), P::file_key, P::resolve_files).on_unix(P::caps().unix_paths).syncing(P::sync_tag_names);
+    let mut book = Book::persistent::<P>();
     let items = command_items::<P>(o);
     if items.is_empty() {
         return Err(S::SidebarTagNeedsArgs.t().into());
@@ -325,8 +392,25 @@ pub struct TagWorker {
 }
 
 impl TagWorker {
+    fn recheck(book: &mut Book, last_error: &mut Option<String>) -> Outcome {
+        match book.recheck() {
+            Ok(changed) => {
+                *last_error = None;
+                Outcome { changed, ..Outcome::default() }
+            }
+            Err(error) => {
+                let message = error.to_string();
+                if last_error.as_ref() == Some(&message) {
+                    return Outcome::default();
+                }
+                *last_error = Some(message);
+                Outcome { status: Some(flit_core::tr!(S::ErrorsTagsWriteFailed, error = error)), ..Outcome::default() }
+            }
+        }
+    }
+
     pub fn start<P: FilePlatform + ProfilePlatform>(cell: TagCell, wake: Wake) -> Result<Self, PlatformError> {
-        let mut book = Book::load(state_file::<P>(), P::file_key, P::resolve_files).on_unix(P::caps().unix_paths).syncing(P::sync_tag_names);
+        let mut book = Book::persistent::<P>();
         cell.set(book.publish());
         let (tx, rx) = unbounded::<(Option<WindowId>, TagRequest)>();
         let (out, events) = unbounded();
@@ -337,32 +421,30 @@ impl TagWorker {
                 shared.set(tags.clone());
                 out.send((None, TagEvent::Changed { tags, files, dropped })).is_ok()
             };
-            if book.recheck() && !publish(&mut book, Vec::new(), None) {
-                return;
-            }
-            wake();
+            let mut last_error = None;
+            let mut request = None;
             loop {
-                match rx.recv_timeout(RECHECK_EVERY) {
-                    Ok((window, req)) => {
-                        let o = book.apply(req);
-                        if o.changed && !publish(&mut book, o.files, o.dropped) {
-                            return;
-                        }
-                        if let Some(s) = o.status {
-                            let _ = out.send((window, if o.tagged { TagEvent::Status(s) } else { TagEvent::Error(s) }));
-                        }
-                    }
-                    Err(RecvTimeoutError::Timeout) => {
-                        if !book.recheck() {
-                            continue;
-                        }
-                        if !publish(&mut book, Vec::new(), None) {
-                            return;
-                        }
-                    }
-                    Err(RecvTimeoutError::Disconnected) => return,
+                let (window, o) = match request {
+                    Some((window, req)) => (window, book.apply(req)),
+                    None => (None, Self::recheck(&mut book, &mut last_error)),
+                };
+                let notify = o.changed || o.status.is_some();
+                if o.changed && !publish(&mut book, o.files, o.dropped) {
+                    return;
                 }
-                wake();
+                if let Some(s) = o.status {
+                    if out.send((window, if o.tagged { TagEvent::Status(s) } else { TagEvent::Error(s) })).is_err() {
+                        return;
+                    }
+                }
+                if notify {
+                    wake();
+                }
+                request = match rx.recv_timeout(RECHECK_EVERY) {
+                    Ok(req) => Some(req),
+                    Err(RecvTimeoutError::Timeout) => None,
+                    Err(RecvTimeoutError::Disconnected) => return,
+                };
             }
         };
         std::thread::Builder::new().name("flit-tags".into()).spawn(run).map_err(|e| PlatformError::new(-1, format!("cannot start flit-tags: {e}")))?;

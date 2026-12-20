@@ -247,7 +247,7 @@ impl App {
         }
     }
 
-    fn open_search_row(&mut self, row: u64, now: Instant) {
+    pub(in crate::ui) fn open_search_row(&mut self, row: u64, now: Instant) {
         let Some(loc) = self.search_row_location(row) else { return };
         self.remember_query();
         if self.search.row(row).is_some_and(|r| r.meta.attrs & attr::DIR != 0) {

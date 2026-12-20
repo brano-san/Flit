@@ -898,3 +898,183 @@ fn xz_and_bzip2_files_and_tarballs_are_listed_and_extracted() {
         assert!(extract(&t.fs(&format!("broken.tar.{ext}")), &t.fs(&format!("broken-{ext}")), Place::Here).error.is_some());
     }
 }
+
+fn split_zip(t: &Temp, job: &Job) -> OpOutcome {
+    let options = Compression { format: Format::Zip, level: 0, volume: 65536, ..Compression::default() };
+    file_op(&FileOp::Archive(ArchiveOp::Compress { items: vec![t.fs("data")], archive: t.fs("n.zip"), options }), job, &env()).unwrap()
+}
+
+#[test]
+fn split_checks_later_volumes_and_repeated_keep_both() {
+    let t = Temp::new("occupied");
+    t.write("data", &[1; 90000]);
+    t.write("n.zip.002", b"other");
+    assert!(split_zip(&t, &Job::detached(Resolve::Skip)).items.is_empty());
+    assert!(!t.path("n.zip.001").exists());
+    for i in 2..=4 {
+        t.write("data", &vec![i; 90000]);
+        let out = split_zip(&t, &Job::detached(Resolve::KeepBoth));
+        assert_eq!(out.items[0].1, t.fs(&format!("n ({i}).zip.001")));
+    }
+    for i in 2..=4 {
+        assert_eq!(t.read(&format!("n ({i}).zip.002"))[0], i);
+    }
+    assert_eq!(t.read("n.zip.002"), b"other");
+}
+
+#[test]
+fn split_rolls_back_published_volumes_if_an_earlier_name_becomes_occupied() {
+    use flit_core::provider::OpCtl;
+    let t = Temp::new("rollback");
+    t.write("data", &vec![1; 150000]);
+    t.write("n.zip.002", b"other");
+    t.write("n.zip.004", b"old fourth");
+    t.write("n.zip.005", b"old fifth");
+    let ctl = OpCtl::new(None);
+    let path = t.path("n.zip.001");
+    let job = Job::new(
+        ctl.clone(),
+        Box::new(|_| {}),
+        Box::new(move |_| {
+            fs::write(&path, b"concurrent").unwrap();
+            ctl.answer(Resolve::Replace, true);
+        }),
+    );
+    assert!(split_zip(&t, &job).error.is_some());
+    assert_eq!(t.read("n.zip.001"), b"concurrent");
+    assert_eq!(t.read("n.zip.002"), b"other");
+    assert_eq!(t.read("n.zip.004"), b"old fourth");
+    assert_eq!(t.read("n.zip.005"), b"old fifth");
+    assert!(job.take_replaced().is_empty());
+    assert_eq!(fs::read_dir(&t.0).unwrap().count(), 5);
+}
+
+#[test]
+fn cancelled_split_discards_only_staging() {
+    use flit_core::provider::OpCtl;
+    let t = Temp::new("cancel");
+    t.write("data", &[1; 90000]);
+    t.write("n.zip.001", b"old");
+    t.write("n.zip.002", b"other");
+    let ctl = OpCtl::new(None);
+    let job = Job::new(ctl.clone(), Box::new(|_| {}), Box::new(move |_| ctl.cancel()));
+    assert!(split_zip(&t, &job).error.is_some());
+    assert_eq!(t.read("n.zip.001"), b"old");
+    assert_eq!(t.read("n.zip.002"), b"other");
+    assert_eq!(fs::read_dir(&t.0).unwrap().count(), 3);
+}
+
+#[test]
+fn unreadable_replacement_leaves_the_original_archive_intact() {
+    use flit_core::provider::OpCtl;
+    let t = Temp::new("replace");
+    for (format, ext) in [(Format::Zip, "zip"), (Format::Tar, "tar"), (Format::TarGz, "tar.gz"), (Format::SevenZ, "7z")] {
+        t.write("dir/a", b"old");
+        let archive = t.fs(&format!("a.{ext}"));
+        compress(vec![t.fs("dir")], archive.clone(), format, None);
+        let old = fs::read(std_path(&archive)).unwrap();
+        let ctl = OpCtl::new(None);
+        let path = t.path("dir/a");
+        let job = Job::new(
+            ctl.clone(),
+            Box::new(|_| {}),
+            Box::new(move |_| {
+                fs::remove_file(&path).unwrap();
+                ctl.answer(Resolve::Replace, true);
+            }),
+        );
+        let out = file_op(&FileOp::Copy { items: vec![t.fs("dir")], dest: archive.clone() }, &job, &env()).unwrap();
+        assert!(out.error.is_some(), "{ext}");
+        assert_eq!(fs::read(std_path(&archive)).unwrap(), old);
+    }
+}
+
+#[test]
+fn skipped_enumeration_failure_preserves_the_old_root() {
+    use flit_core::provider::{OpCtl, Recover};
+    let t = Temp::new("skip-root");
+    t.write("old", b"old");
+    compress(vec![t.fs("old")], t.fs("a.zip"), Format::Zip, None);
+    fs::remove_file(t.path("old")).unwrap();
+    t.write("new", b"new");
+    let ctl = OpCtl::new(Some(Resolve::Replace));
+    let job = Job::asking(ctl.clone(), Box::new(|_| {}), Box::new(|_| {}), Box::new(move |_| ctl.answer_failure(Recover::Skip, false)));
+    let out = file_op(&FileOp::Copy { items: vec![t.fs("old"), t.fs("new")], dest: t.fs("a.zip") }, &job, &env()).unwrap();
+    assert!(out.error.is_none());
+    assert_eq!(names(&t.fs("a.zip")).unwrap().len(), 2);
+}
+
+#[test]
+fn replacing_an_archive_is_not_undoable_as_a_new_file() {
+    let t = Temp::new("undo");
+    t.write("src", b"data");
+    t.write("a.zip", b"old");
+    let job = Job::detached(Resolve::Replace);
+    let op = FileOp::Archive(ArchiveOp::Compress { items: vec![t.fs("src")], archive: t.fs("a.zip"), options: Compression::default() });
+    assert!(file_op(&op, &job, &env()).unwrap().error.is_none());
+    assert_eq!(job.take_replaced(), vec![(t.fs("a.zip"), None)]);
+}
+
+#[test]
+fn create_only_publication_cannot_overwrite_a_concurrent_file() {
+    let t = Temp::new("publish");
+    t.write("part", b"new");
+    t.write("dest", b"concurrent");
+    assert!(crate::security::publish(&t.path("part"), &t.path("dest")).is_err());
+    assert_eq!(t.read("dest"), b"concurrent");
+}
+
+#[test]
+fn partial_extraction_never_claims_another_writers_file_for_undo() {
+    use flit_core::provider::OpCtl;
+    let t = Temp::new("partial-undo");
+    for name in ["first", "second", "third"] {
+        t.write(name, b"source");
+    }
+    compress(vec![t.fs("first"), t.fs("second"), t.fs("third")], t.fs("items.zip"), Format::Zip, None);
+    t.write("out/first", b"existing");
+    let path = t.path("out/second");
+    let ctl = OpCtl::new(None);
+    let job = Job::new(
+        ctl.clone(),
+        Box::new(|_| {}),
+        Box::new(move |_| {
+            fs::write(&path, b"concurrent").unwrap();
+            ctl.answer(Resolve::Skip, true);
+        }),
+    );
+    let op = FileOp::Archive(ArchiveOp::Extract { archives: vec![t.fs("items.zip")], dest: Some(t.fs("out")), place: Place::Here });
+    let outcome = file_op(&op, &job, &env()).unwrap();
+    assert!(outcome.error.is_some());
+    assert_eq!(outcome.items, vec![(t.fs("items.zip"), t.fs("out/third"))]);
+    assert_eq!(t.read("out/second"), b"concurrent");
+}
+
+#[test]
+fn replacing_with_a_shorter_split_set_removes_only_contiguous_old_volumes() {
+    let t = Temp::new("short-split");
+    t.write("data", &vec![2; 230000]);
+    assert_eq!(split_zip(&t, &Job::detached(Resolve::Replace)).items.len(), 4);
+    t.write("data", &[1; 90000]);
+    t.write("n.zip.006", b"after gap");
+    t.write("other.zip.003", b"other");
+    let job = Job::detached(Resolve::Replace);
+    let outcome = split_zip(&t, &job);
+    assert!(outcome.error.is_none());
+    assert_eq!(outcome.items.len(), 2);
+    let replaced = job.take_replaced();
+    assert_eq!(replaced.len(), 4);
+    for k in 1..=4 {
+        assert!(replaced.contains(&(t.fs(&format!("n.zip.{k:03}")), None)));
+    }
+    assert!(!t.path("n.zip.003").exists());
+    assert!(!t.path("n.zip.004").exists());
+    assert_eq!(t.read("n.zip.006"), b"after gap");
+    assert_eq!(t.read("other.zip.003"), b"other");
+    assert_eq!(fs::read_dir(&t.0).unwrap().count(), 5);
+    let joined = [t.read("n.zip.001"), t.read("n.zip.002")].concat();
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(joined)).unwrap();
+    let mut data = Vec::new();
+    zip.by_name("data").unwrap().read_to_end(&mut data).unwrap();
+    assert_eq!(data, vec![1; 90000]);
+}

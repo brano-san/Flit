@@ -945,3 +945,35 @@ fn rejected_pages_finish_the_current_request_and_allow_a_new_search() {
     assert!(a.search.error.is_none());
     assert!(a.search.requested.contains(&0));
 }
+
+#[test]
+fn accessibility_only_opens_loaded_search_rows_for_the_current_query() {
+    use crate::a11y::Role;
+    let mut a = crate::ui::harness::app(&["hidden.txt"]);
+    let old = a.accessibility().by_name("hidden.txt").unwrap().id;
+    a.open_search();
+    a.on_event(&Event::Invoke(old), t0());
+    assert!(!a.drain_effects().any(|e| matches!(e, Effect::Provider { req: ProviderRequest::Open { .. }, .. })));
+    let gen = gen_of(&a);
+    a.on_search_event(SearchEvent::Done { gen, total: 3, version: 0 }, t0());
+    frame(&mut a);
+    let empty = a.accessibility();
+    assert!(empty.by_name("hidden.txt").is_none());
+    assert!(empty.nodes.iter().any(|n| n.role == Role::Edit));
+    a.on_search_event(SearchEvent::Rows { gen, from: 0, rows: vec![row("same", r"C:\a", false), row("same", r"C:\b", false)] }, t0());
+    a.search.sort.key = SearchKey::Folder;
+    a.search.group_folder = true;
+    a.search.groups = vec![0, 1];
+    frame(&mut a);
+    let tree = a.accessibility();
+    let ids: Vec<_> = tree.nodes.iter().filter(|n| n.name == "same").map(|n| n.id).collect();
+    assert_eq!(ids.len(), 2);
+    assert_ne!(ids[0], ids[1]);
+    a.on_event(&Event::A11ySelect(ids[1]), t0());
+    assert_eq!(a.search.focus, Some(1));
+    a.on_event(&Event::Invoke(ids[1]), t0());
+    assert!(a.drain_effects().any(|e| matches!(e,Effect::Provider {req:ProviderRequest::Open{path,..},..} if path.as_bytes()==br"C:\b\same")));
+    a.search_for("changed");
+    a.on_event(&Event::Invoke(ids[0]), t0());
+    assert!(!a.drain_effects().any(|e| matches!(e, Effect::Provider { req: ProviderRequest::Open { .. }, .. })));
+}

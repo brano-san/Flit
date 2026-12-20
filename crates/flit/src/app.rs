@@ -100,6 +100,7 @@ struct Handler<P: Platform> {
     queued_opens: Vec<Open>,
     workers: Workers,
     saved: Saved,
+    state_path: Option<std::path::PathBuf>,
     command_usage: Arc<Mutex<flit_core::ui::CommandUsage>>,
     metrics: Option<Metrics>,
     graphics: Graphics<Device<P>>,
@@ -220,7 +221,11 @@ impl<P: Platform> Handler<P> {
         }
         self.settings.finish();
         if self.picker_result.is_none() && self.background_startup.is_none() && flit_core::i18n::lang() != flit_core::i18n::Lang::Pseudo {
-            state::save::<P>(&self.saved);
+            if let Some(path) = &self.state_path {
+                if let Err(e) = state::save_to(path, &self.saved) {
+                    tracing::warn!("cannot save window state: {e}");
+                }
+            }
         }
         let snapshot = self.quit_session.take().or(self.closed_session.take());
         self.final_session(snapshot);
@@ -349,6 +354,10 @@ impl<P: Platform> Handler<P> {
                 None => tracing::warn!("path is not reachable through \\\\wsl.localhost\\{distro}"),
             },
         }
+    }
+
+    fn apps_mut(&mut self) -> impl Iterator<Item = &mut App> {
+        self.windows.values_mut().map(|st| &mut st.app).chain(self.pending.iter_mut())
     }
 
     fn with_window(&mut self, id: WindowId, apply: impl FnOnce(&mut WinState<P>)) {
@@ -632,7 +641,7 @@ impl<P: Platform> WindowHandler<Ws<P>> for Handler<P> {
                 if let Some((writer, snapshot)) = self.writer.as_ref().zip(self.closed_session.as_ref()) {
                     writer.send(snapshot.clone());
                 }
-                if let Some(path) = state::file::<P>() {
+                if let Some(path) = self.state_path.clone() {
                     self.settings.send(Job::SaveState(path, Box::new(self.saved.clone())));
                 }
                 if let Some(cache) = self.workers.thumb_cache.clone() {

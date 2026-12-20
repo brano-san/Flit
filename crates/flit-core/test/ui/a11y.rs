@@ -261,3 +261,16 @@ fn a_command_removed_by_filtering_cannot_invoke_a_different_result() {
     assert!(t.find(hidden).is_none());
     edit_id(&t, S::PalettePlaceholderCommands, "New Tab");
 }
+
+#[test]
+fn a_modal_question_blocks_background_invocation_even_before_the_next_frame() {
+    let mut a = app(&["alpha.txt"]);
+    let id = a.accessibility().by_name(S::A11yButtonNewTab.t()).unwrap().id;
+    a.ask_replace_export(crate::FsPath::parse("/x").unwrap(), String::new(), 0, 0);
+    a.on_event(&Event::Invoke(id), Instant::now());
+    assert_eq!(a.tabs.items.len(), 1);
+    let tree = a.accessibility();
+    let dialog = tree.nodes.iter().find(|n| n.role == Role::Dialog).unwrap();
+    a.on_event(&Event::Invoke(tree.nodes[dialog.children[1]].id), Instant::now());
+    assert!(a.asking().is_none());
+}

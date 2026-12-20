@@ -1347,7 +1347,11 @@ impl<'a> Engine<'a> {
         }
     }
 
-    fn delete_at(&mut self, dir: RawFd, name: &CStr, path: &FsPath, node: &Node) -> bool {
+    fn delete_at(&mut self, dir: RawFd, name: &CStr, path: &FsPath, node: &Node, inventory: Option<&flit_platform::pending::Inventory>) -> bool {
+        if inventory.is_some_and(|list| !list.contains(path, libc::makedev((node.dev >> 32) as u32, node.dev as u32), node.ino)) {
+            self.fail(path, &errno(libc::EBUSY));
+            return false;
+        }
         if self.stopped() {
             return false;
         }
@@ -1366,14 +1370,14 @@ impl<'a> Engine<'a> {
                         match node_at(fd.as_raw_fd(), &n, false) {
                             Ok(child) if child.is_dir() && child.mounted_on(node.dev) => self.note(format!("{}: a file system is mounted here, so it was left in place", p.display())),
                             Ok(child) => {
-                                self.delete_at(fd.as_raw_fd(), &n, &p, &child);
+                                self.delete_at(fd.as_raw_fd(), &n, &p, &child, inventory);
                             }
                             Err(e) if e.raw_os_error() == Some(libc::ENOENT) => {}
                             Err(e) => self.fail(&p, &e),
                         }
                     }
                 }
-                Err(e) if self.trouble(path, &e) => return self.delete_at(dir, name, path, node),
+                Err(e) if self.trouble(path, &e) => return self.delete_at(dir, name, path, node, inventory),
                 Err(_) => {}
             }
         }
@@ -1387,7 +1391,7 @@ impl<'a> Engine<'a> {
             }
             Err(e) => {
                 let explained = e.raw_os_error() == Some(libc::ENOTEMPTY) && self.failed > before;
-                !explained && self.trouble(path, &e) && self.delete_at(dir, name, path, node)
+                !explained && self.trouble(path, &e) && self.delete_at(dir, name, path, node, inventory)
             }
         }
     }
@@ -1441,9 +1445,8 @@ impl<'a> Engine<'a> {
                 };
                 let matches = || undo_stamp(&path).is_ok_and(|(stamp, _)| record.matches(stamp));
                 let deleted = if matches() && !self.stopped() {
-                    let prepared = if t.node.is_dir() { record.inventory(&path, undo_fs(), || self.stopped()) } else { Ok(()) };
-                    match prepared.and_then(|()| record.begin_delete()) {
-                        Ok(()) => self.delete_at(dir, &name, &path, &t.node),
+                    match record.prepare(&path, t.node.is_dir(), undo_fs(), || self.stopped()) {
+                        Ok(inventory) => self.delete_at(dir, &name, &path, &t.node, inventory.as_ref()),
                         Err(error) => {
                             if !self.stopped() {
                                 if let Some(message) = flit_platform::pending::inventory_error(&error, self.lang) {
@@ -1472,8 +1475,26 @@ impl<'a> Engine<'a> {
                     }
                 }
                 deleted
+            } else if t.node.is_dir() {
+                match flit_platform::pending::in_place(state, item, undo_fs(), || self.stopped()) {
+                    Ok((record, inventory)) => {
+                        let deleted = self.delete_at(dir, &t.name, item, &t.node, Some(&inventory));
+                        record.finish();
+                        deleted
+                    }
+                    Err(error) => {
+                        if !self.stopped() {
+                            if let Some(message) = flit_platform::pending::inventory_error(&error, self.lang) {
+                                self.note(format!("{}: {message}", item.display()));
+                            } else {
+                                self.fail(item, &error);
+                            }
+                        }
+                        false
+                    }
+                }
             } else {
-                self.delete_at(dir, &t.name, item, &t.node)
+                self.delete_at(dir, &t.name, item, &t.node, None)
             };
             if deleted {
                 self.done.push((item.clone(), item.clone()));
@@ -1607,7 +1628,7 @@ pub(crate) fn delete_payloads(items: Vec<FsPath>, job: &Job) -> OpOutcome {
         match top(&path) {
             Ok(t) if t.node.mounted_on(t.parent_dev) => engine.fail(&path, &errno(libc::EBUSY)),
             Ok(t) => {
-                if engine.delete_at(t.dir.as_raw_fd(), &t.name, &path, &t.node) {
+                if engine.delete_at(t.dir.as_raw_fd(), &t.name, &path, &t.node, None) {
                     engine.done.push((path.clone(), path));
                 }
             }

@@ -102,7 +102,13 @@ impl Plan<'_> {
     }
 }
 
+struct Destination {
+    path: PathBuf,
+    replace: Option<(FsPath, crate::security::Version)>,
+}
+
 struct Out<'a> {
+    created: Created,
     job: &'a Job,
     target: PathBuf,
     target_fs: FsPath,
@@ -150,6 +156,7 @@ impl Out<'_> {
         for path in parents.into_iter().rev().chain([dir]) {
             if !directory_exists(path).map_err(io_error)? {
                 fs::create_dir(path).map_err(io_error)?;
+                self.record(path);
             }
             self.made.insert(path.to_owned());
         }
@@ -163,25 +170,35 @@ impl Out<'_> {
         Ok(())
     }
 
-    fn prepare(&mut self, item: &Item, rel: &str) -> Result<Option<(PathBuf, bool)>, PlatformError> {
+    fn record(&mut self, path: &Path) {
+        if path.parent() == Some(&self.target) {
+            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                let old = self.renamed.iter().find_map(|(old, new)| (new == name).then_some(old.as_str())).unwrap_or(name);
+                self.created.push((old.to_owned(), name.to_owned()));
+            }
+        }
+    }
+
+    fn prepare(&mut self, item: &Item, rel: &str) -> Result<Option<Destination>, PlatformError> {
         let (rel, dest, dest_fs) = self.dest(rel);
         let parent = dest.parent().map(Path::to_path_buf).unwrap_or_else(|| self.target.clone());
         self.ensure_dir(&parent)?;
-        let Some(existing) = meta_of(&dest) else { return Ok(Some((dest, true))) };
+        let Some(existing) = meta_of(&dest) else { return Ok(Some(Destination { path: dest, replace: None })) };
         if existing.attrs & attr::DIR != 0 {
             self.skipped.push(rel);
             return Ok(None);
         }
         let from = Meta { size: item.size, modified: item.modified, created: 0, attrs: 0 };
         let source = self.archive.join(item.path.as_bytes());
-        match self.job.resolve(Conflict { source, target: dest_fs, from, to: existing }) {
-            Some(Resolve::Replace) => Ok(Some((dest, false))),
+        let expected = crate::security::current(&dest);
+        match self.job.resolve(Conflict { source, target: dest_fs.clone(), from, to: existing }) {
+            Some(Resolve::Replace) => Ok(Some(Destination { path: dest, replace: Some((dest_fs, expected.map_err(io_error)?)) })),
             Some(Resolve::KeepBoth) => {
                 let name = numbered(&parent, dest.file_name().and_then(|n| n.to_str()).unwrap_or("file"), false);
                 if !rel.contains('/') {
                     self.renamed.insert(rel, name.clone());
                 }
-                Ok(Some((parent.join(name), false)))
+                Ok(Some(Destination { path: parent.join(name), replace: None }))
             }
             Some(Resolve::Skip | Resolve::SkipSame | Resolve::ReplaceOlder) => {
                 self.skipped.push(rel);
@@ -199,8 +216,24 @@ impl Out<'_> {
         dest.with_file_name(format!("~{}-{}.flit-part", std::process::id(), PART.fetch_add(1, Ordering::Relaxed)))
     }
 
-    fn commit(&self, part: &Path, dest: &Path, result: Result<(), PlatformError>) -> Result<(), PlatformError> {
-        let result = result.and_then(|()| if part == dest { Ok(()) } else { fs::rename(part, dest).map_err(io_error) });
+    fn commit(&mut self, part: &Path, destination: Destination, result: Result<(), PlatformError>) -> Result<(), PlatformError> {
+        let dest = &destination.path;
+        let result = result.and_then(|()| {
+            if self.job.cancelled() {
+                return Err(cancelled());
+            }
+            if let Some((target, expected)) = destination.replace {
+                crate::security::check(dest, expected).map_err(io_error)?;
+                fs::rename(part, dest).map_err(io_error)?;
+                self.job.replaced(target, None);
+            } else {
+                if part != dest {
+                    crate::security::publish(part, dest).map_err(io_error)?;
+                }
+                self.record(dest);
+            }
+            Ok(())
+        });
         if result.is_err() {
             let _ = fs::remove_file(part);
         }
@@ -213,11 +246,11 @@ impl Out<'_> {
     }
 
     fn file(&mut self, item: &Item, rel: &str, declared: bool, reader: &mut dyn Read, read_failure: fn(io::Error) -> PlatformError) -> Result<(), PlatformError> {
-        let Some((dest, fresh)) = self.prepare(item, rel)? else { return Ok(()) };
-        let part = if fresh && declared && item.size <= DIRECT { dest.clone() } else { Self::part(&dest) };
+        let Some(dest) = self.prepare(item, rel)? else { return Ok(()) };
+        let part = if dest.replace.is_none() && declared && item.size <= DIRECT { dest.path.clone() } else { Self::part(&dest.path) };
         let file = File::create_new(&part).map_err(io_error)?;
         let result = self.write(file, item, declared, reader, read_failure);
-        self.commit(&part, &dest, result)
+        self.commit(&part, dest, result)
     }
 
     fn write(&mut self, mut f: File, item: &Item, declared: bool, reader: &mut dyn Read, read_failure: fn(io::Error) -> PlatformError) -> Result<(), PlatformError> {
@@ -429,8 +462,8 @@ fn rar(plan: &Plan<'_>, out: &mut Out<'_>, by_ordinal: &HashMap<usize, (usize, &
             Some(&(i, rel)) if !plan.index.items[i].dir => {
                 let item = &plan.index.items[i];
                 match out.prepare(item, rel)? {
-                    Some((dest, _)) => {
-                        let part = Out::part(&dest);
+                    Some(dest) => {
+                        let part = Out::part(&dest.path);
                         File::create_new(&part).map_err(io_error)?;
                         let (next, result) = match header.extract_to(&part) {
                             Ok(next) => (next, File::options().write(true).open(&part).map(|f| stamp(&f, item.modified)).map_err(io_error)),
@@ -442,7 +475,7 @@ fn rar(plan: &Plan<'_>, out: &mut Out<'_>, by_ordinal: &HashMap<usize, (usize, &
                         if result.is_ok() {
                             out.job.update(|p| p.bytes = p.bytes.saturating_add(item.size));
                         }
-                        out.commit(&part, &dest, result)?;
+                        out.commit(&part, dest, result)?;
                         next
                     }
                     None => header.skip().map_err(|e| rar_error(e, had))?,
@@ -484,19 +517,20 @@ fn check(plan: &Plan<'_>, env: &Env<'_>) -> Result<(u64, u64), PlatformError> {
 
 type Created = Vec<(String, String)>;
 
-fn run(plan: &Plan<'_>, job: &Job, env: &Env<'_>) -> Result<Created, (Created, PlatformError)> {
+fn run(plan: &Plan<'_>, job: &Job, env: &Env<'_>, own: bool, made_target: &mut bool) -> Result<Created, (Created, PlatformError)> {
     let (cap, free) = check(plan, env).map_err(|e| (Vec::new(), e))?;
     let target = std_path(&plan.target);
-    let roots: Vec<String> = {
-        let mut seen = HashSet::new();
-        plan.steps.iter().map(|(_, rel)| first(rel).to_owned()).filter(|r| seen.insert(fold(r))).collect()
-    };
-    let fresh: Vec<&String> = roots.iter().filter(|r| !target.join(r).exists()).collect();
+    if own && !directory_exists(&target).map_err(|e| (Vec::new(), io_error(e)))? {
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).map_err(|e| (Vec::new(), io_error(e)))?;
+        }
+        fs::create_dir(&target).map_err(|e| (Vec::new(), io_error(e)))?;
+        *made_target = true;
+    }
     let zone = crate::zone::read(&std_path(plan.archive));
-    let mut out = Out { job, target: target.clone(), target_fs: plan.target.clone(), archive: plan.archive, renamed: HashMap::new(), cap, free, written: 0, buffer: Vec::new(), skipped: Vec::new(), made: HashSet::new(), zone };
+    let mut out = Out { created: Vec::new(), job, target: target.clone(), target_fs: plan.target.clone(), archive: plan.archive, renamed: HashMap::new(), cap, free, written: 0, buffer: Vec::new(), skipped: Vec::new(), made: HashSet::new(), zone };
     let result = fs::create_dir_all(&target).map_err(io_error).and_then(|()| stream(plan, &mut out, archive::password(plan.archive).as_ref()));
-    let mut created: Vec<(String, String)> = fresh.iter().filter(|r| target.join(r).exists()).map(|r| ((*r).clone(), (*r).clone())).collect();
-    created.extend(out.renamed.iter().filter(|(_, new)| target.join(new).exists()).map(|(old, new)| (old.clone(), new.clone())));
+    let created = out.created;
     match result {
         Err(e) => Err((created, e)),
         Ok(()) if !out.skipped.is_empty() => Err((created, PlatformError::new(-1, format!("Skipped {} items: {}", out.skipped.len(), out.skipped.join(", "))))),
@@ -543,13 +577,13 @@ pub fn archives(list: &[FsPath], dest: Option<&FsPath>, place: Place, job: &Job,
     });
     let mut done = Vec::new();
     for (a, index, target, own) in &work {
-        let fresh = *own && !directory_exists(&std_path(target)).map_err(|e| (done.clone(), named(a, io_error(e))))?;
+        let mut made_target = false;
         let plan = Plan { archive: a, index, steps: index.items.iter().enumerate().map(|(i, it)| (i, it.path.clone())).collect(), target: target.clone() };
-        let result = run(&plan, job, env);
+        let result = run(&plan, job, env, *own, &mut made_target);
         let created = match &result {
             Ok(c) | Err((c, _)) => c.clone(),
         };
-        if fresh && std_path(target).exists() {
+        if made_target {
             done.push(((*a).clone(), target.clone()));
         } else {
             done.extend(created.into_iter().map(|(_, new)| ((*a).clone(), target.join(new.as_bytes()))));
@@ -595,7 +629,7 @@ pub fn entries(archive: &FsPath, items: &[FsPath], dest: &FsPath, job: &Job, env
         p.total_bytes = plan.declared().unwrap_or(u64::MAX);
     });
     let pairs = |c: Vec<(String, String)>| c.into_iter().map(|(old, new)| (sources.get(&old).cloned().unwrap_or_else(|| archive.clone()), dest.join(new.as_bytes()))).collect::<Pairs>();
-    match run(&plan, job, env) {
+    match run(&plan, job, env, false, &mut false) {
         Ok(c) => Ok(pairs(c)),
         Err((c, e)) => Err((pairs(c), e)),
     }

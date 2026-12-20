@@ -1,3 +1,4 @@
+use std::io;
 use std::path::{Path, PathBuf};
 
 pub type Step = fn(Vec<u8>) -> Option<Vec<u8>>;
@@ -13,10 +14,52 @@ pub fn aside(path: &Path, kind: &str) -> PathBuf {
     path.with_file_name(name)
 }
 
-fn set_aside(path: &Path, kind: &str, why: &str) {
-    let to = aside(path, kind);
-    tracing::warn!("{} {why}; it is kept as {}", path.display(), to.display());
-    let _ = std::fs::rename(path, to);
+pub type Loaded<T> = io::Result<Option<T>>;
+
+pub fn read(path: &Path) -> Loaded<Vec<u8>> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound && path.symlink_metadata().is_err_and(|e| e.kind() == io::ErrorKind::NotFound) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+pub fn preserve(path: &Path, first: &Path) -> io::Result<PathBuf> {
+    preserve_with(path, first, |from, to| std::fs::hard_link(from, to))
+}
+
+fn copy_new(path: &Path, to: &Path) -> io::Result<()> {
+    let mut source = std::fs::File::open(path)?;
+    let mut copy = std::fs::File::create_new(to)?;
+    if let Err(error) = io::copy(&mut source, &mut copy).and_then(|_| copy.sync_all()) {
+        drop(copy);
+        let _ = std::fs::remove_file(to);
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn preserve_with(path: &Path, first: &Path, link: impl Fn(&Path, &Path) -> io::Result<()>) -> io::Result<PathBuf> {
+    let mut to = first.to_owned();
+    for index in 2u64.. {
+        let result = match link(path, &to) {
+            Err(e) if e.kind() != io::ErrorKind::AlreadyExists => copy_new(path, &to),
+            result => result,
+        };
+        match result {
+            Ok(()) => return Ok(to),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && to.is_file() => to = aside(first, &index.to_string()),
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!()
+}
+
+fn set_aside(path: &Path, kind: &str) -> io::Result<()> {
+    let to = preserve(path, &aside(path, kind))?;
+    std::fs::remove_file(path)?;
+    tracing::warn!("{} is kept as {}", path.display(), to.display());
+    Ok(())
 }
 
 pub fn version(bytes: &[u8]) -> Option<u32> {
@@ -32,23 +75,19 @@ pub fn migrate(mut bytes: Vec<u8>, from: u32, current: u32, steps: &[Step]) -> O
     Some(bytes)
 }
 
-pub fn load<T>(path: &Path, current: u32, steps: &[Step], decode: impl FnOnce(&[u8]) -> Option<T>) -> Option<T> {
-    let bytes = std::fs::read(path).ok()?;
-    let Some(v) = version(&bytes) else {
-        set_aside(path, BAD, "has no readable version");
-        return None;
-    };
-    if v > current && v - current <= PLAUSIBLE_NEWER {
-        set_aside(path, NEWER, &format!("was written by a newer Flit (version {v}, this one reads up to {current})"));
-        return None;
-    }
-    match migrate(bytes, v, current, steps).as_deref().and_then(decode) {
-        Some(t) => Some(t),
-        None => {
-            set_aside(path, BAD, &format!("is not readable as version {v}"));
-            None
+pub fn load<T>(path: &Path, current: u32, steps: &[Step], decode: impl FnOnce(&[u8]) -> Option<T>) -> Loaded<T> {
+    let Some(bytes) = read(path)? else { return Ok(None) };
+    if let Some(v) = version(&bytes) {
+        if v > current && v - current <= PLAUSIBLE_NEWER {
+            set_aside(path, NEWER)?;
+            return Ok(None);
+        }
+        if let Some(value) = migrate(bytes, v, current, steps).as_deref().and_then(decode) {
+            return Ok(Some(value));
         }
     }
+    set_aside(path, BAD)?;
+    Ok(None)
 }
 
 #[cfg(test)]

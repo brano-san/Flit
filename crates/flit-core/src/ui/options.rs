@@ -393,8 +393,12 @@ impl App {
         if self.settings.opts.layouts.is_empty() {
             return self.status(S::MenusNoLayouts.t());
         }
+        self.open_layout_picker("");
+    }
+
+    fn open_layout_picker(&mut self, query: &str) {
         let items = self.settings.opts.layouts.iter().map(|n| (n.clone(), String::new())).collect();
-        self.open_pick(Palette::new(Pick::LoadLayout, items, ""));
+        self.open_pick(Palette::new(Pick::LoadLayout, items, query));
     }
 
     pub fn saved_layout(&self) -> SavedLayout {
@@ -405,11 +409,6 @@ impl App {
     pub(super) fn save_layout(&mut self, name: &str) {
         let Some(name) = clean_layout_name(name) else { return self.status_error(S::MenusBadLayoutName.t()) };
         let layout = self.saved_layout();
-        if !self.settings.opts.layouts.contains(&name) {
-            self.settings.opts.layouts.push(name.clone());
-            self.settings.opts.layouts.sort_by_key(|n| n.to_lowercase());
-        }
-        self.status(crate::tr!(S::MenusLayoutSaved, name = name));
         self.effects.push(Effect::Layout(LayoutCmd::Save(name, Box::new(layout))));
     }
 
@@ -418,13 +417,19 @@ impl App {
     }
 
     pub(super) fn delete_layout(&mut self, name: &str) {
-        self.settings.opts.layouts.retain(|n| n != name);
         self.effects.push(Effect::Layout(LayoutCmd::Delete(name.to_owned())));
     }
 
     pub fn set_layouts(&mut self, names: Vec<String>) {
         if self.settings.opts.layouts != names {
             self.settings.opts.layouts = names;
+            if let Some(p) = self.nav.palette.take_if(|p| p.pick == Pick::LoadLayout) {
+                if self.settings.opts.layouts.is_empty() {
+                    self.layout();
+                } else {
+                    self.open_layout_picker(p.field.text());
+                }
+            }
             self.dirty = true;
         }
     }
