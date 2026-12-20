@@ -1,7 +1,10 @@
 use crossbeam_channel::{bounded, Receiver};
 use flit_platform::{Duplex, OnClient, PlatformError};
+use rustix::event::{poll, PollFd, PollFlags, Timespec};
+use rustix::io::Errno;
+use rustix::net::{self, sockopt, AddressFamily, SendFlags, SocketAddrUnix, SocketFlags, SocketType};
 use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{BorrowedFd, FromRawFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -20,7 +23,7 @@ pub fn endpoint() -> Option<PathBuf> {
 }
 
 pub fn uid() -> u32 {
-    unsafe { libc::geteuid() }
+    rustix::process::geteuid().as_raw()
 }
 
 fn fail(what: impl std::fmt::Display) -> PlatformError {
@@ -39,34 +42,25 @@ impl UnixConn {
     }
 
     pub fn peer_uid(&self) -> io::Result<u32> {
-        peer_uid(self.stream.as_raw_fd())
+        peer_uid(&self.stream)
     }
 }
 
-fn peer_uid(fd: RawFd) -> io::Result<u32> {
-    let mut cred = libc::ucred { pid: 0, uid: 0, gid: 0 };
-    let mut len = size_of::<libc::ucred>() as libc::socklen_t;
-    if unsafe { libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_PEERCRED, (&mut cred as *mut libc::ucred).cast(), &mut len) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(cred.uid)
+fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
+    Ok(sockopt::socket_peercred(stream)?.uid.as_raw())
 }
 
-fn wait_readable(fd: RawFd, limit: Duration) -> io::Result<()> {
+fn wait_readable(stream: &UnixStream, limit: Duration) -> io::Result<()> {
     let deadline = Instant::now() + limit;
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         let ms = left.as_micros().div_ceil(1000).min(i32::MAX as u128) as i32;
-        let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
-        match unsafe { libc::poll(&mut p, 1, ms) } {
-            0 => return Err(io::ErrorKind::TimedOut.into()),
-            n if n > 0 => return Ok(()),
-            _ => {
-                let e = io::Error::last_os_error();
-                if e.kind() != io::ErrorKind::Interrupted {
-                    return Err(e);
-                }
-            }
+        let timeout = Timespec { tv_sec: (ms / 1000).into(), tv_nsec: ((ms % 1000) * 1_000_000).into() };
+        match poll(&mut [PollFd::new(stream, PollFlags::IN)], Some(&timeout)) {
+            Ok(0) => return Err(io::ErrorKind::TimedOut.into()),
+            Ok(_) => return Ok(()),
+            Err(Errno::INTR) => continue,
+            Err(error) => return Err(error.into()),
         }
     }
 }
@@ -77,7 +71,7 @@ impl Read for UnixConn {
             return Ok(0);
         }
         if let Some(limit) = self.timeout {
-            wait_readable(self.stream.as_raw_fd(), limit)?;
+            wait_readable(&self.stream, limit)?;
         }
         match self.stream.read(buf) {
             Err(e) if e.kind() == io::ErrorKind::ConnectionReset => Ok(0),
@@ -88,17 +82,9 @@ impl Read for UnixConn {
 
 impl Write for UnixConn {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        loop {
-            let n = unsafe { libc::send(self.stream.as_raw_fd(), buf.as_ptr().cast(), buf.len(), libc::MSG_NOSIGNAL) };
-            if n >= 0 {
-                return Ok(n as usize);
-            }
-            let e = io::Error::last_os_error();
-            match e.kind() {
-                io::ErrorKind::Interrupted => {}
-                io::ErrorKind::WouldBlock => return Err(io::ErrorKind::TimedOut.into()),
-                _ => return Err(e),
-            }
+        match rustix::io::retry_on_intr(|| net::send(&self.stream, buf, SendFlags::NOSIGNAL)) {
+            Err(Errno::AGAIN) => Err(io::ErrorKind::TimedOut.into()),
+            result => result.map_err(Into::into),
         }
     }
 
@@ -138,39 +124,29 @@ pub fn trusted(path: &Path, owner: u32) -> Result<(), PlatformError> {
     Ok(())
 }
 
-fn address(path: &Path) -> io::Result<(libc::sockaddr_un, libc::socklen_t)> {
+fn address(path: &Path) -> io::Result<SocketAddrUnix> {
     let bytes = path.as_os_str().as_bytes();
-    let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
-    addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
-    if bytes.len() >= addr.sun_path.len() || bytes.contains(&0) {
+    if bytes.len() >= 108 || bytes.contains(&0) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    for (d, s) in addr.sun_path.iter_mut().zip(bytes) {
-        *d = *s as libc::c_char;
-    }
-    Ok((addr, (std::mem::offset_of!(libc::sockaddr_un, sun_path) + bytes.len() + 1) as libc::socklen_t))
+    Ok(SocketAddrUnix::new(path)?)
 }
 
 fn connect_within(path: &Path, limit: Duration) -> io::Result<UnixStream> {
-    let (addr, len) = address(path)?;
+    let addr = address(path)?;
     let deadline = Instant::now() + limit;
     loop {
-        let raw = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK, 0) };
-        if raw < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let fd = unsafe { OwnedFd::from_raw_fd(raw) };
-        if unsafe { libc::connect(fd.as_raw_fd(), (&addr as *const libc::sockaddr_un).cast(), len) } == 0 {
-            let stream = UnixStream::from(fd);
-            stream.set_nonblocking(false)?;
-            return Ok(stream);
-        }
-        let e = io::Error::last_os_error();
-        match e.raw_os_error() {
-            Some(libc::EINTR) => {}
-            Some(libc::EAGAIN) if Instant::now() < deadline => std::thread::sleep(BUSY_RETRY),
-            Some(libc::EAGAIN) => return Err(io::ErrorKind::TimedOut.into()),
-            _ => return Err(e),
+        let fd = net::socket_with(AddressFamily::UNIX, SocketType::STREAM, SocketFlags::CLOEXEC | SocketFlags::NONBLOCK, None)?;
+        match net::connect(&fd, &addr) {
+            Ok(()) => {
+                let stream = UnixStream::from(fd);
+                stream.set_nonblocking(false)?;
+                return Ok(stream);
+            }
+            Err(Errno::INTR) => {}
+            Err(Errno::AGAIN) if Instant::now() < deadline => std::thread::sleep(BUSY_RETRY),
+            Err(Errno::AGAIN) => return Err(io::ErrorKind::TimedOut.into()),
+            Err(error) => return Err(error.into()),
         }
     }
 }
@@ -178,7 +154,7 @@ fn connect_within(path: &Path, limit: Duration) -> io::Result<UnixStream> {
 pub fn connect_at(path: &Path, owner: u32, limit: Duration) -> Result<UnixConn, PlatformError> {
     trusted(path, owner)?;
     let stream = connect_within(path, limit).map_err(|e| fail(format_args!("{}: {e}", path.display())))?;
-    match peer_uid(stream.as_raw_fd()) {
+    match peer_uid(&stream) {
         Ok(peer) if peer == owner => UnixConn::new(stream).map_err(fail),
         Ok(_) => Err(fail("the index service socket is served by another user")),
         Err(e) => Err(fail(e)),
@@ -255,16 +231,16 @@ pub fn activated() -> Option<Bound> {
 fn inherited_listener() -> Option<Bound> {
     let (pid, fds) = (std::env::var("LISTEN_PID").ok(), std::env::var("LISTEN_FDS").ok());
     let fd = listen_fd(pid.as_deref(), fds.as_deref(), std::process::id())?;
-    for (option, expected) in [(libc::SO_TYPE, libc::SOCK_STREAM), (libc::SO_ACCEPTCONN, 1), (libc::SO_DOMAIN, libc::AF_UNIX)] {
-        let mut value: libc::c_int = 0;
-        let mut len = size_of::<libc::c_int>() as libc::socklen_t;
-        if unsafe { libc::getsockopt(fd, libc::SOL_SOCKET, option, (&mut value as *mut libc::c_int).cast(), &mut len) } != 0 || value != expected {
-            return None;
-        }
-    }
-    if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+    let mut kind: libc::c_int = 0;
+    let mut len = size_of::<libc::c_int>() as libc::socklen_t;
+    if unsafe { libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_TYPE, std::ptr::from_mut(&mut kind).cast(), &mut len) } != 0 || kind != libc::SOCK_STREAM {
         return None;
     }
+    let socket = unsafe { BorrowedFd::borrow_raw(fd) };
+    if !sockopt::socket_acceptconn(socket).ok()? || sockopt::socket_domain(socket).ok()? != AddressFamily::UNIX {
+        return None;
+    }
+    rustix::io::fcntl_setfd(socket, rustix::io::FdFlags::CLOEXEC).ok()?;
     let listener = unsafe { UnixListener::from_raw_fd(fd) };
     listener.local_addr().ok()?.as_pathname()?;
     Some(Bound { listener, _lock: None })
@@ -294,7 +270,7 @@ pub fn serve_on(bound: Bound, owner: u32, max_clients: usize, on_client: OnClien
             }
             Err(e) => return Err(fail(format_args!("the index socket stopped accepting clients: {e}"))),
         };
-        if peer_uid(stream.as_raw_fd()).ok() != Some(owner) {
+        if peer_uid(&stream).ok() != Some(owner) {
             continue;
         }
         let Ok(conn) = UnixConn::new(stream) else { continue };

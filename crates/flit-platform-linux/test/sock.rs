@@ -2,6 +2,7 @@ use super::*;
 use crate::temp::Temp;
 use flit_proto::transport::{handshake, read_frame, read_hello, write_frame, Hello, Protocol};
 use flit_search::proto::{Message, Sort, SortKey, VERSION};
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -149,19 +150,27 @@ fn the_socket_unit_listens_where_the_service_and_flit_look() {
     assert!(lines.contains(&"SocketMode=0600") && lines.contains(&"DirectoryMode=0700"), "{unit}");
 }
 
+#[test]
+fn socket_address_requires_room_for_the_terminator() {
+    assert!(address(Path::new(&"a".repeat(107))).is_ok());
+    for name in ["a".repeat(108), "a\0b".to_owned()] {
+        let error = address(Path::new(&name)).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(error.raw_os_error(), None);
+    }
+}
+
 fn busy_listener(path: &Path) -> (OwnedFd, Vec<OwnedFd>) {
     std::fs::DirBuilder::new().mode(0o700).create(path.parent().unwrap()).unwrap();
-    let (addr, len) = address(path).unwrap();
-    let raw = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
-    let server = unsafe { OwnedFd::from_raw_fd(raw) };
-    assert_eq!(unsafe { libc::bind(server.as_raw_fd(), (&addr as *const libc::sockaddr_un).cast(), len) }, 0);
-    assert_eq!(unsafe { libc::listen(server.as_raw_fd(), 0) }, 0);
+    let addr = address(path).unwrap();
+    let server = net::socket_with(AddressFamily::UNIX, SocketType::STREAM, SocketFlags::CLOEXEC, None).unwrap();
+    net::bind(&server, &addr).unwrap();
+    net::listen(&server, 0).unwrap();
     let mut queued = Vec::new();
     loop {
-        let raw = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK, 0) };
-        let fd = unsafe { OwnedFd::from_raw_fd(raw) };
-        if unsafe { libc::connect(fd.as_raw_fd(), (&addr as *const libc::sockaddr_un).cast(), len) } != 0 {
-            assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::EAGAIN));
+        let fd = net::socket_with(AddressFamily::UNIX, SocketType::STREAM, SocketFlags::CLOEXEC | SocketFlags::NONBLOCK, None).unwrap();
+        if let Err(error) = net::connect(&fd, &addr) {
+            assert_eq!(error, Errno::AGAIN);
             return (server, queued);
         }
         queued.push(fd);

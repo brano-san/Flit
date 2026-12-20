@@ -57,6 +57,7 @@ criterion = { version = "0.8", default-features = false }
 windows = "0.101"
 windows-core = "0.101"
 libc = "0.2"
+rustix = { version = "1.1.6", default-features = false, features = ["std", "fs", "linux_4_11", "event", "net", "process"] }
 proptest = { version = "1.12", default-features = false, features = ["std"] }
 ed25519-compact = { version = "2.6", default-features = false, features = ["std"] }
 

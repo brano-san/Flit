@@ -2,9 +2,7 @@ use crossbeam_channel::{unbounded, RecvTimeoutError, Sender};
 use flit_core::{ProviderEvent, TabId};
 use flit_platform::Wake;
 use std::collections::HashMap;
-use std::ffi::CString;
-use std::os::fd::{FromRawFd, OwnedFd};
-use std::os::unix::ffi::OsStrExt;
+use rustix::fs::{self, Mode, OFlags};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -14,8 +12,8 @@ pub const PERIOD: Duration = Duration::from_secs(5);
 struct Stamp {
     dev: u64,
     ino: u64,
-    mtime: (i64, i64),
-    ctime: (i64, i64),
+    mtime: (i64, u64),
+    ctime: (i64, u64),
 }
 
 enum Cmd {
@@ -31,16 +29,8 @@ pub struct Poll {
 }
 
 fn stamp(dir: &Path) -> Option<Stamp> {
-    let c = CString::new(dir.as_os_str().as_bytes()).ok()?;
-    let fd = unsafe { libc::open(c.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC) };
-    if fd < 0 {
-        return None;
-    }
-    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    if unsafe { libc::fstat(std::os::fd::AsRawFd::as_raw_fd(&fd), &mut st) } != 0 {
-        return None;
-    }
+    let fd = fs::open(dir, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty()).ok()?;
+    let st = fs::fstat(fd).ok()?;
     Some(Stamp { dev: st.st_dev, ino: st.st_ino, mtime: (st.st_mtime, st.st_mtime_nsec), ctime: (st.st_ctime, st.st_ctime_nsec) })
 }
 

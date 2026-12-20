@@ -1,7 +1,8 @@
+use rustix::event::{poll, PollFd, PollFlags};
+use rustix::fs::{self, Mode, OFlags};
 use std::collections::HashMap;
 use std::ffi::{CString, OsStr};
 use std::io;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -278,7 +279,7 @@ pub fn disks(mounts: &[Mount], user: &[u8]) -> Vec<Mount> {
 }
 
 pub fn user_name() -> Vec<u8> {
-    let uid = unsafe { libc::getuid() };
+    let uid = rustix::process::getuid().as_raw();
     let mut pw: libc::passwd = unsafe { std::mem::zeroed() };
     let mut buf = vec![0u8; 4096];
     let mut found: *mut libc::passwd = std::ptr::null_mut();
@@ -323,17 +324,9 @@ pub fn label_of(m: &Mount, labels: &HashMap<PathBuf, String>) -> Option<String> 
 
 pub fn space(point: &Path) -> Option<(u64, u64)> {
     let c = CString::new(point.as_os_str().as_bytes()).ok()?;
-    let raw = unsafe { libc::open(c.as_ptr(), libc::O_PATH | libc::O_CLOEXEC) };
-    if raw < 0 {
-        return None;
-    }
-    let fd = unsafe { OwnedFd::from_raw_fd(raw) };
-    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
-    if unsafe { libc::fstatvfs(fd.as_raw_fd(), &mut st) } != 0 {
-        return None;
-    }
-    let unit = st.f_frsize as u64;
-    Some((st.f_blocks as u64 * unit, st.f_bavail as u64 * unit))
+    let fd = fs::open(&c, OFlags::PATH | OFlags::CLOEXEC, Mode::empty()).ok()?;
+    let st = fs::fstatvfs(fd).ok()?;
+    Some((st.f_blocks * st.f_frsize, st.f_bavail * st.f_frsize))
 }
 
 pub const NETWORK_SPACE_WAIT: Duration = Duration::from_millis(1500);
@@ -373,33 +366,23 @@ pub fn spaces_within(points: &[PathBuf], wait: Duration, probe: fn(&Path) -> Opt
 
 pub fn block_size(path: &Path) -> Option<u64> {
     let c = CString::new(path.as_os_str().as_bytes()).ok()?;
-    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
-    if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
-        return None;
-    }
-    [st.f_frsize as u64, st.f_bsize as u64].into_iter().find(|&b| b > 0)
+    let st = fs::statvfs(&c).ok()?;
+    [st.f_frsize, st.f_bsize].into_iter().find(|&b| b > 0)
 }
 
 pub fn watch(path: &Path, changed: impl Fn() + Send + 'static) -> io::Result<()> {
     let c = CString::new(path.as_os_str().as_bytes()).map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?;
-    let fd = unsafe { libc::open(c.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+    let fd = fs::open(&c, OFlags::RDONLY | OFlags::CLOEXEC, Mode::empty())?;
     std::thread::Builder::new().name("flit-mounts".into()).spawn(move || loop {
-        let mut pfd = libc::pollfd { fd: fd.as_raw_fd(), events: libc::POLLPRI, revents: 0 };
-        let ready = unsafe { libc::poll(&mut pfd, 1, -1) };
-        if ready < 0 {
-            if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
-                continue;
-            }
+        let mut fds = [PollFd::new(&fd, PollFlags::PRI)];
+        if rustix::io::retry_on_intr(|| poll(&mut fds, None)).is_err() {
             return;
         }
-        if pfd.revents & (libc::POLLPRI | libc::POLLERR) != 0 {
+        let events = fds[0].revents();
+        if events.intersects(PollFlags::PRI | PollFlags::ERR) {
             changed();
         }
-        if pfd.revents & libc::POLLNVAL != 0 {
+        if events.contains(PollFlags::NVAL) {
             return;
         }
     })?;

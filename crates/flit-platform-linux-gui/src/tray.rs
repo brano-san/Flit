@@ -3,7 +3,7 @@ use crate::atspi::{args, Arg, V};
 use flit_platform::tray::{Action, Menu, Tray};
 use std::cell::RefCell;
 use std::ffi::{c_char, c_void, CStr, CString};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -307,8 +307,9 @@ struct Wakeup {
 
 impl Wakeup {
     fn new() -> Option<Self> {
-        let fd = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
-        (fd >= 0).then(|| Self { event: unsafe { OwnedFd::from_raw_fd(fd) }, active: Mutex::new(true) })
+        use rustix::event::{eventfd, EventfdFlags};
+        let event = eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK).ok()?;
+        Some(Self { event, active: Mutex::new(true) })
     }
 
     fn poll_fd(&self) -> libc::pollfd {
@@ -316,13 +317,12 @@ impl Wakeup {
     }
 
     fn notify(&self) {
-        let event = 1u64;
-        while unsafe { libc::write(self.event.as_raw_fd(), std::ptr::from_ref(&event).cast(), size_of::<u64>()) } < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {}
+        let _ = rustix::io::retry_on_intr(|| rustix::io::write(&self.event, &1u64.to_ne_bytes()));
     }
 
     fn drain(&self) {
-        let mut event = 0u64;
-        while unsafe { libc::read(self.event.as_raw_fd(), std::ptr::from_mut(&mut event).cast(), size_of::<u64>()) } < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {}
+        let mut bytes = [0; size_of::<u64>()];
+        let _ = rustix::io::retry_on_intr(|| rustix::io::read(&self.event, &mut bytes[..]));
     }
 
     fn running(&self) -> bool {

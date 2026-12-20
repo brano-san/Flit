@@ -60,7 +60,7 @@ fn exclusive_rename_never_overwrites_an_existing_target() {
     write(&source, "new");
     write(&target, "keep");
     let dir = open_dir(t.path()).unwrap();
-    let dir = dir.as_raw_fd();
+    let dir = dir.as_fd();
     assert_eq!(rename_exact(dir, c"source", dir, c"target").unwrap_err().raw_os_error(), Some(libc::EEXIST));
     assert_eq!(read(&target), "keep");
     assert_eq!(read(&source), "new");
@@ -257,8 +257,8 @@ fn set_xattr(p: &Path, name: &str, value: &[u8]) {
 
 fn xattrs(p: &Path) -> Vec<(Vec<u8>, Vec<u8>)> {
     let fd = std::fs::File::open(p).unwrap();
-    let names = xattr_names(fd.as_raw_fd());
-    let mut out: Vec<_> = names.split(|&b| b == 0).filter(|n| !n.is_empty()).map(|n| (n.to_vec(), xattr_value(fd.as_raw_fd(), &CString::new(n).unwrap()).unwrap())).collect();
+    let names = xattr_names(fd.as_fd());
+    let mut out: Vec<_> = names.split(|&b| b == 0).filter(|n| !n.is_empty()).map(|n| (n.to_vec(), xattr_value(fd.as_fd(), &CString::new(n).unwrap()).unwrap())).collect();
     out.sort();
     out
 }
@@ -453,7 +453,7 @@ fn moves_create_missing_parents_and_cross_devices_by_copy_then_delete() {
     let src = fp(&t.path().join("a/d"));
     let top = top(&src).unwrap();
     let dest_dir = open_dir(&t.path().join("new")).unwrap();
-    let r = e.transfer(top.dir.as_raw_fd(), &top.name, &src, &Parent::new(dest_dir), fp(&t.path().join("new/d")), &top.node, Mode::Across);
+    let r = e.transfer(top.dir.as_fd(), &top.name, &src, &Parent::new(dest_dir), fp(&t.path().join("new/d")), &top.node, Mode::Across);
     assert!(matches!(r, Res::Whole(ref p) if *p == fp(&t.path().join("new/d"))));
     assert_eq!(read(&t.path().join("new/d/g")), "g");
     assert!(!t.path().join("a/d").exists());
@@ -588,11 +588,11 @@ fn cancelling_removes_the_partial_copy() {
     let src = top(&fp(&big)).unwrap();
     let into = open_dir(&dst).unwrap();
     let dest = fp(&dst.join("big"));
-    let r = e.copy_file(src.dir.as_raw_fd(), &src.name, &src.node, into.as_raw_fd(), c"big", Mode::Copy, &dest);
+    let r = e.copy_file(src.dir.as_fd(), &src.name, &src.node, into.as_fd(), c"big", Mode::Copy, &dest);
     assert_eq!(r.unwrap_err().raw_os_error(), Some(libc::ECANCELED));
     assert!(listing(&dst).is_empty(), "the half-written file is removed");
     write(&dst.join("big"), "old");
-    assert!(e.replace_file((src.dir.as_raw_fd(), &src.name), (into.as_raw_fd(), c"big", &dest), &src.node, Mode::Copy).is_err());
+    assert!(e.replace_file((src.dir.as_fd(), &src.name), (into.as_fd(), c"big", &dest), &src.node, Mode::Copy).is_err());
     assert_eq!(listing(&dst), [b"big".to_vec()]);
     assert_eq!(read(&dst.join("big")), "old");
 }
@@ -828,7 +828,7 @@ fn destination_file_systems_are_found_by_device_number() {
     let mut e = Engine::new(&job);
     let dir = Parent::new(open_dir(t.path()).unwrap());
     let real = e.dest_fs(&dir);
-    assert_eq!(real, crate::mounts::read().ok().and_then(|m| file_system(&m, node_at(dir.as_raw_fd(), c".", false).unwrap().dev)).as_deref());
+    assert_eq!(real, crate::mounts::read().ok().and_then(|m| file_system(&m, node_at(dir.as_fd(), c".", false).unwrap().dev)).as_deref());
 }
 
 #[test]
@@ -843,7 +843,7 @@ fn fat_destinations_get_safe_names_and_refuse_files_over_four_gibibytes_up_front
     let dst = t.path().join("dst");
     std::fs::create_dir(&dst).unwrap();
     let dir = Parent::new(open_dir(&dst).unwrap());
-    let dev = node_at(dir.as_raw_fd(), c".", false).unwrap().dev;
+    let dev = node_at(dir.as_fd(), c".", false).unwrap().dev;
     let pretend = |fs: &str| Some((dev, Some(fs.to_owned())));
     let job = quiet(Resolve::Skip);
     let mut e = Engine::new(&job);
@@ -934,7 +934,7 @@ fn renaming_to_another_name_of_the_same_file_goes_through_a_temporary_name() {
     assert!(out.error.unwrap().message.contains("already exists"), "a second link is a different name, not a case variant");
     assert_eq!(listing(t.path()), [b"A.txt".to_vec(), b"b.txt".to_vec()], "the first name is put back");
     let dir = open_dir(t.path()).unwrap();
-    rename_through_temporary(dir.as_raw_fd(), c"A.txt", c"c.txt").unwrap();
+    rename_through_temporary(dir.as_fd(), c"A.txt", c"c.txt").unwrap();
     assert_eq!(listing(t.path()), [b"b.txt".to_vec(), b"c.txt".to_vec()]);
 }
 
@@ -948,7 +948,7 @@ fn copying_a_small_file_writes_it_without_reporting_unflushed_bytes() {
     let job = Job::detached(Resolve::Replace);
     let engine = Engine::new(&job);
 
-    assert_eq!(engine.copy_data(from.as_raw_fd(), to.as_raw_fd(), false, writeback::CopyMode::Deferred).unwrap(), None);
+    assert_eq!(engine.copy_data(from.as_fd(), to.as_fd(), false, writeback::CopyMode::Deferred).unwrap(), None);
     assert_eq!(read(&source), read(&dest));
     assert_eq!(job.progress().bytes, 0);
 }
@@ -964,7 +964,7 @@ fn copy_fallback_reuses_its_buffer_and_writes_only_the_bytes_read() {
         drop(writer);
         let path = temp.path().join(name);
         let to = std::fs::File::create(&path).unwrap();
-        engine.copy_data(from.as_raw_fd(), to.as_raw_fd(), false, writeback::CopyMode::Deferred).unwrap();
+        engine.copy_data(from.as_fd(), to.as_fd(), false, writeback::CopyMode::Deferred).unwrap();
         assert_eq!(std::fs::read(path).unwrap(), payload);
     };
     copy("longer", b"this is the larger payload");

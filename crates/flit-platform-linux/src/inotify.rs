@@ -3,12 +3,13 @@ use flit_core::listing::{ChangeKind, DirChange, Label};
 use flit_core::{FsPath, ProviderEvent, TabId};
 use flit_platform::{PlatformError, Wake, Watcher};
 use crossbeam_channel::Sender;
+use rustix::event::{poll, PollFd, PollFlags, Timespec};
+use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CString, OsStr};
 use std::fs::File;
 use std::hash::Hash;
 use std::io::{self, Read};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -52,11 +53,7 @@ impl<K: Clone + Eq + Hash + Send + 'static> Notify<K> {
     }
 
     pub fn with_window(window: Duration, emit: impl Fn(K, Notice) + Send + 'static) -> io::Result<Self> {
-        let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let fd = Arc::new(File::from(unsafe { OwnedFd::from_raw_fd(fd) }));
+        let fd = Arc::new(File::from(inotify::init(CreateFlags::CLOEXEC)?));
         let watches = Arc::new(Mutex::new(Watches { dirs: HashMap::new(), keys: HashMap::new() }));
         let (rfd, rw) = (fd.clone(), watches.clone());
         let (shutdown, keep_alive) = io::pipe()?;
@@ -68,10 +65,7 @@ impl<K: Clone + Eq + Hash + Send + 'static> Notify<K> {
         self.unwatch(&key);
         let c = CString::new(dir.as_os_str().as_bytes()).map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?;
         let mut w = lock(&self.watches);
-        let wd = unsafe { libc::inotify_add_watch(self.fd.as_raw_fd(), c.as_ptr(), MASK) };
-        if wd < 0 {
-            return Err(io::Error::last_os_error());
-        }
+        let wd = inotify::add_watch(&*self.fd, &c, WatchFlags::from_bits_retain(MASK))?;
         w.dirs.entry(wd).or_insert_with(|| (dir.to_path_buf(), Vec::new())).1.push(key.clone());
         w.keys.insert(key, wd);
         Ok(())
@@ -84,7 +78,7 @@ impl<K: Clone + Eq + Hash + Send + 'static> Notify<K> {
             keys.retain(|k| k != key);
             if keys.is_empty() {
                 w.dirs.remove(&wd);
-                unsafe { libc::inotify_rm_watch(self.fd.as_raw_fd(), wd) };
+                let _ = inotify::remove_watch(&*self.fd, wd);
             }
         }
         true
@@ -175,12 +169,17 @@ fn read_loop<K: Clone>(mut fd: &File, shutdown: io::PipeReader, watches: &Mutex<
     let mut pending = HashMap::new();
     let mut overflow = false;
     let mut deadline: Option<Instant> = None;
-    let mut fds = [fd.as_raw_fd(), shutdown.as_raw_fd()].map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 });
+    let mut fds = [PollFd::new(fd, PollFlags::IN), PollFd::new(&shutdown, PollFlags::IN)];
     loop {
-        let timeout = deadline.map_or(-1, |d| d.saturating_duration_since(Instant::now()).as_micros().div_ceil(1000) as i32);
-        let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) };
+        let ms = deadline.map_or(-1, |d| d.saturating_duration_since(Instant::now()).as_micros().div_ceil(1000) as i32);
+        let timeout = (ms >= 0).then(|| Timespec { tv_sec: (ms / 1000).into(), tv_nsec: ((ms % 1000) * 1_000_000).into() });
+        let ready = match poll(&mut fds, timeout.as_ref()) {
+            Ok(n) => n,
+            Err(rustix::io::Errno::INTR) => 0,
+            Err(_) => return,
+        };
         if ready > 0 {
-            if fds[1].revents != 0 || fds[0].revents & libc::POLLIN == 0 {
+            if !fds[1].revents().is_empty() || !fds[0].revents().contains(PollFlags::IN) {
                 return;
             }
             let n = match fd.read(&mut buf) {
@@ -191,8 +190,6 @@ fn read_loop<K: Clone>(mut fd: &File, shutdown: io::PipeReader, watches: &Mutex<
             };
             parse(&buf[..n], &mut pending, &mut overflow);
             deadline.get_or_insert_with(|| Instant::now() + window);
-        } else if ready < 0 && io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
-            return;
         }
         if deadline.is_some_and(|d| Instant::now() >= d) {
             flush(watches, std::mem::take(&mut pending), std::mem::take(&mut overflow), emit);

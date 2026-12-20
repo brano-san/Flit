@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Read, Write};
-use std::os::fd::AsRawFd;
+use rustix::event::{poll, PollFd, PollFlags};
 use std::os::unix::net::UnixStream;
 use std::sync::mpsc;
 use flit_platform::WindowId;
@@ -280,11 +280,12 @@ impl Watcher {
 }
 
 impl X11 {
-    fn watch(&self, mut ready: UnixStream, commands: &mpsc::Receiver<Command>, report: impl Fn(Update)) -> R<()> {
+    fn watch(&self, ready: UnixStream, commands: &mpsc::Receiver<Command>, report: impl Fn(Update)) -> R<()> {
         self.watch_properties(self.root)?;
         let mut watched = WatchedWindows::default();
         let a = &self.atoms;
-        let mut fds = [libc::pollfd { fd: ready.as_raw_fd(), events: libc::POLLIN, revents: 0 }, libc::pollfd { fd: self.conn.as_raw_fd(), events: libc::POLLIN, revents: 0 }];
+        let mut fds = [PollFd::new(&ready, PollFlags::IN), PollFd::new(&self.conn, PollFlags::IN)];
+        let closed = PollFlags::ERR | PollFlags::HUP | PollFlags::NVAL;
         loop {
             for command in commands.try_iter() {
                 match command {
@@ -341,17 +342,15 @@ impl X11 {
                 );
                 continue;
             }
-            if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) } < 0 {
-                let error = io::Error::last_os_error();
-                if error.kind() == io::ErrorKind::Interrupted {
-                    continue;
-                }
-                return Err(error.into());
+            match poll(&mut fds, None) {
+                Ok(_) => {}
+                Err(rustix::io::Errno::INTR) => continue,
+                Err(error) => return Err(io::Error::from(error).into()),
             }
-            if fds[0].revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 || (fds[0].revents & libc::POLLIN != 0 && ready.read(&mut [0; 256])? == 0) {
+            if fds[0].revents().intersects(closed) || (fds[0].revents().contains(PollFlags::IN) && (&ready).read(&mut [0; 256])? == 0) {
                 return Ok(());
             }
-            if fds[1].revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+            if fds[1].revents().intersects(closed) {
                 return Err(io::Error::from(io::ErrorKind::ConnectionAborted).into());
             }
         }

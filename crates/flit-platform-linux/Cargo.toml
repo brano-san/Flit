@@ -21,6 +21,7 @@ flit-platform.workspace = true
 flit-proto.workspace = true
 crossbeam-channel.workspace = true
 libc.workspace = true
+rustix.workspace = true
 
 [[bench]]
 name = "enumeration"

@@ -115,7 +115,7 @@ fn remove_any(p: &Path) -> io::Result<()> {
         return fs::remove_file(p);
     }
     match fs::remove_dir_all(p) {
-        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => remove_forcing(p, unsafe { libc::getuid() }),
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => remove_forcing(p, rustix::process::getuid().as_raw()),
         done => done,
     }
 }
@@ -155,7 +155,7 @@ impl Trash {
     pub fn from_env() -> Option<Self> {
         let data = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|p| p.is_absolute());
         let data = data.or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/share")))?;
-        Some(Self::new(data.join("Trash"), unsafe { libc::getuid() }))
+        Some(Self::new(data.join("Trash"), rustix::process::getuid().as_raw()))
     }
 
     fn place(&self, path: &Path, dev: u64) -> io::Result<(PathBuf, Vec<u8>)> {
@@ -386,7 +386,7 @@ impl Trash {
                 file.sync_data()?;
                 let from = crate::fs::cstring(path.as_os_str().as_bytes())?;
                 let to = crate::fs::cstring(target.as_os_str().as_bytes())?;
-                crate::ops::rename_exact(libc::AT_FDCWD, &from, libc::AT_FDCWD, &to)
+                crate::ops::rename_exact(rustix::fs::CWD, &from, rustix::fs::CWD, &to)
             });
             if let Err(e) = moved {
                 let _ = fs::remove_file(&info_path);

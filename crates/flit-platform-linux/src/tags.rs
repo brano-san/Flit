@@ -7,7 +7,7 @@ use flit_core::FsPath;
 use flit_platform::Resolved;
 use std::collections::HashMap;
 use std::ffi::{CStr, OsStr};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
@@ -38,30 +38,21 @@ pub(crate) fn key_id(ino: u64, btime: i64, handle: &[u8]) -> u64 {
     ino ^ ((fnv(fnv(0x811C_9DC5, &btime.to_le_bytes()), handle) as u64) << 32)
 }
 
-fn handle_at(dir: libc::c_int, name: &CStr) -> Option<Handle> {
+fn handle_at(dir: BorrowedFd<'_>, name: &CStr) -> Option<Handle> {
     let mut h = Handle { bytes: 128, _kind: 0, id: [0; 128] };
     let mut mount: libc::c_int = 0;
-    let r = unsafe { libc::syscall(libc::SYS_name_to_handle_at, dir, name.as_ptr(), &mut h as *mut Handle, &mut mount as *mut libc::c_int, 0) };
+    let r = unsafe { libc::syscall(libc::SYS_name_to_handle_at, dir.as_raw_fd(), name.as_ptr(), &mut h as *mut Handle, &mut mount as *mut libc::c_int, 0) };
     (r == 0 && h.bytes as usize <= h.id.len()).then_some(h)
 }
 
-fn id_at(dir: libc::c_int, name: &CStr, node: &Node) -> (u64, bool) {
+fn id_at(dir: BorrowedFd<'_>, name: &CStr, node: &Node) -> (u64, bool) {
     let h = handle_at(dir, name);
     let handle = h.as_ref().map_or(&[][..], |h| &h.id[..h.bytes as usize]);
     (key_id(node.ino, node.btime, handle), node.btime != 0 || !handle.is_empty())
 }
 
-pub(crate) fn entry_id(dir: libc::c_int, name: &CStr, node: &Node) -> u64 {
+pub(crate) fn entry_id(dir: BorrowedFd<'_>, name: &CStr, node: &Node) -> u64 {
     id_at(dir, name, node).0
-}
-
-fn statfs(probe: &CStr) -> Option<(u32, [libc::c_int; 2])> {
-    let mut st: libc::statfs = unsafe { std::mem::zeroed() };
-    if unsafe { libc::statfs(probe.as_ptr(), &mut st) } != 0 {
-        return None;
-    }
-    let fsid: [libc::c_int; 2] = unsafe { std::mem::transmute(st.f_fsid) };
-    Some((st.f_type as u32, fsid))
 }
 
 fn device(m: &Mount) -> u64 {
@@ -69,7 +60,7 @@ fn device(m: &Mount) -> u64 {
 }
 
 fn identity(dev: u64, probe: &CStr) -> Option<String> {
-    let (kind, fsid) = statfs(probe).filter(|f| LOCAL.contains(&f.0))?;
+    let (kind, fsid) = crate::fs::statfs(probe).filter(|f| LOCAL.contains(&f.0))?;
     let by_fsid = (fsid != [0, 0]).then(|| format!("fsid-{:08x}{:08x}", fsid[0] as u32, fsid[1] as u32));
     if kind == BTRFS {
         return by_fsid;
@@ -94,18 +85,18 @@ fn probe(path: &Path) -> Option<std::ffi::CString> {
     cstring(path.as_os_str().as_bytes()).ok()
 }
 
-pub(crate) fn dir_volume(fd: libc::c_int, path: &Path) -> Option<(u64, u32)> {
+pub(crate) fn dir_volume(fd: BorrowedFd<'_>, path: &Path) -> Option<(u64, u32)> {
     let dev = node_at(fd, c".", false).ok()?.dev;
     Some((dev, volume_of(dev, &probe(path)?)?))
 }
 
 fn key_of(node: &Node, path: &Path) -> Option<FileKey> {
     let on = if node.is_link() { path.parent()? } else { path };
-    Some(FileKey { volume: volume_of(node.dev, &probe(on)?)?, id: entry_id(libc::AT_FDCWD, &probe(path)?, node) })
+    Some(FileKey { volume: volume_of(node.dev, &probe(on)?)?, id: entry_id(rustix::fs::CWD, &probe(path)?, node) })
 }
 
 fn node(path: &Path, follow: bool) -> Option<Node> {
-    node_at(libc::AT_FDCWD, &probe(path)?, follow).ok()
+    node_at(rustix::fs::CWD, &probe(path)?, follow).ok()
 }
 
 pub fn file_key(path: &FsPath) -> Option<FileKey> {
@@ -125,18 +116,18 @@ fn at(key: FileKey, path: &Path) -> Option<Resolved> {
 
 fn scan(dir: &Path, keys: &[FileKey], out: &mut [Option<Resolved>]) {
     let Ok(fd) = open_dir(dir) else { return };
-    let Some((dev, volume)) = dir_volume(fd.as_raw_fd(), dir) else { return };
+    let Some((dev, volume)) = dir_volume(fd.as_fd(), dir) else { return };
     let wanted: Vec<usize> = (0..keys.len()).filter(|&i| out[i].is_none() && keys[i].volume == volume).collect();
     if wanted.is_empty() {
         return;
     }
-    let _ = dents_ino(fd.as_raw_fd(), |name, _, ino| {
+    let _ = dents_ino(fd.as_fd(), |name, _, ino| {
         for &i in &wanted {
             if out[i].is_some() || keys[i].id as u32 != ino as u32 {
                 continue;
             }
-            let Ok(n) = node_at(fd.as_raw_fd(), name, false) else { continue };
-            if n.dev == dev && id_at(fd.as_raw_fd(), name, &n) == (keys[i].id, true) {
+            let Ok(n) = node_at(fd.as_fd(), name, false) else { continue };
+            if n.dev == dev && id_at(fd.as_fd(), name, &n) == (keys[i].id, true) {
                 out[i] = found(&dir.join(OsStr::from_bytes(name.to_bytes())));
             }
         }
@@ -148,7 +139,7 @@ fn volumes(mounts: &[Mount]) -> HashMap<u32, Vec<PathBuf>> {
     let mut by: HashMap<u32, Vec<PathBuf>> = HashMap::new();
     for m in mounts.iter().filter(|m| m.is_storage()) {
         let Some(c) = probe(m.path()) else { continue };
-        if let Some(v) = node_at(libc::AT_FDCWD, &c, true).ok().and_then(|n| volume_of(n.dev, &c)) {
+        if let Some(v) = node_at(rustix::fs::CWD, &c, true).ok().and_then(|n| volume_of(n.dev, &c)) {
             by.entry(v).or_default().push(m.path().to_path_buf());
         }
     }
@@ -208,12 +199,10 @@ pub fn sync_tag_names(path: &FsPath, drop: &[String], keep: &[String]) {
         return;
     }
     let name = c"user.xdg.tags";
-    unsafe {
-        if next.is_empty() {
-            libc::removexattr(p.as_ptr(), name.as_ptr());
-        } else {
-            libc::setxattr(p.as_ptr(), name.as_ptr(), next.as_ptr().cast(), next.len(), 0);
-        }
+    if next.is_empty() {
+        let _ = rustix::fs::removexattr(&p, name);
+    } else {
+        let _ = rustix::fs::setxattr(&p, name, &next, rustix::fs::XattrFlags::empty());
     }
 }
 

@@ -4,7 +4,7 @@ use flit_platform::walk::Media;
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::io;
-use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::Path;
@@ -117,14 +117,14 @@ impl Volumes {
     }
 
     pub fn finish(&mut self) -> (u64, Vec<(FsPath, io::Error)>) {
-        self.finish_with(|fd| retry(|| unsafe { libc::syncfs(fd) }))
+        self.finish_with(|fd| rustix::io::retry_on_intr(|| rustix::fs::syncfs(fd)).map_err(Into::into))
     }
 
-    fn finish_with(&mut self, mut sync: impl FnMut(RawFd) -> io::Result<()>) -> (u64, Vec<(FsPath, io::Error)>) {
+    fn finish_with(&mut self, mut sync: impl FnMut(BorrowedFd<'_>) -> io::Result<()>) -> (u64, Vec<(FsPath, io::Error)>) {
         let mut confirmed = 0;
         let mut failures = Vec::new();
         for volume in self.devices.values_mut().filter_map(|dev| dev.sync.take()) {
-            match sync(volume.fd.as_raw_fd()) {
+            match sync(volume.fd.as_fd()) {
                 Ok(()) => confirmed += volume.deferred,
                 Err(error) => failures.push((volume.path, error)),
             }
@@ -151,12 +151,12 @@ pub(super) enum Flush {
     Wait,
 }
 
-pub(super) fn range(fd: RawFd, flush: Flush, offset: u64, bytes: usize) -> io::Result<()> {
+pub(super) fn range(fd: BorrowedFd<'_>, flush: Flush, offset: u64, bytes: usize) -> io::Result<()> {
     let flags = match flush {
         Flush::Write => libc::SYNC_FILE_RANGE_WRITE,
         Flush::Wait => libc::SYNC_FILE_RANGE_WAIT_BEFORE | libc::SYNC_FILE_RANGE_WAIT_AFTER,
     };
-    retry(|| unsafe { libc::sync_file_range(fd, offset as _, bytes as _, flags) })
+    retry(|| unsafe { libc::sync_file_range(fd.as_raw_fd(), offset as _, bytes as _, flags) })
 }
 
 #[derive(Clone, Copy)]

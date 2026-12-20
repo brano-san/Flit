@@ -1,10 +1,12 @@
 use flit_core::portable_meta::Metadata;
 use flit_core::i18n::S;
 use flit_core::FsPath;
+use rustix::fs::{self, XattrFlags};
+use rustix::io::Errno;
 use std::ffi::CStr;
 use std::fs::{File, OpenOptions};
 use std::io;
-use std::os::fd::AsRawFd;
+use std::os::fd::AsFd;
 use std::os::unix::fs::OpenOptionsExt;
 
 const NAMES: [&CStr; 3] = [c"user.baloo.rating", c"user.xdg.comment", c"user.xdg.tags"];
@@ -21,17 +23,15 @@ fn open(path: &FsPath) -> io::Result<File> {
 pub fn other_user_attribute(path: &FsPath) -> io::Result<Option<Vec<u8>>> {
     let file = open(path)?;
     let mut names = vec![0u8; 64 * 1024];
-    let count = unsafe { libc::flistxattr(file.as_raw_fd(), names.as_mut_ptr().cast(), names.len()) };
-    if count < 0 {
-        let e = io::Error::last_os_error();
-        return if e.raw_os_error() == Some(libc::ENOTSUP) { Ok(None) } else { Err(e) };
-    }
-    Ok(names[..count as usize].split(|&b| b == 0).find(|&name| name.starts_with(b"user.") && !matches!(name, b"user.xdg.origin.url" | b"user.xdg.referrer.url")).map(<[u8]>::to_vec))
+    let count = match fs::flistxattr(&file, &mut names[..]) {
+        Err(Errno::OPNOTSUPP) => return Ok(None),
+        result => result?,
+    };
+    Ok(names[..count].split(|&b| b == 0).find(|&name| name.starts_with(b"user.") && !matches!(name, b"user.xdg.origin.url" | b"user.xdg.referrer.url")).map(<[u8]>::to_vec))
 }
 
 fn read_attr(file: &File, name: &CStr) -> io::Result<Option<Vec<u8>>> {
-    let fd = file.as_raw_fd();
-    match crate::fs::grown(flit_core::portable_meta::MAX_METADATA, |buf, len| unsafe { libc::fgetxattr(fd, name.as_ptr(), buf, len) }) {
+    match crate::fs::file_xattr(file.as_fd(), name, flit_core::portable_meta::MAX_METADATA) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(error) if error.raw_os_error() == Some(libc::ENODATA) => Ok(None),
         Err(error) => Err(error),
@@ -39,20 +39,14 @@ fn read_attr(file: &File, name: &CStr) -> io::Result<Option<Vec<u8>>> {
 }
 
 fn write_attr(file: &File, name: &CStr, value: Option<&[u8]>) -> io::Result<()> {
-    let fd = file.as_raw_fd();
-    let result = match value {
-        Some(value) => unsafe { libc::fsetxattr(fd, name.as_ptr(), value.as_ptr().cast(), value.len(), 0) },
-        None => unsafe { libc::fremovexattr(fd, name.as_ptr()) },
-    };
-    if result == 0 {
-        return Ok(());
+    match value {
+        Some(value) => fs::fsetxattr(file, name, value, XattrFlags::empty())?,
+        None => match fs::fremovexattr(file, name) {
+            Ok(()) | Err(Errno::NODATA) => {}
+            Err(error) => return Err(error.into()),
+        },
     }
-    let e = io::Error::last_os_error();
-    if value.is_none() && e.raw_os_error() == Some(libc::ENODATA) {
-        Ok(())
-    } else {
-        Err(e)
-    }
+    Ok(())
 }
 
 type Attributes = [Option<Vec<u8>>; 3];

@@ -1,13 +1,13 @@
-use super::{check, top, Engine, Tally};
+use super::{group, owner, top, Engine, Tally};
 use crate::fs::{names, node_at, open_dir_at, Node};
 use flit_core::provider::{Access, AccessChange, AccessEdit, Enclosed, FileOp, ModeEdit};
 use flit_core::FsPath;
+use rustix::fs::{self, AtFlags, Mode};
 use std::ffi::{CStr, CString};
 use std::io;
-use std::os::fd::{AsRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 
 const PERMS: u32 = 0o7777;
-const UNCHANGED: u32 = u32::MAX;
 
 fn access_of(node: &Node) -> Access {
     Access { mode: node.mode, uid: node.uid, gid: node.gid }
@@ -18,26 +18,30 @@ fn target(node: &Node, perms: u32, uid: u32, gid: u32) -> Access {
     Access { mode, uid, gid }
 }
 
-fn chmod_at(dir: RawFd, name: &CStr, node: &Node, perms: u32) -> io::Result<()> {
-    let r = check(unsafe { libc::fchmodat(dir, name.as_ptr(), perms as libc::mode_t, libc::AT_SYMLINK_NOFOLLOW) });
-    match r {
-        Err(e) if matches!(e.raw_os_error(), Some(libc::EOPNOTSUPP | libc::ENOSYS | libc::EINVAL)) => {
+fn chmod_at(dir: BorrowedFd<'_>, name: &CStr, node: &Node, perms: u32) -> io::Result<()> {
+    let result = unsafe { libc::fchmodat(dir.as_raw_fd(), name.as_ptr(), perms, libc::AT_SYMLINK_NOFOLLOW) };
+    if result == 0 {
+        return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    match error.raw_os_error() {
+        Some(libc::EOPNOTSUPP | libc::ENOSYS | libc::EINVAL) => {
             let now = node_at(dir, name, false)?;
             if now.is_link() || now.ino != node.ino {
                 return Err(io::Error::other("the item changed while its permissions were being set"));
             }
-            check(unsafe { libc::fchmodat(dir, name.as_ptr(), perms as libc::mode_t, 0) })
+            Ok(fs::chmodat(dir, name, Mode::from_raw_mode(perms), AtFlags::empty())?)
         }
-        r => r,
+        _ => Err(error),
     }
 }
 
-fn change_at(dir: RawFd, name: &CStr, node: &Node, to: Access) -> io::Result<()> {
+fn change_at(dir: BorrowedFd<'_>, name: &CStr, node: &Node, to: Access) -> io::Result<()> {
     let owned = (to.uid, to.gid) != (node.uid, node.gid);
     if owned {
-        let uid = if to.uid == node.uid { UNCHANGED } else { to.uid };
-        let gid = if to.gid == node.gid { UNCHANGED } else { to.gid };
-        check(unsafe { libc::fchownat(dir, name.as_ptr(), uid, gid, libc::AT_SYMLINK_NOFOLLOW) })?;
+        let uid = owner(to.uid).filter(|_| to.uid != node.uid);
+        let gid = group(to.gid).filter(|_| to.gid != node.gid);
+        fs::chownat(dir, name, uid, gid, AtFlags::SYMLINK_NOFOLLOW)?;
     }
     if !node.is_link() && (owned || to.mode & PERMS != node.mode & PERMS) {
         chmod_at(dir, name, node, to.mode & PERMS)?;
@@ -45,9 +49,9 @@ fn change_at(dir: RawFd, name: &CStr, node: &Node, to: Access) -> io::Result<()>
     Ok(())
 }
 
-fn listed(dir: RawFd, name: &CStr) -> io::Result<(OwnedFd, Vec<CString>)> {
+fn listed(dir: BorrowedFd<'_>, name: &CStr) -> io::Result<(OwnedFd, Vec<CString>)> {
     let fd = open_dir_at(dir, name)?;
-    let list = names(fd.as_raw_fd())?;
+    let list = names(fd.as_fd())?;
     Ok((fd, list))
 }
 
@@ -66,7 +70,7 @@ impl Engine<'_> {
         }
     }
 
-    fn apply_access(&mut self, dir: RawFd, name: &CStr, path: &FsPath, node: &Node, to: Access, out: &mut Vec<AccessChange>) {
+    fn apply_access(&mut self, dir: BorrowedFd<'_>, name: &CStr, path: &FsPath, node: &Node, to: Access, out: &mut Vec<AccessChange>) {
         self.stepped();
         let from = access_of(node);
         if to == from {
@@ -82,7 +86,7 @@ impl Engine<'_> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn edit_at(&mut self, dir: RawFd, name: &CStr, path: &FsPath, node: &Node, mode: ModeEdit, edit: &AccessEdit, out: &mut Vec<AccessChange>) {
+    fn edit_at(&mut self, dir: BorrowedFd<'_>, name: &CStr, path: &FsPath, node: &Node, mode: ModeEdit, edit: &AccessEdit, out: &mut Vec<AccessChange>) {
         let to = target(node, mode.apply(node.mode & PERMS), edit.owner.unwrap_or(node.uid), edit.group.unwrap_or(node.gid));
         let Some(inside) = edit.enclosed.filter(|_| node.is_dir()) else { return self.apply_access(dir, name, path, node, to, out) };
         match listed(dir, name) {
@@ -111,11 +115,11 @@ impl Engine<'_> {
                 return;
             }
             let p = path.join(n.to_bytes());
-            match node_at(fd.as_raw_fd(), n, false) {
+            match node_at(fd.as_fd(), n, false) {
                 Ok(child) if child.is_dir() && child.mounted_on(node.dev) => self.stepped(),
                 Ok(child) => {
                     let mode = if child.is_dir() { inside.folders } else { inside.files };
-                    self.edit_at(fd.as_raw_fd(), n, &p, &child, mode, edit, out);
+                    self.edit_at(fd.as_fd(), n, &p, &child, mode, edit, out);
                 }
                 Err(e) if e.raw_os_error() == Some(libc::ENOENT) => {}
                 Err(e) => self.fail(&p, &e),
@@ -129,7 +133,7 @@ impl Engine<'_> {
         let mut total = Tally::default();
         for t in tops.iter().flatten() {
             match edit.enclosed {
-                Some(_) => self.tally(t.dir.as_raw_fd(), &t.name, &t.node, false, &mut total),
+                Some(_) => self.tally(t.dir.as_fd(), &t.name, &t.node, false, &mut total),
                 None => total.entries += 1,
             }
         }
@@ -140,7 +144,7 @@ impl Engine<'_> {
                 break;
             }
             let Some(t) = t else { continue };
-            self.edit_at(t.dir.as_raw_fd(), &t.name, item, &t.node, edit.mode, edit, &mut out);
+            self.edit_at(t.dir.as_fd(), &t.name, item, &t.node, edit.mode, edit, &mut out);
         }
         self.performed_access(out);
     }
@@ -158,7 +162,7 @@ impl Engine<'_> {
                 }
                 Ok(t) => {
                     let to = target(&t.node, c.to.mode, c.to.uid, c.to.gid);
-                    self.apply_access(t.dir.as_raw_fd(), &t.name, &c.item, &t.node, to, &mut out);
+                    self.apply_access(t.dir.as_fd(), &t.name, &c.item, &t.node, to, &mut out);
                 }
                 Err(e) if e.raw_os_error() == Some(libc::ENOENT) => self.note(format!("{}: the item no longer exists", c.item.display())),
                 Err(e) => self.fail(&c.item, &e),

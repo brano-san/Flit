@@ -41,17 +41,11 @@ fn proto_err(e: ProtoError) -> PlatformError {
 }
 
 pub fn peer_uid(s: &UnixStream) -> io::Result<u32> {
-    let mut cred = libc::ucred { pid: 0, uid: u32::MAX, gid: 0 };
-    let mut len = size_of::<libc::ucred>() as libc::socklen_t;
-    let r = unsafe { libc::getsockopt(s.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, (&mut cred as *mut libc::ucred).cast(), &mut len) };
-    if r != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(cred.uid)
+    Ok(rustix::net::sockopt::socket_peercred(s)?.uid.as_raw())
 }
 
 fn same_user(s: &UnixStream) -> bool {
-    peer_uid(s).is_ok_and(|uid| uid == unsafe { libc::getuid() })
+    peer_uid(s).is_ok_and(|uid| uid == rustix::process::getuid().as_raw())
 }
 
 fn connect(socket: &Path) -> io::Result<UnixStream> {

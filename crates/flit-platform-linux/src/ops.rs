@@ -9,10 +9,13 @@ use flit_core::FsPath;
 use flit_platform::transfer::{Children, Mode, Outcome as Res, Pairs};
 use flit_platform::{Fs, Job, OpOutcome, PlatformError, CANCELLED};
 use flit_proto::listing::check_name;
+use rustix::fs::{self, AtFlags, Mode as FileMode, OFlags, SeekFrom, Timestamps, XattrFlags};
+use rustix::io::Errno;
+use rustix::process::{self, Gid, Uid};
 use std::cell::{OnceCell, RefCell};
 use std::ffi::{CStr, CString};
 use std::io::{self, Write};
-use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::rc::Rc;
@@ -23,7 +26,6 @@ mod writeback;
 
 const CHUNK: usize = 8 << 20;
 const BUFFER: usize = 1 << 20;
-const RENAME_NOREPLACE: libc::c_uint = 1;
 const NOT_LINUX: &str = "The operation names a path that is not a Linux path";
 
 struct Pump<'a> {
@@ -45,9 +47,9 @@ struct Parent {
     dev: OnceCell<u64>,
 }
 
-impl AsRawFd for Parent {
-    fn as_raw_fd(&self) -> RawFd {
-        self.dir.as_raw_fd()
+impl AsFd for Parent {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.dir.as_fd()
     }
 }
 
@@ -60,7 +62,7 @@ impl Parent {
         if let Some(&dev) = self.dev.get() {
             return Ok(dev);
         }
-        let dev = node_at(self.as_raw_fd(), c".", false)?.dev;
+        let dev = node_at(self.as_fd(), c".", false)?.dev;
         Ok(*self.dev.get_or_init(|| dev))
     }
 }
@@ -74,119 +76,89 @@ struct Top {
     parent_dev: u64,
 }
 
-fn check(r: libc::c_int) -> io::Result<()> {
-    if r < 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
-    }
-}
-
 fn errno(code: i32) -> io::Error {
     io::Error::from_raw_os_error(code)
 }
 
-fn unlink_at(dir: RawFd, name: &CStr, folder: bool) -> io::Result<()> {
-    check(unsafe { libc::unlinkat(dir, name.as_ptr(), if folder { libc::AT_REMOVEDIR } else { 0 }) })
+fn unlink_at(dir: BorrowedFd<'_>, name: &CStr, folder: bool) -> io::Result<()> {
+    Ok(fs::unlinkat(dir, name, if folder { AtFlags::REMOVEDIR } else { AtFlags::empty() })?)
 }
 
-pub(crate) fn rename_exact(sdir: RawFd, sname: &CStr, ddir: RawFd, dname: &CStr) -> io::Result<()> {
-    let result = unsafe { libc::syscall(libc::SYS_renameat2, sdir, sname.as_ptr(), ddir, dname.as_ptr(), RENAME_NOREPLACE) };
-    if result == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
+pub(crate) fn rename_exact(sdir: BorrowedFd<'_>, sname: &CStr, ddir: BorrowedFd<'_>, dname: &CStr) -> io::Result<()> {
+    Ok(fs::renameat_with(sdir, sname, ddir, dname, fs::RenameFlags::NOREPLACE)?)
 }
 
-fn rename_at(sdir: RawFd, sname: &CStr, ddir: RawFd, dname: &CStr, replace: bool) -> io::Result<()> {
+fn rename_at(sdir: BorrowedFd<'_>, sname: &CStr, ddir: BorrowedFd<'_>, dname: &CStr, replace: bool) -> io::Result<()> {
     if !replace {
         return rename_exact(sdir, sname, ddir, dname);
     }
-    check(unsafe { libc::renameat(sdir, sname.as_ptr(), ddir, dname.as_ptr()) })
+    Ok(fs::renameat(sdir, sname, ddir, dname)?)
 }
 
-fn seek(fd: RawFd, at: u64, whence: libc::c_int) -> io::Result<u64> {
-    let r = unsafe { libc::lseek(fd, at as libc::off_t, whence) };
-    if r < 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(r as u64)
-    }
-}
-
-fn sparse(st: &libc::stat) -> bool {
+fn sparse(st: &fs::Stat) -> bool {
     (st.st_blocks as u64).saturating_mul(512) < st.st_size as u64
 }
 
-fn times(node: &Node) -> [libc::timespec; 2] {
-    let ts = |s: crate::fs::Stamp| libc::timespec { tv_sec: s.sec as _, tv_nsec: s.nsec as _ };
-    [ts(node.atime), ts(node.mtime)]
+fn times(node: &Node) -> Timestamps {
+    let ts = |s: crate::fs::Stamp| fs::Timespec { tv_sec: s.sec, tv_nsec: s.nsec.into() };
+    Timestamps { last_access: ts(node.atime), last_modification: ts(node.mtime) }
 }
 
 fn copied_xattr(name: &[u8], move_labels: bool) -> bool {
     !name.is_empty() && (move_labels || name != b"security.selinux")
 }
 
-fn xattr_names(fd: RawFd) -> Vec<u8> {
-    crate::fs::grown(65536, |buf, len| unsafe { libc::flistxattr(fd, buf.cast(), len) }).unwrap_or_default()
+fn xattr_names(fd: BorrowedFd<'_>) -> Vec<u8> {
+    crate::fs::grown(65536, || fs::flistxattr_query(fd), |buf| fs::flistxattr(fd, buf)).unwrap_or_default()
 }
 
-fn xattr_value(fd: RawFd, name: &CStr) -> Option<Vec<u8>> {
-    crate::fs::grown(65536, |buf, len| unsafe { libc::fgetxattr(fd, name.as_ptr(), buf, len) }).ok()
+fn xattr_value(fd: BorrowedFd<'_>, name: &CStr) -> Option<Vec<u8>> {
+    crate::fs::file_xattr(fd, name, 65536).ok()
 }
 
-fn keep_xattrs(from: RawFd, to: RawFd, move_labels: bool) {
+fn keep_xattrs(from: BorrowedFd<'_>, to: BorrowedFd<'_>, move_labels: bool) {
     let names = xattr_names(from);
     for name in names.split(|&b| b == 0).filter(|n| copied_xattr(n, move_labels)) {
         let Ok(name) = CString::new(name) else { continue };
         if let Some(value) = xattr_value(from, &name) {
-            unsafe { libc::fsetxattr(to, name.as_ptr(), value.as_ptr().cast(), value.len(), 0) };
+            let _ = fs::fsetxattr(to, &name, &value, XattrFlags::empty());
         }
     }
 }
 
-fn keep_meta(from: RawFd, fd: RawFd, node: &Node, mode: Mode) {
-    let owned = unsafe { libc::fchown(fd, node.uid, node.gid) } == 0;
+fn owner(uid: u32) -> Option<Uid> {
+    (uid != u32::MAX).then(|| Uid::from_raw(uid))
+}
+
+fn group(gid: u32) -> Option<Gid> {
+    (gid != u32::MAX).then(|| Gid::from_raw(gid))
+}
+
+fn keep_meta(from: BorrowedFd<'_>, fd: BorrowedFd<'_>, node: &Node, mode: Mode) {
+    let owned = fs::fchown(fd, owner(node.uid), group(node.gid)).is_ok();
     keep_xattrs(from, fd, mode != Mode::Copy);
     let mode = if owned { node.mode & 0o7777 } else { node.mode & 0o1777 };
-    unsafe {
-        libc::fchmod(fd, mode as libc::mode_t);
-        libc::futimens(fd, times(node).as_ptr());
-    }
+    let _ = fs::fchmod(fd, FileMode::from_raw_mode(mode));
+    let _ = fs::futimens(fd, &times(node));
 }
 
-fn keep_link_meta(dir: RawFd, name: &CStr, node: &Node) {
-    unsafe {
-        libc::fchownat(dir, name.as_ptr(), node.uid, node.gid, libc::AT_SYMLINK_NOFOLLOW);
-        libc::utimensat(dir, name.as_ptr(), times(node).as_ptr(), libc::AT_SYMLINK_NOFOLLOW);
-    }
+fn keep_link_meta(dir: BorrowedFd<'_>, name: &CStr, node: &Node) {
+    let _ = fs::chownat(dir, name, owner(node.uid), group(node.gid), AtFlags::SYMLINK_NOFOLLOW);
+    let _ = fs::utimensat(dir, name, &times(node), AtFlags::SYMLINK_NOFOLLOW);
 }
 
-fn read_link(dir: RawFd, name: &CStr, hint: u64) -> io::Result<CString> {
-    let mut len = (hint as usize).max(255) + 1;
-    loop {
-        let mut buf = vec![0u8; len];
-        let n = unsafe { libc::readlinkat(dir, name.as_ptr(), buf.as_mut_ptr().cast(), buf.len()) };
-        if n < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        if (n as usize) < len {
-            buf.truncate(n as usize);
-            return cstring(&buf);
-        }
-        len *= 2;
-    }
+fn read_link(dir: BorrowedFd<'_>, name: &CStr, hint: u64) -> io::Result<CString> {
+    Ok(fs::readlinkat(dir, name, Vec::with_capacity((hint as usize).max(255) + 1))?)
 }
 
-fn exists_at(dir: RawFd, name: &[u8]) -> bool {
+fn exists_at(dir: BorrowedFd<'_>, name: &[u8]) -> bool {
     match cstring(name) {
         Ok(c) => node_at(dir, &c, false).is_ok(),
         Err(_) => true,
     }
 }
 
-fn numbered(dir: RawFd, name: &[u8], folder: bool, suffix: &[u8], plain: bool) -> Vec<u8> {
+fn numbered(dir: BorrowedFd<'_>, name: &[u8], folder: bool, suffix: &[u8], plain: bool) -> Vec<u8> {
     let ext = if folder { 0 } else { flit_core::name::ext_len(name) };
     let (stem, ext) = if ext == 0 || ext + 1 >= name.len() { (name, &b""[..]) } else { name.split_at(name.len() - ext - 1) };
     (1u32..)
@@ -240,13 +212,13 @@ fn undo_children(dir: &FsPath) -> io::Result<Vec<FsPath>> {
     std::fs::read_dir(host(dir).ok_or_else(|| errno(libc::EINVAL))?)?.map(|e| Ok(dir.join(e?.file_name().as_bytes()))).collect()
 }
 
-fn reserve_stage(dir: RawFd) -> io::Result<(CString, OwnedFd)> {
+fn reserve_stage(dir: BorrowedFd<'_>) -> io::Result<(CString, OwnedFd)> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
     loop {
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let name = CString::new(format!(".flit-stage-{}-{id}.flit-partial", std::process::id())).map_err(|_| errno(libc::EINVAL))?;
-        match check(unsafe { libc::mkdirat(dir, name.as_ptr(), 0o700) }) {
+        match fs::mkdirat(dir, &name, FileMode::RWXU).map_err(io::Error::from) {
             Ok(()) => return open_dir_at(dir, &name).map(|fd| (name, fd)),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(e),
@@ -279,7 +251,7 @@ fn failed_at(path: &FsPath, e: &io::Error) -> String {
     }
 }
 
-fn rename_through_temporary(dir: RawFd, from: &CStr, to: &CStr) -> io::Result<()> {
+fn rename_through_temporary(dir: BorrowedFd<'_>, from: &CStr, to: &CStr) -> io::Result<()> {
     let tmp = cstring(&numbered(dir, &[from.to_bytes(), b".flit-rename"].concat(), true, b"", true))?;
     rename_at(dir, from, dir, &tmp, false)?;
     rename_at(dir, &tmp, dir, to, false).inspect_err(|_| {
@@ -287,9 +259,8 @@ fn rename_through_temporary(dir: RawFd, from: &CStr, to: &CStr) -> io::Result<()
     })
 }
 
-fn free_space(fd: RawFd) -> Option<u64> {
-    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
-    (unsafe { libc::fstatvfs(fd, &mut st) } == 0).then(|| st.f_bavail as u64 * st.f_frsize as u64)
+fn free_space(fd: BorrowedFd<'_>) -> Option<u64> {
+    fs::fstatvfs(fd).ok().map(|st| st.f_bavail * st.f_frsize)
 }
 
 fn top(p: &FsPath) -> io::Result<Top> {
@@ -299,7 +270,7 @@ fn top(p: &FsPath) -> io::Result<Top> {
 fn batch_top(p: &FsPath, last: &mut LastParent) -> io::Result<Top> {
     let dir = batch_parent(p, false, last)?;
     let name = cstring(p.file_name())?;
-    let node = node_at(dir.as_raw_fd(), &name, false)?;
+    let node = node_at(dir.as_fd(), &name, false)?;
     let parent_dev = dir.device()?;
     Ok(Top { dir, name, node, parent_dev })
 }
@@ -351,7 +322,7 @@ struct Engine<'a> {
     volumes: RefCell<writeback::Volumes>,
     copy_buffer: RefCell<Vec<u8>>,
     lang: Lang,
-    free: fn(RawFd) -> Option<u64>,
+    free: fn(BorrowedFd<'_>) -> Option<u64>,
     trash: Option<&'a Trash>,
 }
 
@@ -471,7 +442,7 @@ impl<'a> Engine<'a> {
             .collect()
     }
 
-    fn tally(&self, dir: RawFd, name: &CStr, node: &Node, mounts: bool, t: &mut Tally) {
+    fn tally(&self, dir: BorrowedFd<'_>, name: &CStr, node: &Node, mounts: bool, t: &mut Tally) {
         t.entries += 1;
         if node.kind() == libc::S_IFREG {
             t.bytes += node.size;
@@ -480,19 +451,19 @@ impl<'a> Engine<'a> {
             return;
         }
         let Ok(fd) = open_dir_at(dir, name) else { return };
-        for n in names(fd.as_raw_fd()).unwrap_or_default() {
+        for n in names(fd.as_fd()).unwrap_or_default() {
             if self.job.cancelled() {
                 return;
             }
-            match node_at(fd.as_raw_fd(), &n, false) {
+            match node_at(fd.as_fd(), &n, false) {
                 Ok(child) if child.is_dir() && !mounts && child.mounted_on(node.dev) => t.entries += 1,
-                Ok(child) => self.tally(fd.as_raw_fd(), &n, &child, mounts, t),
+                Ok(child) => self.tally(fd.as_fd(), &n, &child, mounts, t),
                 Err(_) => {}
             }
         }
     }
 
-    fn room(&mut self, fd: RawFd, dest: &FsPath, need: u64) -> bool {
+    fn room(&mut self, fd: BorrowedFd<'_>, dest: &FsPath, need: u64) -> bool {
         let free = match self.job.room(dest, need, || (self.free)(fd)) {
             Ok(()) => return true,
             Err(None) => return false,
@@ -555,7 +526,7 @@ impl<'a> Engine<'a> {
         self.counted(node);
     }
 
-    fn copy_data(&self, from: RawFd, to: RawFd, sparse: bool, mode: writeback::CopyMode) -> io::Result<Option<usize>> {
+    fn copy_data(&self, from: BorrowedFd<'_>, to: BorrowedFd<'_>, sparse: bool, mode: writeback::CopyMode) -> io::Result<Option<usize>> {
         let ranges = match mode {
             writeback::CopyMode::Windowed(window) => Some(writeback::Ranges::new(window)),
             _ => None,
@@ -571,32 +542,32 @@ impl<'a> Engine<'a> {
         Ok(pump.ranges.and_then(|ranges| ranges.size()))
     }
 
-    fn copy_extents(&self, from: RawFd, to: RawFd, sparse: bool, pump: &mut Pump<'_>) -> io::Result<()> {
+    fn copy_extents(&self, from: BorrowedFd<'_>, to: BorrowedFd<'_>, sparse: bool, pump: &mut Pump<'_>) -> io::Result<()> {
         if !sparse {
             return self.pump(from, to, 0, u64::MAX, pump).map(drop);
         }
         let mut at = 0;
         loop {
-            let start = match seek(from, at, libc::SEEK_DATA) {
+            let start = match fs::seek(from, SeekFrom::Data(at)) {
                 Ok(s) => s,
-                Err(e) if e.raw_os_error() == Some(libc::ENXIO) => break,
-                Err(e) if at == 0 && matches!(e.raw_os_error(), Some(libc::EINVAL | libc::EOPNOTSUPP)) => return self.pump(from, to, 0, u64::MAX, pump).map(drop),
-                Err(e) => return Err(e),
+                Err(Errno::NXIO) => break,
+                Err(Errno::INVAL | Errno::OPNOTSUPP) if at == 0 => return self.pump(from, to, 0, u64::MAX, pump).map(drop),
+                Err(e) => return Err(e.into()),
             };
-            let end = seek(from, start, libc::SEEK_HOLE)?;
-            seek(from, start, libc::SEEK_SET)?;
-            seek(to, start, libc::SEEK_SET)?;
+            let end = fs::seek(from, SeekFrom::Hole(start))?;
+            fs::seek(from, SeekFrom::Start(start))?;
+            fs::seek(to, SeekFrom::Start(start))?;
             let copied = self.pump(from, to, start, end - start, pump)?;
             if copied < end - start {
                 break;
             }
             at = end;
         }
-        let size = seek(from, 0, libc::SEEK_END)?;
-        check(unsafe { libc::ftruncate(to, size as libc::off_t) })
+        let size = fs::seek(from, SeekFrom::End(0))?;
+        Ok(fs::ftruncate(to, size)?)
     }
 
-    fn pump(&self, from: RawFd, to: RawFd, offset: u64, limit: u64, p: &mut Pump<'_>) -> io::Result<u64> {
+    fn pump(&self, from: BorrowedFd<'_>, to: BorrowedFd<'_>, offset: u64, limit: u64, p: &mut Pump<'_>) -> io::Result<u64> {
         let mut done = 0u64;
         loop {
             self.job.ctl().wait_while_paused();
@@ -609,46 +580,29 @@ impl<'a> Engine<'a> {
                 break;
             }
             let n = if p.kernel {
-                let r = unsafe { libc::syscall(libc::SYS_copy_file_range, from, std::ptr::null_mut::<i64>(), to, std::ptr::null_mut::<i64>(), want, 0) };
-                if r < 0 {
-                    let e = io::Error::last_os_error();
-                    if done == 0 && matches!(e.raw_os_error(), Some(libc::EXDEV | libc::ENOSYS | libc::EINVAL | libc::EOPNOTSUPP | libc::EPERM | libc::EBADF)) {
+                match fs::copy_file_range(from, None, to, None, want) {
+                    Ok(0) | Err(Errno::XDEV | Errno::NOSYS | Errno::INVAL | Errno::OPNOTSUPP | Errno::PERM | Errno::BADF) if done == 0 => {
                         p.kernel = false;
                         continue;
                     }
-                    return Err(e);
+                    Ok(n) => n,
+                    Err(error) => return Err(error.into()),
                 }
-                if r == 0 && done == 0 {
-                    p.kernel = false;
-                    continue;
-                }
-                r as usize
             } else {
                 let len = BUFFER.min(want);
                 if p.buf.len() < len {
                     p.buf.resize(len, 0);
                 }
-                let r = unsafe { libc::read(from, p.buf.as_mut_ptr().cast(), len) };
-                if r < 0 {
-                    let e = io::Error::last_os_error();
-                    if e.kind() == io::ErrorKind::Interrupted {
-                        continue;
-                    }
-                    return Err(e);
-                }
-                let mut rest = &p.buf[..r as usize];
+                let r = match rustix::io::read(from, &mut p.buf[..len]) {
+                    Err(Errno::INTR) => continue,
+                    result => result?,
+                };
+                let mut rest = &p.buf[..r];
                 while !rest.is_empty() {
-                    let w = unsafe { libc::write(to, rest.as_ptr().cast(), rest.len()) };
-                    if w < 0 {
-                        let e = io::Error::last_os_error();
-                        if e.kind() == io::ErrorKind::Interrupted {
-                            continue;
-                        }
-                        return Err(e);
-                    }
-                    rest = &rest[w as usize..];
+                    let w = rustix::io::retry_on_intr(|| rustix::io::write(to, rest))?;
+                    rest = &rest[w..];
                 }
-                r as usize
+                r
             };
             if n == 0 {
                 break;
@@ -671,7 +625,7 @@ impl<'a> Engine<'a> {
         Ok(done)
     }
 
-    fn submit_window(&self, fd: RawFd, pump: &mut Pump<'_>) -> io::Result<()> {
+    fn submit_window(&self, fd: BorrowedFd<'_>, pump: &mut Pump<'_>) -> io::Result<()> {
         if let Some(ranges) = &mut pump.ranges {
             if let Some(end) = ranges.submit(|flush, offset, bytes| writeback::range(fd, flush, offset, bytes), Instant::now)? {
                 self.job.update(|progress| progress.bytes = pump.base + end);
@@ -680,7 +634,7 @@ impl<'a> Engine<'a> {
         Ok(())
     }
 
-    fn replace_file(&self, source: (RawFd, &CStr), target: (RawFd, &CStr, &FsPath), node: &Node, mode: Mode) -> io::Result<()> {
+    fn replace_file(&self, source: (BorrowedFd<'_>, &CStr), target: (BorrowedFd<'_>, &CStr, &FsPath), node: &Node, mode: Mode) -> io::Result<()> {
         let (sdir, sname) = source;
         let (ddir, dname, dst) = target;
         let (name, stage) = reserve_stage(ddir)?;
@@ -689,7 +643,7 @@ impl<'a> Engine<'a> {
             let (stamp, _) = undo_stamp(&path).ok()?;
             flit_platform::pending::partial(&state, &path, stamp).ok()
         });
-        let dir = stage.as_raw_fd();
+        let dir = stage.as_fd();
         let new = c"new";
         let state = pending_state();
         let result = (|| {
@@ -716,7 +670,7 @@ impl<'a> Engine<'a> {
                 if let Some((trash, backup)) = &recycled {
                     let info = host(backup).and_then(|p| trash.entry(p).ok()).map(|(info, _)| info);
                     if let (Some(info), Ok(from)) = (info, top(backup)) {
-                        if rename_exact(from.dir.as_raw_fd(), &from.name, ddir, dname).is_ok() {
+                        if rename_exact(from.dir.as_fd(), &from.name, ddir, dname).is_ok() {
                             let _ = std::fs::remove_file(info);
                         }
                     }
@@ -761,32 +715,26 @@ impl<'a> Engine<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn copy_file(&self, sdir: RawFd, sname: &CStr, node: &Node, ddir: RawFd, dname: &CStr, mode: Mode, dest: &FsPath) -> io::Result<()> {
-        let src = open_at(sdir, sname, libc::O_RDONLY | libc::O_NONBLOCK, 0)?;
-        let mut st: libc::stat = unsafe { std::mem::zeroed() };
-        check(unsafe { libc::fstat(src.as_raw_fd(), &mut st) })?;
+    fn copy_file(&self, sdir: BorrowedFd<'_>, sname: &CStr, node: &Node, ddir: BorrowedFd<'_>, dname: &CStr, mode: Mode, dest: &FsPath) -> io::Result<()> {
+        let src = open_at(sdir, sname, OFlags::RDONLY | OFlags::NONBLOCK, 0)?;
+        let st = fs::fstat(&src)?;
         if st.st_mode & libc::S_IFMT != libc::S_IFREG || st.st_ino != node.ino {
             return Err(io::Error::other("the file changed while it was being copied"));
         }
         let base = self.job.progress().bytes;
         let deferred = {
-            let dst = open_at(ddir, dname, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL, 0o600)?;
+            let dst = open_at(ddir, dname, OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL, 0o600)?;
             let r = (|| -> io::Result<Option<u64>> {
                 let dev = self.dest_fs.as_ref().map(|(dev, _)| *dev);
-                let writeback = if let Some(dev) = dev {
-                    let dir = unsafe { BorrowedFd::borrow_raw(ddir) };
-                    self.volumes.borrow_mut().open(dev, dir, dest, st.st_size as u64)?
-                } else {
-                    writeback::CopyMode::Buffered
-                };
-                let next = self.copy_data(src.as_raw_fd(), dst.as_raw_fd(), sparse(&st), writeback)?;
+                let writeback = if let Some(dev) = dev { self.volumes.borrow_mut().open(dev, ddir, dest, st.st_size as u64)? } else { writeback::CopyMode::Buffered };
+                let next = self.copy_data(src.as_fd(), dst.as_fd(), sparse(&st), writeback)?;
                 if let Some(dev) = dev.filter(|_| matches!(writeback, writeback::CopyMode::Windowed(_))) {
                     self.volumes.borrow_mut().adjust(dev, next);
                 }
                 Ok(dev.filter(|_| writeback == writeback::CopyMode::Deferred))
             })();
             if r.is_ok() {
-                keep_meta(src.as_raw_fd(), dst.as_raw_fd(), node, mode);
+                keep_meta(src.as_fd(), dst.as_fd(), node, mode);
             }
             drop(dst);
             if r.is_err() {
@@ -807,23 +755,22 @@ impl<'a> Engine<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn create(&self, sdir: RawFd, sname: &CStr, node: &Node, ddir: RawFd, dname: &CStr, mode: Mode, dest: &FsPath) -> io::Result<()> {
+    fn create(&self, sdir: BorrowedFd<'_>, sname: &CStr, node: &Node, ddir: BorrowedFd<'_>, dname: &CStr, mode: Mode, dest: &FsPath) -> io::Result<()> {
         if let Some((dev, _)) = self.dest_fs.as_ref().filter(|_| node.kind() != libc::S_IFREG) {
-            let dir = unsafe { BorrowedFd::borrow_raw(ddir) };
-            self.volumes.borrow_mut().open(*dev, dir, dest, 0)?;
+            self.volumes.borrow_mut().open(*dev, ddir, dest, 0)?;
         }
         match node.kind() {
-            libc::S_IFDIR => check(unsafe { libc::mkdirat(ddir, dname.as_ptr(), 0o700) }),
+            libc::S_IFDIR => fs::mkdirat(ddir, dname, FileMode::RWXU).map_err(Into::into),
             libc::S_IFREG => self.copy_file(sdir, sname, node, ddir, dname, mode, dest),
             libc::S_IFLNK => {
                 let target = read_link(sdir, sname, node.size)?;
-                check(unsafe { libc::symlinkat(target.as_ptr(), ddir, dname.as_ptr()) })?;
+                fs::symlinkat(&target, ddir, dname)?;
                 keep_link_meta(ddir, dname, node);
                 self.job.update(|p| p.items += 1);
                 Ok(())
             }
             libc::S_IFIFO => {
-                check(unsafe { libc::mknodat(ddir, dname.as_ptr(), libc::S_IFIFO | (node.mode & 0o777) as libc::mode_t, 0) })?;
+                fs::mkfifoat(ddir, dname, FileMode::from_raw_mode(node.mode & 0o777))?;
                 keep_link_meta(ddir, dname, node);
                 self.job.update(|p| p.items += 1);
                 Ok(())
@@ -833,7 +780,7 @@ impl<'a> Engine<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn transfer(&mut self, sdir: RawFd, sname: &CStr, src: &FsPath, parent: &Parent, mut dst: FsPath, node: &Node, mode: Mode) -> Res {
+    fn transfer(&mut self, sdir: BorrowedFd<'_>, sname: &CStr, src: &FsPath, parent: &Parent, mut dst: FsPath, node: &Node, mode: Mode) -> Res {
         if self.stopped() || src == &dst {
             return Res::Nothing;
         }
@@ -844,7 +791,7 @@ impl<'a> Engine<'a> {
         if mode != Mode::Move && !self.fits(parent, src, &mut dst, node) {
             return Res::Nothing;
         }
-        let ddir = parent.as_raw_fd();
+        let ddir = parent.as_fd();
         let group = self.job.has_companions(src);
         let mut replace = false;
         let dname = loop {
@@ -928,14 +875,14 @@ impl<'a> Engine<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn merge(&mut self, sdir: RawFd, sname: &CStr, src: &FsPath, ddir: RawFd, dname: &CStr, dst: &FsPath, node: &Node, mode: Mode) -> Res {
+    fn merge(&mut self, sdir: BorrowedFd<'_>, sname: &CStr, src: &FsPath, ddir: BorrowedFd<'_>, dname: &CStr, dst: &FsPath, node: &Node, mode: Mode) -> Res {
         self.children(sdir, sname, src, ddir, dname, dst, node, mode, false).merged(mode, || {
             let _ = unlink_at(sdir, sname, true);
         })
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn children(&mut self, sdir: RawFd, sname: &CStr, src: &FsPath, ddir: RawFd, dname: &CStr, dst: &FsPath, node: &Node, mode: Mode, fresh: bool) -> Children {
+    fn children(&mut self, sdir: BorrowedFd<'_>, sname: &CStr, src: &FsPath, ddir: BorrowedFd<'_>, dname: &CStr, dst: &FsPath, node: &Node, mode: Mode, fresh: bool) -> Children {
         let mut out = Children::default();
         let (sfd, dfd) = loop {
             match open_dir_at(sdir, sname).map_err(|e| (src, e)).and_then(|s| open_dir_at(ddir, dname).map(|d| (s, d)).map_err(|e| (dst, e))) {
@@ -948,7 +895,7 @@ impl<'a> Engine<'a> {
             }
         };
         let list = loop {
-            match names(sfd.as_raw_fd()) {
+            match names(sfd.as_fd()) {
                 Ok(l) => break l,
                 Err(e) if self.trouble(src, &e) => {}
                 Err(_) => {
@@ -963,7 +910,7 @@ impl<'a> Engine<'a> {
                 break;
             }
             let s = src.join(n.to_bytes());
-            let child = match node_at(sfd.as_raw_fd(), n, false) {
+            let child = match node_at(sfd.as_fd(), n, false) {
                 Ok(c) => c,
                 Err(e) if e.raw_os_error() == Some(libc::ENOENT) => continue,
                 Err(e) => {
@@ -977,11 +924,11 @@ impl<'a> Engine<'a> {
                 out.skip();
                 continue;
             }
-            let result = self.transfer(sfd.as_raw_fd(), n, &s, &dfd, dst.join(n.to_bytes()), &child, mode);
+            let result = self.transfer(sfd.as_fd(), n, &s, &dfd, dst.join(n.to_bytes()), &child, mode);
             out.add(s, result);
         }
         if fresh && mode != Mode::Move {
-            keep_meta(sfd.as_raw_fd(), dfd.as_raw_fd(), node, mode);
+            keep_meta(sfd.as_fd(), dfd.as_fd(), node, mode);
         }
         out
     }
@@ -1012,7 +959,7 @@ impl<'a> Engine<'a> {
                     continue;
                 }
             };
-            let result = engine.transfer(item.dir.as_raw_fd(), &item.name, &from, &dest, to.clone(), &item.node, mode);
+            let result = engine.transfer(item.dir.as_fd(), &item.name, &from, &dest, to.clone(), &item.node, mode);
             if matches!(result, Res::Nothing) && host(&to).is_some_and(|p| std::fs::symlink_metadata(p).is_ok()) {
                 engine.note(flit_platform::companion_collision(&to));
             }
@@ -1037,9 +984,9 @@ impl<'a> Engine<'a> {
         let tops = self.tops(items);
         let mut total = Tally::default();
         for t in tops.iter().flatten() {
-            self.tally(t.dir.as_raw_fd(), &t.name, &t.node, true, &mut total);
+            self.tally(t.dir.as_fd(), &t.name, &t.node, true, &mut total);
         }
-        if !self.room(dest_fd.as_raw_fd(), dest, total.bytes) {
+        if !self.room(dest_fd.as_fd(), dest, total.bytes) {
             return;
         }
         self.running(total);
@@ -1049,8 +996,8 @@ impl<'a> Engine<'a> {
             }
             let Some(t) = t else { continue };
             let dup = item.parent().as_ref() == Some(dest);
-            let dst = if dup { dest.join(&numbered(dest_fd.as_raw_fd(), item.file_name(), t.node.is_dir(), flit_core::name::copy_suffix_in(self.lang).as_bytes(), true)) } else { dest.join(item.file_name()) };
-            let r = self.transfer(t.dir.as_raw_fd(), &t.name, item, &dest_fd, dst, &t.node, Mode::Copy);
+            let dst = if dup { dest.join(&numbered(dest_fd.as_fd(), item.file_name(), t.node.is_dir(), flit_core::name::copy_suffix_in(self.lang).as_bytes(), true)) } else { dest.join(item.file_name()) };
+            let r = self.transfer(t.dir.as_fd(), &t.name, item, &dest_fd, dst, &t.node, Mode::Copy);
             self.keep_group(item, r, Mode::Copy);
         }
     }
@@ -1077,7 +1024,7 @@ impl<'a> Engine<'a> {
                 match fd.device().ok().filter(|&dev| dev != t.node.dev) {
                     Some(dev) => {
                         let mut moved = Tally::default();
-                        self.tally(t.dir.as_raw_fd(), &t.name, &t.node, false, &mut moved);
+                        self.tally(t.dir.as_fd(), &t.name, &t.node, false, &mut moved);
                         total.entries += moved.entries;
                         total.bytes += moved.bytes;
                         match far.iter_mut().find(|(d, ..)| *d == dev) {
@@ -1092,7 +1039,7 @@ impl<'a> Engine<'a> {
         }
         for (_, k, need) in far {
             let (Some(fd), Some(dir)) = (&dests[k], pairs[k].1.parent()) else { continue };
-            if !self.room(fd.as_raw_fd(), &dir, need) {
+            if !self.room(fd.as_fd(), &dir, need) {
                 return vec![None; pairs.len()];
             }
         }
@@ -1103,7 +1050,7 @@ impl<'a> Engine<'a> {
                 break;
             }
             let (Some(t), Some(fd)) = (t, &dests[k]) else { continue };
-            let r = self.transfer(t.dir.as_raw_fd(), &t.name, from, fd, to.clone(), &t.node, Mode::Move);
+            let r = self.transfer(t.dir.as_fd(), &t.name, from, fd, to.clone(), &t.node, Mode::Move);
             if let Res::Whole(to) = &r {
                 placed[k] = Some(to.clone());
             }
@@ -1121,7 +1068,7 @@ impl<'a> Engine<'a> {
             return self.note(limits::bad_name_error(&to, bad));
         }
         let renamed = top(item).and_then(|t| {
-            let (dir, target) = (t.dir.as_raw_fd(), cstring(name)?);
+            let (dir, target) = (t.dir.as_fd(), cstring(name)?);
             if self.job.ctl().replay().is_some() {
                 return rename_exact(dir, &t.name, dir, &target);
             }
@@ -1148,10 +1095,10 @@ impl<'a> Engine<'a> {
         let mut name = name.to_vec();
         loop {
             let to = dir.join(&name);
-            let made = cstring(&name).and_then(|c| check(unsafe { libc::mkdirat(fd.as_raw_fd(), c.as_ptr(), 0o777) }));
+            let made = cstring(&name).and_then(|c| fs::mkdirat(&fd, &c, FileMode::from_raw_mode(0o777)).map_err(io::Error::from));
             match made {
                 Ok(()) => return self.done.push((to.clone(), to)),
-                Err(e) if e.raw_os_error() == Some(libc::EEXIST) => name = numbered(fd.as_raw_fd(), &name, true, b"", false),
+                Err(e) if e.raw_os_error() == Some(libc::EEXIST) => name = numbered(fd.as_fd(), &name, true, b"", false),
                 Err(e) => return self.fail(&to, &e),
             }
         }
@@ -1176,11 +1123,11 @@ impl<'a> Engine<'a> {
         let mut name = name.to_vec();
         loop {
             let to = dir.join(&name);
-            let made = cstring(&name).and_then(|c| open_at(fd.as_raw_fd(), &c, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL, mode));
+            let made = cstring(&name).and_then(|c| open_at(fd.as_fd(), &c, OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL, mode));
             let file = match made {
                 Ok(f) => std::fs::File::from(f),
                 Err(e) if e.raw_os_error() == Some(libc::EEXIST) => {
-                    name = numbered(fd.as_raw_fd(), &name, false, b"", false);
+                    name = numbered(fd.as_fd(), &name, false, b"", false);
                     continue;
                 }
                 Err(e) => return self.fail(&to, &e),
@@ -1222,11 +1169,11 @@ impl<'a> Engine<'a> {
             let mut name = flit_core::name::link_name_in(target.file_name(), self.lang);
             loop {
                 let to = dest.join(&name);
-                let made = cstring(&name).and_then(|c| check(unsafe { libc::symlinkat(pointer.as_ptr(), fd.as_raw_fd(), c.as_ptr()) }));
+                let made = cstring(&name).and_then(|c| fs::symlinkat(&pointer, &fd, &c).map_err(io::Error::from));
                 match made {
                     Ok(()) => self.done.push((target.clone(), to)),
                     Err(e) if e.raw_os_error() == Some(libc::EEXIST) => {
-                        name = numbered(fd.as_raw_fd(), &name, folder, b"", false);
+                        name = numbered(fd.as_fd(), &name, folder, b"", false);
                         continue;
                     }
                     Err(e) => self.fail(&to, &e),
@@ -1236,7 +1183,7 @@ impl<'a> Engine<'a> {
         }
     }
 
-    fn flatten_dir(&mut self, root_fd: &Parent, root: &FsPath, dfd: RawFd, dir: &FsPath, dev: u64) {
+    fn flatten_dir(&mut self, root_fd: &Parent, root: &FsPath, dfd: BorrowedFd<'_>, dir: &FsPath, dev: u64) {
         let list = match names(dfd) {
             Ok(l) => l,
             Err(e) => return self.fail(dir, &e),
@@ -1258,7 +1205,7 @@ impl<'a> Engine<'a> {
                 self.note(format!("{}: a file system is mounted here, so it was left in place", s.display()));
             } else if node.is_dir() {
                 match open_dir_at(dfd, n) {
-                    Ok(sub) => self.flatten_dir(root_fd, root, sub.as_raw_fd(), &s, dev),
+                    Ok(sub) => self.flatten_dir(root_fd, root, sub.as_fd(), &s, dev),
                     Err(e) => {
                         self.fail(&s, &e);
                         continue;
@@ -1281,7 +1228,7 @@ impl<'a> Engine<'a> {
         let tops = self.tops(dirs);
         let mut total = Tally::default();
         for t in tops.iter().flatten() {
-            self.tally(t.dir.as_raw_fd(), &t.name, &t.node, false, &mut total);
+            self.tally(t.dir.as_fd(), &t.name, &t.node, false, &mut total);
         }
         self.running(total);
         for (d, t) in dirs.iter().zip(&tops) {
@@ -1289,38 +1236,38 @@ impl<'a> Engine<'a> {
                 break;
             }
             let Some(t) = t else { continue };
-            match open_dir_at(t.dir.as_raw_fd(), &t.name) {
+            match open_dir_at(t.dir.as_fd(), &t.name) {
                 Ok(fd) => {
                     let root = Parent::new(fd);
-                    self.flatten_dir(&root, d, root.as_raw_fd(), d, t.node.dev);
+                    self.flatten_dir(&root, d, root.as_fd(), d, t.node.dev);
                 }
                 Err(e) => self.fail(d, &e),
             }
         }
     }
 
-    fn deletion_directory(&self, dir: RawFd, name: &CStr, node: &Node) -> io::Result<OwnedFd> {
-        if !self.bin || node.uid != unsafe { libc::getuid() } || node.mode & 0o700 == 0o700 {
+    fn deletion_directory(&self, dir: BorrowedFd<'_>, name: &CStr, node: &Node) -> io::Result<OwnedFd> {
+        if !self.bin || node.uid != process::getuid().as_raw() || node.mode & 0o700 == 0o700 {
             return open_dir_at(dir, name);
         }
         let mode = (node.mode & 0o7777) | 0o700;
         match open_dir_at(dir, name) {
             Ok(fd) => {
-                check(unsafe { libc::fchmod(fd.as_raw_fd(), mode as libc::mode_t) })?;
+                fs::fchmod(&fd, FileMode::from_raw_mode(mode))?;
                 Ok(fd)
             }
             Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
                 use std::os::unix::fs::PermissionsExt;
-                let held = open_at(dir, name, libc::O_PATH | libc::O_DIRECTORY, 0)?;
-                let fd = held.as_raw_fd();
-                std::fs::set_permissions(format!("/proc/self/fd/{fd}"), std::fs::Permissions::from_mode(mode))?;
+                let held = open_at(dir, name, OFlags::PATH | OFlags::DIRECTORY, 0)?;
+                let fd = held.as_fd();
+                std::fs::set_permissions(format!("/proc/self/fd/{}", fd.as_raw_fd()), std::fs::Permissions::from_mode(mode))?;
                 open_dir_at(fd, c".")
             }
             Err(e) => Err(e),
         }
     }
 
-    fn delete_at(&mut self, dir: RawFd, name: &CStr, path: &FsPath, node: &Node, inventory: Option<&flit_platform::pending::Inventory>) -> bool {
+    fn delete_at(&mut self, dir: BorrowedFd<'_>, name: &CStr, path: &FsPath, node: &Node, inventory: Option<&flit_platform::pending::Inventory>) -> bool {
         if inventory.is_some_and(|list| !list.contains(path, libc::makedev((node.dev >> 32) as u32, node.dev as u32), node.ino)) {
             self.fail(path, &errno(libc::EBUSY));
             return false;
@@ -1330,7 +1277,7 @@ impl<'a> Engine<'a> {
         }
         let before = self.failed;
         if node.is_dir() {
-            match self.deletion_directory(dir, name, node).and_then(|fd| names(fd.as_raw_fd()).map(|l| (fd, l))) {
+            match self.deletion_directory(dir, name, node).and_then(|fd| names(fd.as_fd()).map(|l| (fd, l))) {
                 Ok((fd, list)) => {
                     if self.bin {
                         self.job.update(|p| p.total_items += list.len() as u64);
@@ -1340,10 +1287,10 @@ impl<'a> Engine<'a> {
                             return false;
                         }
                         let p = path.join(n.to_bytes());
-                        match node_at(fd.as_raw_fd(), &n, false) {
+                        match node_at(fd.as_fd(), &n, false) {
                             Ok(child) if child.is_dir() && child.mounted_on(node.dev) => self.note(format!("{}: a file system is mounted here, so it was left in place", p.display())),
                             Ok(child) => {
-                                self.delete_at(fd.as_raw_fd(), &n, &p, &child, inventory);
+                                self.delete_at(fd.as_fd(), &n, &p, &child, inventory);
                             }
                             Err(e) if e.raw_os_error() == Some(libc::ENOENT) => {}
                             Err(e) => self.fail(&p, &e),
@@ -1380,7 +1327,7 @@ impl<'a> Engine<'a> {
                 let top = top.as_ref().filter(|t| !t.node.mounted_on(t.parent_dev) && !self.stopped())?;
                 let (stamp, _) = undo_stamp(path).ok()?;
                 flit_platform::pending::stage_delete(state, path, stamp, false, |_, to| {
-                    let dir = top.dir.as_raw_fd();
+                    let dir = top.dir.as_fd();
                     rename_exact(dir, &top.name, dir, &cstring(to.file_name())?)
                 })
                 .ok()
@@ -1396,7 +1343,7 @@ impl<'a> Engine<'a> {
                 }
                 Some(t) => {
                     let name = stage.as_ref().and_then(|(p, _)| cstring(p.file_name()).ok());
-                    self.tally(t.dir.as_raw_fd(), name.as_deref().unwrap_or(&t.name), &t.node, false, &mut total);
+                    self.tally(t.dir.as_fd(), name.as_deref().unwrap_or(&t.name), &t.node, false, &mut total);
                     true
                 }
                 None => false,
@@ -1406,7 +1353,7 @@ impl<'a> Engine<'a> {
         self.running(total);
         for (((item, t), ok), stage) in items.iter().zip(&tops).zip(allowed).zip(stages) {
             let Some(t) = t.as_ref().filter(|_| ok) else { continue };
-            let dir = t.dir.as_raw_fd();
+            let dir = t.dir.as_fd();
             let deleted = if let Some((path, record)) = stage {
                 let name = match cstring(path.file_name()) {
                     Ok(name) => name,
@@ -1540,7 +1487,8 @@ pub fn start_pending_recovery() {
 
 fn process_is_live(pid: u32) -> bool {
     let Ok(pid) = libc::pid_t::try_from(pid) else { return false };
-    (unsafe { libc::kill(pid, 0) == 0 }) || io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+    let result = process::Pid::from_raw(pid).map_or_else(process::test_kill_current_process_group, process::test_kill_process);
+    result != Err(Errno::SRCH)
 }
 
 fn recover_pending(state: &Path, live: impl Fn(u32) -> bool) {
@@ -1551,7 +1499,7 @@ fn recover_pending(state: &Path, live: impl Fn(u32) -> bool) {
         delete_pending,
         |staged, original, _| {
             let item = top(staged)?;
-            let dir = item.dir.as_raw_fd();
+            let dir = item.dir.as_fd();
             rename_exact(dir, &item.name, dir, &cstring(original.file_name())?)
         },
         |_| Ok(()),
@@ -1574,7 +1522,7 @@ fn delete_pending(path: &FsPath) -> io::Result<()> {
     if item.node.mounted_on(item.parent_dev) {
         return Err(errno(libc::EBUSY));
     }
-    unlink_at(item.dir.as_raw_fd(), &item.name, item.node.is_dir())
+    unlink_at(item.dir.as_fd(), &item.name, item.node.is_dir())
 }
 
 pub(crate) fn delete_payloads(items: Vec<FsPath>, job: &Job) -> OpOutcome {
@@ -1591,7 +1539,7 @@ pub(crate) fn delete_payloads(items: Vec<FsPath>, job: &Job) -> OpOutcome {
         match top(&path) {
             Ok(t) if t.node.mounted_on(t.parent_dev) => engine.fail(&path, &errno(libc::EBUSY)),
             Ok(t) => {
-                if engine.delete_at(t.dir.as_raw_fd(), &t.name, &path, &t.node, None) {
+                if engine.delete_at(t.dir.as_fd(), &t.name, &path, &t.node, None) {
                     engine.done.push((path.clone(), path));
                 }
             }

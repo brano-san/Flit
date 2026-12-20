@@ -75,7 +75,7 @@ fn small_copies_share_a_volume_flush_and_only_report_bytes_after_it() {
     let (mut calls, expected) = (0, 16 * MIB as u64);
     let (confirmed, failures) = volumes.finish_with(|fd| {
         calls += 1;
-        if fd == bad_fd {
+        if fd.as_raw_fd() == bad_fd {
             Err(io::Error::other("flush failed"))
         } else {
             Ok(())

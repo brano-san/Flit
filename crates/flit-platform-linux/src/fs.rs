@@ -3,10 +3,12 @@ use flit_core::path::PathKind;
 use flit_core::provider::Totals;
 use flit_core::{FsError, FsErrorKind, FsPath, ListingBuilder, Meta};
 use flit_platform::Fs;
+use rustix::fs::{self, AtFlags, Mode, OFlags, StatxAttributes, StatxFlags, CWD};
+use rustix::process;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, CString, OsStr};
 use std::io::{self, Read};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -18,50 +20,21 @@ pub(crate) const DENTS_BUFFER: usize = 64 << 10;
 const BATCH: usize = 1024;
 pub const DEEP_LIMIT: usize = 2_000_000;
 const EPOCH_GAP_SECS: i64 = 11_644_473_600;
-const STATX_BASIC_STATS: u32 = 0x7ff;
-const STATX_BTIME: u32 = 0x800;
-const STATX_ATTR_MOUNT_ROOT: u64 = 0x2000;
 const DT_DIR: u8 = 4;
 const DT_LNK: u8 = 10;
 pub const HIDDEN_LIST: &CStr = c".hidden";
 const HIDDEN_LIST_MAX: u64 = 1 << 20;
 
-#[repr(C)]
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stamp {
     pub sec: i64,
     pub nsec: u32,
-    _reserved: i32,
 }
 
 impl Stamp {
     pub fn new(sec: i64, nsec: u32) -> Self {
-        Self { sec, nsec, _reserved: 0 }
+        Self { sec, nsec }
     }
-}
-
-#[repr(C)]
-#[derive(Default)]
-struct Statx {
-    mask: u32,
-    _blksize: u32,
-    attributes: u64,
-    _nlink: u32,
-    uid: u32,
-    gid: u32,
-    mode: u16,
-    _spare0: u16,
-    ino: u64,
-    size: u64,
-    blocks: u64,
-    attributes_mask: u64,
-    atime: Stamp,
-    btime: Stamp,
-    _ctime: Stamp,
-    mtime: Stamp,
-    _rdev: [u32; 2],
-    dev: [u32; 2],
-    _spare2: [u64; 14],
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -118,12 +91,7 @@ pub fn host(p: &FsPath) -> Option<&Path> {
 pub fn rename_local_noreplace(from: &FsPath, to: &FsPath) -> io::Result<()> {
     let host_bytes = |path: &FsPath| cstring(host(path).ok_or(io::ErrorKind::InvalidInput)?.as_os_str().as_bytes());
     let (from, to) = (host_bytes(from)?, host_bytes(to)?);
-    let result = unsafe { libc::syscall(libc::SYS_renameat2, libc::AT_FDCWD, from.as_ptr(), libc::AT_FDCWD, to.as_ptr(), libc::RENAME_NOREPLACE) };
-    if result == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
+    crate::ops::rename_exact(CWD, &from, CWD, &to)
 }
 
 pub fn fs_error(e: &io::Error) -> FsError {
@@ -141,30 +109,42 @@ pub fn cstring(p: &[u8]) -> io::Result<CString> {
     CString::new(p).map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))
 }
 
+pub(crate) fn statfs(probe: &CStr) -> Option<(u32, [i32; 2])> {
+    let st = fs::statfs(probe).ok()?;
+    let fsid: [i32; 2] = unsafe { std::mem::transmute(st.f_fsid) };
+    Some((st.f_type as u32, fsid))
+}
+
 fn dev_of(major: u32, minor: u32) -> u64 {
     (major as u64) << 32 | minor as u64
 }
 
-pub fn node_at(dir: libc::c_int, name: &CStr, follow: bool) -> io::Result<Node> {
-    let nofollow = if follow { 0 } else { libc::AT_SYMLINK_NOFOLLOW };
+pub fn node_at(dir: BorrowedFd<'_>, name: &CStr, follow: bool) -> io::Result<Node> {
+    let nofollow = if follow { AtFlags::empty() } else { AtFlags::SYMLINK_NOFOLLOW };
     if !NO_STATX.load(Ordering::Relaxed) {
-        let mut sx = Statx::default();
-        let r = unsafe { libc::syscall(libc::SYS_statx, dir, name.as_ptr(), nofollow | libc::AT_NO_AUTOMOUNT, STATX_BASIC_STATS | STATX_BTIME, &mut sx as *mut Statx) };
-        if r == 0 {
-            let btime = if sx.mask & STATX_BTIME != 0 { filetime(sx.btime.sec, sx.btime.nsec as i64) } else { 0 };
-            let mount_root = (sx.attributes_mask & STATX_ATTR_MOUNT_ROOT != 0).then_some(sx.attributes & STATX_ATTR_MOUNT_ROOT != 0);
-            return Ok(Node { mode: sx.mode as u32, uid: sx.uid, gid: sx.gid, size: sx.size, dev: dev_of(sx.dev[0], sx.dev[1]), ino: sx.ino, atime: sx.atime, mtime: sx.mtime, btime, mount_root, blocks: sx.blocks });
+        match fs::statx(dir, name, nofollow | AtFlags::NO_AUTOMOUNT, StatxFlags::BASIC_STATS | StatxFlags::BTIME) {
+            Ok(sx) => {
+                let btime = if sx.stx_mask & StatxFlags::BTIME.bits() != 0 { filetime(sx.stx_btime.tv_sec, sx.stx_btime.tv_nsec as i64) } else { 0 };
+                let mount_root = sx.stx_attributes_mask.contains(StatxAttributes::MOUNT_ROOT).then_some(sx.stx_attributes.contains(StatxAttributes::MOUNT_ROOT));
+                return Ok(Node {
+                    mode: sx.stx_mode as u32,
+                    uid: sx.stx_uid,
+                    gid: sx.stx_gid,
+                    size: sx.stx_size,
+                    dev: dev_of(sx.stx_dev_major, sx.stx_dev_minor),
+                    ino: sx.stx_ino,
+                    atime: Stamp::new(sx.stx_atime.tv_sec, sx.stx_atime.tv_nsec),
+                    mtime: Stamp::new(sx.stx_mtime.tv_sec, sx.stx_mtime.tv_nsec),
+                    btime,
+                    mount_root,
+                    blocks: sx.stx_blocks,
+                });
+            }
+            Err(rustix::io::Errno::NOSYS) => NO_STATX.store(true, Ordering::Relaxed),
+            Err(error) => return Err(error.into()),
         }
-        let e = io::Error::last_os_error();
-        if e.raw_os_error() != Some(libc::ENOSYS) {
-            return Err(e);
-        }
-        NO_STATX.store(true, Ordering::Relaxed);
     }
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    if unsafe { libc::fstatat(dir, name.as_ptr(), &mut st, nofollow) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
+    let st = fs::statat(dir, name, nofollow)?;
     Ok(Node {
         mode: st.st_mode,
         uid: st.st_uid,
@@ -189,12 +169,9 @@ impl Identity {
     fn current() -> &'static Self {
         static IDENTITY: std::sync::OnceLock<Identity> = std::sync::OnceLock::new();
         IDENTITY.get_or_init(|| {
-            let count = unsafe { libc::getgroups(0, std::ptr::null_mut()) }.max(0) as usize;
-            let mut groups = vec![0; count];
-            let read = unsafe { libc::getgroups(count as i32, groups.as_mut_ptr()) };
-            groups.truncate(read.max(0) as usize);
-            groups.push(unsafe { libc::getegid() });
-            Identity { uid: unsafe { libc::geteuid() }, groups }
+            let mut groups = process::getgroups().unwrap_or_default();
+            groups.push(process::getegid());
+            Identity { uid: process::geteuid().as_raw(), groups: groups.into_iter().map(|g| g.as_raw()).collect() }
         })
     }
 
@@ -237,16 +214,16 @@ fn to_meta(name: &[u8], node: &Node, target_dir: impl FnOnce() -> bool) -> Meta 
     Meta { size: node.size, modified: filetime(node.mtime.sec, node.mtime.nsec as i64), created: node.btime, attrs }
 }
 
-fn entry_meta(dir: libc::c_int, name: &CStr, d_type: u8) -> Meta {
+fn entry_meta(dir: BorrowedFd<'_>, name: &CStr, d_type: u8) -> Meta {
     entry_meta_at(dir, name, d_type).0
 }
 
-fn entry_meta_at(dir: libc::c_int, name: &CStr, d_type: u8) -> (Meta, i64) {
+fn entry_meta_at(dir: BorrowedFd<'_>, name: &CStr, d_type: u8) -> (Meta, i64) {
     let (meta, accessed, _) = entry_at(dir, name, d_type);
     (meta, accessed)
 }
 
-fn entry_at(dir: libc::c_int, name: &CStr, d_type: u8) -> (Meta, i64, Option<Node>) {
+fn entry_at(dir: BorrowedFd<'_>, name: &CStr, d_type: u8) -> (Meta, i64, Option<Node>) {
     let bytes = name.to_bytes();
     match node_at(dir, name, false) {
         Ok(node) => (to_meta(bytes, &node, || node_at(dir, name, true).is_ok_and(|t| t.is_dir())), filetime(node.atime.sec, node.atime.nsec as i64), Some(node)),
@@ -263,42 +240,35 @@ fn entry_at(dir: libc::c_int, name: &CStr, d_type: u8) -> (Meta, i64, Option<Nod
 
 pub fn stat_path(path: &Path) -> io::Result<Meta> {
     let c = cstring(path.as_os_str().as_bytes())?;
-    let node = node_at(libc::AT_FDCWD, &c, false)?;
+    let node = node_at(CWD, &c, false)?;
     let name = path.file_name().map_or(&b""[..], |n| n.as_bytes());
-    Ok(to_meta(name, &node, || node_at(libc::AT_FDCWD, &c, true).is_ok_and(|t| t.is_dir())))
-}
-
-fn owned(fd: libc::c_int) -> io::Result<OwnedFd> {
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+    Ok(to_meta(name, &node, || node_at(CWD, &c, true).is_ok_and(|t| t.is_dir())))
 }
 
 pub fn open_dir(path: &Path) -> io::Result<OwnedFd> {
     let c = cstring(path.as_os_str().as_bytes())?;
-    owned(unsafe { libc::open(c.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC) })
+    Ok(fs::open(&c, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty())?)
 }
 
-pub fn open_dir_at(dir: libc::c_int, name: &CStr) -> io::Result<OwnedFd> {
-    owned(unsafe { libc::openat(dir, name.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC) })
+pub fn open_dir_at(dir: BorrowedFd<'_>, name: &CStr) -> io::Result<OwnedFd> {
+    open_at(dir, name, OFlags::RDONLY | OFlags::DIRECTORY, 0)
 }
 
-pub fn open_at(dir: libc::c_int, name: &CStr, flags: libc::c_int, mode: libc::mode_t) -> io::Result<OwnedFd> {
-    owned(unsafe { libc::openat(dir, name.as_ptr(), flags | libc::O_NOFOLLOW | libc::O_CLOEXEC, mode as libc::c_uint) })
+pub fn open_at(dir: BorrowedFd<'_>, name: &CStr, flags: OFlags, mode: u32) -> io::Result<OwnedFd> {
+    Ok(fs::openat(dir, name, flags | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::from_raw_mode(mode))?)
 }
 
-pub fn dents(fd: libc::c_int, mut each: impl FnMut(&CStr, u8) -> bool) -> io::Result<()> {
+pub fn dents(fd: BorrowedFd<'_>, mut each: impl FnMut(&CStr, u8) -> bool) -> io::Result<()> {
     dents_ino(fd, |name, d_type, _| each(name, d_type))
 }
 
-pub fn dents_ino(fd: libc::c_int, each: impl FnMut(&CStr, u8, u64) -> bool) -> io::Result<()> {
+pub fn dents_ino(fd: BorrowedFd<'_>, each: impl FnMut(&CStr, u8, u64) -> bool) -> io::Result<()> {
     thread_local! {
         static BUFFER: std::cell::Cell<Vec<u8>> = const { std::cell::Cell::new(Vec::new()) };
     }
     let mut buf = BUFFER.take();
     buf.resize(DENTS_BUFFER, 0);
-    let result = read_dents(fd, &mut buf, each);
+    let result = read_dents(fd.as_raw_fd(), &mut buf, each);
     BUFFER.set(buf);
     result
 }
@@ -320,7 +290,7 @@ fn read_dents(fd: libc::c_int, buf: &mut [u8], mut each: impl FnMut(&CStr, u8, u
     }
 }
 
-pub fn names(fd: libc::c_int) -> io::Result<Vec<CString>> {
+pub fn names(fd: BorrowedFd<'_>) -> io::Result<Vec<CString>> {
     let mut out = Vec::new();
     dents(fd, |name, _| {
         out.push(name.to_owned());
@@ -333,8 +303,8 @@ pub fn parse_hidden_list(text: &[u8]) -> HashSet<Vec<u8>> {
     text.split(|&b| b == b'\n').map(|l| l.strip_suffix(b"\r").unwrap_or(l)).filter(|l| !l.is_empty()).map(<[u8]>::to_vec).collect()
 }
 
-pub fn hidden_list(dir: libc::c_int) -> HashSet<Vec<u8>> {
-    let Ok(fd) = open_at(dir, HIDDEN_LIST, libc::O_RDONLY | libc::O_NONBLOCK, 0) else { return HashSet::new() };
+pub fn hidden_list(dir: BorrowedFd<'_>) -> HashSet<Vec<u8>> {
+    let Ok(fd) = open_at(dir, HIDDEN_LIST, OFlags::RDONLY | OFlags::NONBLOCK, 0) else { return HashSet::new() };
     let file = std::fs::File::from(fd);
     let mut text = Vec::new();
     match file.metadata().is_ok_and(|m| m.is_file()) && file.take(HIDDEN_LIST_MAX).read_to_end(&mut text).is_ok() {
@@ -344,7 +314,7 @@ pub fn hidden_list(dir: libc::c_int) -> HashSet<Vec<u8>> {
 }
 
 pub fn hidden_list_in(dir: &Path) -> HashSet<Vec<u8>> {
-    open_dir(dir).map(|fd| hidden_list(fd.as_raw_fd())).unwrap_or_default()
+    open_dir(dir).map(|fd| hidden_list(fd.as_fd())).unwrap_or_default()
 }
 
 pub fn mark_listed_hidden(meta: &mut Meta, name: &[u8], hidden: &HashSet<Vec<u8>>) {
@@ -367,12 +337,12 @@ fn mount_meta(name: &[u8]) -> Meta {
 fn scan_with_mounts(dir: &Path, points: &[PathBuf], mark_hidden: bool, mut each: impl FnMut(&[u8], Meta) -> bool) -> io::Result<()> {
     let children = crate::mounts::remote_children(dir, points);
     let fd = open_dir(dir)?;
-    let hidden = mark_hidden.then(|| hidden_list(fd.as_raw_fd()));
-    dents(fd.as_raw_fd(), |name, d_type| {
+    let hidden = mark_hidden.then(|| hidden_list(fd.as_fd()));
+    dents(fd.as_fd(), |name, d_type| {
         if flit_platform::pending::is_stage_name(name.to_bytes()) {
             return true;
         }
-        let mut meta = if children.contains(&name.to_bytes()) { mount_meta(name.to_bytes()) } else { entry_meta(fd.as_raw_fd(), name, d_type) };
+        let mut meta = if children.contains(&name.to_bytes()) { mount_meta(name.to_bytes()) } else { entry_meta(fd.as_fd(), name, d_type) };
         if let Some(hidden) = &hidden {
             mark_listed_hidden(&mut meta, name.to_bytes(), hidden);
         }
@@ -408,47 +378,44 @@ fn tree_size(root: &Path, points: &[PathBuf], keep_going: &dyn Fn() -> bool) -> 
     s
 }
 
-pub(crate) fn grown(limit: u64, mut call: impl FnMut(*mut libc::c_void, usize) -> isize) -> io::Result<Vec<u8>> {
+pub(crate) fn grown(limit: u64, query: impl Fn() -> rustix::io::Result<usize>, mut read: impl FnMut(&mut [u8]) -> rustix::io::Result<usize>) -> io::Result<Vec<u8>> {
     for _ in 0..3 {
-        let size = call(std::ptr::null_mut(), 0);
-        if size < 0 {
-            return Err(io::Error::last_os_error());
-        }
+        let size = query()?;
         if size as u64 > limit {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        let mut bytes = vec![0u8; (size as usize).max(1)];
-        let count = call(bytes.as_mut_ptr().cast(), bytes.len());
-        if count < 0 {
-            let error = io::Error::last_os_error();
-            if error.raw_os_error() == Some(libc::ERANGE) {
-                continue;
+        let mut bytes = vec![0u8; size.max(1)];
+        match read(&mut bytes) {
+            Ok(count) if count <= bytes.len() => {
+                bytes.truncate(count);
+                return Ok(bytes);
             }
-            return Err(error);
-        }
-        if count as usize <= bytes.len() {
-            bytes.truncate(count as usize);
-            return Ok(bytes);
+            Ok(_) | Err(rustix::io::Errno::RANGE) => continue,
+            Err(error) => return Err(error.into()),
         }
     }
     Err(io::Error::other(flit_core::i18n::S::PortableMetaChanged.en()))
 }
 
+pub(crate) fn file_xattr(fd: BorrowedFd<'_>, name: &CStr, limit: u64) -> io::Result<Vec<u8>> {
+    grown(limit, || fs::fgetxattr_query(fd, name), |buf| fs::fgetxattr(fd, name, buf))
+}
+
 pub fn xattr(path: &Path, name: &str) -> Option<Vec<u8>> {
     let (p, n) = (cstring(path.as_os_str().as_bytes()).ok()?, CString::new(name).ok()?);
-    grown(65536, |buf, len| unsafe { libc::lgetxattr(p.as_ptr(), n.as_ptr(), buf, len) }).ok()
+    grown(65536, || fs::lgetxattr_query(&p, &n), |buf| fs::lgetxattr(&p, &n, buf)).ok()
 }
 
 pub fn xattr_names(path: &Path) -> Vec<String> {
     let Ok(p) = cstring(path.as_os_str().as_bytes()) else { return Vec::new() };
-    let list = grown(65536, |buf, len| unsafe { libc::llistxattr(p.as_ptr(), buf.cast(), len) }).unwrap_or_default();
+    let list = grown(65536, || fs::llistxattr_query(&p), |buf| fs::llistxattr(&p, buf)).unwrap_or_default();
     list.split(|&b| b == 0).filter(|n| !n.is_empty()).map(|n| String::from_utf8_lossy(n).into_owned()).collect()
 }
 
 const MEASURE_REPORT_EVERY: std::time::Duration = std::time::Duration::from_millis(200);
 
 pub fn measure(items: &[(FsPath, Option<u64>)], keep_going: &dyn Fn() -> bool, report: &mut dyn FnMut(&Totals)) -> Totals {
-    let stat = |p: &[u8], follow: bool| cstring(p).and_then(|c| node_at(libc::AT_FDCWD, &c, follow)).ok();
+    let stat = |p: &[u8], follow: bool| cstring(p).and_then(|c| node_at(CWD, &c, follow)).ok();
     let accessed = items.first().and_then(|(p, _)| stat(p.as_bytes(), true)).map_or(0, |n| filetime(n.atime.sec, n.atime.nsec as i64));
     let mut t = Totals { accessed, ..Totals::default() };
     let mut last = std::time::Instant::now();
@@ -472,13 +439,13 @@ pub fn measure(items: &[(FsPath, Option<u64>)], keep_going: &dyn Fn() -> bool, r
                 return t;
             }
             let Ok(c) = cstring(&dir) else { continue };
-            let Ok(fd) = owned(unsafe { libc::open(c.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC) }) else { continue };
-            let _ = dents(fd.as_raw_fd(), |name, _| {
-                let Ok(n) = node_at(fd.as_raw_fd(), name, false) else { return true };
+            let Ok(fd) = open_dir_at(CWD, &c) else { continue };
+            let _ = dents(fd.as_fd(), |name, _| {
+                let Ok(n) = node_at(fd.as_fd(), name, false) else { return true };
                 if n.is_dir() {
                     t.folders += 1;
                     stack.push(joined(&dir, name.to_bytes()));
-                } else if n.is_link() && node_at(fd.as_raw_fd(), name, true).is_ok_and(|target| target.is_dir()) {
+                } else if n.is_link() && node_at(fd.as_fd(), name, true).is_ok_and(|target| target.is_dir()) {
                     t.folders += 1;
                 } else {
                     t.files += 1;
@@ -521,9 +488,8 @@ pub fn dir_sizes(dir: &Path, items: &[(u32, PathBuf)], keep_going: &(dyn Fn() ->
     });
 }
 
-fn identity(fd: libc::c_int) -> Option<(u64, u64)> {
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    (unsafe { libc::fstat(fd, &mut st) } == 0).then_some((st.st_dev, st.st_ino))
+fn identity(fd: BorrowedFd<'_>) -> Option<(u64, u64)> {
+    fs::fstat(fd).ok().map(|st| (st.st_dev, st.st_ino))
 }
 
 fn joined(dir: &[u8], name: &[u8]) -> Vec<u8> {
@@ -549,7 +515,7 @@ pub fn read_deep(root: &Path, b: &mut ListingBuilder<'_>, walls: &HashMap<Vec<u8
     if walled(base, walls) {
         return;
     }
-    let Some(top) = open_dir(root).ok().and_then(|fd| identity(fd.as_raw_fd())) else { return };
+    let Some(top) = open_dir(root).ok().and_then(|fd| identity(fd.as_fd())) else { return };
     let mut seen = HashSet::from([top]);
     let l = &b.listing;
     let mut stack: Vec<Vec<u8>> = (0..l.len() as u32).filter(|&i| l.entries[i as usize].attrs & (attr::DIR | attr::LINK | attr::NESTED) == attr::DIR).map(|i| l.name(i).to_vec()).collect();
@@ -562,16 +528,16 @@ pub fn read_deep(root: &Path, b: &mut ListingBuilder<'_>, walls: &HashMap<Vec<u8
             continue;
         }
         let Ok(fd) = open_dir(Path::new(OsStr::from_bytes(&abs))) else { continue };
-        if !identity(fd.as_raw_fd()).is_some_and(|id| seen.insert(id)) {
+        if !identity(fd.as_fd()).is_some_and(|id| seen.insert(id)) {
             continue;
         }
         let mut n = 0usize;
-        let hidden = hidden_list(fd.as_raw_fd());
-        let _ = dents(fd.as_raw_fd(), |name, d_type| {
+        let hidden = hidden_list(fd.as_fd());
+        let _ = dents(fd.as_fd(), |name, d_type| {
             if b.listing.len() >= limit {
                 return false;
             }
-            let (mut meta, accessed) = if matches!(d_type, DT_DIR | 0) && walls.get(&joined(&abs, name.to_bytes())) == Some(&true) { (mount_meta(name.to_bytes()), 0) } else { entry_meta_at(fd.as_raw_fd(), name, d_type) };
+            let (mut meta, accessed) = if matches!(d_type, DT_DIR | 0) && walls.get(&joined(&abs, name.to_bytes())) == Some(&true) { (mount_meta(name.to_bytes()), 0) } else { entry_meta_at(fd.as_fd(), name, d_type) };
             mark_listed_hidden(&mut meta, name.to_bytes(), &hidden);
             b.push_nested(name.to_bytes(), meta, accessed, &rel);
             if meta.attrs & (attr::DIR | attr::LINK) == attr::DIR {
@@ -593,20 +559,20 @@ impl Fs for LinuxFs {
         let path = host(dir).ok_or(FsError { kind: FsErrorKind::Unavailable, code: 0 })?;
         let mut n = 0usize;
         let fd = open_dir(path).map_err(|e| fs_error(&e))?;
-        let tagged = out.wants_ids().then(|| crate::tags::dir_volume(fd.as_raw_fd(), path)).flatten().and_then(|(dev, volume)| {
+        let tagged = out.wants_ids().then(|| crate::tags::dir_volume(fd.as_fd(), path)).flatten().and_then(|(dev, volume)| {
             out.set_volume(volume);
             Some((dev, out.tagging()?))
         });
-        let hidden = hidden_list(fd.as_raw_fd());
+        let hidden = hidden_list(fd.as_fd());
         let points = crate::mounts::read_remote_points();
         let children = crate::mounts::remote_children(path, &points);
         let launchers = out.wants_labels().then(|| (crate::desktop::data_dirs(), flit_core::i18n::lang().code(), std::env::var("LANG").unwrap_or_default()));
-        dents(fd.as_raw_fd(), |name, d_type| {
-            let (mut meta, accessed, node) = if children.contains(&name.to_bytes()) { (mount_meta(name.to_bytes()), 0, None) } else { entry_at(fd.as_raw_fd(), name, d_type) };
+        dents(fd.as_fd(), |name, d_type| {
+            let (mut meta, accessed, node) = if children.contains(&name.to_bytes()) { (mount_meta(name.to_bytes()), 0, None) } else { entry_at(fd.as_fd(), name, d_type) };
             mark_listed_hidden(&mut meta, name.to_bytes(), &hidden);
             let candidate = |n: &Node| tagged.as_ref().is_some_and(|(dev, (tags, volume))| *dev == n.dev && tags.may_tag(*volume, n.ino as u32));
             match node.filter(candidate) {
-                Some(n) => out.push_id(name.to_bytes(), meta, crate::tags::entry_id(fd.as_raw_fd(), name, &n)),
+                Some(n) => out.push_id(name.to_bytes(), meta, crate::tags::entry_id(fd.as_fd(), name, &n)),
                 None => out.push(name.to_bytes(), meta),
             }
             out.set_accessed(accessed);
@@ -652,7 +618,7 @@ impl Fs for LinuxFs {
 
     fn operation_meta(&self, path: &FsPath) -> Option<Meta> {
         let name = cstring(host(path)?.as_os_str().as_bytes()).ok()?;
-        node_at(libc::AT_FDCWD, &name, false).ok().map(|n| n.meta(path.file_name()))
+        node_at(CWD, &name, false).ok().map(|n| n.meta(path.file_name()))
     }
 
     fn read_background_dir(&self, dir: &FsPath, out: &mut ListingBuilder<'_>) -> Result<(), FsError> {
@@ -715,8 +681,8 @@ mod tests;
 
 pub fn space_entries(dir: &FsPath, mut visit: impl FnMut(&[u8], bool, u64, u64) -> bool) -> io::Result<bool> {
     let path = host(dir).ok_or(io::ErrorKind::InvalidInput)?;
-    let fd = open_dir_at(libc::AT_FDCWD, &cstring(path.as_os_str().as_bytes())?)?;
-    let fd = fd.as_raw_fd();
+    let fd = open_dir_at(CWD, &cstring(path.as_os_str().as_bytes())?)?;
+    let fd = fd.as_fd();
     let dev = node_at(fd, c".", false)?.dev;
     let mut complete = true;
     dents(fd, |name, ty| {

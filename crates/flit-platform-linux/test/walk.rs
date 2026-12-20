@@ -342,7 +342,7 @@ fn indexing_a_parent_leaves_automount_entries_out_of_the_job_queue() {
     std::fs::create_dir(&mount).unwrap();
     t.file("local", 1);
     let fd = open_dir(t.path()).unwrap();
-    let top = node_at(fd.as_raw_fd(), c".", false).unwrap();
+    let top = node_at(fd.as_fd(), c".", false).unwrap();
     let mut children = Vec::new();
     let batch = read_dir(&Job { dir: t.path().to_owned(), id: top.ino, modified: 0 }, top.dev, &mut children, &[mount]);
     assert!(children.is_empty());

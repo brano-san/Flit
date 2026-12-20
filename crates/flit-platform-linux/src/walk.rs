@@ -8,7 +8,7 @@ use flit_search::index::{Checkpoint, IndexRecord, IndexSink};
 use flit_search::proto::{VolumeInfo, VolumeState};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
-use std::os::fd::AsRawFd;
+use std::os::fd::AsFd;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -187,7 +187,7 @@ fn read_dir(job: &Job, dev: u64, subdirs: &mut Vec<Job>, remote: &[PathBuf]) -> 
     }
     let children = mounts::remote_children(&job.dir, remote);
     let Ok(dir) = open_dir(&job.dir) else { return batch };
-    let fd = dir.as_raw_fd();
+    let fd = dir.as_fd();
     let _ = dents(fd, |name, _| {
         if children.contains(&name.to_bytes()) {
             return true;
@@ -216,7 +216,7 @@ fn walk_with<S: IndexSink>(root: &Path, sink: &mut S, tree: &mut Tree, throttle:
     let _idle = crate::io_priority::IdleIo::enter();
     let fail = |e: std::io::Error| PlatformError::from_io(&e, format!("cannot open {}: {e}", root.display()));
     let dir = open_dir(root).map_err(fail)?;
-    let top = node_at(dir.as_raw_fd(), c".", false).map_err(fail)?;
+    let top = node_at(dir.as_fd(), c".", false).map_err(fail)?;
     sink.upsert(&IndexRecord { id: top.ino, parent: top.ino, name: b".", size: 0, modified: 0, attrs: attr::DIR });
     drop(dir);
     tree.dev = top.dev;
@@ -267,11 +267,7 @@ fn volume_key(m: &Mount, uuids: &HashMap<PathBuf, String>) -> Option<String> {
         return Some(uuid);
     }
     let c = std::ffi::CString::new(m.point.clone()).ok()?;
-    let mut st: libc::statfs = unsafe { std::mem::zeroed() };
-    if unsafe { libc::statfs(c.as_ptr(), &mut st) } != 0 {
-        return None;
-    }
-    let id: [libc::c_int; 2] = unsafe { std::mem::transmute(st.f_fsid) };
+    let (_, id) = crate::fs::statfs(&c)?;
     (id != [0, 0]).then(|| format!("fsid-{:08x}{:08x}", id[0] as u32, id[1] as u32))
 }
 

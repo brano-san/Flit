@@ -468,30 +468,41 @@ fn truncated_directory_records_are_not_eof() {
 
 #[test]
 fn empty_attributes_can_grow_before_the_read() {
-    let mut calls = 0;
-    let value = grown(8, |buf, len| {
-        calls += 1;
-        match calls {
-            1 => 0,
-            2 => {
-                assert_eq!(len, 1);
-                unsafe {
-                    *libc::__errno_location() = libc::ERANGE;
-                }
-                -1
+    let size = std::cell::Cell::new(0);
+    let value = grown(
+        8,
+        || Ok(size.get()),
+        |buf| {
+            if size.get() == 0 {
+                assert_eq!(buf.len(), 1);
+                size.set(2);
+                return Err(rustix::io::Errno::RANGE);
             }
-            3 => 2,
-            _ => {
-                assert_eq!(len, 2);
-                unsafe {
-                    buf.cast::<u8>().write_bytes(7, 2);
-                }
-                2
-            }
-        }
-    })
+            assert_eq!(buf.len(), 2);
+            buf.fill(7);
+            Ok(2)
+        },
+    )
     .unwrap();
     assert_eq!(value, [7, 7]);
-    assert!(grown(8, |_, _| 0).unwrap().is_empty());
-    assert!(grown(1, |_, _| 2).is_err());
+    assert!(grown(8, || Ok(0), |_| Ok(0)).unwrap().is_empty());
+    assert!(grown(1, || Ok(2), |_| Ok(0)).is_err());
+}
+
+#[test]
+fn attribute_growth_retries_only_range_errors_and_stops_after_three_reads() {
+    let mut reads = 0;
+    let err = grown(
+        8,
+        || Ok(1),
+        |_| {
+            reads += 1;
+            Err(rustix::io::Errno::RANGE)
+        },
+    )
+    .unwrap_err();
+    assert_eq!(reads, 3);
+    assert_eq!(err.kind(), io::ErrorKind::Other);
+    let error = grown(8, || Ok(1), |_| Err(rustix::io::Errno::ACCESS)).unwrap_err();
+    assert_eq!(error.raw_os_error(), Some(libc::EACCES));
 }
