@@ -52,7 +52,11 @@ pub fn read(root: &FsPath, filter: &Filter, cancelled: &dyn Fn() -> bool) -> Res
             return Err(Error::Failed(S::DiskChangesJournalUnavailable.en().into()));
         };
         let after = i64::from_le_bytes(*cursor);
-        for record in crate::mft::usn_records(records).take_while(|r| r.usn < journal.NextUsn) {
+        for record in crate::mft::usn_records(records) {
+            let record = record.map_err(|()| Error::Failed(S::DiskChangesJournalUnavailable.en().into()))?;
+            if record.usn >= journal.NextUsn {
+                break;
+            }
             reports.push(&record);
         }
         if after <= next {

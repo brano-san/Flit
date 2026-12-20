@@ -141,6 +141,7 @@ impl App {
             return;
         }
         self.settings.metadata_ads = on;
+        self.invalidate_search();
         for tab in &mut self.tabs.items {
             tab.props.invalidate();
         }

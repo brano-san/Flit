@@ -1078,3 +1078,11 @@ fn replacing_with_a_shorter_split_set_removes_only_contiguous_old_volumes() {
     zip.by_name("data").unwrap().read_to_end(&mut data).unwrap();
     assert_eq!(data, vec![1; 90000]);
 }
+
+#[test]
+fn growing_zip_inputs_resume_full_chunks_after_the_eof_probe() {
+    use crate::pzip::piece_size;
+    assert_eq!(piece_size(5, 5), 1);
+    assert_eq!(piece_size(5, 6), piece_size(u64::MAX, 0));
+    assert!(piece_size(5, 6) > 1024);
+}

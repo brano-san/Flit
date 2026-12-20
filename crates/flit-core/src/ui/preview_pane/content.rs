@@ -31,11 +31,11 @@ impl App {
         }
     }
 
-    fn selection_types(&self) -> (Vec<(String, usize)>, usize, usize) {
+    fn selection_types(&self) -> (Vec<SelectionType>, usize, usize) {
         let t = self.tab();
         let Some(v) = t.view.as_ref() else { return (Vec::new(), 0, 0) };
         let l = v.listing();
-        let mut counts: FxHashMap<Vec<u8>, usize> = FxHashMap::default();
+        let mut counts: FxHashMap<name::FoldedExt, usize> = FxHashMap::default();
         let (mut dirs, mut files) = (0, 0);
         for i in v.selected() {
             let dir = l.entries[i as usize].is_dir();
@@ -43,12 +43,14 @@ impl App {
                 dirs += 1;
             } else {
                 files += 1;
+                *counts.entry(name::fold_ext(l.ext(i))).or_default() += 1;
             }
-            let key = if dir { Vec::new() } else { l.ext(i).to_ascii_lowercase() };
-            *counts.entry(key).or_default() += 1;
         }
-        let mut out: Vec<(String, usize)> = counts.into_iter().map(|(ext, n)| (self.ext_type_label(&ext, ext.is_empty() && dirs > 0 && n <= dirs), n)).collect();
-        out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let mut out: Vec<SelectionType> = counts.into_iter().map(|(ext, count)| SelectionType { label: self.ext_type_label(&ext, false), count, dir: false }).collect();
+        if dirs > 0 {
+            out.push(SelectionType { label: self.ext_type_label(&[], true), count: dirs, dir: true });
+        }
+        out.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.label.cmp(&b.label)));
         (out, dirs, files)
     }
 
@@ -122,7 +124,13 @@ impl App {
     pub(in crate::ui) fn sync_preview(&mut self, now: Instant, max_texture_size: u32) {
         let shown = self.preview.state.visible && !self.search.active && !self.on_home();
         let subject = if shown { self.subject() } else { None };
-        let key = subject.as_ref().map_or(0, Subject::key);
+        let key = subject.as_ref().map_or(0, |subject| {
+            if subject.many.is_none() {
+                return subject.key();
+            }
+            let tab = self.tab();
+            hash::hash(&(subject.key(), tab.id, tab.view.as_ref().map(|view| view.selection_rev())))
+        });
         let wants_props = shown && self.preview.look.card && self.preview.state.details;
         let props_key = if wants_props { key } else { 0 };
         if props_key != self.preview.props_key {

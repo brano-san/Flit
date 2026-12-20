@@ -343,3 +343,15 @@ fn store_identity_disables_automatic_and_manual_manifest_fetches() {
     let current = UpdateEvent::Checked { manual: true, found: Ok(None) };
     assert_eq!(check_request(true, unpackaged, || current.clone()), Some(current));
 }
+
+#[test]
+fn failed_restore_reports_the_surviving_backup() {
+    let t = temp("restore-blocked");
+    let old = t.0.join("a.old");
+    let live = t.0.join("a");
+    fs::write(&old, b"original").unwrap();
+    fs::create_dir(&live).unwrap();
+    let error = restore_backup(&old, &live).unwrap_err();
+    assert!(error.to_string().contains(&old.display().to_string()));
+    assert_eq!(fs::read(old).unwrap(), b"original");
+}

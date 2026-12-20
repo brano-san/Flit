@@ -252,15 +252,27 @@ fn owned_pidl_name(pidl: *mut ITEMIDLIST) -> Option<String> {
     name
 }
 
-pub(crate) fn navigation_target(url: &VARIANT) -> Option<String> {
+pub(crate) fn navigation_target(mut url: &VARIANT) -> Option<String> {
+    for _ in 0..8 {
+        if url.vt() != VARENUM(VT_BYREF.0 | VT_VARIANT.0) {
+            break;
+        }
+        url = unsafe { url.Anonymous.Anonymous.Anonymous.pvarVal.as_ref()? };
+    }
     match url.vt() {
-        v if v == VARENUM(VT_BYREF.0 | VT_VARIANT.0) => navigation_target(unsafe { url.Anonymous.Anonymous.Anonymous.pvarVal.as_ref()? }),
         VT_BSTR => BSTR::try_from(url).ok().map(|s| s.display().to_string()).filter(|s| !s.is_empty()),
         v if v == VARENUM(VT_ARRAY.0 | VT_UI1.0) => {
             let len = unsafe { VariantGetElementCount(url) };
+            if len > 1 << 20 {
+                return None;
+            }
             let mut pidl = vec![0u8; len as usize + 2];
             unsafe { VariantToBuffer(url, pidl.as_mut_ptr().cast(), len) }.ok()?;
-            pidl_name(pidl.as_ptr().cast())
+            let chain = crate::transfer::pidl_at(&pidl, 0)?;
+            if chain.len() != len as usize && chain.len() != pidl.len() {
+                return None;
+            }
+            pidl_name(chain.as_ptr().cast())
         }
         VT_I2 | VT_I4 | VT_INT | VT_UI2 | VT_UI4 | VT_UINT => {
             let csidl = unsafe { VariantToInt32(url) }.ok()?;

@@ -78,6 +78,7 @@ pub struct D3dRenderer {
     instances: ID3D11Buffer,
     capacity: usize,
     globals: ID3D11Buffer,
+    atlas_size: u32,
     atlas: ID3D11Texture2D,
     atlas_srv: ID3D11ShaderResourceView,
     thumbs: Option<(ID3D11Texture2D, ID3D11ShaderResourceView)>,
@@ -114,10 +115,22 @@ fn texture(device: &ID3D11Device, size: u32) -> Result<(ID3D11Texture2D, ID3D11S
     }
 }
 
-fn update(ctx: &ID3D11DeviceContext, tex: &ID3D11Texture2D, slot: Slot, rgba: &[u8]) {
+fn upload_pitch(slot: Slot, (width, height): (u32, u32), len: usize) -> Option<u32> {
+    if slot.w == 0 || slot.h == 0 || slot.x.checked_add(slot.w)? > width || slot.y.checked_add(slot.h)? > height {
+        return None;
+    }
+    let pitch = slot.w.checked_mul(4)?;
+    ((pitch as usize).checked_mul(slot.h as usize)? <= len).then_some(pitch)
+}
+
+fn update(ctx: &ID3D11DeviceContext, tex: &ID3D11Texture2D, size: (u32, u32), slot: Slot, rgba: &[u8]) {
+    let Some(pitch) = upload_pitch(slot, size, rgba.len()) else {
+        tracing::warn!("invalid texture upload");
+        return;
+    };
     let b = D3D11_BOX { left: slot.x, top: slot.y, front: 0, right: slot.x + slot.w, bottom: slot.y + slot.h, back: 1 };
     unsafe {
-        ctx.UpdateSubresource(tex, 0, Some(&b), rgba.as_ptr().cast(), slot.w * 4, 0);
+        ctx.UpdateSubresource(tex, 0, Some(&b), rgba.as_ptr().cast(), pitch, 0);
     }
 }
 
@@ -241,7 +254,7 @@ impl D3dRenderer {
             present.sync.waited.set(false);
         }
         tracing::info!(warp = dev.warp, "renderer ready");
-        Ok(Self { dev: dev.gpu.clone(), present, rtv, instances, capacity, globals, atlas, atlas_srv, thumbs: None, preview: None, backdrop: None, size })
+        Ok(Self { dev: dev.gpu.clone(), present, rtv, instances, capacity, globals, atlas_size, atlas, atlas_srv, thumbs: None, preview: None, backdrop: None, size })
     }
 
     pub fn offscreen(dev: &D3dDevice, (w, h): (u32, u32), atlas_size: u32) -> Result<Self, PlatformError> {
@@ -526,7 +539,7 @@ impl Renderer for D3dRenderer {
     }
 
     fn upload(&mut self, slot: Slot, rgba: &[u8]) {
-        update(&self.dev.ctx, &self.atlas, slot, rgba);
+        update(&self.dev.ctx, &self.atlas, (self.atlas_size, self.atlas_size), slot, rgba);
     }
 
     fn max_texture_size(&self) -> u32 {
@@ -541,7 +554,7 @@ impl Renderer for D3dRenderer {
             }
         }
         if let Some((tex, _)) = &self.thumbs {
-            update(&self.dev.ctx, tex, slot, rgba);
+            update(&self.dev.ctx, tex, (THUMB_ATLAS, THUMB_ATLAS), slot, rgba);
         }
     }
 
@@ -589,7 +602,7 @@ impl D3dRenderer {
             let tex = tex?;
             self.dev.device.CreateShaderResourceView(&tex, None, Some(&mut srv)).ok()?;
             if mipmaps {
-                update(&self.dev.ctx, &tex, Slot { x: 0, y: 0, w: b.width, h: b.height }, &b.rgba);
+                update(&self.dev.ctx, &tex, (b.width, b.height), Slot { x: 0, y: 0, w: b.width, h: b.height }, &b.rgba);
                 self.dev.ctx.GenerateMips(srv.as_ref()?);
             }
         }

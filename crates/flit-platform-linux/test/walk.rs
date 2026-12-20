@@ -348,3 +348,18 @@ fn indexing_a_parent_leaves_automount_entries_out_of_the_job_queue() {
     assert!(children.is_empty());
     assert_eq!(batch.names, b"local");
 }
+
+#[test]
+fn explicit_walk_stays_on_requested_roots() {
+    use flit_platform::IndexPlatform;
+    let t = Temp::new("explicit");
+    put(&t, r"a\b/file", 1);
+    put(&t, "other/file", 2);
+    put(&t, "outside/file", 3);
+    let a = t.path().join(r"a\b").display().to_string();
+    let b = t.path().join("other").display().to_string();
+    let mut index = crate::LinuxIndex::walk_source(&[a.clone(), b.clone(), format!("{a}/.")]).unwrap();
+    assert!(!index.refresh());
+    assert_eq!(index.volumes().unwrap().into_iter().map(|v| v.id).collect::<Vec<_>>(), [a, b]);
+    assert!(crate::LinuxIndex::walk_source(&["relative".into()]).is_err());
+}

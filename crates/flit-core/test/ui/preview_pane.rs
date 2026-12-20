@@ -2589,3 +2589,29 @@ fn html_link_has_an_inert_address_tip_and_text_zooms() {
     let font = run_font(&d.runs[0], Block::Body, 1.0, crate::ui::options::mono_px(a.settings.opts.inspector_size));
     assert!(font.px() > 13.0);
 }
+
+#[test]
+fn equally_sized_selections_refresh_the_inspector() {
+    let mut a = listing_fixture((1200, 700), 1.0, [("a.jpg", 0), ("b.JPG", 0), ("x.txt", 0), ("y.txt", 0)]);
+    a.set_pane_state(PaneState { visible: true, ..Default::default() });
+    select(&mut a, "a.jpg");
+    let v = a.tab_mut().view.as_mut().unwrap();
+    let next = v.find(b"b.JPG").unwrap();
+    v.set_selected(next, true);
+    frame(&mut a);
+    let first = a.preview.types.clone();
+    assert_eq!(first.len(), 1);
+    a.tab_mut().view.as_mut().unwrap().invert_selection();
+    frame(&mut a);
+    assert_ne!(a.preview.types, first);
+    assert_eq!(a.preview.types[0].count, 2);
+}
+#[test]
+fn folders_and_extensionless_files_have_distinct_types() {
+    let mut a = listing_fixture((1200, 700), 1.0, [("dir", attr::DIR), ("README", 0)]);
+    a.set_pane_state(PaneState { visible: true, ..Default::default() });
+    press(&mut a, Key::Char('A'), Mods { ctrl: true, ..Mods::default() });
+    frame(&mut a);
+    assert_eq!(a.preview.types.len(), 2);
+    assert_ne!(a.preview.types[0].dir, a.preview.types[1].dir);
+}

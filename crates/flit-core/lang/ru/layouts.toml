@@ -10,6 +10,7 @@ tree = "Дерево"
 icons_m = "Значки M"
 icons_l = "Значки L"
 icons_xl = "Значки XL"
+thumbnails_clear_failed = "Не удалось очистить кэш миниатюр: {error}"
 
 [rules]
 network = "Вид сетевых папок"

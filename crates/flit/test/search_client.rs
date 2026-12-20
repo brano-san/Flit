@@ -116,7 +116,7 @@ fn disabled_tags_block_direct_and_portable_queries() {
     for text in ["tag:important", "portable-tag:travel", "ext:txt OR tag:important"] {
         w.request(7, window_search(1), SearchRequest::Query { gen: 1, text: text.into(), conditions: Vec::new(), sort: SearchSort::default(), scope: SearchScope::All, paths: Default::default() });
         let result: Vec<_> = events.try_iter().map(|(_, ev)| ev).collect();
-        assert_eq!(result, [SearchEvent::Done { gen: 1, total: 0, version: 0 }, SearchEvent::QueryError { gen: 1, message: S::ErrorsTagsDisabled.t().into() }]);
+        assert_eq!(result, [SearchEvent::QueryError { gen: 1, message: S::ErrorsTagsDisabled.t().into() }]);
         assert!(w.links.is_empty());
     }
 }
@@ -140,7 +140,7 @@ fn tag_queries_are_answered_from_the_tag_store_and_follow_its_changes() {
     assert_eq!(got(&events)[0], SearchEvent::Done { gen: 1, total: 2, version: 2 });
     latest.generation.store(2, Ordering::Release);
     w.request(7, latest.clone(), SearchRequest::Query { gen: 2, text: "tag:Nope".into(), conditions: Vec::new(), sort: SearchSort::default(), scope: SearchScope::All, paths: Default::default() });
-    assert_eq!(got(&events), [SearchEvent::Error { message: "No tag named \"Nope\"".into() }, SearchEvent::Done { gen: 2, total: 0, version: 0 }]);
+    assert_eq!(got(&events), [SearchEvent::QueryError { gen: 2, message: "No tag named \"Nope\"".into() }]);
     w.request(7, latest, SearchRequest::Close);
     assert!(w.hits.is_empty() && w.links.is_empty());
 }
@@ -188,7 +188,7 @@ fn walk_scopes_stream_found_events_and_serve_rows() {
     let Ok(Cmd::Finished(3, 1)) = w.rx.recv_timeout(Duration::from_secs(10)) else { panic!("the walk did not finish") };
     w.publish(3, 1);
     let got: Vec<SearchEvent> = events.try_iter().map(|(_, e)| e).collect();
-    assert_eq!(got[0], SearchEvent::Found { gen: 1, total: 2, folders: 2, done: true, source: SearchSource::Walk });
+    assert_eq!(got[0], SearchEvent::Found { gen: 1, total: 2, folders: 2, done: true, source: SearchSource::Walk, warning: None });
     let SearchEvent::Rows { rows, .. } = &got[1] else { panic!("{got:?}") };
     assert_eq!(rows.iter().map(|r| r.name.as_slice()).collect::<Vec<_>>(), [b"one.txt".as_slice(), b"two.txt"]);
     w.request(3, latest.clone(), SearchRequest::Rows { gen: 1, from: 1, to: 64 });
@@ -573,4 +573,27 @@ fn background_settings_disable_indexing_before_the_first_window_search() {
     worker.run();
     assert!(!worker.indexing && worker.links.is_empty() && worker.local.is_none());
     assert_eq!(client.events.try_iter().collect::<Vec<_>>(), [(7, SearchEvent::Status { backend: SearchBackend::Off, volumes: Vec::new(), note: None }), (7, SearchEvent::Done { gen: 1, total: 0, version: 0 })]);
+}
+
+#[test]
+fn portable_search_failures_are_terminal_and_versioned() {
+    let (me, rx) = unbounded();
+    let (out, events) = unbounded();
+    let mut w = Worker::<crate::P>::new(rx, me, out, Arc::new(|| {}), 0, tag_cell(&[]));
+    for portable in [false, true] {
+        w.portable = portable;
+        w.request(7, window_search(2), SearchRequest::Query { gen: 2, text: "portable-tag:travel".into(), conditions: Vec::new(), sort: SearchSort::default(), scope: SearchScope::All, paths: Default::default() });
+        assert!(matches!(events.try_iter().collect::<Vec<_>>().as_slice(), [(7, SearchEvent::QueryError { gen: 2, .. })]));
+    }
+}
+
+#[test]
+fn unix_tag_scope_respects_case_and_literal_backslashes() {
+    let (me, rx) = unbounded();
+    let (out, events) = unbounded();
+    let cell = tag_cell(&["/Foo/sub/a", "/foo/b", r"/Foo\other/c", "/Foobar/d"]);
+    let mut w = Worker::<crate::P>::new(rx, me, out, Arc::new(|| {}), 0, cell);
+    let scope = SearchScope::Walk(flit_core::Location::parse("/Foo").unwrap());
+    w.request(1, window_search(1), SearchRequest::Query { gen: 1, text: "tag:".into(), conditions: Vec::new(), sort: SearchSort::default(), scope, paths: Default::default() });
+    assert!(matches!(events.try_recv(), Ok((1, SearchEvent::Done { total: 1, .. }))));
 }

@@ -21,11 +21,6 @@ impl Hit {
     pub fn new(row: SearchRow) -> Self {
         Self { lower_name: lowercase(&row.name), lower_dir: lowercase(&row.dir), row }
     }
-
-    pub fn within(&self, lower_folder: &[u8]) -> bool {
-        let d = &self.lower_dir;
-        d.starts_with(lower_folder) && (d.len() == lower_folder.len() || lower_folder.ends_with(b"\\") || lower_folder.ends_with(b"/") || matches!(d[lower_folder.len()], b'\\' | b'/'))
-    }
 }
 
 #[derive(Default)]

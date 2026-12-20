@@ -102,12 +102,12 @@ pub(super) unsafe fn handle<H: WindowHandler<Win32>>(s: &Node<H>, hwnd: HWND, ms
     };
     match msg {
         WM_NCCALCSIZE if wp.0 != 0 => {
-            let p = &mut *(lp.0 as *mut NCCALCSIZE_PARAMS);
-            let top = p.rgrc[0].top;
+            let p = lp.0 as *mut NCCALCSIZE_PARAMS;
+            let top = (*p).rgrc[0].top;
             let r = DefWindowProcW(hwnd, msg, wp, lp);
-            p.rgrc[0].top = top;
+            (*p).rgrc[0].top = top;
             if IsZoomed(hwnd).as_bool() && w.mode.get() != Mode::Full {
-                p.rgrc[0].top += frame_thickness(w.dpi.get());
+                (*p).rgrc[0].top += frame_thickness(w.dpi.get());
             }
             Some(r)
         }

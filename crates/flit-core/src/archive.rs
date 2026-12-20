@@ -365,8 +365,16 @@ const REMEMBERED: usize = 256;
 
 static MEMORY: Mutex<Vec<Remembered>> = Mutex::new(Vec::new());
 
+pub fn cache_key(archive: &FsPath) -> Vec<u8> {
+    if archive.case_sensitive() {
+        archive.as_bytes().to_vec()
+    } else {
+        archive.as_bytes().to_ascii_lowercase()
+    }
+}
+
 fn with<R>(archive: &FsPath, f: impl FnOnce(&mut Remembered) -> R) -> R {
-    let key = archive.as_bytes().to_ascii_lowercase();
+    let key = cache_key(archive);
     let mut all = MEMORY.lock().unwrap_or_else(|e| e.into_inner());
     let i = match all.iter().position(|r| r.key == key) {
         Some(i) => i,

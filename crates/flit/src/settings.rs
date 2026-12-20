@@ -23,6 +23,7 @@ pub enum Job {
     DiskChanges(WindowId, u64, flit_core::disk_changes::Request),
     BackupImport(WindowId, Box<settings::ImportPlan>, String),
     CacheSize,
+    ClearCache(WindowId),
     CacheLimit(u32),
     Integrate(bool),
     RaiseWatchLimit(fn() -> WatchLimit),
@@ -61,6 +62,7 @@ pub enum Reply {
         modified: i64,
     },
     CacheUsed(u64),
+    CacheCleared(WindowId, Option<u64>, Option<String>),
     IntegrationFailed(bool, String),
     WatchLimit(WatchLimit),
     SystemChanges(crate::system_changes::Reply),
@@ -263,6 +265,14 @@ fn work<P: ProfilePlatform>(path: Option<PathBuf>, cache: Option<Arc<Mutex<Thumb
                     }
                 }
                 Job::BackupImport(id, plan, text) => reply(Reply::ImportBackedUp(id, plan, backup_import(path.as_deref(), &last, &text))),
+                Job::ClearCache(id) => {
+                    let (used, error) = cache.as_ref().map_or((None, None), |cache| {
+                        let mut cache = locked(cache);
+                        let error = cache.clear().err().map(|e| e.to_string());
+                        (Some(cache.used()), error)
+                    });
+                    reply(Reply::CacheCleared(id, used, error));
+                }
                 Job::CacheSize => {
                     if let Some(c) = &cache {
                         let used = locked(c).used();

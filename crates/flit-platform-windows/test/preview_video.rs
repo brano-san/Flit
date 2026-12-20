@@ -58,7 +58,7 @@ fn capture_window_lies_outside_the_virtual_desktop() {
 impl TestWindow {
     unsafe fn new() -> Self {
         let class = w!("FlitPreviewVideoTest");
-        register(class, Some(host_proc));
+        register(class, Some(host_proc)).unwrap();
         Self(CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, class, class, WS_POPUP | WS_VISIBLE, test_window_x(), 0, WIDTH as i32, HEIGHT as i32, None, None, Some(hinst()), None).unwrap())
     }
 }

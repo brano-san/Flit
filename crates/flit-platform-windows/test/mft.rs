@@ -66,7 +66,7 @@ fn usn_v2_and_v3_records_parse_and_damage_stops_the_walk() {
     buf.extend(v4);
     buf.extend(v3(7, 1, 5, 0, "refs"));
     buf.extend(v2(0x42, 0x41, USN_REASON_FILE_DELETE, 0, "x"));
-    let got: Vec<UsnRecord<'_>> = usn_records(&buf).collect();
+    let got: Vec<UsnRecord<'_>> = usn_records(&buf).collect::<Result<_, _>>().unwrap();
     assert_eq!(got.len(), 3, "the range-tracking record and the 128-bit id are skipped");
     assert_eq!((got[0].frn, got[0].parent, got[0].usn, got[0].time, got[0].reason), (0x0002_0000_0000_0040, 0x0005_0000_0000_0005, 77, 1234, USN_REASON_FILE_CREATE));
     assert_eq!(text(&got[0]), "отчёт.txt");
@@ -74,11 +74,14 @@ fn usn_v2_and_v3_records_parse_and_damage_stops_the_walk() {
     assert_eq!((got[1].frn, got[1].usn, text(&got[1])), (0x0001_0000_0000_0041, 88, "dir".to_string()));
     assert_eq!((got[2].frn, got[2].parent), (0x42, 0x41));
     let first = v2(1, 5, 0, 0, "отчёт.txt").len();
-    assert_eq!(usn_records(&buf[..first + 10]).count(), 1, "a truncated record ends the batch");
+    assert!(usn_records(&buf[..first + 10]).nth(1).unwrap().is_err());
     let mut lying = v2(1, 5, 0, 0, "abc");
     put(&mut lying, offset_of!(USN_RECORD_V2, FileNameLength), &500u16.to_le_bytes());
-    assert_eq!(usn_records(&lying).count(), 0);
-    assert_eq!(usn_records(&[0u8; 16]).count(), 0);
+    let mut damaged = v2(1, 5, 0, 0, "one");
+    damaged.extend(lying);
+    damaged.extend(v2(2, 5, 0, 0, "two"));
+    assert!(matches!(usn_records(&damaged).collect::<Vec<_>>().as_slice(), [Ok(_), Err(())]));
+    assert!(usn_records(&[0u8; 16]).next().unwrap().is_err());
 }
 
 const ROOT: u64 = 0x0005_0000_0000_0005;
@@ -111,6 +114,7 @@ fn coalescing_keeps_the_final_state_of_each_file() {
     let mut hidden = Hidden::new(ROOT);
     let mut c = Coalesce::default();
     for r in usn_records(&buf) {
+        let r = r.unwrap();
         c.push(&r, &mut hidden);
     }
     let got: Vec<Change> = c.finish().collect();
@@ -184,12 +188,19 @@ fn file_record(seq: u16, flags: u16, base: u64, attrs: &[Vec<u8>]) -> Vec<u8> {
 fn fixups_restore_sector_tails_and_reject_torn_records() {
     let mut r = file_record(4, RECORD_IN_USE, 0, &[standard_information(123), resident(ATTR_DATA, 0, &[0xAB; 600])]);
     assert_eq!(&r[510..512], &CHECK);
+    for (offset, count) in [(48u16, 2u16), (508, 3), (4, 3)] {
+        let mut partial = r.clone();
+        put(&mut partial, 4, &offset.to_le_bytes());
+        put(&mut partial, 6, &count.to_le_bytes());
+        assert!(!fixup(&mut partial));
+    }
     let mut torn = r.clone();
     assert!(fixup(&mut r));
     assert_eq!(&r[510..512], &[0xAB, 0xAB]);
     assert_eq!(parse_record(&r), Some(RecordMeta { sequence: 4, base: 0, size: Some(600), modified: Some(123), reparse_tag: 0 }));
     torn[1022] ^= 0xFF;
     assert!(!fixup(&mut torn));
+    assert_eq!(&torn[510..512], &CHECK);
     let mut short = vec![0u8; 100];
     put(&mut short, 6, &3u16.to_le_bytes());
     assert!(!fixup(&mut short));

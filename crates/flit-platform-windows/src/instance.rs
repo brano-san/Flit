@@ -2,11 +2,10 @@ use crate::err;
 use flit_core::Open;
 use flit_platform::{Instance, OpenSink, PlatformError, SingleInstance, Wake};
 use crossbeam_channel::{bounded, Receiver};
-use flit_proto::instance::{Reply, Request, MAX_FRAME, VERSION};
-use flit_proto::transport::{read_frame_limited, read_hello, write_frame, Hello, Protocol};
+use flit_proto::instance;
 use flit_proto::ProtoError;
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::time::{Duration, Instant};
 use windows::core::{PCWSTR, PWSTR};
@@ -152,29 +151,17 @@ fn forward(pipe: &[u16], open: &Open) -> Result<(), PlatformError> {
     unsafe {
         let _ = AllowSetForegroundWindow(server);
     }
-    let hello = Hello::new(Protocol::Instance, VERSION);
-    let mut out = Vec::new();
-    flit_proto::transport::encode(&hello, &mut out).map_err(proto_err)?;
-    flit_proto::transport::encode(&Request::Open(open.clone()), &mut out).map_err(proto_err)?;
-    f.write_all(&out).map_err(|e| proto_err(e.into()))?;
-    let mut input = Deadline::new(&f);
-    read_hello(&mut input, &hello).map_err(proto_err)?;
-    match read_frame_limited::<_, Reply>(&mut input, &mut Vec::new(), MAX_FRAME).map_err(proto_err)? {
-        Reply::Accepted => Ok(()),
-    }
+    instance::write_open(&mut f, open).map_err(proto_err)?;
+    instance::read_accept(&mut Deadline::new(&f)).map_err(proto_err)
 }
 
 fn serve(f: File, opens: &OpenSink, wake: &Wake) -> Result<(), ProtoError> {
     let mut input = Deadline::new(&f);
-    let ours = Hello::new(Protocol::Instance, VERSION);
-    let theirs = read_hello(&mut input, &ours);
-    write_frame(&mut &f, &ours)?;
-    theirs?;
-    let Request::Open(open) = read_frame_limited::<_, Request>(&mut input, &mut Vec::new(), MAX_FRAME)?;
-    let sink = opens.lock().unwrap_or_else(|e| e.into_inner());
-    if sink.as_ref().is_some_and(|tx| tx.send(open).is_ok()) {
+    let open = instance::read_open(&mut input, &mut &f)?;
+    let sent = opens.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|tx| tx.send(open).is_ok());
+    if sent {
         wake();
-        write_frame(&mut &f, &Reply::Accepted)?;
+        instance::accept(&mut &f)?;
     }
     Ok(())
 }

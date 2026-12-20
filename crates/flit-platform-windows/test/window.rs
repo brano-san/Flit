@@ -136,6 +136,7 @@ fn the_windowless_hub_saves_on_confirmed_end_session_before_returning() {
 
 fn test_hub() -> Shared<HubHandler> {
     Shared {
+        class: Default::default(),
         handler: RefCell::default(),
         opens: Rc::default(),
         nodes: RefCell::default(),
@@ -308,4 +309,16 @@ fn shutdown_drops_the_pending_open_queue() {
     let opens = Rc::downgrade(&hub.opens);
     drop(hub);
     assert!(opens.upgrade().is_none());
+}
+
+#[test]
+fn registered_classes_reject_an_incompatible_procedure() {
+    unsafe {
+        let mut wc = WNDCLASSEXW { cbSize: size_of::<WNDCLASSEXW>() as u32, hInstance: GetModuleHandleW(None).unwrap().into(), lpszClassName: w!("FlitWindowRegistrationTest"), lpfnWndProc: Some(hub_proc), ..Default::default() };
+        register_class(&wc).unwrap();
+        register_class(&wc).unwrap();
+        wc.lpfnWndProc = Some(wndproc::<HubHandler>);
+        assert!(register_class(&wc).is_err());
+        UnregisterClassW(wc.lpszClassName, Some(wc.hInstance)).unwrap();
+    }
 }

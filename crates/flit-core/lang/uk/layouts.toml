@@ -10,6 +10,7 @@ tree = "Дерево"
 icons_m = "Значки M"
 icons_l = "Значки L"
 icons_xl = "Значки XL"
+thumbnails_clear_failed = "Не вдалося очистити кеш мініатюр: {error}"
 
 [rules]
 network = "Макет мережевих папок"

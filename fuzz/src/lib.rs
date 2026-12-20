@@ -23,7 +23,7 @@ use std::io::Cursor;
 const MAX_FRAME: usize = 64 << 10;
 
 pub fn ntfs(bytes: &[u8]) {
-    for record in mft::usn_records(bytes) {
+    for record in mft::usn_records(bytes).flatten() {
         black_box((record.frn, record.parent, record.usn, record.time, record.reason, record.attrs, record.name));
     }
     let mut record = bytes.to_vec();

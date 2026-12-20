@@ -103,7 +103,7 @@ fn thumbnail_index_memory() {
     assert_eq!(c.index.len(), 100_000);
     assert_eq!(c.get(99_999).unwrap().rgba, 99_999u32.to_le_bytes());
     println!("thumb index record={} live={live} peak={peak}", size_of::<Rec>());
-    c.clear();
+    c.clear().unwrap();
     let (_, _, _, live, _) = crate::allocations::sample(|| drop(c));
     println!("drop cleared cache live={live}");
 }
@@ -179,7 +179,7 @@ fn another_instance_can_replace_a_segment_this_one_is_reading() {
     let mut indexed = ThumbCache::new(d.0.clone(), 100);
     assert_eq!(indexed.used(), reading.used());
     let mut other = ThumbCache::new(d.0.clone(), 100);
-    other.clear();
+    other.clear().unwrap();
     assert!(!seg_path(&d.0, 1).exists(), "the segment is deleted while a read handle is open");
     other.put(2, &two);
     assert_eq!(other.get(2).unwrap().rgba, two.rgba, "the segment is recreated under the same name");
@@ -223,7 +223,7 @@ fn the_oldest_thumbnails_go_first_when_the_cache_outgrows_its_limit_and_clear_re
     assert!((1..=4).all(|k| c.get(k).is_none()) && c.get(5).is_some());
     assert!(bytes(&c) <= 1 << 20);
     assert_eq!(fs::read_dir(&d.0).unwrap().count(), 1);
-    c.clear();
+    c.clear().unwrap();
     assert_eq!(c.index.capacity(), 0);
     assert_eq!(bytes(&c), 0);
     assert!(c.get(5).is_none());
@@ -344,7 +344,7 @@ fn replacing_a_writer_path_never_credits_an_unlinked_record() {
     let mut second = ThumbCache::new(dir.0.clone(), 8);
     let pic = bitmap(64, 1);
     first.put(1, &pic);
-    second.clear();
+    second.clear().unwrap();
     second.put(2, &pic);
     first.put(3, &pic);
     let mut reader = ThumbCache::new(dir.0.clone(), 8);
@@ -368,4 +368,15 @@ fn segment_index_allocation_probe() {
         #[cfg(windows)]
         assert!(calls < 100);
     }
+}
+
+#[test]
+fn clearing_an_unreadable_cache_reports_the_failure() {
+    let dir = temp("clear-failure");
+    fs::create_dir_all(&dir.0).unwrap();
+    let path = dir.0.join("file");
+    fs::write(&path, b"keep").unwrap();
+    let mut cache = ThumbCache::new(path.clone(), 8);
+    assert!(cache.clear().is_err());
+    assert_eq!(fs::read(path).unwrap(), b"keep");
 }

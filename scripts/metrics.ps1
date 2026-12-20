@@ -76,7 +76,6 @@ function Get-MetricSummary($samples) {
     return $median
 }
 
-$env:FLIT_HIDDEN = '1'
 $results = @{}
 foreach ($folder in $folders) {
     $samples = @()
@@ -85,9 +84,14 @@ foreach ($folder in $folders) {
         Remove-Item -LiteralPath $json -ErrorAction SilentlyContinue
         $dir = Join-Path $testdata $folder
         $profileDir = (New-Item -ItemType Directory -Path (Join-Path $outDir ([IO.Path]::GetRandomFileName()))).FullName
-        $env:LOCALAPPDATA = $profileDir
         Write-Host "flit --metrics $folder (run $i/$runs)"
-        $p = Start-Process -FilePath $flit -ArgumentList '--metrics', "`"$json`"", "`"$dir`"" -WindowStyle Hidden -PassThru
+        $start = [Diagnostics.ProcessStartInfo]::new($flit)
+        $start.UseShellExecute = $false
+        $start.WindowStyle = [Diagnostics.ProcessWindowStyle]::Hidden
+        $start.EnvironmentVariables['FLIT_HIDDEN'] = '1'
+        $start.EnvironmentVariables['LOCALAPPDATA'] = $profileDir
+        $start.Arguments = '--metrics "' + $json + '" "' + $dir + '"'
+        $p = [Diagnostics.Process]::Start($start)
         if (-not $p.WaitForExit($timeoutMs)) {
             $p.Kill()
             Write-Warning "$folder run $i timed out after $($timeoutMs / 1000) s, killed"

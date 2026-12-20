@@ -1,4 +1,7 @@
 use super::*;
+use std::io::Write;
+use flit_proto::instance::{VERSION, MAX_FRAME};
+use flit_proto::transport::{Hello, Protocol, read_hello};
 use flit_core::open::parse_args;
 use std::sync::{Arc, Mutex};
 use windows::Win32::System::Pipes::CreatePipe;

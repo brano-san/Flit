@@ -131,12 +131,18 @@ fn build_agent(root: &Path, target: &str) -> Option<PathBuf> {
 fn embed_agents(root: &Path, out: &Path) -> std::io::Result<()> {
     let windows = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows");
     let mut code = String::from("pub const AGENTS: flit_platform::AgentImages = flit_platform::AgentImages {\n");
+    println!("cargo:rerun-if-env-changed=FLIT_REQUIRE_WSL_AGENT");
+    let require_x64 = windows && std::env::var_os("FLIT_REQUIRE_WSL_AGENT").is_some();
     for (arch, var, target) in AGENTS {
         println!("cargo:rerun-if-env-changed={var}");
         let given = std::env::var_os(var).map(PathBuf::from);
         given.iter().for_each(|p| println!("cargo:rerun-if-changed={}", p.display()));
         let path = given.or_else(|| (windows && arch == "x64").then(|| build_agent(root, target)).flatten());
-        match path.and_then(|p| std::fs::read(p).ok()) {
+        let image = path.map(std::fs::read).transpose()?;
+        if require_x64 && arch == "x64" && image.as_ref().is_none_or(Vec::is_empty) {
+            return Err(std::io::Error::other("missing x64 WSL agent"));
+        }
+        match image {
             Some(bytes) => {
                 let mut gzip = GzEncoder::new(Vec::new(), Compression::default());
                 gzip.write_all(&bytes)?;

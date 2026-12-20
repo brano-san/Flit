@@ -176,7 +176,7 @@ fn w3_windows_search_refinement_preserves_each_native_expression() {
     a.search_paste("gamma");
     assert!(matches!(requests(&mut a).as_slice(), [SearchRequest::Query { text, .. }] if text == "$ (alpha OR beta) AND (gamma)"));
     a.on_search_event(SearchEvent::QueryError { gen: gen_of(&a) - 1, message: "old parse error".into() }, t0());
-    assert!(a.search.error.is_none());
+    assert!(a.search.phase.error().is_none());
 }
 
 #[test]
@@ -551,9 +551,9 @@ fn status_tracks_the_backend_and_numbers_are_grouped() {
     let volumes = vec![IndexVolume { id: "C:".into(), files: 1234, state: IndexState::Scanning(0.5) }];
     app.on_search_event(SearchEvent::Status { backend: SearchBackend::Fallback, volumes: volumes.clone(), note: Some("down".into()) }, t0());
     assert_eq!((app.search.backend, &app.search.volumes), (SearchBackend::Fallback, &volumes));
-    app.on_search_event(SearchEvent::Error { message: "invalid regex".into() }, t0());
+    app.on_search_event(SearchEvent::QueryError { gen: gen_of(&app), message: "invalid regex".into() }, t0());
     frame(&mut app);
-    assert_eq!(app.search.error.as_deref(), Some("invalid regex"));
+    assert_eq!(app.search.phase.error(), Some("invalid regex"));
     assert_eq!(thousands(0), "0");
     assert_eq!(thousands(999), "999");
     assert_eq!(thousands(1234567), "1,234,567");
@@ -601,30 +601,34 @@ fn live_results_stream_in_and_keep_old_rows_until_new_ones_arrive() {
     key(&mut app, Key::Char('F'), CTRL_SHIFT);
     requests(&mut app);
     let gen = gen_of(&app);
-    app.on_search_event(SearchEvent::Found { gen, total: 2, folders: 3, done: false, source: SearchSource::Walk }, t0());
+    app.on_search_event(SearchEvent::Found { gen, total: 2, folders: 3, done: false, source: SearchSource::Walk, warning: None }, t0());
     app.on_search_event(SearchEvent::Rows { gen, from: 0, rows: page(0, 2) }, t0());
-    assert!(app.search.walking);
-    app.on_search_event(SearchEvent::Found { gen, total: 5, folders: 9, done: false, source: SearchSource::Walk }, t0());
+    assert!(matches!(app.search.phase, SearchPhase::Streaming));
+    app.on_search_event(SearchEvent::Found { gen, total: 5, folders: 9, done: false, source: SearchSource::Walk, warning: None }, t0());
     assert!(app.search.row(1).is_some(), "rows stay visible while the walk goes on");
     frame(&mut app);
     assert_eq!(requests(&mut app), [SearchRequest::Rows { gen, from: 0, to: 5 }]);
-    app.on_search_event(SearchEvent::Found { gen, total: 5, folders: 12, done: true, source: SearchSource::Walk }, t0());
-    assert!(!app.search.walking && app.search.elapsed.is_some());
+    app.on_search_event(SearchEvent::Found { gen, total: 5, folders: 12, done: true, source: SearchSource::Walk, warning: None }, t0());
+    assert!(!matches!(app.search.phase, SearchPhase::Streaming) && app.search.elapsed.is_some());
     assert_eq!(app.search.folders, 12);
 }
 
 #[test]
 fn out_of_range_pages_cannot_overwrite_search_rows() {
-    let mut app = app();
-    app.open_search();
-    let gen = gen_of(&app);
-    app.on_search_event(SearchEvent::Done { gen, total: 3, version: 1 }, t0());
-    app.on_search_event(SearchEvent::Rows { gen, from: u64::MAX, rows: page(0, 2) }, t0());
-    app.on_search_event(SearchEvent::Rows { gen, from: 2, rows: page(0, 2) }, t0());
-    assert!(app.search.rows.is_empty());
-    app.on_search_event(SearchEvent::Rows { gen, from: 2, rows: page(2, 1) }, t0());
-    assert_eq!(app.search.rows.len(), 1);
-    assert!(app.search.rows.contains_key(&2));
+    for from in [2, u64::MAX] {
+        let mut app = app();
+        app.open_search();
+        let gen = gen_of(&app);
+        app.on_search_event(SearchEvent::Done { gen, total: 3, version: 1 }, t0());
+        app.on_search_event(SearchEvent::Rows { gen, from: 2, rows: page(2, 1) }, t0());
+        assert_eq!(app.search.rows.len(), 1);
+        app.on_search_event(SearchEvent::Rows { gen, from, rows: page(0, 2) }, t0());
+        assert!(matches!(app.search.phase, SearchPhase::Failed(_)));
+        assert_eq!(app.search.rows.len(), 1);
+        assert!(app.search.rows.get(&2).is_some_and(|row| row.name == page(2, 1)[0].name));
+        app.on_search_event(SearchEvent::Rows { gen, from: 0, rows: page(0, 1) }, t0());
+        assert_eq!(app.search.rows.len(), 1);
+    }
 }
 
 #[test]
@@ -908,15 +912,14 @@ fn partial_shell_results_remain_pageable_after_a_provider_error() {
     a.on_event(&Event::Char('f'), t0());
     requests(&mut a);
     let gen = gen_of(&a);
-    a.on_search_event(SearchEvent::Error { message: "provider stopped".into() }, t0());
-    a.on_search_event(SearchEvent::Found { gen, total: 2 * PAGE, folders: 0, done: true, source: SearchSource::Shell }, t0());
+    a.on_search_event(SearchEvent::Found { gen, total: 2 * PAGE, folders: 0, done: true, source: SearchSource::Shell, warning: Some("provider stopped".into()) }, t0());
     a.on_search_event(SearchEvent::Rows { gen, from: 0, rows: page(0, PAGE) }, t0());
     frame(&mut a);
     assert_eq!(requests(&mut a), [SearchRequest::Rows { gen, from: PAGE, to: 2 * PAGE }]);
     a.on_search_event(SearchEvent::Rows { gen, from: PAGE, rows: page(PAGE, PAGE) }, t0());
     frame(&mut a);
     assert_eq!(a.search.rows.len(), (2 * PAGE) as usize);
-    assert_eq!(a.search.error.as_deref(), Some("provider stopped"));
+    assert_eq!(a.search.phase.error(), Some("provider stopped"));
     assert!(requests(&mut a).is_empty());
 }
 
@@ -935,14 +938,14 @@ fn rejected_pages_finish_the_current_request_and_allow_a_new_search() {
     }
     assert!(a.search.rows.is_empty());
     assert!(a.search.requested.is_empty());
-    assert!(a.search.error.is_some());
+    assert!(a.search.phase.error().is_some());
     assert!(requests(&mut a).is_empty());
     a.search_query(t0());
     let next = gen_of(&a);
     a.on_search_event(SearchEvent::QueryError { gen, message: "old response".into() }, t0());
     a.on_search_event(SearchEvent::Done { gen: next, total: 3, version: 1 }, t0());
     a.request_visible_pages();
-    assert!(a.search.error.is_none());
+    assert!(a.search.phase.error().is_none());
     assert!(a.search.requested.contains(&0));
 }
 
@@ -976,4 +979,26 @@ fn accessibility_only_opens_loaded_search_rows_for_the_current_query() {
     a.search_for("changed");
     a.on_event(&Event::Invoke(ids[0]), t0());
     assert!(!a.drain_effects().any(|e| matches!(e, Effect::Provider { req: ProviderRequest::Open { .. }, .. })));
+}
+
+#[test]
+fn configuration_replaces_active_and_closed_queries() {
+    let mut a = app();
+    a.open_search();
+    let first = gen_of(&a);
+    requests(&mut a);
+    a.set_indexing(false);
+    assert!(matches!(requests(&mut a).as_slice(),[SearchRequest::Indexing(false),SearchRequest::Query {gen,..}] if *gen>first));
+    a.set_indexing(true);
+    let gen = gen_of(&a);
+    requests(&mut a);
+    a.on_search_event(SearchEvent::Done { gen, total: 2 * PAGE, version: 1 }, t0());
+    a.request_visible_pages();
+    assert!(a.search.requested.contains(&0));
+    a.close_search();
+    a.set_search_exclusions(vec![Location::Local(crate::FsPath::parse(r"C:\hidden").unwrap())]);
+    a.open_search();
+    assert!(gen_of(&a) > gen);
+    a.on_search_event(SearchEvent::QueryError { gen: gen_of(&a), message: "failed".into() }, t0());
+    assert_eq!(a.search_finished(), Some(0));
 }

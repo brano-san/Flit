@@ -270,8 +270,10 @@ impl Ntfs {
                 return Err(err(e));
             }
             let bytes = unsafe { std::slice::from_raw_parts(buf.as_ptr() as *const u8, (got as usize).min(IO_BUFFER)) };
-            let Some(after) = u64_at(bytes, 0) else { break };
+            let invalid = || PlatformError::new(-1, "invalid USN record page");
+            let after = u64_at(bytes, 0).ok_or_else(invalid)?;
             for r in usn_records(&bytes[8..]) {
+                let r = r.map_err(|()| invalid())?;
                 if !self.hidden.admit(r.frn, r.parent, r.is_dir()) {
                     continue;
                 }
@@ -325,8 +327,11 @@ impl Ntfs {
                 };
             }
             let bytes = unsafe { std::slice::from_raw_parts(buf.as_ptr() as *const u8, (got as usize).min(IO_BUFFER)) };
-            let Some(after) = i64_at(bytes, 0) else { break };
+            let Some(after) = i64_at(bytes, 0) else { return Ok(None) };
             for r in usn_records(&bytes[8..]) {
+                let Ok(r) = r else {
+                    return Ok(None);
+                };
                 pending.push(&r, &mut self.hidden);
             }
             let caught_up = bytes.len() <= 8 || after <= next;

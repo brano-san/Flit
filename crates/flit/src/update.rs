@@ -155,6 +155,10 @@ fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+fn restore_backup(old: &Path, live: &Path) -> io::Result<()> {
+    fs::rename(old, live).map_err(|error| io::Error::new(error.kind(), format!("{} -> {}: {error}", old.display(), live.display())))
+}
+
 fn replace(live: &Path, new: &Path) -> io::Result<Option<PathBuf>> {
     if !live.exists() {
         return fs::rename(new, live).map(|()| None);
@@ -162,7 +166,7 @@ fn replace(live: &Path, new: &Path) -> io::Result<Option<PathBuf>> {
     let old = old_slot(live);
     fs::rename(live, &old)?;
     if let Err(e) = fs::rename(new, live) {
-        let _ = fs::rename(&old, live);
+        restore_backup(&old, live).map_err(|rollback| io::Error::new(e.kind(), format!("{e}\n{rollback}")))?;
         return Err(e);
     }
     Ok(Some(old))
@@ -186,14 +190,17 @@ pub fn swap(dir: &Path, files: &[(String, Vec<u8>)]) -> Result<(), String> {
         match replace(live, new) {
             Ok(old) => swapped.push((live.as_path(), old)),
             Err(e) => {
+                let mut message = format!("{}: {e}", live.display());
                 for (live, old) in swapped.iter().rev() {
                     let _ = fs::remove_file(live);
                     if let Some(old) = old {
-                        let _ = fs::rename(old, live);
+                        if let Err(error) = restore_backup(old, live) {
+                            message.push_str(&format!("\n{error}"));
+                        }
                     }
                 }
                 discard();
-                return Err(format!("{}: {e}", live.display()));
+                return Err(message);
             }
         }
     }

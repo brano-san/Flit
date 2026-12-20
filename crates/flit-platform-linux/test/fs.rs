@@ -452,3 +452,46 @@ fn parent_folder_size_does_not_enter_a_network_mount() {
     assert_eq!((result.size, result.folders, result.partial), (10, 1, true));
     assert!(tree_size(&mount, &points, &|| true).partial);
 }
+
+#[test]
+fn truncated_directory_records_are_not_eof() {
+    let mut record = vec![0u8; 20];
+    record[16..18].copy_from_slice(&20u16.to_ne_bytes());
+    let parse = |bytes: &[u8]| dirent::for_each(bytes, |_, _, _| true);
+    assert!(parse(&record[..19]).is_none());
+    record[19] = b'x';
+    assert!(parse(&record).is_none());
+    record[19] = 0;
+    record.push(0);
+    assert!(parse(&record).is_none());
+}
+
+#[test]
+fn empty_attributes_can_grow_before_the_read() {
+    let mut calls = 0;
+    let value = grown(8, |buf, len| {
+        calls += 1;
+        match calls {
+            1 => 0,
+            2 => {
+                assert_eq!(len, 1);
+                unsafe {
+                    *libc::__errno_location() = libc::ERANGE;
+                }
+                -1
+            }
+            3 => 2,
+            _ => {
+                assert_eq!(len, 2);
+                unsafe {
+                    buf.cast::<u8>().write_bytes(7, 2);
+                }
+                2
+            }
+        }
+    })
+    .unwrap();
+    assert_eq!(value, [7, 7]);
+    assert!(grown(8, |_, _| 0).unwrap().is_empty());
+    assert!(grown(1, |_, _| 2).is_err());
+}

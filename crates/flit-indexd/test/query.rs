@@ -42,7 +42,7 @@ fn mismatched_directories_are_rejected_before_emitting_any_rows() {
 #[test]
 fn query_errors_propagate_from_both_ends_of_the_stream() {
     let mut wire = Vec::new();
-    write_frame(&mut wire, &Message::Error { message: "invalid regex".into() }).unwrap();
+    write_frame(&mut wire, &Message::Error { gen: 1, message: "invalid regex".into() }).unwrap();
     let error = print_results(&mut wire.as_slice(), &mut Vec::new(), Instant::now()).unwrap_err();
     assert_eq!(error.to_string(), "invalid regex");
     let wire = rows(b"a", vec![b"dir".to_vec()]);

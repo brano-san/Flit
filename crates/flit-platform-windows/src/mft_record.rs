@@ -54,20 +54,30 @@ fn usn_record(buf: &[u8]) -> Option<(Option<UsnRecord<'_>>, usize)> {
     let fields = parent_at + id_size;
     let at = usize::from(u16_at(rec, fields + 34)?);
     let name_len = usize::from(u16_at(rec, fields + 32)?);
+    if at < fields + 36 || !at.is_multiple_of(2) || !name_len.is_multiple_of(2) {
+        return None;
+    }
+    let name = rec.get(at..at + name_len)?;
     let ids = if id_size == 8 { Some((u64_at(rec, 8)?, u64_at(rec, parent_at)?)) } else { narrow_id(rec, 8)?.zip(narrow_id(rec, parent_at)?) };
     let parsed = match ids {
-        Some((frn, parent)) => Some(UsnRecord { frn, parent, usn: i64_at(rec, fields)?, time: i64_at(rec, fields + 8)?, reason: u32_at(rec, fields + 16)?, attrs: u32_at(rec, fields + 28)?, name: rec.get(at..at + name_len)? }),
+        Some((frn, parent)) => Some(UsnRecord { frn, parent, usn: i64_at(rec, fields)?, time: i64_at(rec, fields + 8)?, reason: u32_at(rec, fields + 16)?, attrs: u32_at(rec, fields + 28)?, name }),
         None => None,
     };
     Some((parsed, len))
 }
 
-pub(crate) fn usn_records(mut buf: &[u8]) -> impl Iterator<Item = UsnRecord<'_>> {
+pub(crate) fn usn_records(mut buf: &[u8]) -> impl Iterator<Item = Result<UsnRecord<'_>, ()>> {
     std::iter::from_fn(move || loop {
-        let (parsed, len) = usn_record(buf)?;
+        if buf.is_empty() {
+            return None;
+        }
+        let Some((parsed, len)) = usn_record(buf) else {
+            buf = &[];
+            return Some(Err(()));
+        };
         buf = &buf[len..];
-        if parsed.is_some() {
-            return parsed;
+        if let Some(record) = parsed {
+            return Some(Ok(record));
         }
     })
 }
@@ -108,7 +118,7 @@ pub(crate) fn feed_records(mut bytes: &mut [u8], size: usize, pending: &mut Vec<
 pub(crate) fn fixup(rec: &mut [u8]) -> bool {
     let (Some(at), Some(count)) = (u16_at(rec, 4), u16_at(rec, 6)) else { return false };
     let (at, count) = (at as usize, count as usize);
-    if count < 2 || at + count * 2 > rec.len() || (count - 1) * SECTOR_STRIDE > rec.len() {
+    if count < 2 || at < 8 || !at.is_multiple_of(2) || at + count * 2 > SECTOR_STRIDE - 2 || (count - 1) * SECTOR_STRIDE != rec.len() {
         return false;
     }
     let check = [rec[at], rec[at + 1]];
@@ -117,6 +127,9 @@ pub(crate) fn fixup(rec: &mut [u8]) -> bool {
         if rec[end..end + 2] != check {
             return false;
         }
+    }
+    for i in 1..count {
+        let end = i * SECTOR_STRIDE - 2;
         rec[end] = rec[at + 2 * i];
         rec[end + 1] = rec[at + 2 * i + 1];
     }

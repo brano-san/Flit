@@ -84,10 +84,10 @@ pub(crate) fn descriptors(bytes: &[u8]) -> Vec<Described> {
         .collect()
 }
 
-fn pidl_at(bytes: &[u8], at: usize) -> Option<&[u8]> {
+pub(crate) fn pidl_at(bytes: &[u8], at: usize) -> Option<&[u8]> {
     let mut end = at;
     loop {
-        let cb = usize::from(u16::from_le_bytes(bytes.get(end..end + 2)?.try_into().ok()?));
+        let cb = usize::from(u16::from_le_bytes(bytes.get(end..end.checked_add(2)?)?.try_into().ok()?));
         match cb {
             0 => return bytes.get(at..end + 2),
             1 => return None,

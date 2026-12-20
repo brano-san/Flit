@@ -10,6 +10,7 @@ tree = "Baum"
 icons_m = "Symbole M"
 icons_l = "Symbole L"
 icons_xl = "Symbole XL"
+thumbnails_clear_failed = "Der Vorschaubild-Cache konnte nicht geleert werden: {error}"
 
 [rules]
 network = "Layout für Netzwerkordner"

@@ -69,7 +69,25 @@ impl Drop for Record {
     }
 }
 
+pub enum Preparation {
+    Skipped,
+    Ready(Option<Inventory>),
+}
+
+pub fn start_recovery(recover: impl FnOnce() + Send + 'static, failed: impl FnOnce(io::Error)) {
+    static START: std::sync::Once = std::sync::Once::new();
+    START.call_once(|| {
+        if let Err(error) = std::thread::Builder::new().name("flit-pending-deletes".into()).spawn(recover) {
+            failed(error);
+        }
+    });
+}
+
 impl Record {
+    pub fn matches_path(&self, path: &FsPath, fs: FileSystem) -> bool {
+        (fs.stamp)(path).is_ok_and(|(stamp, _)| self.matches(stamp))
+    }
+
     pub fn finish(self) {
         self.keep();
         let _ = fs::remove_file(self.log.with_extension("objects"));
@@ -109,13 +127,16 @@ impl Record {
         }
     }
 
-    pub fn prepare(&self, path: &FsPath, directory: bool, fs: FileSystem, cancelled: impl Fn() -> bool) -> io::Result<Option<Inventory>> {
+    pub fn prepare(&self, path: &FsPath, directory: bool, fs: FileSystem, cancelled: impl Fn() -> bool) -> io::Result<Preparation> {
+        if !self.matches_path(path, fs) || cancelled() {
+            return Ok(Preparation::Skipped);
+        }
         let inventory = directory.then(|| self.checked_inventory(path, fs, &cancelled)).transpose()?;
         if cancelled() {
             return Err(io::ErrorKind::Interrupted.into());
         }
         self.begin_delete()?;
-        Ok(inventory)
+        Ok(Preparation::Ready(inventory))
     }
 
     fn checked_inventory(&self, path: &FsPath, fs: FileSystem, cancelled: impl Fn() -> bool) -> io::Result<Inventory> {

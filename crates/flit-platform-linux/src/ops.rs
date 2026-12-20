@@ -91,29 +91,12 @@ fn unlink_at(dir: RawFd, name: &CStr, folder: bool) -> io::Result<()> {
 }
 
 pub(crate) fn rename_exact(sdir: RawFd, sname: &CStr, ddir: RawFd, dname: &CStr) -> io::Result<()> {
-    rename_fallback(sdir, sname, ddir, dname, rename_noreplace(sdir, sname, ddir, dname))
-}
-
-fn rename_noreplace(sdir: RawFd, sname: &CStr, ddir: RawFd, dname: &CStr) -> io::Result<()> {
     let result = unsafe { libc::syscall(libc::SYS_renameat2, sdir, sname.as_ptr(), ddir, dname.as_ptr(), RENAME_NOREPLACE) };
     if result == 0 {
         Ok(())
     } else {
         Err(io::Error::last_os_error())
     }
-}
-
-fn rename_fallback(sdir: RawFd, sname: &CStr, ddir: RawFd, dname: &CStr, result: io::Result<()>) -> io::Result<()> {
-    match result {
-        Err(e) if matches!(e.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS | libc::EOPNOTSUPP)) => {}
-        result => return result,
-    }
-    match node_at(ddir, dname, false) {
-        Ok(_) => return Err(errno(libc::EEXIST)),
-        Err(e) if e.raw_os_error() != Some(libc::ENOENT) => return Err(e),
-        Err(_) => {}
-    }
-    check(unsafe { libc::renameat(sdir, sname.as_ptr(), ddir, dname.as_ptr()) })
 }
 
 fn rename_at(sdir: RawFd, sname: &CStr, ddir: RawFd, dname: &CStr, replace: bool) -> io::Result<()> {
@@ -146,41 +129,11 @@ fn copied_xattr(name: &[u8], move_labels: bool) -> bool {
 }
 
 fn xattr_names(fd: RawFd) -> Vec<u8> {
-    for _ in 0..3 {
-        let n = unsafe { libc::flistxattr(fd, std::ptr::null_mut(), 0) };
-        if n <= 0 {
-            return Vec::new();
-        }
-        let mut buf = vec![0u8; n as usize];
-        let m = unsafe { libc::flistxattr(fd, buf.as_mut_ptr().cast(), buf.len()) };
-        if m >= 0 {
-            buf.truncate(m as usize);
-            return buf;
-        }
-        if io::Error::last_os_error().raw_os_error() != Some(libc::ERANGE) {
-            return Vec::new();
-        }
-    }
-    Vec::new()
+    crate::fs::grown(65536, |buf, len| unsafe { libc::flistxattr(fd, buf.cast(), len) }).unwrap_or_default()
 }
 
 fn xattr_value(fd: RawFd, name: &CStr) -> Option<Vec<u8>> {
-    for _ in 0..3 {
-        let n = unsafe { libc::fgetxattr(fd, name.as_ptr(), std::ptr::null_mut(), 0) };
-        if n < 0 {
-            return None;
-        }
-        let mut buf = vec![0u8; n as usize];
-        let m = unsafe { libc::fgetxattr(fd, name.as_ptr(), buf.as_mut_ptr().cast(), buf.len()) };
-        if m >= 0 {
-            buf.truncate(m as usize);
-            return Some(buf);
-        }
-        if io::Error::last_os_error().raw_os_error() != Some(libc::ERANGE) {
-            return None;
-        }
-    }
-    None
+    crate::fs::grown(65536, |buf, len| unsafe { libc::fgetxattr(fd, name.as_ptr(), buf, len) }).ok()
 }
 
 fn keep_xattrs(from: RawFd, to: RawFd, move_labels: bool) {
@@ -738,7 +691,7 @@ impl<'a> Engine<'a> {
         });
         let dir = stage.as_raw_fd();
         let new = c"new";
-        let old = c"replaced";
+        let state = pending_state();
         let result = (|| {
             if mode != Mode::Move {
                 self.create(sdir, sname, node, dir, new, mode, dst)?;
@@ -751,10 +704,15 @@ impl<'a> Engine<'a> {
                 let file = fs_path(&trash.trash_checked(path).ok()?)?;
                 Some((trash, file))
             });
-            if recycled.is_none() {
-                rename_exact(ddir, dname, dir, old)?;
-            }
-            let restore = || {
+            let displaced = if recycled.is_none() {
+                let state = state.as_deref().ok_or(io::ErrorKind::NotFound)?;
+                let (stamp, _) = undo_stamp(dst)?;
+                let (path, record) = flit_platform::pending::stage_delete(state, dst, stamp, false, |_, to| rename_exact(ddir, dname, ddir, &cstring(to.file_name())?))?;
+                Some((cstring(path.file_name())?, record))
+            } else {
+                None
+            };
+            let restore = |displaced: Option<(CString, flit_platform::pending::Record)>| {
                 if let Some((trash, backup)) = &recycled {
                     let info = host(backup).and_then(|p| trash.entry(p).ok()).map(|(info, _)| info);
                     if let (Some(info), Ok(from)) = (info, top(backup)) {
@@ -762,20 +720,22 @@ impl<'a> Engine<'a> {
                             let _ = std::fs::remove_file(info);
                         }
                     }
-                } else {
-                    let _ = rename_exact(dir, old, ddir, dname);
+                } else if let Some((old, record)) = displaced {
+                    if rename_exact(ddir, &old, ddir, dname).is_ok() {
+                        record.finish();
+                    }
                 }
             };
             let (from, file) = if mode == Mode::Move { (sdir, sname) } else { (dir, new) };
             let placed_node = (mode == Mode::Across).then(|| node_at(from, file, false).ok()).flatten();
             if let Err(error) = rename_exact(from, file, ddir, dname) {
-                restore();
+                restore(displaced);
                 return Err(error);
             }
             if mode == Mode::Across {
                 if let Err(error) = unlink_at(sdir, sname, false) {
                     if placed_node.is_some_and(|n| node_at(ddir, dname, false).is_ok_and(|now| (now.dev, now.ino) == (n.dev, n.ino))) && rename_exact(ddir, dname, dir, new).is_ok() {
-                        restore();
+                        restore(displaced);
                     }
                     return Err(error);
                 }
@@ -783,8 +743,10 @@ impl<'a> Engine<'a> {
             if mode == Mode::Move {
                 self.job.update(|p| p.items += 1);
             }
-            if recycled.is_none() {
-                let _ = unlink_at(dir, old, false);
+            if let Some((old, record)) = displaced {
+                if unlink_at(ddir, &old, false).is_ok() {
+                    record.finish();
+                }
             }
             self.job.replaced(dst.clone(), recycled.map(|(_, path)| path));
             Ok(())
@@ -1024,6 +986,16 @@ impl<'a> Engine<'a> {
         out
     }
 
+    fn finish_writeback(&mut self) {
+        let (confirmed, failures) = self.volumes.get_mut().finish();
+        if confirmed != 0 {
+            self.job.update(|p| p.bytes += confirmed);
+        }
+        for (path, error) in failures {
+            self.fail(&path, &error);
+        }
+    }
+
     fn keep_group(&mut self, source: &FsPath, result: Res, mode: Mode) {
         let companions = result.record_group(source, &mut self.done, self.job);
         if companions.is_empty() {
@@ -1046,6 +1018,7 @@ impl<'a> Engine<'a> {
             }
             result.record(from, &mut engine.done);
         }
+        engine.finish_writeback();
         if let Some(error) = engine.error() {
             self.note(error.to_string());
         }
@@ -1443,29 +1416,26 @@ impl<'a> Engine<'a> {
                         continue;
                     }
                 };
-                let matches = || undo_stamp(&path).is_ok_and(|(stamp, _)| record.matches(stamp));
-                let deleted = if matches() && !self.stopped() {
-                    match record.prepare(&path, t.node.is_dir(), undo_fs(), || self.stopped()) {
-                        Ok(inventory) => self.delete_at(dir, &name, &path, &t.node, inventory.as_ref()),
-                        Err(error) => {
-                            if !self.stopped() {
-                                if let Some(message) = flit_platform::pending::inventory_error(&error, self.lang) {
-                                    self.note(format!("{}: {message}", item.display()));
-                                } else {
-                                    self.fail(item, &error);
-                                }
+                use flit_platform::pending::Preparation;
+                let deleted = match record.prepare(&path, t.node.is_dir(), undo_fs(), || self.stopped()) {
+                    Ok(Preparation::Skipped) => false,
+                    Ok(Preparation::Ready(inventory)) => self.delete_at(dir, &name, &path, &t.node, inventory.as_ref()),
+                    Err(error) => {
+                        if !self.stopped() {
+                            if let Some(message) = flit_platform::pending::inventory_error(&error, self.lang) {
+                                self.note(format!("{}: {message}", item.display()));
+                            } else {
+                                self.fail(item, &error);
                             }
-                            false
                         }
+                        false
                     }
-                } else {
-                    false
                 };
                 if deleted {
                     record.finish();
                 } else {
                     record.keep();
-                    let restored = if matches() { rename_noreplace(dir, &name, dir, &t.name) } else { Err(errno(libc::EBUSY)) };
+                    let restored = if record.matches_path(&path, undo_fs()) { rename_exact(dir, &name, dir, &t.name) } else { Err(errno(libc::EBUSY)) };
                     match restored {
                         Ok(()) => record.finish(),
                         Err(error) => {
@@ -1565,14 +1535,7 @@ fn pending_state() -> Option<std::path::PathBuf> {
 
 pub fn start_pending_recovery() {
     let Some(state) = pending_state() else { return };
-    static START: std::sync::Once = std::sync::Once::new();
-    START.call_once(|| {
-        if let Err(error) = std::thread::Builder::new().name("flit-pending-deletes".into()).spawn(move || {
-            recover_pending(&state, process_is_live);
-        }) {
-            eprintln!("Flit could not start pending-delete recovery: {error}");
-        }
-    });
+    flit_platform::pending::start_recovery(move || recover_pending(&state, process_is_live), |error| eprintln!("Flit could not start pending-delete recovery: {error}"));
 }
 
 fn process_is_live(pid: u32) -> bool {
@@ -1589,7 +1552,7 @@ fn recover_pending(state: &Path, live: impl Fn(u32) -> bool) {
         |staged, original, _| {
             let item = top(staged)?;
             let dir = item.dir.as_raw_fd();
-            rename_noreplace(dir, &item.name, dir, &cstring(original.file_name())?)
+            rename_exact(dir, &item.name, dir, &cstring(original.file_name())?)
         },
         |_| Ok(()),
     );
@@ -1668,13 +1631,7 @@ pub fn run_in(op: &FileOp, job: &Job, trash: Option<&Trash>, lang: Lang) -> OpOu
         FileOp::Flatten(dirs) => e.flatten(dirs),
         _ => e.note("The Linux agent does not run this operation".into()),
     }
-    let (confirmed, failures) = e.volumes.get_mut().finish();
-    if confirmed != 0 {
-        job.update(|p| p.bytes += confirmed);
-    }
-    for (path, error) in failures {
-        e.fail(&path, &error);
-    }
+    e.finish_writeback();
     OpOutcome { error: e.error().map(|err| err.untrashable(std::mem::take(&mut e.untrashable))), items: e.done }
 }
 

@@ -193,14 +193,17 @@ fn i64_at(buf: &[u8], at: usize) -> Option<i64> {
     Some(i64::from_le_bytes(buf.get(at..at + 8)?.try_into().ok()?))
 }
 
-fn notice_at(buf: &[u8], off: usize) -> Option<(Option<Notice>, u32)> {
-    let name_len = u32_at(buf, off + offset_of!(Record, FileNameLength))? as usize;
-    let name_at = off + offset_of!(Record, FileName);
-    let name = buf.get(name_at..name_at + name_len)?;
-    let attrs = map_attrs(u32_at(buf, off + offset_of!(Record, FileAttributes))?, u32_at(buf, off + offset_of!(Record, Anonymous))?);
-    let meta = Meta { size: i64_at(buf, off + offset_of!(Record, FileSize))? as u64, modified: i64_at(buf, off + offset_of!(Record, LastModificationTime))?, created: i64_at(buf, off + offset_of!(Record, CreationTime))?, attrs };
-    let kind = change_kind(u32_at(buf, off + offset_of!(Record, Action))?);
-    Some((kind.map(|kind| Notice { kind, name: wide_name(name), meta }), u32_at(buf, off + offset_of!(Record, NextEntryOffset))?))
+fn notice_at(buf: &[u8]) -> Option<Option<Notice>> {
+    let name_len = u32_at(buf, offset_of!(Record, FileNameLength))? as usize;
+    let name_at = offset_of!(Record, FileName);
+    if !name_len.is_multiple_of(2) {
+        return None;
+    }
+    let name = buf.get(name_at..name_at.checked_add(name_len)?)?;
+    let attrs = map_attrs(u32_at(buf, offset_of!(Record, FileAttributes))?, u32_at(buf, offset_of!(Record, Anonymous))?);
+    let meta = Meta { size: i64_at(buf, offset_of!(Record, FileSize))? as u64, modified: i64_at(buf, offset_of!(Record, LastModificationTime))?, created: i64_at(buf, offset_of!(Record, CreationTime))?, attrs };
+    let kind = change_kind(u32_at(buf, offset_of!(Record, Action))?);
+    Some(kind.map(|kind| Notice { kind, name: wide_name(name), meta }))
 }
 
 fn change_kind(action: u32) -> Option<ChangeKind> {
@@ -216,13 +219,16 @@ fn wide_name(bytes: &[u8]) -> Vec<u16> {
     bytes.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).collect()
 }
 
-fn plain_notice_at(buf: &[u8], off: usize) -> Option<(Option<Notice>, u32)> {
+fn plain_notice_at(buf: &[u8]) -> Option<Option<Notice>> {
     type Plain = FILE_NOTIFY_INFORMATION;
-    let name_len = u32_at(buf, off + offset_of!(Plain, FileNameLength))? as usize;
-    let name_at = off + offset_of!(Plain, FileName);
-    let name = buf.get(name_at..name_at + name_len)?;
-    let kind = change_kind(u32_at(buf, off + offset_of!(Plain, Action))?);
-    Some((kind.map(|kind| Notice { kind, name: wide_name(name), meta: Meta::default() }), u32_at(buf, off + offset_of!(Plain, NextEntryOffset))?))
+    let name_len = u32_at(buf, offset_of!(Plain, FileNameLength))? as usize;
+    let name_at = offset_of!(Plain, FileName);
+    if !name_len.is_multiple_of(2) {
+        return None;
+    }
+    let name = buf.get(name_at..name_at.checked_add(name_len)?)?;
+    let kind = change_kind(u32_at(buf, offset_of!(Plain, Action))?);
+    Some(kind.map(|kind| Notice { kind, name: wide_name(name), meta: Meta::default() }))
 }
 
 pub(crate) fn notices(buf: &[u8]) -> Option<Vec<Notice>> {
@@ -233,16 +239,17 @@ pub(crate) fn plain_notices(buf: &[u8]) -> Option<Vec<Notice>> {
     records(buf, plain_notice_at)
 }
 
-pub(crate) fn records<T>(buf: &[u8], at: impl Fn(&[u8], usize) -> Option<(Option<T>, u32)>) -> Option<Vec<T>> {
+pub(crate) fn records<T>(mut buf: &[u8], decode: impl Fn(&[u8]) -> Option<Option<T>>) -> Option<Vec<T>> {
     let mut out = Vec::new();
-    let mut off = 0usize;
     loop {
-        let (notice, next) = at(buf, off)?;
-        out.extend(notice);
+        let next = u32_at(buf, 0)? as usize;
         if next == 0 {
+            out.extend(decode(buf)?);
             return Some(out);
         }
-        off += next as usize;
+        let (record, rest) = buf.split_at_checked(next)?;
+        out.extend(decode(record)?);
+        buf = rest;
     }
 }
 

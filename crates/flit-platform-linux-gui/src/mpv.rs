@@ -399,7 +399,7 @@ impl Core {
         let mut ctx = std::ptr::null_mut();
         let mut params = [Param { kind: PARAM_API_TYPE, data: c"sw".as_ptr().cast_mut().cast() }, Param { kind: PARAM_END, data: std::ptr::null_mut() }];
         let ok = unsafe { (self.api.render_create)(&mut ctx, self.handle, params.as_mut_ptr()) } >= 0;
-        (ok && !ctx.is_null()).then_some(Render { api: self.api, ctx })
+        (ok && !ctx.is_null()).then(|| Render { api: self.api, ctx })
     }
 
     fn drain(&self, progress: &mut Progress, video: &mut Option<(u32, u32)>, color: &mut ToneMap, starting: bool) -> Drained {
@@ -644,15 +644,25 @@ fn run(s: &Start, shared: &Arc<Shared>, report: &Report) {
     }
     let canvas = Arc::new(Canvas::new(frame_size(None, s.area)));
     canvas.hold(s.video);
-    let painter = render.and_then(|mut r| {
-        unsafe { (core.api.render_set_update_callback)(r.ctx, Some(repaint), Arc::as_ptr(&canvas).cast_mut().cast()) };
-        let (canvas, report, gen, every) = (canvas.clone(), report.clone(), s.gen, s.every);
-        let paint = move || {
-            paint(&canvas, &mut r, gen, &Frames::default(), every, &*report);
-            drop(r);
-        };
-        std::thread::Builder::new().name("flit-mpv-render".into()).spawn(paint).map_err(|e| tracing::warn!("cannot start the video renderer: {e}")).ok()
-    });
+    let painter = render
+        .map(|mut r| {
+            unsafe { (core.api.render_set_update_callback)(r.ctx, Some(repaint), Arc::as_ptr(&canvas).cast_mut().cast()) };
+            let (canvas, report, gen, every) = (canvas.clone(), report.clone(), s.gen, s.every);
+            let paint = move || {
+                paint(&canvas, &mut r, gen, &Frames::default(), every, &*report);
+                drop(r);
+            };
+            std::thread::Builder::new().name("flit-mpv-render".into()).spawn(paint)
+        })
+        .transpose();
+    let painter = match painter {
+        Ok(thread) => thread,
+        Err(error) => {
+            tracing::warn!("cannot start the video renderer: {error}");
+            drop(core);
+            return fall_back(s, shared, report);
+        }
+    };
     let loaded = CString::new(s.path.as_os_str().as_bytes()).is_ok_and(|path| core.command(&[c"loadfile", &path]));
     let mut progress = Progress { playing: true, ..Progress::default() };
     let mut color = ToneMap::default();

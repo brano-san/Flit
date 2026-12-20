@@ -285,6 +285,27 @@ fn discover() -> Result<(Roots, HashMap<String, String>), PlatformError> {
 }
 
 impl WalkIndex {
+    pub(crate) fn explicit(paths: &[String]) -> Result<Self, PlatformError> {
+        let mounts = mounts::read().map_err(|e| PlatformError::new(-1, format!("cannot read {}: {e}", mounts::MOUNTINFO)))?;
+        let mut roots = Roots::new();
+        for path in paths {
+            let dir = Path::new(path);
+            if !dir.is_absolute() || mounts::remote_path(dir, &mounts) {
+                return Err(PlatformError::new(-1, format!("expected an absolute local directory: {path}")));
+            }
+            let root = dir.canonicalize().map_err(|e| PlatformError::new(-1, format!("{path}: {e}")))?;
+            let mount = mounts::enclosing(&root, &mounts).filter(|m| !m.remote_access() && !SKIPPED.contains(&m.fstype.as_str())).ok_or_else(|| PlatformError::new(-1, format!("unsupported index root: {path}")))?;
+            if !root.is_dir() {
+                return Err(PlatformError::new(-1, format!("not a directory: {path}")));
+            }
+            if !roots.iter().any(|(_, p, _)| p == &root) {
+                let id = root.to_str().ok_or_else(|| PlatformError::new(-1, format!("invalid index root: {path}")))?;
+                roots.push((id.to_owned(), root, mount.fstype.clone()));
+            }
+        }
+        Ok(Self::with_roots(roots))
+    }
+
     pub fn with_roots(roots: Roots) -> Self {
         Self { roots, keys: HashMap::new(), walked: Vec::new(), trees: HashMap::new(), follow: false, home: None, budget: 0, live: None }
     }

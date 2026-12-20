@@ -230,3 +230,28 @@ fn the_writer_can_interrupt_an_idle_index_connection() {
     writer.disconnect_client().unwrap();
     assert_eq!(reader.join().unwrap().unwrap(), 0);
 }
+
+#[test]
+fn activation_is_consumed_once() {
+    if std::env::var_os("FLIT_TEST_ACTIVATION").is_some() {
+        let bound = activated().unwrap();
+        assert!(activated().is_none());
+        assert!(bound.listener.local_addr().is_ok());
+        return;
+    }
+    use std::os::unix::process::CommandExt;
+    let dir = Temp::new("activate");
+    let listener = UnixListener::bind(dir.path().join("socket")).unwrap();
+    let fd = listener.as_raw_fd();
+    let mut cmd = std::process::Command::new("bash");
+    cmd.args(["-c", r#"LISTEN_PID=$BASHPID LISTEN_FDS=1 exec "$1" --exact sock::tests::activation_is_consumed_once"#, "bash"]).arg(std::env::current_exe().unwrap()).env("FLIT_TEST_ACTIVATION", "1");
+    unsafe {
+        cmd.pre_exec(move || {
+            if libc::dup2(fd, 3) < 0 || libc::fcntl(3, libc::F_SETFD, 0) < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    assert!(cmd.status().unwrap().success());
+}

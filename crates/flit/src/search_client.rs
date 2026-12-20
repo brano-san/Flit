@@ -161,13 +161,13 @@ pub fn to_event(msg: Message, backend: SearchBackend, note: &Option<String>) -> 
             SearchEvent::Rows { gen, from, rows }
         }
         Message::IndexStatus { volumes } => SearchEvent::Status { backend, volumes: volumes.into_iter().map(volume).collect(), note: note.clone() },
-        Message::Error { message } => SearchEvent::Error { message },
+        Message::Error { gen, message } => SearchEvent::QueryError { gen, message },
         Message::Query { .. } | Message::GetRows { .. } | Message::GetFolders { .. } | Message::GetFacets { .. } => return None,
     })
 }
 
 enum Kind {
-    Tags { query: Query, folder: Option<Vec<u8>>, version: u64 },
+    Tags { query: Query, version: u64 },
     Live(SearchSource),
 }
 
@@ -211,15 +211,12 @@ impl Hits {
         find::sort(&mut f.hits, self.sort);
         let starts = (self.sort.key == SearchKey::Folder).then(|| find::groups(&f.hits));
         let first: Vec<SearchRow> = f.hits.iter().take(FIRST_PAGE as usize).map(|h| h.row.clone()).collect();
-        let error = f.error.take();
+        let warning = if done { f.error.take() } else { None };
         drop(f);
         self.sent = Some((total, done));
         let gen = self.gen;
-        if let Some(message) = error {
-            send(SearchEvent::Error { message });
-        }
         send(match self.kind {
-            Kind::Live(source) => SearchEvent::Found { gen, total: total as u64, folders, done, source },
+            Kind::Live(source) => SearchEvent::Found { gen, total: total as u64, folders, done, source, warning },
             Kind::Tags { version, .. } => SearchEvent::Done { gen, total: total as u64, version },
         });
         if let Some(starts) = starts.filter(|s| !s.is_empty()) {
@@ -414,14 +411,14 @@ impl<P: SearchPlatform + FilePlatform + ProfilePlatform + 'static> Worker<P> {
         let windows: Vec<(WindowId, Arc<WindowSearch>)> = self.latests.iter().map(|(w, l)| (*w, l.clone())).collect();
         for (window, latest) in windows {
             self.links.remove(&window);
-            self.open(window, latest);
+            self.open(window, latest, None);
         }
         if !on {
             self.local = None;
         }
     }
 
-    fn open(&mut self, window: WindowId, latest: Arc<WindowSearch>) {
+    fn open(&mut self, window: WindowId, latest: Arc<WindowSearch>, query: Option<u64>) {
         if !self.indexing {
             self.send(window, SearchEvent::Status { backend: SearchBackend::Off, volumes: Vec::new(), note: None });
             return;
@@ -435,7 +432,16 @@ impl<P: SearchPlatform + FilePlatform + ProfilePlatform + 'static> Worker<P> {
                 self.links.insert(window, link);
                 self.send(window, SearchEvent::Status { backend: SearchBackend::Fallback, volumes: Vec::new(), note });
             }
-            Err(e) => self.send(window, SearchEvent::Error { message: tr!(S::SearchErrorUnavailable, error = e) }),
+            Err(e) => {
+                let message = tr!(S::SearchErrorUnavailable, error = e);
+                self.send(
+                    window,
+                    match query {
+                        Some(gen) => SearchEvent::QueryError { gen, message },
+                        None => SearchEvent::Status { backend: SearchBackend::Off, volumes: Vec::new(), note: Some(message) },
+                    },
+                );
+            }
         }
     }
 
@@ -499,7 +505,7 @@ impl<P: SearchPlatform + FilePlatform + ProfilePlatform + 'static> Worker<P> {
             return;
         }
         if !self.links.contains_key(&window) {
-            self.open(window, latest);
+            self.open(window, latest, if let SearchRequest::Query { gen, .. } = &req { Some(*gen) } else { None });
         } else if self.indexing && matches!(req, SearchRequest::Query { .. }) && matches!(self.links.get(&window), Some(Link::Local { .. })) && self.remote_failed.is_some() && self.service_due() {
             self.try_service(window);
         }
@@ -546,13 +552,12 @@ impl<P: SearchPlatform + FilePlatform + ProfilePlatform + 'static> Worker<P> {
                     q
                 }) {
                     Ok(q) if !self.tags_enabled && q.uses(&|f| matches!(f, query::Filter::Tag(_) | query::Filter::PortableTag(_))) => {
-                        self.send(window, SearchEvent::Done { gen: *gen, total: 0, version: 0 });
                         self.send(window, SearchEvent::QueryError { gen: *gen, message: S::ErrorsTagsDisabled.t().into() });
                         true
                     }
                     Ok(q) if q.has_metadata() => {
                         if !self.portable {
-                            self.send(window, SearchEvent::Error { message: S::PortableMetaDisabled.t().to_owned() });
+                            self.send(window, SearchEvent::QueryError { gen: *gen, message: S::PortableMetaDisabled.t().to_owned() });
                         } else if let Some(root) = folder {
                             let tags = self.tags.get();
                             self.start_live(window, latest, *gen, *sort, SearchSource::Walk, move |keep_going, found| {
@@ -560,13 +565,13 @@ impl<P: SearchPlatform + FilePlatform + ProfilePlatform + 'static> Worker<P> {
                                 find::walk_with_tags(&P::fs(), &root, &q, keep_going, found, &find_tag);
                             });
                         } else {
-                            self.send(window, SearchEvent::Error { message: S::PortableMetaSearchFolder.t().to_owned() });
+                            self.send(window, SearchEvent::QueryError { gen: *gen, message: S::PortableMetaSearchFolder.t().to_owned() });
                         }
                         true
                     }
-                    Ok(q) if q.has_tags() => {
-                        let folder = folder.map(|f| lowercase(f.as_bytes()));
-                        self.run_tags(window, *gen, q, *sort, folder);
+                    Ok(mut q) if q.has_tags() => {
+                        q.paths.under = folder;
+                        self.run_tags(window, *gen, q, *sort);
                         true
                     }
                     Ok(q) => match (scope, folder) {
@@ -579,14 +584,12 @@ impl<P: SearchPlatform + FilePlatform + ProfilePlatform + 'static> Worker<P> {
                             true
                         }
                         _ if q.uses(&|f| matches!(f, query::Filter::Created(..) | query::Filter::Accessed(..))) => {
-                            self.send(window, SearchEvent::Done { gen: *gen, total: 0, version: 0 });
                             self.send(window, SearchEvent::QueryError { gen: *gen, message: S::SearchErrorTimestampsNeedFolder.t().into() });
                             true
                         }
                         _ => false,
                     },
                     Err(error) => {
-                        self.send(window, SearchEvent::Done { gen: *gen, total: 0, version: 0 });
                         self.send(window, SearchEvent::QueryError { gen: *gen, message: tr!(S::SearchErrorSyntaxPosition, position = error.position) });
                         true
                     }
@@ -664,8 +667,7 @@ impl<P: SearchPlatform + FilePlatform + ProfilePlatform + 'static> Worker<P> {
         });
         if let Err(e) = spawned {
             self.hits.remove(&window);
-            self.send(window, SearchEvent::Error { message: tr!(S::SearchErrorCannotStart, error = e) });
-            self.send(window, SearchEvent::Done { gen, total: 0, version: 0 });
+            self.send(window, SearchEvent::QueryError { gen, message: tr!(S::SearchErrorCannotStart, error = e) });
         }
     }
 
@@ -700,14 +702,14 @@ impl<P: SearchPlatform + FilePlatform + ProfilePlatform + 'static> Worker<P> {
         }
     }
 
-    fn run_tags(&mut self, window: WindowId, gen: u64, query: Query, sort: SearchSort, folder: Option<Vec<u8>>) {
+    fn run_tags(&mut self, window: WindowId, gen: u64, query: Query, sort: SearchSort) {
         let tags = self.tags.get();
         match crate::tags::search(&tags, &query, sort) {
             Ok(rows) => {
-                let mut hits = Hits::new(gen, sort, Kind::Tags { query, folder: folder.clone(), version: tags.version });
+                let mut hits = Hits::new(gen, sort, Kind::Tags { query, version: tags.version });
                 {
                     let mut f = hits.found.lock().unwrap_or_else(|e| e.into_inner());
-                    f.hits = rows.into_iter().map(Hit::new).filter(|h| folder.as_deref().is_none_or(|lf| h.within(lf))).collect();
+                    f.hits = rows.into_iter().map(Hit::new).collect();
                     f.done = true;
                 }
                 let out = self.out.clone();
@@ -719,8 +721,7 @@ impl<P: SearchPlatform + FilePlatform + ProfilePlatform + 'static> Worker<P> {
             }
             Err(message) => {
                 self.hits.remove(&window);
-                self.send(window, SearchEvent::Error { message });
-                self.send(window, SearchEvent::Done { gen, total: 0, version: 0 });
+                self.send(window, SearchEvent::QueryError { gen, message });
             }
         }
     }
@@ -733,7 +734,7 @@ impl<P: SearchPlatform + FilePlatform + ProfilePlatform + 'static> Worker<P> {
         self.links.remove(&window);
         self.fail_service(why);
         let latest = self.latests.get(&window).cloned().unwrap_or_default();
-        self.open(window, latest.clone());
+        self.open(window, latest.clone(), None);
         if let Some(q) = self.last_query.get(&window).cloned() {
             self.request(window, latest, q);
         }
@@ -746,13 +747,13 @@ impl<P: SearchPlatform + FilePlatform + ProfilePlatform + 'static> Worker<P> {
         let mut live = Vec::new();
         for (w, h) in &self.hits {
             match &h.kind {
-                Kind::Tags { query, folder, version: v } if self.tags_enabled && *v != version && current(w, h.gen) => stale.push((*w, h.gen, query.clone(), h.sort, folder.clone())),
+                Kind::Tags { query, version: v } if self.tags_enabled && *v != version && current(w, h.gen) => stale.push((*w, h.gen, query.clone(), h.sort)),
                 Kind::Live(_) if h.running() => live.push((*w, h.gen)),
                 _ => {}
             }
         }
-        for (window, gen, query, sort, folder) in stale {
-            self.run_tags(window, gen, query, sort, folder);
+        for (window, gen, query, sort) in stale {
+            self.run_tags(window, gen, query, sort);
         }
         for (window, gen) in live {
             self.publish(window, gen);

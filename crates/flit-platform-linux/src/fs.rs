@@ -408,33 +408,40 @@ fn tree_size(root: &Path, points: &[PathBuf], keep_going: &dyn Fn() -> bool) -> 
     s
 }
 
-fn grown(mut call: impl FnMut(*mut libc::c_void, usize) -> isize) -> Option<Vec<u8>> {
+pub(crate) fn grown(limit: u64, mut call: impl FnMut(*mut libc::c_void, usize) -> isize) -> io::Result<Vec<u8>> {
     for _ in 0..3 {
-        let n = call(std::ptr::null_mut(), 0);
-        if n < 0 {
-            return None;
+        let size = call(std::ptr::null_mut(), 0);
+        if size < 0 {
+            return Err(io::Error::last_os_error());
         }
-        let mut buf = vec![0u8; n as usize];
-        let m = call(buf.as_mut_ptr().cast(), buf.len());
-        if m >= 0 {
-            buf.truncate(m as usize);
-            return Some(buf);
+        if size as u64 > limit {
+            return Err(io::ErrorKind::InvalidData.into());
         }
-        if io::Error::last_os_error().raw_os_error() != Some(libc::ERANGE) {
-            return None;
+        let mut bytes = vec![0u8; (size as usize).max(1)];
+        let count = call(bytes.as_mut_ptr().cast(), bytes.len());
+        if count < 0 {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() == Some(libc::ERANGE) {
+                continue;
+            }
+            return Err(error);
+        }
+        if count as usize <= bytes.len() {
+            bytes.truncate(count as usize);
+            return Ok(bytes);
         }
     }
-    None
+    Err(io::Error::other(flit_core::i18n::S::PortableMetaChanged.en()))
 }
 
 pub fn xattr(path: &Path, name: &str) -> Option<Vec<u8>> {
     let (p, n) = (cstring(path.as_os_str().as_bytes()).ok()?, CString::new(name).ok()?);
-    grown(|buf, len| unsafe { libc::lgetxattr(p.as_ptr(), n.as_ptr(), buf, len) })
+    grown(65536, |buf, len| unsafe { libc::lgetxattr(p.as_ptr(), n.as_ptr(), buf, len) }).ok()
 }
 
 pub fn xattr_names(path: &Path) -> Vec<String> {
     let Ok(p) = cstring(path.as_os_str().as_bytes()) else { return Vec::new() };
-    let list = grown(|buf, len| unsafe { libc::llistxattr(p.as_ptr(), buf.cast(), len) }).unwrap_or_default();
+    let list = grown(65536, |buf, len| unsafe { libc::llistxattr(p.as_ptr(), buf.cast(), len) }).unwrap_or_default();
     list.split(|&b| b == 0).filter(|n| !n.is_empty()).map(|n| String::from_utf8_lossy(n).into_owned()).collect()
 }
 

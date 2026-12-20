@@ -10,6 +10,7 @@ tree = "Arborescence"
 icons_m = "Icônes M"
 icons_l = "Icônes L"
 icons_xl = "Icônes XL"
+thumbnails_clear_failed = "Impossible de vider le cache des miniatures: {error}"
 
 [rules]
 network = "Disposition des dossiers réseau"

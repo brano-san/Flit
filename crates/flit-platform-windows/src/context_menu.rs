@@ -301,7 +301,10 @@ fn worker() -> Worker {
     let (tx, rx) = std::sync::mpsc::channel();
     let spawned = std::thread::Builder::new().name("flit-shell-menu".into()).spawn(move || unsafe {
         crate::com_sta();
-        crate::prevhost::register(WORKER_CLASS, Some(worker_proc));
+        if let Err(error) = crate::prevhost::register(WORKER_CLASS, Some(worker_proc)) {
+            tracing::warn!(?error, "shell menu worker class");
+            return;
+        }
         let hwnd = CreateWindowExW(WINDOW_EX_STYLE(0), WORKER_CLASS, PCWSTR::null(), WINDOW_STYLE(0), 0, 0, 0, 0, Some(HWND_MESSAGE), None, Some(crate::prevhost::hinst()), None);
         let id = hwnd.as_ref().map_or(0, |h| h.0 as isize);
         SELF.set(id);

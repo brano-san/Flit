@@ -643,6 +643,7 @@ pub(crate) struct Node<H> {
 type WindowNodes<H> = Rc<Vec<Rc<Node<H>>>>;
 
 struct Shared<H> {
+    class: windows::core::HSTRING,
     handler: RefCell<H>,
     opens: Rc<OpenQueue>,
     nodes: RefCell<WindowNodes<H>>,
@@ -788,7 +789,7 @@ impl<H: WindowHandler<Win32>> Shared<H> {
         let (ex, at) = if hidden { (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, -32000) } else { (WS_EX_APPWINDOW, CW_USEDEFAULT) };
         let wanted = std::env::var("FLIT_CAPTURE_SIZE").ok().filter(|_| hidden).and_then(|v| v.split_once(',').and_then(|(w, h)| Some((w.trim().parse::<f32>().ok()?, h.trim().parse::<f32>().ok()?))));
         let (width, height) = wanted.unwrap_or((1100.0, 720.0));
-        let hwnd = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | ex, WINDOW_CLASS, PCWSTR(title.as_ptr()), WS_OVERLAPPEDWINDOW, at, at, (width * sys) as i32, (height * sys) as i32, None, None, Some(self.hinst), Some(Rc::as_ptr(&node) as *const _)).map_err(err)?;
+        let hwnd = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | ex, &self.class, PCWSTR(title.as_ptr()), WS_OVERLAPPEDWINDOW, at, at, (width * sys) as i32, (height * sys) as i32, None, None, Some(self.hinst), Some(Rc::as_ptr(&node) as *const _)).map_err(err)?;
         OPEN.with_borrow_mut(|open| open.push((hwnd.0 as isize, id)));
         let mut maximized = false;
         if let Some(p) = opts.placement.filter(|p| !hidden && p.width > 100 && p.height > 100) {
@@ -894,7 +895,20 @@ impl<H: WindowHandler<Win32>> Shared<H> {
     }
 }
 
-const WINDOW_CLASS: PCWSTR = w!("FlitWindow");
+pub(crate) unsafe fn register_class(wc: &WNDCLASSEXW) -> windows::core::Result<()> {
+    if RegisterClassExW(wc) != 0 {
+        return Ok(());
+    }
+    let error = windows::core::Error::from_thread();
+    if error.code() == windows::Win32::Foundation::ERROR_CLASS_ALREADY_EXISTS.to_hresult() {
+        let mut current = WNDCLASSEXW { cbSize: wc.cbSize, ..Default::default() };
+        GetClassInfoExW(Some(wc.hInstance), wc.lpszClassName, &mut current)?;
+        if current.lpfnWndProc.zip(wc.lpfnWndProc).is_some_and(|(a, b)| std::ptr::fn_addr_eq(a, b)) {
+            return Ok(());
+        }
+    }
+    Err(error)
+}
 const HUB_CLASS: PCWSTR = w!("FlitHub");
 
 type HubDispatch = unsafe fn(*const (), u32, WPARAM, LPARAM) -> bool;
@@ -983,7 +997,7 @@ impl WindowSystem for Win32 {
             let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
             let hinst: HINSTANCE = GetModuleHandleW(None).map_err(err)?.into();
             let wc = WNDCLASSEXW { cbSize: size_of::<WNDCLASSEXW>() as u32, lpfnWndProc: Some(hub_proc), hInstance: hinst, lpszClassName: HUB_CLASS, ..Default::default() };
-            RegisterClassExW(&wc);
+            register_class(&wc).map_err(err)?;
             let hub = CreateWindowExW(WS_EX_TOOLWINDOW, HUB_CLASS, PCWSTR::null(), WS_POPUP, 0, 0, 0, 0, None, None, Some(hinst), None).map_err(err)?;
             Ok(Self { hinst, hub, wake_pending: Arc::new(AtomicBool::new(false)) })
         }
@@ -996,6 +1010,7 @@ impl WindowSystem for Win32 {
     fn run<H: WindowHandler<Self>>(self, first: Option<WindowOptions>, tray: Option<flit_platform::tray::Tray>, handler: H) -> Result<(), PlatformError> {
         let _ole = crate::apartment::OleGuard;
         unsafe {
+            let class = windows::core::HSTRING::from(format!("FlitWindow.{:p}", wndproc::<H> as *const ()));
             let wc = WNDCLASSEXW {
                 cbSize: size_of::<WNDCLASSEXW>() as u32,
                 style: CS_DBLCLKS,
@@ -1003,11 +1018,12 @@ impl WindowSystem for Win32 {
                 hInstance: self.hinst,
                 hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
                 hIcon: LoadIconW(Some(self.hinst), PCWSTR(1 as _)).unwrap_or_default(),
-                lpszClassName: WINDOW_CLASS,
+                lpszClassName: PCWSTR(class.as_ptr()),
                 ..Default::default()
             };
-            RegisterClassExW(&wc);
+            register_class(&wc).map_err(err)?;
             let shared = Shared {
+                class,
                 handler: RefCell::new(handler),
                 opens: Rc::default(),
                 nodes: RefCell::default(),

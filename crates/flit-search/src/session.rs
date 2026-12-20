@@ -133,7 +133,7 @@ impl Session {
                         Some(Search { query, sort, results: None })
                     }
                     Err(error) => {
-                        out(Message::Error { message: error.to_string() });
+                        out(Message::Error { gen, message: error.to_string() });
                         None
                     }
                 };

@@ -53,7 +53,7 @@ fn listing(dir: &Path) -> Vec<Vec<u8>> {
 }
 
 #[test]
-fn unsupported_rename_noreplace_checks_the_destination_before_using_renameat() {
+fn exclusive_rename_never_overwrites_an_existing_target() {
     let t = Temp::new("ops-rename-fallback");
     let source = t.path().join("source");
     let target = t.path().join("target");
@@ -61,14 +61,11 @@ fn unsupported_rename_noreplace_checks_the_destination_before_using_renameat() {
     write(&target, "keep");
     let dir = open_dir(t.path()).unwrap();
     let dir = dir.as_raw_fd();
-    for no_support in [libc::EINVAL, libc::ENOSYS, libc::EOPNOTSUPP] {
-        let attempt = || rename_fallback(dir, c"source", dir, c"target", Err(errno(no_support)));
-        assert_eq!(attempt().unwrap_err().raw_os_error(), Some(libc::EEXIST));
-        assert_eq!(read(&target), "keep");
-        assert_eq!(read(&source), "new");
-    }
+    assert_eq!(rename_exact(dir, c"source", dir, c"target").unwrap_err().raw_os_error(), Some(libc::EEXIST));
+    assert_eq!(read(&target), "keep");
+    assert_eq!(read(&source), "new");
     std::fs::remove_file(&target).unwrap();
-    rename_fallback(dir, c"source", dir, c"target", Err(errno(libc::EINVAL))).unwrap();
+    rename_exact(dir, c"source", dir, c"target").unwrap();
     assert_eq!(read(&target), "new");
     assert!(!source.exists());
 }

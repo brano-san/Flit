@@ -627,7 +627,6 @@ impl App {
     pub(super) fn clear_thumbnails(&mut self) {
         self.thumbs.clear();
         self.effects.push(Effect::ClearThumbnails);
-        self.status(S::LayoutsThumbnailsCleared.t());
     }
 
     pub(super) fn settle_look(&mut self, k: usize, fresh: bool, done: bool) {

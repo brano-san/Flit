@@ -29,3 +29,20 @@ fn the_launcher_activation_token_travels_with_the_open() {
     assert_eq!(back, Request::Open(open));
     const { assert!(VERSION >= 3, "a new Open field needs a new protocol version") };
 }
+
+#[test]
+fn the_instance_limit_applies_before_writing_either_frame() {
+    let mut open = Open { paths: vec![vec![1; MAX_FRAME]], ..Default::default() };
+    let overhead = postcard::to_allocvec(&Request::Open(open.clone())).unwrap().len() - MAX_FRAME;
+    open.paths[0].truncate(MAX_FRAME - overhead);
+    let mut wire = Vec::new();
+    write_open(&mut wire, &open).unwrap();
+    let mut reply = Vec::new();
+    assert_eq!(read_open(&mut wire.as_slice(), &mut reply).unwrap(), open);
+    accept(&mut reply).unwrap();
+    read_accept(&mut reply.as_slice()).unwrap();
+    open.paths[0].push(1);
+    wire.clear();
+    assert!(matches!(write_open(&mut wire,&open), Err(ProtoError::TooLarge(n)) if n==MAX_FRAME+1));
+    assert!(wire.is_empty());
+}

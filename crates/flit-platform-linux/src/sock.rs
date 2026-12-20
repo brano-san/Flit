@@ -204,14 +204,11 @@ fn lock(socket: &Path) -> Result<std::fs::File, PlatformError> {
     use std::os::unix::fs::OpenOptionsExt;
     let path = lock_path(socket);
     let file = std::fs::OpenOptions::new().read(true).write(true).create(true).mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC).open(&path).map_err(|e| fail(format_args!("{}: {e}", path.display())))?;
-    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-        let e = io::Error::last_os_error();
-        if e.kind() == io::ErrorKind::WouldBlock {
-            return Err(fail(format_args!("another flit-indexd is starting or already serves {}", socket.display())));
-        }
-        return Err(fail(format_args!("{}: {e}", path.display())));
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(std::fs::TryLockError::WouldBlock) => Err(fail(format_args!("another flit-indexd is starting or already serves {}", socket.display()))),
+        Err(std::fs::TryLockError::Error(e)) => Err(fail(format_args!("{}: {e}", path.display()))),
     }
-    Ok(file)
 }
 
 pub fn stale(probe: &io::Result<UnixStream>) -> bool {
@@ -251,16 +248,22 @@ pub fn listen_fd(pid: Option<&str>, fds: Option<&str>, me: u32) -> Option<RawFd>
 }
 
 pub fn activated() -> Option<Bound> {
+    static ACTIVATION: std::sync::OnceLock<std::sync::Mutex<Option<Bound>>> = std::sync::OnceLock::new();
+    ACTIVATION.get_or_init(|| std::sync::Mutex::new(inherited_listener())).lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+
+fn inherited_listener() -> Option<Bound> {
     let (pid, fds) = (std::env::var("LISTEN_PID").ok(), std::env::var("LISTEN_FDS").ok());
     let fd = listen_fd(pid.as_deref(), fds.as_deref(), std::process::id())?;
-    let mut kind: libc::c_int = 0;
-    let mut len = size_of::<libc::c_int>() as libc::socklen_t;
-    let ok = unsafe { libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_TYPE, (&mut kind as *mut libc::c_int).cast(), &mut len) } == 0;
-    if !ok || kind != libc::SOCK_STREAM {
-        return None;
+    for (option, expected) in [(libc::SO_TYPE, libc::SOCK_STREAM), (libc::SO_ACCEPTCONN, 1), (libc::SO_DOMAIN, libc::AF_UNIX)] {
+        let mut value: libc::c_int = 0;
+        let mut len = size_of::<libc::c_int>() as libc::socklen_t;
+        if unsafe { libc::getsockopt(fd, libc::SOL_SOCKET, option, (&mut value as *mut libc::c_int).cast(), &mut len) } != 0 || value != expected {
+            return None;
+        }
     }
-    unsafe {
-        libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+    if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+        return None;
     }
     let listener = unsafe { UnixListener::from_raw_fd(fd) };
     listener.local_addr().ok()?.as_pathname()?;

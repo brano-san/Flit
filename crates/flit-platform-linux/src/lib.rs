@@ -36,8 +36,12 @@ impl IndexPlatform for LinuxIndex {
     type Walk = WalkIndex;
     type Service = Systemd;
 
-    fn walk_source(_: &[String]) -> Result<Self::Walk, PlatformError> {
-        WalkIndex::new()
+    fn walk_source(roots: &[String]) -> Result<Self::Walk, PlatformError> {
+        if roots.is_empty() {
+            WalkIndex::new()
+        } else {
+            WalkIndex::explicit(roots)
+        }
     }
 
     fn utc_offset_minutes() -> i32 {

@@ -20,7 +20,7 @@ pub fn root_of(id: &str) -> (Vec<u8>, u8) {
     if b.len() == 2 && b[1] == b':' {
         return (vec![b[0], b':', b'\\'], b'\\');
     }
-    let sep = if id.contains('/') && !id.contains('\\') { b'/' } else { b'\\' };
+    let sep = if id.starts_with('/') || id.contains('/') && !id.contains('\\') { b'/' } else { b'\\' };
     (b.to_vec(), sep)
 }
 

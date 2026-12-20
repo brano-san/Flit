@@ -5,12 +5,11 @@ use flit_core::path::RECYCLE_BIN_SHELL;
 use flit_core::Open;
 use flit_platform::{Instance, OpenSink, PlatformError, SingleInstance, Wake};
 use flit_platform_linux::percent_decode;
-use flit_proto::instance::{Reply, Request, MAX_FRAME, VERSION};
-use flit_proto::transport::{encode, read_frame_limited, read_hello, write_frame, Hello, Protocol};
+use flit_proto::instance;
 use flit_proto::ProtoError;
 use std::fs::{File, OpenOptions};
-use std::io::{self, Read, Write};
-use std::os::fd::AsRawFd;
+use std::io::{self, Read};
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -73,15 +72,8 @@ pub fn forward(socket: &Path, open: &Open) -> Result<(), PlatformError> {
     }
     let _ = s.set_read_timeout(Some(IO_TIMEOUT));
     let _ = s.set_write_timeout(Some(IO_TIMEOUT));
-    let hello = Hello::new(Protocol::Instance, VERSION);
-    let mut out = Vec::new();
-    encode(&hello, &mut out).map_err(proto_err)?;
-    encode(&Request::Open(open.clone()), &mut out).map_err(proto_err)?;
-    s.write_all(&out).map_err(|e| proto_err(e.into()))?;
-    read_hello(&mut s, &hello).map_err(proto_err)?;
-    match read_frame_limited::<_, Reply>(&mut s, &mut Vec::new(), MAX_FRAME).map_err(proto_err)? {
-        Reply::Accepted => Ok(()),
-    }
+    instance::write_open(&mut s, open).map_err(proto_err)?;
+    instance::read_accept(&mut s).map_err(proto_err)
 }
 
 fn serve(mut s: UnixStream, opens: &OpenSink, wake: &Wake) -> Result<(), ProtoError> {
@@ -90,11 +82,7 @@ fn serve(mut s: UnixStream, opens: &OpenSink, wake: &Wake) -> Result<(), ProtoEr
     }
     let _ = s.set_read_timeout(Some(IO_TIMEOUT));
     let _ = s.set_write_timeout(Some(IO_TIMEOUT));
-    let ours = Hello::new(Protocol::Instance, VERSION);
-    let theirs = read_hello(&mut s, &ours);
-    write_frame(&mut s, &ours)?;
-    theirs?;
-    let Request::Open(mut open) = read_frame_limited::<_, Request>(&mut s, &mut Vec::new(), MAX_FRAME)?;
+    let mut open = instance::read_open(&mut &s, &mut &s)?;
     if let Some(token) = open.activation.take() {
         crate::window::startup_token(token);
     }
@@ -108,7 +96,7 @@ fn serve(mut s: UnixStream, opens: &OpenSink, wake: &Wake) -> Result<(), ProtoEr
     if !crate::window::turned_since(running, turns, seen, ANSWER_WAIT) {
         return Err(ProtoError::Invalid("this Flit window does not respond, so the new one starts on its own"));
     }
-    write_frame(&mut s, &Reply::Accepted)?;
+    instance::accept(&mut s)?;
     Ok(())
 }
 
@@ -122,14 +110,10 @@ impl Drop for ClientSlot {
 
 pub fn try_file_lock(path: &Path) -> io::Result<Option<File>> {
     let file = OpenOptions::new().read(true).write(true).create(true).truncate(false).mode(0o600).open(path)?;
-    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-        return Ok(Some(file));
-    }
-    let e = io::Error::last_os_error();
-    if e.raw_os_error() == Some(libc::EWOULDBLOCK) {
-        Ok(None)
-    } else {
-        Err(e)
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(error)) => Err(error),
     }
 }
 
@@ -265,10 +249,14 @@ pub fn parse_args(args: &[Vec<u8>], cwd: Option<Vec<u8>>) -> Open {
 static SIGNAL_PIPE: AtomicI32 = AtomicI32::new(-1);
 
 extern "C" fn on_signal(sig: libc::c_int) {
-    let fd = SIGNAL_PIPE.load(Ordering::Relaxed);
+    let saved = unsafe { *libc::__errno_location() };
+    let fd = SIGNAL_PIPE.load(Ordering::Acquire);
     if fd >= 0 {
         let b = sig as u8;
         unsafe { libc::write(fd, (&b as *const u8).cast(), 1) };
+    }
+    unsafe {
+        *libc::__errno_location() = saved;
     }
 }
 
@@ -277,11 +265,14 @@ pub fn on_shutdown_signal(handler: impl Fn(i32) + Send + 'static) -> io::Result<
     if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    let (read_end, write_end) = (fds[0], fds[1]);
-    unsafe { libc::fcntl(write_end, libc::F_SETFL, libc::O_NONBLOCK) };
-    let mut reader = unsafe { <File as std::os::fd::FromRawFd>::from_raw_fd(read_end) };
-    if SIGNAL_PIPE.compare_exchange(-1, write_end, Ordering::AcqRel, Ordering::Acquire).is_err() {
-        unsafe { libc::close(write_end) };
+    let mut reader = unsafe { File::from_raw_fd(fds[0]) };
+    let writer = unsafe { File::from_raw_fd(fds[1]) };
+    if unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    static INSTALL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = INSTALL.lock().unwrap_or_else(|e| e.into_inner());
+    if SIGNAL_PIPE.load(Ordering::Acquire) >= 0 {
         return Err(io::Error::new(io::ErrorKind::AlreadyExists, "shutdown signals are already handled"));
     }
     std::thread::Builder::new().name("flit-signals".into()).spawn(move || {
@@ -300,15 +291,24 @@ pub fn on_shutdown_signal(handler: impl Fn(i32) + Send + 'static) -> io::Result<
             handler(sig);
         }
     })?;
+    SIGNAL_PIPE.store(writer.into_raw_fd(), Ordering::Release);
+    let mut installed = Vec::new();
     for sig in SHUTDOWN_SIGNALS {
         let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
         action.sa_sigaction = on_signal as extern "C" fn(libc::c_int) as usize;
         action.sa_flags = libc::SA_RESTART;
         unsafe {
             libc::sigemptyset(&mut action.sa_mask);
-            if libc::sigaction(sig, &action, std::ptr::null_mut()) != 0 {
-                return Err(io::Error::last_os_error());
+            let mut previous = std::mem::zeroed();
+            if libc::sigaction(sig, &action, &mut previous) != 0 {
+                let error = io::Error::last_os_error();
+                for (signal, old) in installed {
+                    libc::sigaction(signal, &old, std::ptr::null_mut());
+                }
+                drop(File::from_raw_fd(SIGNAL_PIPE.swap(-1, Ordering::AcqRel)));
+                return Err(error);
             }
+            installed.push((sig, previous));
         }
     }
     Ok(())

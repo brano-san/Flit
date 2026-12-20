@@ -79,3 +79,14 @@ fn failed_growth_keeps_the_old_buffer_and_rejects_oversized_writes() {
     renderer.reserve_instances(old + 1).unwrap();
     assert_eq!(renderer.capacity, old * 2);
 }
+
+#[test]
+fn uploads_require_pixels_and_an_in_bounds_box() {
+    let slot = Slot { x: 6, y: 5, w: 2, h: 3 };
+    let pitch = |s, n| upload_pitch(s, (8, 8), n);
+    assert_eq!(pitch(slot, 24), Some(8));
+    assert_eq!(pitch(slot, 23), None);
+    for s in [Slot { w: 0, ..slot }, Slot { x: u32::MAX, ..slot }, Slot { h: 4, ..slot }] {
+        assert_eq!(pitch(s, 24), None);
+    }
+}

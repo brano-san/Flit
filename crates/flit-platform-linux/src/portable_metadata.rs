@@ -31,24 +31,11 @@ pub fn other_user_attribute(path: &FsPath) -> io::Result<Option<Vec<u8>>> {
 
 fn read_attr(file: &File, name: &CStr) -> io::Result<Option<Vec<u8>>> {
     let fd = file.as_raw_fd();
-    let size = unsafe { libc::fgetxattr(fd, name.as_ptr(), std::ptr::null_mut(), 0) };
-    if size < 0 {
-        let e = io::Error::last_os_error();
-        return if e.raw_os_error() == Some(libc::ENODATA) { Ok(None) } else { Err(e) };
+    match crate::fs::grown(flit_core::portable_meta::MAX_METADATA, |buf, len| unsafe { libc::fgetxattr(fd, name.as_ptr(), buf, len) }) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.raw_os_error() == Some(libc::ENODATA) => Ok(None),
+        Err(error) => Err(error),
     }
-    if size as u64 > flit_core::portable_meta::MAX_METADATA {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    let mut bytes = vec![0u8; size as usize];
-    let count = unsafe { libc::fgetxattr(fd, name.as_ptr(), bytes.as_mut_ptr().cast(), bytes.len()) };
-    if count < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    if count as usize > bytes.len() {
-        return Err(io::Error::other(S::PortableMetaChanged.en()));
-    }
-    bytes.truncate(count as usize);
-    Ok(Some(bytes))
 }
 
 fn write_attr(file: &File, name: &CStr, value: Option<&[u8]>) -> io::Result<()> {

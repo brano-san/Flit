@@ -20,7 +20,7 @@ fn all_messages() -> Vec<Message> {
                 VolumeInfo { id: "/".into(), label: String::new(), file_system: "ext4".into(), files: 0, state: VolumeState::Error("permission denied".into()) },
             ],
         },
-        Message::Error { message: "bad query".into() },
+        Message::Error { gen: 1, message: "bad query".into() },
     ]
 }
 

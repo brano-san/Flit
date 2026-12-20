@@ -121,11 +121,7 @@ impl<P: Platform> Handler<P> {
                 let shown = self.windows[&id].visible.overlays.clone();
                 self.workers.overlays.send(crate::overlays::Job { window: id, batch, shown });
             }
-            Effect::ClearThumbnails => {
-                if let Some(c) = &self.workers.thumb_cache {
-                    locked(c).clear();
-                }
-            }
+            Effect::ClearThumbnails => self.settings.send(settings::Job::ClearCache(id)),
             Effect::TypeName(ext) => self.workers.shell(ShellJob::TypeName(ext)),
             Effect::LinkChoices { generation, items, dest } => self.workers.shell(ShellJob::LinkChoices { window: id, generation, items, dest }),
             Effect::SetClipboard(text) if !text.is_empty() => window.set_clipboard_text(&text),

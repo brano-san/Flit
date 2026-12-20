@@ -76,12 +76,12 @@ fn the_walk_matches_names_and_paths_in_every_subfolder() {
 }
 
 #[test]
-fn hits_know_whether_they_are_inside_a_folder() {
-    let hit = |dir: &str| Hit::new(SearchRow { name: b"x".to_vec(), dir: dir.as_bytes().to_vec(), meta: Default::default() });
-    assert!(hit(r"C:\Data").within(br"c:\data"));
-    assert!(hit(r"C:\Data\Sub").within(br"c:\data"));
-    assert!(!hit(r"C:\Database").within(br"c:\data"));
-    assert!(hit(r"C:\Data").within(br"c:\"));
+fn folder_scopes_respect_component_boundaries() {
+    let under = |dir: &str, folder: &str| !flit_core::query_attrs::SearchPaths { under: Some(flit_core::FsPath::parse(folder).unwrap()), ..Default::default() }.rejects(dir.as_bytes());
+    assert!(under(r"C:\Data\x", r"c:\data"));
+    assert!(under(r"C:\Data\Sub\x", r"c:\data"));
+    assert!(!under(r"C:\Database\x", r"c:\data"));
+    assert!(under(r"C:\Data\x", r"c:\"));
 }
 
 fn median_ms(mut v: Vec<f64>) -> f64 {

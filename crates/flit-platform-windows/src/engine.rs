@@ -618,25 +618,36 @@ impl<'a> Engine<'a> {
         }
         let placed_stamp = (mode == Mode::Across).then(|| undo_stamp(&stage.path).ok()).flatten();
 
-        let old = stage.dir.join(b"replaced");
         let recycled = self.recycle.direct(dst);
-        if recycled.is_none() {
+        let backup_record = if recycled.is_none() {
             if self.job.cancelled() {
                 return Err(ERROR_CANCELLED.to_hresult().into());
             }
-            move_file(dst, &old, MOVE_FILE_FLAGS(0))?;
-        }
-        let saved = recycled.as_ref().unwrap_or(&old);
+            let state = self.pending_state.as_deref().ok_or(ERROR_PATH_NOT_FOUND.to_hresult())?;
+            let (stamp, _) = undo_stamp(dst)?;
+            let attrs = unsafe { GetFileAttributesW(PCWSTR(wide(dst).as_ptr())) };
+            if attrs == INVALID_FILE_ATTRIBUTES {
+                return Err(windows::core::Error::from_thread());
+            }
+            Some(flit_platform::pending::stage_delete(state, dst, stamp, attrs & FILE_ATTRIBUTE_HIDDEN.0 != 0, |from, to| move_file(from, to, MOVE_FILE_FLAGS(0)).map_err(io_error))?)
+        } else {
+            None
+        };
+        let saved = recycled.as_ref().or_else(|| backup_record.as_ref().map(|(path, _)| path)).ok_or(ERROR_INVALID_DATA.to_hresult())?;
         let restore_old = || {
             if let Some(backup) = &recycled {
                 self.recycle.restore(backup, dst)
             } else {
-                move_file(&old, dst, MOVE_FILE_FLAGS(0)).is_ok()
+                move_file(saved, dst, MOVE_FILE_FLAGS(0)).is_ok()
             }
         };
         let placed = if mode == Mode::Move { move_file(src, dst, MOVE_FILE_FLAGS(0)) } else { stage.place(dst, false) };
         if let Err(error) = placed {
-            if !restore_old() {
+            if restore_old() {
+                if let Some((_, record)) = backup_record {
+                    record.finish();
+                }
+            } else {
                 self.left_staged(dst, saved, &error);
                 self.job.replaced(dst.clone(), recycled);
                 self.fatal = true;
@@ -647,7 +658,11 @@ impl<'a> Engine<'a> {
             if let Err(error) = delete_file(src) {
                 let displaced = placed_stamp.is_some_and(|stamp| undo_stamp(dst).is_ok_and(|current| current == stamp)) && move_file(dst, &stage.path, MOVE_FILE_FLAGS(0)).is_ok();
                 stage.made = displaced;
-                if !displaced || !restore_old() {
+                if displaced && restore_old() {
+                    if let Some((_, record)) = backup_record {
+                        record.finish();
+                    }
+                } else {
                     self.left_staged(dst, saved, &error);
                     self.job.replaced(dst.clone(), recycled);
                     self.fatal = true;
@@ -658,10 +673,13 @@ impl<'a> Engine<'a> {
         if mode == Mode::Move {
             self.job.update(|p| p.items += 1);
         }
-        let clean = if recycled.is_none() {
+        let clean = if let Some((old, record)) = backup_record {
             unprotect(&old);
             match delete_file(&old) {
-                Ok(()) => true,
+                Ok(()) => {
+                    record.finish();
+                    true
+                }
                 Err(error) => {
                     self.left_staged(dst, &old, &error);
                     false
@@ -1270,23 +1288,22 @@ impl<'a> Engine<'a> {
             let mut deleted = false;
             let mut original_available = true;
             if let Some((path, record, hidden)) = stage {
-                let matches = || undo_stamp(&path).is_ok_and(|(stamp, _)| record.matches(stamp));
-                if matches() && !self.stopped() {
-                    match record.prepare(&path, is_dir(&m) && !is_dir_link(&m), undo_fs(), || self.stopped()) {
-                        Ok(inventory) => deleted = self.delete_tree(&path, &m, true, inventory.as_ref()),
-                        Err(error) if !self.stopped() => {
-                            original_available = false;
-                            let reason = flit_platform::pending::inventory_error(&error, flit_core::i18n::lang()).unwrap_or_else(|| flit_core::fmt::io_reason(&error).to_string());
-                            self.note(format!("{}: {reason}", item.display()));
-                        }
-                        Err(_) => {}
+                use flit_platform::pending::Preparation;
+                match record.prepare(&path, is_dir(&m) && !is_dir_link(&m), undo_fs(), || self.stopped()) {
+                    Ok(Preparation::Skipped) => {}
+                    Ok(Preparation::Ready(inventory)) => deleted = self.delete_tree(&path, &m, true, inventory.as_ref()),
+                    Err(error) if !self.stopped() => {
+                        original_available = false;
+                        let reason = flit_platform::pending::inventory_error(&error, flit_core::i18n::lang()).unwrap_or_else(|| flit_core::fmt::io_reason(&error).to_string());
+                        self.note(format!("{}: {reason}", item.display()));
                     }
+                    Err(_) => {}
                 }
                 if deleted {
                     record.finish();
                 } else {
                     record.keep();
-                    let restored = if matches() { move_file(&path, item, MOVE_FILE_FLAGS(0)) } else { Err(ERROR_INVALID_DATA.to_hresult().into()) };
+                    let restored = if record.matches_path(&path, undo_fs()) { move_file(&path, item, MOVE_FILE_FLAGS(0)) } else { Err(ERROR_INVALID_DATA.to_hresult().into()) };
                     match restored {
                         Ok(()) => {
                             record.finish();
@@ -1389,14 +1406,7 @@ fn pending_state() -> Option<std::path::PathBuf> {
 
 pub(crate) fn start_pending_recovery() {
     let Some(state) = pending_state() else { return };
-    static START: std::sync::Once = std::sync::Once::new();
-    START.call_once(|| {
-        if let Err(error) = std::thread::Builder::new().name("flit-pending-deletes".into()).spawn(move || {
-            recover_pending(&state, process_is_live);
-        }) {
-            tracing::warn!(?error, "Flit could not start pending-delete recovery");
-        }
-    });
+    flit_platform::pending::start_recovery(move || recover_pending(&state, process_is_live), |error| tracing::warn!(?error, "Flit could not start pending-delete recovery"));
 }
 
 fn process_is_live(pid: u32) -> bool {

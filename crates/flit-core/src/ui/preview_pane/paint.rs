@@ -773,11 +773,10 @@ impl App {
         let h = self.s(ROW + 4.0);
         let icons = self.icon_font(12.0);
         let mut y = 0.0;
-        for (label, n) in self.preview.types.clone() {
+        for SelectionType { label, count: n, dir } in self.preview.types.clone() {
             let top = b.y + y - self.preview.scroll;
             if top + h >= b.y && top <= b.bottom() {
                 let base = (top + (h + m.ascent - m.descent) / 2.0).round();
-                let dir = label == S::DetailsTypeFolder.t();
                 centered(g, Rect::new(b.x, top, self.s(18.0), h), if dir { crate::ui::G_FOLDER } else { crate::ui::G_FILE }, icons, if dir { t.accent } else { t.text_dim });
                 let count = crate::ui::thousands(n as u64);
                 let cw = g.measure(&count, font);

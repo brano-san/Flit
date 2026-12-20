@@ -178,3 +178,10 @@ fn a_place_no_explorer_window_shows_is_left_for_a_new_window() {
     assert!(!shown);
     assert!(!raise_explorer("::{00000000-0000-0000-0000-000000000000}"), "a place the shell cannot parse is never matched");
 }
+
+#[test]
+fn invalid_automation_pidls_are_rejected() {
+    for bytes in [&[1u8][..], &[1, 0], &[12, 0, 1, 2], &[2, 0, 3]] {
+        assert!(navigation_target(&variant(bytes)).is_none());
+    }
+}

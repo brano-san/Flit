@@ -1,6 +1,6 @@
 use flit_platform::PlatformError;
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, WIN32_ERROR};
+use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, WIN32_ERROR};
 use windows::Win32::System::Registry::{RegCloseKey, RegDeleteKeyValueW, RegDeleteKeyW, RegDeleteTreeW, RegGetValueW, RegOpenKeyExW, RegQueryInfoKeyW, RegSetKeyValueW, HKEY, HKEY_CURRENT_USER, KEY_READ, REG_MULTI_SZ, REG_SZ, REG_VALUE_TYPE, RRF_NOEXPAND, RRF_RT_ANY};
 use windows::Win32::UI::Shell::{SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
 
@@ -61,13 +61,26 @@ fn fail(e: WIN32_ERROR, what: &str) -> PlatformError {
 }
 
 pub fn read(hive: HKEY, key: &str, name: &str) -> Option<(u32, Vec<u8>)> {
+    read_value(hive, key, name).ok().flatten()
+}
+
+fn read_value(hive: HKEY, key: &str, name: &str) -> Result<Option<(u32, Vec<u8>)>, PlatformError> {
     let (k, n) = (wide(key), wide(name));
-    let (mut kind, mut len) = (REG_VALUE_TYPE(0), 0u32);
-    unsafe { RegGetValueW(hive, PCWSTR(k.as_ptr()), PCWSTR(n.as_ptr()), RRF_RT_ANY | RRF_NOEXPAND, Some(&mut kind), None, Some(&mut len)) }.ok().ok()?;
-    let mut data = vec![0u8; len as usize];
-    unsafe { RegGetValueW(hive, PCWSTR(k.as_ptr()), PCWSTR(n.as_ptr()), RRF_RT_ANY | RRF_NOEXPAND, Some(&mut kind), Some(data.as_mut_ptr().cast()), Some(&mut len)) }.ok().ok()?;
-    data.truncate(len as usize);
-    Some((kind.0, data))
+    let mut kind = REG_VALUE_TYPE(0);
+    let mut data = vec![0u8; 256];
+    loop {
+        let mut len = data.len() as u32;
+        let status = unsafe { RegGetValueW(hive, PCWSTR(k.as_ptr()), PCWSTR(n.as_ptr()), RRF_RT_ANY | RRF_NOEXPAND, Some(&mut kind), Some(data.as_mut_ptr().cast()), Some(&mut len)) };
+        match status {
+            ERROR_FILE_NOT_FOUND => return Ok(None),
+            ERROR_MORE_DATA if len as usize > data.len() => data.resize(len as usize, 0),
+            e if e.is_err() => return Err(fail(e, key)),
+            _ => {
+                data.truncate(len as usize);
+                return Ok(Some((kind.0, data)));
+            }
+        }
+    }
 }
 
 pub fn write(hive: HKEY, key: &str, name: &str, kind: u32, data: &[u8]) -> Result<(), PlatformError> {
@@ -94,16 +107,20 @@ fn strings(data: &[u8]) -> Vec<String> {
     units.split(|&c| c == 0).filter(|s| !s.is_empty()).map(String::from_utf16_lossy).collect()
 }
 
-fn exists(hive: HKEY, key: &str) -> bool {
+fn key_exists(hive: HKEY, key: &str) -> Result<bool, PlatformError> {
     let k = wide(key);
     let mut h = HKEY::default();
-    let ok = unsafe { RegOpenKeyExW(hive, PCWSTR(k.as_ptr()), None, KEY_READ, &mut h) }.is_ok();
-    if ok {
-        unsafe {
-            let _ = RegCloseKey(h);
-        }
+    let status = unsafe { RegOpenKeyExW(hive, PCWSTR(k.as_ptr()), None, KEY_READ, &mut h) };
+    if status == ERROR_FILE_NOT_FOUND {
+        return Ok(false);
     }
-    ok
+    if status.is_err() {
+        return Err(fail(status, key));
+    }
+    unsafe {
+        let _ = RegCloseKey(h);
+    }
+    Ok(true)
 }
 
 fn empty(hive: HKEY, key: &str) -> bool {
@@ -132,8 +149,13 @@ pub fn set(root: &Root, on: bool, exe: &str) -> Result<bool, PlatformError> {
     let plan = entries(exe);
     let backup = root.backup_of(MANAGER_BACKUP);
     if on {
-        let stale: Vec<&Entry> = plan.iter().filter(|(key, name, data)| read(root.hive, &root.class(key), name) != Some((REG_SZ.0, sz(data)))).collect();
-        if stale.is_empty() && exists(root.hive, &backup) {
+        let mut stale = Vec::new();
+        for entry @ (key, name, data) in &plan {
+            if read_value(root.hive, &root.class(key), name)? != Some((REG_SZ.0, sz(data))) {
+                stale.push(entry);
+            }
+        }
+        if stale.is_empty() && key_exists(root.hive, &backup)? {
             return Ok(false);
         }
         save(root, &plan, &backup)?;
@@ -142,7 +164,7 @@ pub fn set(root: &Root, on: bool, exe: &str) -> Result<bool, PlatformError> {
         }
         return Ok(true);
     }
-    if !exists(root.hive, &backup) {
+    if !key_exists(root.hive, &backup)? {
         return Ok(false);
     }
     restore(root, &plan, &backup)?;
@@ -150,19 +172,19 @@ pub fn set(root: &Root, on: bool, exe: &str) -> Result<bool, PlatformError> {
 }
 
 fn save(root: &Root, plan: &[Entry], backup: &str) -> Result<(), PlatformError> {
-    let list = |name| read(root.hive, backup, name).map(|(_, d)| strings(&d)).unwrap_or_default();
-    let (mut absent, mut created) = (list(ABSENT), list(CREATED));
+    let list = |name| read_value(root.hive, backup, name).map(|value| value.map(|(_, d)| strings(&d)).unwrap_or_default());
+    let (mut absent, mut created) = (list(ABSENT)?, list(CREATED)?);
     for (key, name, _) in plan {
-        let recorded = absent.contains(&slot(key, name)) || read(root.hive, backup, &slot(key, name)).is_some();
+        let recorded = absent.contains(&slot(key, name)) || read_value(root.hive, backup, &slot(key, name))?.is_some();
         if recorded {
             continue;
         }
-        match read(root.hive, &root.class(key), name) {
+        match read_value(root.hive, &root.class(key), name)? {
             Some((kind, data)) => write(root.hive, backup, &slot(key, name), kind, &data)?,
             None => absent.push(slot(key, name)),
         }
         for k in ancestors(key) {
-            if !created.iter().any(|c| c == k) && !exists(root.hive, &root.class(k)) {
+            if !created.iter().any(|c| c == k) && !key_exists(root.hive, &root.class(k))? {
                 created.push(k.to_owned());
             }
         }
@@ -172,11 +194,11 @@ fn save(root: &Root, plan: &[Entry], backup: &str) -> Result<(), PlatformError> 
 }
 
 fn restore(root: &Root, plan: &[Entry], backup: &str) -> Result<(), PlatformError> {
-    let list = |name| read(root.hive, backup, name).map(|(_, d)| strings(&d)).unwrap_or_default();
-    let (absent, mut created) = (list(ABSENT), list(CREATED));
+    let list = |name| read_value(root.hive, backup, name).map(|value| value.map(|(_, d)| strings(&d)).unwrap_or_default());
+    let (absent, mut created) = (list(ABSENT)?, list(CREATED)?);
     for (key, name, _) in plan {
         let class = root.class(key);
-        match read(root.hive, backup, &slot(key, name)) {
+        match read_value(root.hive, backup, &slot(key, name))? {
             Some((kind, data)) => write(root.hive, &class, name, kind, &data)?,
             None if absent.contains(&slot(key, name)) => {
                 let (k, n) = (wide(&class), wide(name));
@@ -222,7 +244,7 @@ fn old_verb_entries() -> Vec<Entry> {
 pub fn forget_open_in_flit(root: &Root) -> Result<bool, PlatformError> {
     let ours: Vec<&str> = OLD_VERBS.into_iter().filter(|k| read(root.hive, &root.class(&format!(r"{k}\command")), "").is_some_and(|(_, d)| launches_flit(&strings(&d).concat()))).collect();
     let backup = root.backup_of(OLD_VERB_BACKUP);
-    if exists(root.hive, &backup) {
+    if key_exists(root.hive, &backup)? {
         restore(root, &old_verb_entries(), &backup)?;
         return Ok(true);
     }

@@ -113,14 +113,13 @@ pub enum SearchSource {
 #[derive(Clone, Debug, PartialEq)]
 pub enum SearchEvent {
     Done { gen: u64, total: u64, version: u64 },
-    Found { gen: u64, total: u64, folders: u64, done: bool, source: SearchSource },
+    Found { gen: u64, total: u64, folders: u64, done: bool, source: SearchSource, warning: Option<String> },
     Rows { gen: u64, from: u64, rows: Vec<SearchRow> },
     Groups { gen: u64, starts: Vec<u64> },
     Folders { gen: u64, counts: crate::query_attrs::FolderCounts },
     Facets { gen: u64, counts: crate::query_attrs::Facets },
     FacetTags { gen: u64, counts: Vec<(String, u64)> },
     Status { backend: SearchBackend, volumes: Vec<IndexVolume>, note: Option<String> },
-    Error { message: String },
     QueryError { gen: u64, message: String },
 }
 
@@ -189,6 +188,35 @@ enum SDrag {
 }
 
 #[derive(Default)]
+enum SearchPhase {
+    #[default]
+    Idle,
+    Waiting,
+    Streaming,
+    Complete {
+        warning: Option<String>,
+    },
+    Failed(String),
+}
+
+impl SearchPhase {
+    fn pageable(&self) -> bool {
+        matches!(self, Self::Streaming | Self::Complete { .. })
+    }
+
+    fn finished(&self) -> bool {
+        matches!(self, Self::Complete { .. } | Self::Failed(_))
+    }
+
+    fn error(&self) -> Option<&str> {
+        match self {
+            Self::Failed(message) | Self::Complete { warning: Some(message) } => Some(message),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Default)]
 pub(super) struct SearchView {
     pub(super) exclusions: Vec<Location>,
     pub(super) active: bool,
@@ -201,8 +229,7 @@ pub(super) struct SearchView {
     within: Option<Within>,
     home: Option<Within>,
     total: u64,
-    done: bool,
-    query_failed: bool,
+    phase: SearchPhase,
     rows: FxHashMap<u64, SearchRow>,
     stale: FxHashMap<u64, SearchRow>,
     groups: Vec<u64>,
@@ -215,11 +242,9 @@ pub(super) struct SearchView {
     backend: SearchBackend,
     volumes: Vec<IndexVolume>,
     note: Option<String>,
-    error: Option<String>,
     started: Option<Instant>,
     elapsed: Option<Duration>,
     source: Option<SearchSource>,
-    walking: bool,
     folders: u64,
     history: Vec<String>,
     recent_open: bool,
@@ -306,10 +331,7 @@ impl SearchView {
     fn fail_query(&mut self, message: String) {
         self.requested.clear();
         self.started = None;
-        self.walking = false;
-        self.done = true;
-        self.query_failed = true;
-        self.error = Some(message);
+        self.phase = SearchPhase::Failed(message);
     }
 
     fn grouped(&self) -> bool {
@@ -384,6 +406,10 @@ impl App {
         self.search.recent_sel = None;
         self.search.facet_tags.clear();
         self.search.facet_filter[3] = None;
+        self.invalidate_search();
+    }
+
+    pub(super) fn invalidate_search(&mut self) {
         if self.search.active {
             self.search_query(Instant::now());
         } else {
@@ -436,7 +462,7 @@ impl App {
             self.marquee = None;
         }
         self.effects.push(Effect::Title(self.search_title()));
-        if reopening && !requery && self.search.done {
+        if reopening && !requery && self.search.phase.pageable() {
             if self.search.facets_open {
                 self.effects.push(Effect::Search(SearchRequest::Facets { gen: self.search.gen, open: true }));
             }
@@ -464,7 +490,7 @@ impl App {
             if self.search.facets_open {
                 self.effects.push(Effect::Search(SearchRequest::Facets { gen: self.search.gen, open: false }));
             }
-            self.search.requery_on_open = self.search.clear_facet_filters();
+            self.search.requery_on_open |= self.search.clear_facet_filters();
             self.search.active = false;
             self.search.edit.primary_id = 0;
             self.search.drag = SDrag::None;
@@ -490,12 +516,16 @@ impl App {
     }
 
     pub fn search_finished(&self) -> Option<u64> {
-        (self.search.done && !self.search.walking).then_some(self.search.total)
+        self.search.phase.finished().then_some(self.search.total)
     }
 
     pub(super) fn set_indexing(&mut self, on: bool) {
+        let changed = self.indexing != on;
         self.indexing = on;
         self.effects.push(Effect::Search(SearchRequest::Indexing(on)));
+        if changed && self.search.source.is_none() {
+            self.invalidate_search();
+        }
     }
 
     pub fn search_backend(&self) -> SearchBackend {
@@ -537,6 +567,9 @@ impl App {
 
     pub fn on_search_event(&mut self, ev: SearchEvent, now: Instant) {
         let s = &mut self.search;
+        if matches!(s.phase, SearchPhase::Failed(_)) && !matches!(ev, SearchEvent::Status { .. }) {
+            return;
+        }
         let stamp = match &ev {
             SearchEvent::Done { gen, total, version } if *gen == s.gen => Some((*total, Some(*version))),
             SearchEvent::Found { gen, total, done: true, .. } if *gen == s.gen => Some((*total, None)),
@@ -549,8 +582,7 @@ impl App {
                     return;
                 }
                 s.total = total;
-                s.done = true;
-                s.walking = false;
+                s.phase = SearchPhase::Complete { warning: None };
                 s.rows.clear();
                 s.stale.clear();
                 s.groups.clear();
@@ -560,10 +592,9 @@ impl App {
                     s.elapsed = Some(now.saturating_duration_since(t));
                 }
             }
-            SearchEvent::Found { gen, total, folders, done, source } if gen == s.gen => {
+            SearchEvent::Found { gen, total, folders, done, source, warning } if gen == s.gen => {
                 s.total = total;
-                s.done = true;
-                s.walking = !done;
+                s.phase = if done { SearchPhase::Complete { warning } } else { SearchPhase::Streaming };
                 s.folders = folders;
                 s.source = Some(source);
                 s.stale = std::mem::take(&mut s.rows);
@@ -573,7 +604,7 @@ impl App {
                     s.elapsed = s.started.take().map(|t| now.saturating_duration_since(t));
                 }
             }
-            SearchEvent::Rows { gen, from, rows } if gen == s.gen && s.done => {
+            SearchEvent::Rows { gen, from, rows } if gen == s.gen && s.phase.pageable() => {
                 let n = rows.len() as u64;
                 if from > s.total || n > s.total - from || (n == 0 && s.requested.contains(&(from / PAGE))) {
                     s.fail_query(tr!(S::SearchErrorInvalidRows, error = format!("{from} + {n} / {}", s.total)));
@@ -607,7 +638,6 @@ impl App {
                 s.volumes = volumes;
                 s.note = note;
             }
-            SearchEvent::Error { message } => s.error = Some(message),
             SearchEvent::QueryError { gen, message } if gen == s.gen => s.fail_query(message),
             _ => return,
         }
@@ -709,7 +739,7 @@ impl App {
             return;
         }
         self.search.facets_open = !self.search.facets_open;
-        if !self.search.facets_open || self.search.done {
+        if !self.search.facets_open || self.search.phase.pageable() {
             self.effects.push(Effect::Search(SearchRequest::Facets { gen: self.search.gen, open: self.search.facets_open }));
         }
         if !self.search.facets_open && self.search.clear_facet_filters() {
@@ -793,7 +823,7 @@ impl App {
     pub(super) fn toggle_search_folders(&mut self) {
         if self.search.active {
             self.search.folders_open = !self.search.folders_open;
-            if self.search.folders_open && self.search.done {
+            if self.search.folders_open && self.search.phase.pageable() {
                 self.effects.push(Effect::Search(SearchRequest::Folders { gen: self.search.gen }));
             }
             if !self.search.folders_open && self.search.result_folder.take().is_some() {
@@ -845,9 +875,7 @@ impl App {
         s.summary_stamp = None;
         s.gen += 1;
         s.total = 0;
-        s.done = false;
-        s.query_failed = false;
-        s.walking = false;
+        s.phase = SearchPhase::Waiting;
         s.folders = 0;
         s.source = None;
         s.rows.clear();
@@ -856,7 +884,6 @@ impl App {
         s.requested.clear();
         s.focus = None;
         s.scroll = 0.0;
-        s.error = None;
         s.started = Some(now);
         s.elapsed = None;
         if s.edit.text.is_empty() {
@@ -916,15 +943,13 @@ impl App {
         }
         if self.search.exclusions != unique {
             self.search.exclusions = unique;
-            if self.search.active {
-                self.search_query(Instant::now());
-            }
+            self.invalidate_search();
         }
     }
 
     fn request_visible_pages(&mut self) {
         let s = &self.search;
-        if !s.done || s.total == 0 || s.query_failed {
+        if !s.phase.pageable() || s.total == 0 {
             return;
         }
         let (first, last) = self.search_row_range();

@@ -1274,12 +1274,7 @@ impl App {
             (Btn::NewTag, ..) => self.new_tag(false),
             (Btn::NewEntry, ..) => self.new_user_entry(false),
             (Btn::NewSubmenu, ..) => self.new_user_entry(true),
-            (Btn::ClearCache, ..) => {
-                self.clear_thumbnails();
-                self.about.cache_bytes = Some(0);
-                self.effects.push(Effect::Settings(SettingsCmd::CacheSize));
-                self.layout();
-            }
+            (Btn::ClearCache, ..) => self.clear_thumbnails(),
             (Btn::OpenFile, ..) => self.open_settings_file(),
             (Btn::Export, ..) => self.ask_export_settings(),
             (Btn::Import, ..) => self.ask_import_settings(),

@@ -125,7 +125,7 @@ fn print_results(reader: &mut impl std::io::Read, out: &mut impl std::io::Write,
                 }
                 return Ok(());
             }
-            Message::Error { message } => return Err(message.into()),
+            Message::Error { gen: 1, message } => return Err(message.into()),
             _ => {}
         }
     }

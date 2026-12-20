@@ -70,7 +70,7 @@ fn replay(state: &Path, fs: FileSystem) -> (usize, bool) {
 #[test]
 fn large_trees_span_many_validated_chunks() {
     let (state, path, record) = staged();
-    let list = record.prepare(&path, true, tree(0), || false).unwrap().unwrap();
+    let Preparation::Ready(Some(list)) = record.prepare(&path, true, tree(0), || false).unwrap() else { unreachable!() };
     assert!(list.contains(&path.join(b"100000"), 1, 2));
     assert!(!list.contains(&path.join(b"added"), 1, 2));
     drop(record);
@@ -146,4 +146,13 @@ fn an_unstaged_tree_is_inventoried_but_never_armed_for_deletion_on_restart() {
     drop(record);
     system.stamp = |_| Err(io::ErrorKind::NotFound.into());
     assert_eq!(replay(&state, system), (0, false));
+}
+
+#[test]
+fn changed_or_cancelled_stages_never_arm_deletion() {
+    let (state, path, record) = staged();
+    assert!(matches!(record.prepare(&path.join(b"other"), false, tree(1), || false).unwrap(), Preparation::Skipped));
+    assert!(matches!(record.prepare(&path, true, tree(1), || true).unwrap(), Preparation::Skipped));
+    drop(record);
+    assert_eq!(replay(&state, tree(1)), (0, true));
 }

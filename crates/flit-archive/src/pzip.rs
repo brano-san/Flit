@@ -42,6 +42,13 @@ fn read_full(f: &mut File, buf: &mut [u8]) -> io::Result<usize> {
     Ok(n)
 }
 
+pub(crate) fn piece_size(size: u64, done: u64) -> usize {
+    match size.checked_sub(done) {
+        Some(left) if left < CHUNK as u64 => left as usize + 1,
+        _ => CHUNK,
+    }
+}
+
 impl Feed<'_> {
     fn fill(&mut self, budget: usize) -> Result<Vec<Piece>, PlatformError> {
         let mut pieces = Vec::new();
@@ -51,7 +58,7 @@ impl Feed<'_> {
                 return Err(cancelled());
             }
             if let Some((entry, mut file, dict, done)) = self.open.take() {
-                let want = CHUNK.min(self.sources[entry].size.saturating_sub(done) as usize + 1);
+                let want = piece_size(self.sources[entry].size, done);
                 let mut data = vec![0; want];
                 let n = read_full(&mut file, &mut data).map_err(write_error)?;
                 data.truncate(n);

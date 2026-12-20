@@ -41,8 +41,11 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
       - shell: pwsh
+        env:
+          FLIT_REQUIRE_WSL_AGENT: "1"
         run: |
           cargo build --profile dist -p flit -p flit-indexd
+          if ($LASTEXITCODE -ne 0) { throw 'Windows distribution build failed' }
           $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"' | Select-Object -First 1).Matches[0].Groups[1].Value
           New-Item -ItemType Directory -Force target/packages | Out-Null
           Compress-Archive -Path target/dist/flit.exe, target/dist/flit-indexd.exe, LICENSE, README.md -DestinationPath "target/packages/flit-$version-x86_64-windows.zip"
@@ -215,6 +218,13 @@ jobs:
         with:
           pattern: flit-*
           merge-multiple: true
+      - name: Verify release tag and packages
+        run: |
+          version=$(cargo metadata --locked --offline --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "flit") | .version')
+          test "$GITHUB_REF_NAME" = "v$version"
+          test -s "flit-$version-x86_64-windows.zip"
+          test -s "flit-$version-x86_64-windows-setup.exe"
+          test -s "flit-$version-x86_64-linux.tar.gz"
       - env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

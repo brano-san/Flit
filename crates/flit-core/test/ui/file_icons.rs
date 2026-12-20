@@ -139,7 +139,7 @@ fn search_icons_use_real_file_stamps_and_show_emblems() {
         })
         .next_back()
         .unwrap();
-    app.on_search_event(SearchEvent::Found { gen, total: 2, folders: 0, done: true, source: SearchSource::Walk }, Instant::now());
+    app.on_search_event(SearchEvent::Found { gen, total: 2, folders: 0, done: true, source: SearchSource::Walk, warning: None }, Instant::now());
     app.on_search_event(
         SearchEvent::Rows {
             gen,

@@ -458,8 +458,8 @@ impl App {
         self.draw_result_folders(g, t, &sl);
         g.dl.set_clip(Some(sl.list));
         let headers = s.grouped();
-        if s.done && s.total == 0 && !s.walking {
-            let msg = if s.error.is_some() { S::SearchInvalid.t() } else { S::SearchNoMatch.t() };
+        if s.phase.finished() && s.total == 0 {
+            let msg = if s.phase.error().is_some() { S::SearchInvalid.t() } else { S::SearchNoMatch.t() };
             let w = g.measure(msg, font);
             g.text(sl.list.x + (sl.list.w - w) / 2.0, sl.list.y + self.s(40.0), msg, font, t.text_dim, f32::INFINITY);
         }
@@ -629,16 +629,16 @@ impl App {
         let s = &self.search;
         let mut left = bumpalo::collections::String::new_in(arena);
         let mut color = t.text_dim;
-        if let Some(e) = &s.error {
+        if let Some(e) = s.phase.error() {
             left.push_str(&crate::i18n::localize(e));
             color = t.error;
-        } else if s.walking {
+        } else if matches!(s.phase, SearchPhase::Streaming) {
             if s.folders > 0 {
                 trn_into!(&mut left, P::SearchWalkingIn, s.folders, results = trn!(P::SearchResults, s.total));
             } else {
                 trn_into!(&mut left, P::SearchWalking, s.total);
             }
-        } else if s.done {
+        } else if s.phase.finished() {
             let results = trn!(P::SearchResults, s.total);
             match s.elapsed {
                 Some(e) => {

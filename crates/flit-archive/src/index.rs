@@ -465,7 +465,7 @@ static CACHE: Mutex<Vec<Cached>> = Mutex::new(Vec::new());
 pub fn open(archive: &FsPath, offset_min: i32) -> Result<Arc<Index>, PlatformError> {
     let path = std_path(archive);
     let meta = std::fs::metadata(&path).map_err(io_error)?;
-    let (key, len, modified) = (archive.as_bytes().to_ascii_lowercase(), meta.len(), meta.modified().ok());
+    let (key, len, modified) = (archive::cache_key(archive), meta.len(), meta.modified().ok());
     let (encoding, password) = (archive::chosen_encoding(archive), archive::password(archive));
     let same = |c: &Cached| c.key == key && c.len == len && c.modified == modified && c.encoding == encoding && c.password == password;
     {
@@ -488,6 +488,6 @@ pub fn open(archive: &FsPath, offset_min: i32) -> Result<Arc<Index>, PlatformErr
 }
 
 pub fn forget(archive: &FsPath) {
-    let key = archive.as_bytes().to_ascii_lowercase();
+    let key = archive::cache_key(archive);
     CACHE.lock().unwrap_or_else(|e| e.into_inner()).retain(|c| c.key != key);
 }

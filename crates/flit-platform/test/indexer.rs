@@ -230,6 +230,7 @@ fn saving_a_snapshot_does_not_hold_the_index_during_disk_io() {
 fn volume_ids_map_to_roots() {
     assert_eq!(root_of("C:"), (br"C:\".to_vec(), b'\\'));
     assert_eq!(root_of(r"D:\data\tree"), (br"D:\data\tree".to_vec(), b'\\'));
+    assert_eq!(root_of(r"/home/a\b"), (br"/home/a\b".to_vec(), b'/'));
     assert_eq!(root_of("/home/u"), (b"/home/u".to_vec(), b'/'));
 }
 

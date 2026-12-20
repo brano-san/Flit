@@ -78,3 +78,10 @@ fn old_unpacked_copies_are_swept_and_fresh_ones_and_loose_files_stay() {
     assert_eq!(sweep_temp(&root.join("missing"), TEMP_KEEP, now), 0);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn cache_keys_follow_archive_path_semantics() {
+    let key = |s: &str| cache_key(&FsPath::parse(s).unwrap());
+    assert_ne!(key("/A.zip"), key("/a.zip"));
+    assert_eq!(key(r"C:\A.zip"), key(r"c:\a.zip"));
+}

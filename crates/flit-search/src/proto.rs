@@ -1,7 +1,7 @@
 use flit_proto::listing::EntryBatch;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SortKey {
@@ -42,7 +42,7 @@ pub enum Message {
     GetRows { gen: u64, from: u64, to: u64 },
     Rows { gen: u64, from: u64, entries: EntryBatch, dirs: Vec<Vec<u8>> },
     IndexStatus { volumes: Vec<VolumeInfo> },
-    Error { message: String },
+    Error { gen: u64, message: String },
     GetFolders { gen: u64 },
     Folders { gen: u64, counts: flit_core::query_attrs::FolderCounts },
     GetFacets { gen: u64, open: bool },

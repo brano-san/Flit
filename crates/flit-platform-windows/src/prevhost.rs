@@ -198,10 +198,10 @@ pub(crate) fn hinst() -> HINSTANCE {
     unsafe { GetModuleHandleW(None).unwrap_or_default().into() }
 }
 
-pub(crate) fn register(class: PCWSTR, proc: WNDPROC) {
+pub(crate) fn register(class: PCWSTR, proc: WNDPROC) -> windows::core::Result<()> {
     unsafe {
         let wc = WNDCLASSEXW { cbSize: size_of::<WNDCLASSEXW>() as u32, lpfnWndProc: proc, hInstance: hinst(), lpszClassName: class, hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(), ..Default::default() };
-        RegisterClassExW(&wc);
+        crate::window::register_class(&wc)
     }
 }
 
@@ -215,7 +215,10 @@ fn start() -> isize {
             tracing::debug!("preview call cancellation: {e}");
         }
         WORKER_THREAD.store(GetCurrentThreadId(), Ordering::Release);
-        register(WORKER_CLASS, Some(worker_proc));
+        if let Err(error) = register(WORKER_CLASS, Some(worker_proc)) {
+            tracing::warn!(?error, "preview worker class");
+            return;
+        }
         let hwnd = CreateWindowExW(WINDOW_EX_STYLE(0), WORKER_CLASS, PCWSTR::null(), WINDOW_STYLE(0), 0, 0, 0, 0, Some(HWND_MESSAGE), None, Some(hinst()), None);
         let _ = tx.send(hwnd.as_ref().map_or(0, |h| h.0 as isize));
         if hwnd.is_err() {
@@ -429,20 +432,20 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
     DefWindowProcW(hwnd, msg, wp, lp)
 }
 
-fn host_class() {
-    static CLASS: OnceLock<()> = OnceLock::new();
-    CLASS.get_or_init(|| register(HOST_CLASS, Some(host_proc)));
+fn host_class() -> windows::core::Result<()> {
+    static CLASS: OnceLock<windows::core::Result<()>> = OnceLock::new();
+    CLASS.get_or_init(|| register(HOST_CLASS, Some(host_proc))).clone()
 }
 
 unsafe fn stage_window(rc: &RECT, bg: u32) -> windows::core::Result<HWND> {
-    host_class();
+    host_class()?;
     let stage = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, HOST_CLASS, PCWSTR::null(), WS_POPUP | WS_CLIPCHILDREN, -32000, -32000, rc.right - rc.left, rc.bottom - rc.top, None, None, Some(hinst()), None)?;
     SetWindowLongPtrW(stage, GWLP_USERDATA, (bg & 0x00FF_FFFF) as isize);
     Ok(stage)
 }
 
 fn host_window(parent: HWND, bg: u32) -> Option<(HWND, Registration)> {
-    host_class();
+    host_class().map_err(|error| tracing::warn!(?error, "preview host class")).ok()?;
     let key = parent.0 as isize;
     let (hwnd, owner) = match existing(parent) {
         Some(host) => host,

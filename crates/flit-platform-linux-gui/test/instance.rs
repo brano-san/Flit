@@ -1,4 +1,5 @@
 use super::*;
+use std::io::Write;
 use crate::temp::Temp;
 use crossbeam_channel::unbounded;
 use std::io::{BufRead, BufReader};
@@ -139,6 +140,7 @@ fn signal_child() {
         std::process::exit(0);
     })
     .unwrap();
+    assert_eq!(on_shutdown_signal(|_| {}).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
     println!("ready");
     std::thread::sleep(Duration::from_secs(10));
     std::process::exit(3);

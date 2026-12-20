@@ -128,24 +128,27 @@ fn i64_at(buf: &[u8], at: usize) -> Option<i64> {
     Some(i64::from_le_bytes(buf.get(at..at + 8)?.try_into().ok()?))
 }
 
-fn notice_at(buf: &[u8], off: usize) -> Option<(Notice, u32)> {
-    let len = u32_at(buf, off + offset_of!(Record, FileNameLength))? as usize;
-    let at = off + offset_of!(Record, FileName);
-    let path = buf.get(at..at + len)?.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+fn notice_at(buf: &[u8]) -> Option<Notice> {
+    let len = u32_at(buf, offset_of!(Record, FileNameLength))? as usize;
+    let at = offset_of!(Record, FileName);
+    if !len.is_multiple_of(2) {
+        return None;
+    }
+    let path = buf.get(at..at.checked_add(len)?)?.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
     let notice = Notice {
-        action: FILE_ACTION(u32_at(buf, off + offset_of!(Record, Action))?),
-        id: i64_at(buf, off + offset_of!(Record, FileId))? as u64,
-        parent: i64_at(buf, off + offset_of!(Record, ParentFileId))? as u64,
+        action: FILE_ACTION(u32_at(buf, offset_of!(Record, Action))?),
+        id: i64_at(buf, offset_of!(Record, FileId))? as u64,
+        parent: i64_at(buf, offset_of!(Record, ParentFileId))? as u64,
         path,
-        size: i64_at(buf, off + offset_of!(Record, FileSize))? as u64,
-        modified: i64_at(buf, off + offset_of!(Record, LastModificationTime))?,
-        attrs: map_attrs(u32_at(buf, off + offset_of!(Record, FileAttributes))?, u32_at(buf, off + offset_of!(Record, Anonymous))?),
+        size: i64_at(buf, offset_of!(Record, FileSize))? as u64,
+        modified: i64_at(buf, offset_of!(Record, LastModificationTime))?,
+        attrs: map_attrs(u32_at(buf, offset_of!(Record, FileAttributes))?, u32_at(buf, offset_of!(Record, Anonymous))?),
     };
-    Some((notice, u32_at(buf, off + offset_of!(Record, NextEntryOffset))?))
+    Some(notice)
 }
 
 pub(crate) fn notices(buf: &[u8]) -> Option<Vec<Notice>> {
-    crate::watcher::records(buf, |b, off| notice_at(b, off).map(|(n, next)| (Some(n), next)))
+    crate::watcher::records(buf, |record| notice_at(record).map(Some))
 }
 
 struct Job {
@@ -323,7 +326,9 @@ fn read_journal(dir: &OwnedHandle, from: Checkpoint, touched: &mut Touched) -> O
         unsafe { DeviceIoControl(HANDLE(dir.as_raw_handle()), FSCTL_READ_UNPRIVILEGED_USN_JOURNAL, Some(&input as *const _ as _), size_of::<READ_USN_JOURNAL_DATA_V0>() as u32, Some(buf.as_mut_ptr() as _), JOURNAL_BUFFER as u32, Some(&mut got), None) }.ok()?;
         let bytes = unsafe { std::slice::from_raw_parts(buf.as_ptr() as *const u8, (got as usize).min(JOURNAL_BUFFER)) };
         let after = i64::from_le_bytes(bytes.get(..8)?.try_into().ok()?);
-        usn_records(&bytes[8..]).for_each(|r| touched.push(&r));
+        for r in usn_records(&bytes[8..]) {
+            touched.push(&r.ok()?);
+        }
         if bytes.len() <= 8 || after <= next {
             return Some(next.max(after));
         }

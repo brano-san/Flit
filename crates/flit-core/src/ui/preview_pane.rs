@@ -167,6 +167,13 @@ impl Default for Look {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SelectionType {
+    label: String,
+    count: usize,
+    dir: bool,
+}
+
 #[derive(Clone)]
 struct Subject {
     title: String,
@@ -372,7 +379,7 @@ pub(super) struct PreviewPane {
     facts_ready: bool,
     holding: bool,
     presented: bool,
-    types: Vec<(String, usize)>,
+    types: Vec<SelectionType>,
     filter: Option<Field>,
     json_cancel: GenToken,
     filtering: bool,

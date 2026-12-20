@@ -10,6 +10,7 @@ tree = "Tree"
 icons_m = "M Icons"
 icons_l = "L Icons"
 icons_xl = "XL Icons"
+thumbnails_clear_failed = "Could not clear the thumbnail cache: {error}"
 
 [rules]
 network = "Network folder layout"

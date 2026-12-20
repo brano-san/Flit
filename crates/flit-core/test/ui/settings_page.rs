@@ -375,7 +375,7 @@ fn advanced_page_exports_imports_resets_and_clears_the_cache() {
     a.drain_effects().for_each(drop);
     press(&mut a, Btn::ClearCache);
     let fx: Vec<Effect> = a.drain_effects().collect();
-    assert!(fx.iter().any(|e| matches!(e, Effect::ClearThumbnails)) && fx.iter().any(|e| matches!(e, Effect::Settings(SettingsCmd::CacheSize))));
+    assert!(fx.iter().any(|e| matches!(e, Effect::ClearThumbnails)) && !fx.iter().any(|e| matches!(e, Effect::Settings(SettingsCmd::CacheSize))));
     press(&mut a, Btn::Export);
     key(&mut a, Key::Enter, NO);
     let (path, text) = a.drain_effects().find_map(|e| if let Effect::Settings(SettingsCmd::Export { path, text, replace: false }) = e { Some((path, text)) } else { None }).expect("export");

@@ -64,7 +64,7 @@ fn bad_queries_report_an_error_and_no_rows() {
     let mut s = Session::new(shared(), 0);
     let latest = AtomicU64::new(1);
     let out = run(&mut s, &latest, query(1, "regex:("));
-    assert!(matches!(&out[0], Message::Error { message } if message.contains("regex")));
+    assert!(matches!(&out[0], Message::Error { gen: 1, message } if message.contains("regex")));
     assert_eq!(out[1], Message::QueryDone { gen: 1, total: 0, version: 1 });
     assert_eq!(out.len(), 2);
     assert!(run(&mut s, &latest, Message::GetRows { gen: 1, from: 0, to: 10 }).iter().all(|m| !matches!(m, Message::Rows { .. })));
@@ -251,7 +251,7 @@ fn rejected_queries_drop_old_summaries_and_never_request_a_sort() {
     sort.key = SortKey::Size;
     latest.store(2, Ordering::Release);
     let out = run(&mut session, &latest, bad);
-    assert!(matches!(out.as_slice(), [Message::Error { .. }, Message::QueryDone { gen: 2, total: 0, version: 1 }]));
+    assert!(matches!(out.as_slice(), [Message::Error { gen: 2, .. }, Message::QueryDone { gen: 2, total: 0, version: 1 }]));
     assert!(run(&mut session, &latest, Message::GetFolders { gen: 2 }).is_empty());
     assert_eq!(run(&mut session, &latest, Message::GetRows { gen: 2, from: 0, to: 5 }), [Message::QueryDone { gen: 2, total: 0, version: 1 }]);
     index.write().version = 2;

@@ -302,3 +302,19 @@ fn staging_changes_never_send_empty_batches() {
     std::fs::remove_dir_all(&root).unwrap();
     assert_eq!(empty, 0);
 }
+
+#[test]
+fn notification_names_must_fit_their_own_records() {
+    for (next, len) in [(88, 6u32), (4, 2), (88, 3)] {
+        let mut buf = record(FILE_ACTION_ADDED, "x", 0, 88);
+        buf[..4].copy_from_slice(&u32::to_le_bytes(next));
+        let at = offset_of!(Record, FileNameLength);
+        buf[at..at + 4].copy_from_slice(&len.to_le_bytes());
+        buf.extend(record(FILE_ACTION_ADDED, "b", 0, 0));
+        assert!(notices(&buf).is_none());
+    }
+    assert!(notices(&record(FILE_ACTION_ADDED, "x", 0, 88)).is_none());
+    let mut plain = vec![0; 16];
+    plain[8] = 3;
+    assert!(plain_notices(&plain).is_none());
+}

@@ -43,6 +43,14 @@ pub struct ThumbCache {
     write_disabled: bool,
 }
 
+fn segment_number(name: &std::ffi::OsStr) -> Option<u32> {
+    let digits = name.to_str()?.strip_suffix(".thumbs")?;
+    if !(8..=10).contains(&digits.len()) || digits.starts_with('+') || (digits.len() > 8 && digits.starts_with('0')) {
+        return None;
+    }
+    digits.parse().ok()
+}
+
 fn seg_path(dir: &Path, n: u32) -> PathBuf {
     dir.join(format!("{n:08}.thumbs"))
 }
@@ -69,16 +77,11 @@ fn open_shared(path: &Path) -> std::io::Result<File> {
 
 #[cfg(target_os = "linux")]
 fn lock_segment(file: &File) -> io::Result<()> {
-    use std::os::fd::AsRawFd;
     #[cfg(test)]
     if tests::REFUSE_LOCK.get() {
         return Err(io::Error::from_raw_os_error(libc::EOPNOTSUPP));
     }
-    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
+    file.try_lock().map_err(io::Error::from)
 }
 
 #[cfg(target_os = "linux")]
@@ -133,12 +136,7 @@ impl ThumbCache {
             .flatten()
             .flatten()
             .filter_map(|e| {
-                let name = e.file_name();
-                let digits = name.to_str()?.strip_suffix(".thumbs")?;
-                if !(8..=10).contains(&digits.len()) || digits.starts_with('+') || (digits.len() > 8 && digits.starts_with('0')) {
-                    return None;
-                }
-                let n = digits.parse().ok()?;
+                let n = segment_number(&e.file_name())?;
                 e.file_type().ok()?.is_file().then_some(n)
             })
             .collect();
@@ -352,14 +350,27 @@ impl ThumbCache {
         *self = Self::new(self.dir.clone(), (self.limit >> 20) as u32);
     }
 
-    pub fn clear(&mut self) {
-        self.load();
-        self.out = None;
-        self.readers.clear();
-        for Segment { n, .. } in self.segs.drain(..) {
-            let _ = fs::remove_file(seg_path(&self.dir, n));
+    pub fn clear(&mut self) -> io::Result<()> {
+        self.release();
+        let entries = match fs::read_dir(&self.dir) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            other => other?,
+        };
+        let mut failure = None;
+        for entry in entries {
+            let result = entry.and_then(|e| {
+                if segment_number(&e.file_name()).is_some() && e.file_type()?.is_file() {
+                    fs::remove_file(e.path())?;
+                }
+                Ok(())
+            });
+            if let Err(e) = result {
+                if e.kind() != io::ErrorKind::NotFound {
+                    failure.get_or_insert(e);
+                }
+            }
         }
-        self.index = FxHashMap::default();
+        failure.map_or(Ok(()), Err)
     }
 }
 

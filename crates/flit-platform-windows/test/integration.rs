@@ -1,4 +1,7 @@
 use super::*;
+fn exists(hive: HKEY, key: &str) -> bool {
+    key_exists(hive, key).unwrap()
+}
 use windows::Win32::System::Registry::REG_EXPAND_SZ;
 
 type Seen = (String, &'static str, Option<(u32, Vec<u8>)>, bool);
@@ -158,4 +161,16 @@ fn a_backup_from_an_older_plan_records_the_new_entries_before_writing_them() {
 fn the_real_user_root_points_at_classes() {
     let r = Root::user();
     assert_eq!((r.classes.as_str(), r.backup.as_str()), (r"Software\Classes", r"Software\Flit\Integration"));
+}
+
+#[test]
+fn registry_read_failures_are_distinct_from_missing_and_large_values() {
+    let sb = Sandbox::new("large");
+    let key = sb.0.class("Test");
+    assert!(read_value(sb.0.hive, &key, "").unwrap().is_none());
+    let data = sz(&"x".repeat(512));
+    sb.put("Test", "", REG_SZ.0, &data);
+    assert_eq!(read_value(sb.0.hive, &key, "").unwrap(), Some((REG_SZ.0, data)));
+    assert!(read_value(HKEY::default(), &key, "").is_err());
+    assert!(key_exists(HKEY::default(), &key).is_err());
 }

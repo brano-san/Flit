@@ -76,7 +76,7 @@ fn seeds_reach_the_parsers_past_their_headers() {
     assert_eq!(mft::parse_record(&mft_bytes).unwrap().size, Some(4096));
     assert_eq!(mft::data_runs(&mft_bytes).and_then(mft::runs), Some(vec![(Some(32), 1)]));
     let usn = include_bytes!("../corpus/ntfs/journal");
-    assert_eq!(mft::usn_records(usn).map(|r| r.frn).collect::<Vec<_>>(), [42, 43]);
+    assert_eq!(mft::usn_records(usn).map(|r| r.unwrap().frn).collect::<Vec<_>>(), [42, 43]);
 
     let mut hello = include_bytes!("../corpus/transport/hello").as_slice();
     let ours = transport::Hello::new(transport::Protocol::Instance, instance::VERSION);

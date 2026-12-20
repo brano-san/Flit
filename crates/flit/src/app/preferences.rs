@@ -121,6 +121,15 @@ impl<P: Platform> Handler<P> {
                         app.watch_limit_raised(&outcome, now);
                     }
                 }
+                settings::Reply::CacheCleared(target, bytes, error) => {
+                    self.about.cache_bytes = bytes;
+                    self.share_about();
+                    if let Some(error) = error {
+                        self.status_error(target, flit_core::tr!(S::LayoutsThumbnailsClearFailed, error = error));
+                    } else {
+                        self.status(target, S::LayoutsThumbnailsCleared.t().to_owned());
+                    }
+                }
                 settings::Reply::CacheUsed(bytes) => {
                     self.about.cache_bytes = Some(bytes);
                     self.share_about();
