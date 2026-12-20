@@ -1,4 +1,4 @@
-use crate::clipboard::{global, global_bytes, parse_dropfiles};
+use crate::clipboard::{global, parse_dropfiles, set_global, Medium};
 use crate::context_menu::Pidls;
 use crate::err;
 use crate::threading::ThreadBound;
@@ -8,12 +8,11 @@ use flit_core::ui::DragEvent;
 use flit_core::FsPath;
 use flit_platform::{DropReply, PlatformError};
 use std::cell::{Cell, RefCell};
-use std::mem::ManuallyDrop;
 use std::time::{Duration, Instant};
 use windows::core::{w, BOOL, HRESULT};
-use windows::Win32::Foundation::{GlobalFree, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, HWND, POINT, POINTL, S_OK};
+use windows::Win32::Foundation::{DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, HWND, POINT, POINTL, S_OK};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
-use windows::Win32::System::Com::{CoCreateInstance, IDataObject, CLSCTX_INPROC_SERVER, DVASPECT_CONTENT, FORMATETC, STGMEDIUM, STGMEDIUM_0, TYMED_HGLOBAL};
+use windows::Win32::System::Com::{IDataObject, DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL};
 use windows::Win32::System::DataExchange::RegisterClipboardFormatW;
 use windows::Win32::System::Ole::*;
 use windows::Win32::System::SystemServices::{MK_CONTROL, MK_LBUTTON, MK_RBUTTON, MK_SHIFT, MODIFIERKEYS_FLAGS};
@@ -83,23 +82,14 @@ fn offer_target_folder(data: &IDataObject, folder: Option<&FsPath>) -> bool {
     let format = hglobal_format(unsafe { RegisterClipboardFormatW(w!("7-Zip::SetTargetFolder")) });
     unsafe {
         let Some(h) = global(&bytes) else { return false };
-        let medium = STGMEDIUM { tymed: TYMED_HGLOBAL.0 as u32, u: STGMEDIUM_0 { hGlobal: h }, pUnkForRelease: ManuallyDrop::new(None) };
-        let accepted = data.SetData(&format, &medium, false).is_ok();
-        let _ = GlobalFree(Some(h));
+        let accepted = set_global(data, &format, h, false).is_ok();
         accepted && data.QueryGetData(&format) != S_OK
     }
 }
 
 fn seven_zip_extracts_itself(data: &IDataObject) -> bool {
     let format = hglobal_format(unsafe { RegisterClipboardFormatW(w!("7-Zip::GetTransfer")) });
-    let Some(bytes) = (unsafe {
-        let Ok(mut medium) = data.GetData(&format) else { return true };
-        let bytes = if medium.tymed == TYMED_HGLOBAL.0 as u32 { global_bytes(medium.u.hGlobal) } else { None };
-        ReleaseStgMedium(&mut medium);
-        bytes
-    }) else {
-        return true;
-    };
+    let Some(bytes) = (unsafe { Medium::get(data, &format).ok().and_then(|m| m.bytes(usize::MAX)) }) else { return true };
     let word = |at: usize| bytes.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
     match (word(0), word(4), word(SEVEN_ZIP_GET_TRANSFER_FLAGS_AT)) {
         (Some(SEVEN_ZIP_GET_TRANSFER_ID), Some(size), Some(flags)) if size >= SEVEN_ZIP_GET_TRANSFER_SIZE => flags & SEVEN_ZIP_SOURCE_EXTRACTS_ITSELF != 0,
@@ -113,12 +103,8 @@ pub(crate) fn file_target(hwnd: HWND, file: &FsPath) -> Option<IDropTarget> {
 
 pub(crate) fn data_paths(data: &IDataObject) -> Vec<FsPath> {
     let format = FORMATETC { cfFormat: CF_HDROP.0, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
-    unsafe {
-        let Ok(mut medium) = data.GetData(&format) else { return Vec::new() };
-        let bytes = if medium.tymed == TYMED_HGLOBAL.0 as u32 { global_bytes(medium.u.hGlobal) } else { None };
-        ReleaseStgMedium(&mut medium);
-        bytes.map(|b| parse_dropfiles(&b)).unwrap_or_default()
-    }
+    let bytes = unsafe { Medium::get(data, &format).ok().and_then(|m| m.bytes(usize::MAX)) };
+    bytes.map(|b| parse_dropfiles(&b)).unwrap_or_default()
 }
 
 fn description_format() -> FORMATETC {
@@ -142,10 +128,7 @@ pub(crate) fn describe(data: &IDataObject, caption: Option<&Caption>) {
     unsafe {
         let bytes = std::slice::from_raw_parts(&d as *const DROPDESCRIPTION as *const u8, size_of::<DROPDESCRIPTION>());
         let Some(h) = global(bytes) else { return };
-        let medium = STGMEDIUM { tymed: TYMED_HGLOBAL.0 as u32, u: STGMEDIUM_0 { hGlobal: h }, pUnkForRelease: ManuallyDrop::new(None) };
-        if data.SetData(&description_format(), &medium, true).is_err() {
-            let _ = GlobalFree(Some(h));
-        }
+        let _ = set_global(data, &description_format(), h, true);
     }
 }
 
@@ -391,7 +374,7 @@ pub(crate) fn register(hwnd: HWND, node: *const (), call: DragCall) {
         if crate::apartment::ensure_ole().is_err() {
             return;
         }
-        let helper = CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER).ok();
+        let helper = windows::core::create_instance(&CLSID_DragDropHelper).ok();
         let target = Target::interface(hwnd, node, call, helper);
         if let Err(e) = RegisterDragDrop(hwnd, &target) {
             tracing::warn!("drop target: {e}");

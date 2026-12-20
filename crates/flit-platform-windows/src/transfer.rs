@@ -1,4 +1,4 @@
-use crate::clipboard::{effect_is_move, global_bytes};
+use crate::clipboard::{effect_is_move, global_bytes, Medium};
 use crate::fileops::{exists, std_path};
 use crate::err;
 use flit_core::i18n::S;
@@ -15,8 +15,7 @@ use windows::Win32::Foundation::S_OK;
 use windows::Win32::System::Com::StructuredStorage::{StgCreateDocfile, IStorage};
 use windows::Win32::System::Com::{IDataObject, IStream, DVASPECT_CONTENT, FORMATETC, STGC_DEFAULT, STGM_FAILIFTHERE, STGM_READWRITE, STGM_SHARE_EXCLUSIVE, TYMED_HGLOBAL, TYMED_ISTORAGE, TYMED_ISTREAM};
 use windows::Win32::System::DataExchange::{IsClipboardFormatAvailable, RegisterClipboardFormatW};
-use windows::Win32::System::Memory::GlobalSize;
-use windows::Win32::System::Ole::{OleGetClipboard, ReleaseStgMedium};
+use windows::Win32::System::Ole::OleGetClipboard;
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{IShellItem, SHCreateItemFromIDList, CFSTR_FILECONTENTS, CFSTR_FILEDESCRIPTORW, CFSTR_INETURLA, CFSTR_INETURLW, CFSTR_PREFERREDDROPEFFECT, CFSTR_SHELLIDLIST};
 
@@ -205,12 +204,7 @@ fn bytes(data: &IDataObject, name: PCWSTR) -> Option<Vec<u8>> {
 }
 
 fn bytes_up_to(data: &IDataObject, name: PCWSTR, limit: usize) -> Option<Vec<u8>> {
-    unsafe {
-        let mut medium = data.GetData(&etc(format(name), -1, TYMED_HGLOBAL.0 as u32)).ok()?;
-        let out = if medium.tymed == TYMED_HGLOBAL.0 as u32 && GlobalSize(medium.u.hGlobal) <= limit { global_bytes(medium.u.hGlobal) } else { None };
-        ReleaseStgMedium(&mut medium);
-        out
-    }
+    unsafe { Medium::get(data, &etc(format(name), -1, TYMED_HGLOBAL.0 as u32)).ok()?.bytes(limit) }
 }
 
 fn described(data: &IDataObject) -> Vec<Described> {
@@ -276,7 +270,8 @@ unsafe fn save(data: &IDataObject, index: usize, d: &Described, path: &FsPath, j
         std::fs::create_dir_all(parent).map_err(io)?;
     }
     let wanted = (TYMED_ISTREAM.0 | TYMED_HGLOBAL.0 | TYMED_ISTORAGE.0) as u32;
-    let mut medium = data.GetData(&etc(format(CFSTR_FILECONTENTS), index as i32, wanted)).map_err(err)?;
+    let owner = Medium::get(data, &etc(format(CFSTR_FILECONTENTS), index as i32, wanted)).map_err(err)?;
+    let medium = owner.as_raw();
     job.set_copy_limit_available(medium.tymed == TYMED_HGLOBAL.0 as u32 || medium.tymed == TYMED_ISTREAM.0 as u32);
     let saved = match medium.tymed {
         t if t == TYMED_HGLOBAL.0 as u32 => match global_bytes(medium.u.hGlobal) {
@@ -302,7 +297,7 @@ unsafe fn save(data: &IDataObject, index: usize, d: &Described, path: &FsPath, j
         },
         _ => Err(nothing()),
     };
-    ReleaseStgMedium(&mut medium);
+    drop(owner);
     if let (Ok(()), Some(ticks)) = (&saved, d.written.filter(|&t| t >= UNIX_EPOCH_TICKS)) {
         let when = SystemTime::UNIX_EPOCH + Duration::from_nanos((ticks - UNIX_EPOCH_TICKS).saturating_mul(100));
         let _ = std::fs::File::options().write(true).open(&target).and_then(|f| f.set_modified(when));

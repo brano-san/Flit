@@ -7,7 +7,7 @@ use flit_proto::transport::{read_frame_limited, write_frame};
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::os::windows::io::AsRawHandle;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Pipes::*;
@@ -50,10 +50,10 @@ pub fn read_elevated(root: &FsPath, filter: &Filter, cancelled: &dyn Fn() -> boo
     if let Err(e) = unsafe { ShellExecuteExW(&mut request) } {
         return Err(if WIN32_ERROR::from_error(&e) == Some(ERROR_CANCELLED) { Error::Cancelled } else { ipc_error() });
     }
-    let process = crate::walk_index::Handle(request.hProcess);
-    let expected = unsafe { GetProcessId(process.0) };
+    let _process = (!request.hProcess.is_invalid()).then(|| unsafe { OwnedHandle::from_raw_handle(request.hProcess.0) });
+    let expected = unsafe { GetProcessId(request.hProcess) };
     let pipe = HANDLE(server.as_raw_handle());
-    let mut input = PipeInput { server, process: process.0, cancelled, idle: Idle::default() };
+    let mut input = PipeInput { server, process: request.hProcess, cancelled, idle: Idle::default() };
     loop {
         match unsafe { ConnectNamedPipe(pipe, None) } {
             Ok(()) => break,

@@ -1,6 +1,13 @@
 use super::*;
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 
+#[test]
+fn hdr_state_and_render_device_can_move_between_threads() {
+    fn check<T: Send>() {}
+    check::<State>();
+    check::<crate::d3d::D3dDevice>();
+}
+
 struct Foundation;
 
 impl Foundation {
@@ -69,7 +76,7 @@ fn unchanged_video_returns_the_decoders_original_sample() {
             let output = input.output_type(0).unwrap();
             assert!(kind.Compare(&output, MF_ATTRIBUTES_MATCH_ALL_ITEMS).unwrap().as_bool());
             let sample = MFCreateSample().unwrap();
-            let mut state = State { input: Some(input), output: Some(output.clone()), pending: Some(sample.clone()), ..Default::default() };
+            let mut state = State { input: Some(input), output: Some(FreeThreaded::new(output.clone())), pending: Some(FreeThreaded::new(sample.clone())), ..Default::default() };
             assert_eq!(state.take_passthrough().unwrap(), sample);
             assert!(state.pending.is_none());
             let tagged = Input::decoded(&video(MFVideoFormat_P010, MFVideoPrimaries_BT2020, MFVideoTransFunc_2084)).unwrap();

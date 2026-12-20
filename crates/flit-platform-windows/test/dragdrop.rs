@@ -1,4 +1,6 @@
 use super::*;
+use crate::clipboard::global_bytes;
+use windows::Win32::System::Com::{STGMEDIUM, STGMEDIUM_0};
 use crate::threading::lock;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::Relaxed;
@@ -10,9 +12,7 @@ fn text(units: [u16; 260]) -> String {
 
 fn read_description(data: &IDataObject) -> (DROPIMAGETYPE, String, String) {
     let d = unsafe {
-        let mut medium = data.GetData(&description_format()).unwrap();
-        let bytes = global_bytes(medium.u.hGlobal).unwrap();
-        ReleaseStgMedium(&mut medium);
+        let bytes = Medium::get(data, &description_format()).unwrap().bytes(usize::MAX).unwrap();
         assert!(bytes.len() >= size_of::<DROPDESCRIPTION>());
         std::ptr::read_unaligned(bytes.as_ptr() as *const DROPDESCRIPTION)
     };
@@ -55,7 +55,7 @@ fn registered(name: &str) -> u16 {
 
 fn hglobal_medium(bytes: &[u8]) -> STGMEDIUM {
     let h = unsafe { global(bytes) }.unwrap();
-    STGMEDIUM { tymed: TYMED_HGLOBAL.0 as u32, u: STGMEDIUM_0 { hGlobal: h }, pUnkForRelease: ManuallyDrop::new(None) }
+    STGMEDIUM { tymed: TYMED_HGLOBAL.0 as u32, u: STGMEDIUM_0 { hGlobal: windows::core::Owned::into_raw(h) }, pUnkForRelease: std::mem::ManuallyDrop::new(None) }
 }
 
 fn as_fs(p: &std::path::Path) -> FsPath {

@@ -5,13 +5,13 @@ use flit_platform::{Pasted, PlatformError};
 use std::cell::OnceCell;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
-use windows::core::w;
-use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND};
+use windows::core::{w, Owned};
+use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND};
 use windows::Win32::Graphics::Imaging::{CLSID_WICImagingFactory, GUID_ContainerFormatPng, GUID_WICPixelFormat32bppBGRA, IWICImagingFactory, WICBitmapEncoderNoCache};
-use windows::Win32::System::Com::{CoCreateInstance, IDataObject, CLSCTX_INPROC_SERVER, DVASPECT_CONTENT, FORMATETC, STATFLAG_NONAME, STATSTG, STGMEDIUM, STGMEDIUM_0, STREAM_SEEK_SET, TYMED_HGLOBAL};
+use windows::Win32::System::Com::{IDataObject, DVASPECT_CONTENT, FORMATETC, STATFLAG_NONAME, STATSTG, STGMEDIUM, STGMEDIUM_0, STREAM_SEEK_SET, TYMED_HGLOBAL};
 use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber, OpenClipboard, RegisterClipboardFormatW, SetClipboardData};
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE};
-use windows::Win32::System::Ole::{OleSetClipboard, CF_DIB, CF_DIBV5, CF_HDROP, CF_UNICODETEXT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE};
+use windows::Win32::System::Ole::{OleSetClipboard, ReleaseStgMedium, CF_DIB, CF_DIBV5, CF_HDROP, CF_UNICODETEXT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE};
 use windows::Win32::UI::Shell::SHCreateMemStream;
 
 const HEADER: usize = 20;
@@ -75,25 +75,62 @@ pub(crate) unsafe fn global_bytes(h: HGLOBAL) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-pub(crate) unsafe fn global(bytes: &[u8]) -> Option<HGLOBAL> {
-    let h = GlobalAlloc(GMEM_MOVEABLE, bytes.len()).ok()?;
-    let p = GlobalLock(h) as *mut u8;
+pub(crate) struct Medium(STGMEDIUM);
+
+impl Medium {
+    pub(crate) unsafe fn get(data: &IDataObject, format: &FORMATETC) -> windows::core::Result<Self> {
+        data.GetData(format).map(Self)
+    }
+
+    pub(crate) unsafe fn bytes(&self, limit: usize) -> Option<Vec<u8>> {
+        if self.0.tymed != TYMED_HGLOBAL.0 as u32 || (limit != usize::MAX && GlobalSize(self.0.u.hGlobal) > limit) {
+            return None;
+        }
+        global_bytes(self.0.u.hGlobal)
+    }
+
+    pub(crate) fn as_raw(&self) -> &STGMEDIUM {
+        &self.0
+    }
+}
+
+impl Drop for Medium {
+    fn drop(&mut self) {
+        unsafe { ReleaseStgMedium(&mut self.0) };
+    }
+}
+
+pub(crate) unsafe fn set_global(data: &IDataObject, format: &FORMATETC, h: Owned<HGLOBAL>, release: bool) -> windows::core::Result<()> {
+    let medium = STGMEDIUM { tymed: TYMED_HGLOBAL.0 as u32, u: STGMEDIUM_0 { hGlobal: *h }, pUnkForRelease: std::mem::ManuallyDrop::new(None) };
+    data.SetData(format, &medium, release)?;
+    if release {
+        let _ = Owned::into_raw(h);
+    }
+    Ok(())
+}
+
+pub(crate) unsafe fn global(bytes: &[u8]) -> Option<Owned<HGLOBAL>> {
+    let h = Owned::new(GlobalAlloc(GMEM_MOVEABLE, bytes.len()).ok()?);
+    let p = GlobalLock(*h) as *mut u8;
     if p.is_null() {
-        let _ = GlobalFree(Some(h));
         return None;
     }
     std::ptr::copy_nonoverlapping(bytes.as_ptr(), p, bytes.len());
-    let _ = GlobalUnlock(h);
+    let _ = GlobalUnlock(*h);
     Some(h)
 }
 
 unsafe fn put(format: u32, bytes: &[u8]) -> bool {
     let Some(h) = global(bytes) else { return false };
-    let owned_by_clipboard = SetClipboardData(format, Some(HANDLE(h.0))).is_ok();
-    if !owned_by_clipboard {
-        let _ = GlobalFree(Some(h));
+    put_global(format, h)
+}
+
+pub(crate) unsafe fn put_global(format: u32, h: Owned<HGLOBAL>) -> bool {
+    if SetClipboardData(format, Some(HANDLE(h.0))).is_err() {
+        return false;
     }
-    owned_by_clipboard
+    let _ = Owned::into_raw(h);
+    true
 }
 
 pub(crate) unsafe fn open(owner: Option<HWND>) -> Result<(), PlatformError> {
@@ -141,10 +178,7 @@ pub(crate) fn write_items(owner: HWND, paths: &[FsPath], effect: u32) -> bool {
     unsafe {
         if let Some(h) = global(&effect.to_le_bytes()) {
             let format = FORMATETC { cfFormat: drop_effect_format() as u16, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
-            let medium = STGMEDIUM { tymed: TYMED_HGLOBAL.0 as u32, u: STGMEDIUM_0 { hGlobal: h }, pUnkForRelease: std::mem::ManuallyDrop::new(None) };
-            if data.SetData(&format, &medium, true).is_err() {
-                let _ = GlobalFree(Some(h));
-            }
+            let _ = set_global(&data, &format, h, true);
         }
         if let Err(error) = OleSetClipboard(&data) {
             tracing::warn!(%error, "OLE clipboard write failed");
@@ -209,7 +243,7 @@ pub(crate) fn dib(image: &Bitmap, v5: bool) -> Vec<u8> {
 }
 
 fn wic() -> Option<IWICImagingFactory> {
-    WIC.with(|f| f.get_or_init(|| unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }.map_err(|e| tracing::info!("no image encoder: {}", e.message())).ok()).clone())
+    WIC.with(|f| f.get_or_init(|| windows::core::create_instance(&CLSID_WICImagingFactory).map_err(|e| tracing::info!("no image encoder: {}", e.message())).ok()).clone())
 }
 
 pub(crate) fn png(image: &Bitmap) -> Option<Vec<u8>> {

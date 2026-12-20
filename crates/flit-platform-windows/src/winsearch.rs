@@ -4,7 +4,6 @@ use flit_core::{attr, FsPath, Meta};
 use flit_platform::PlatformError;
 use windows::core::{w, Interface, GUID, HSTRING, PCWSTR};
 use windows::Win32::Foundation::PROPERTYKEY;
-use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::System::Search::{ICondition, IQueryParser, IQueryParserManager, QueryParserManager, SQRO_DONT_SPLIT_WORDS};
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::UI::Shell::{BHID_EnumItems, IEnumShellItems, ISearchFolderItemFactory, IShellItem, IShellItem2, IShellItemArray, SHCreateItemFromParsingName, SHCreateShellItemArrayFromShellItem, SearchFolderItemFactory};
@@ -32,7 +31,7 @@ fn meta(item: &IShellItem) -> Meta {
 }
 
 unsafe fn condition(aqs: &str) -> Result<ICondition, PlatformError> {
-    let manager: IQueryParserManager = CoCreateInstance(&QueryParserManager, None, CLSCTX_INPROC_SERVER).map_err(err)?;
+    let manager: IQueryParserManager = windows::core::create_instance(&QueryParserManager).map_err(err)?;
     let parser: IQueryParser = manager.CreateLoadedParser(w!("SystemIndex"), ENGLISH).map_err(err)?;
     manager.InitializeOptions(false, true, &parser).map_err(err)?;
     let solution = parser.Parse(&HSTRING::from(aqs), None).map_err(err)?;
@@ -46,7 +45,7 @@ unsafe fn condition(aqs: &str) -> Result<ICondition, PlatformError> {
 pub(crate) fn search(folder: Option<&FsPath>, query: &str, keep_going: &dyn Fn() -> bool, found: &mut dyn FnMut(FsPath, Meta)) -> Result<(), PlatformError> {
     unsafe {
         crate::apartment::enter(crate::apartment::Model::Mta).map_err(err)?;
-        let factory: ISearchFolderItemFactory = CoCreateInstance(&SearchFolderItemFactory, None, CLSCTX_INPROC_SERVER).map_err(err)?;
+        let factory: ISearchFolderItemFactory = windows::core::create_instance(&SearchFolderItemFactory).map_err(err)?;
         factory.SetDisplayName(w!("Flit")).map_err(err)?;
         if let Some(f) = folder {
             let wide = f.to_wide(false);

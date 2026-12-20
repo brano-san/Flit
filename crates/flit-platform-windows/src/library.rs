@@ -8,7 +8,7 @@ use flit_platform::{Fs, PlatformError};
 use std::io::Write as _;
 use windows::core::{GUID, PCWSTR};
 use windows::Win32::Foundation::{ERROR_GEN_FAILURE, WIN32_ERROR};
-use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER, STGM_READ, STGM_READWRITE};
+use windows::Win32::System::Com::{STGM_READ, STGM_READWRITE};
 use windows::Win32::UI::Shell::{
     IShellItem, IShellItemArray, IShellLibrary, SHChangeNotify, SHCreateItemFromParsingName, SHGetKnownFolderPath, ShellLibrary, DSFT_DETECT, FOLDERID_Libraries, KF_FLAG_DEFAULT, LFF_FORCEFILESYSTEM, LSF_FAILIFTHERE, SHCNE_CREATE, SHCNF_PATHW, SIGDN_FILESYSPATH,
     SIGDN_NORMALDISPLAY,
@@ -54,7 +54,7 @@ fn path_of(item: &IShellItem) -> Option<FsPath> {
 fn load(path: &FsPath, write: bool) -> windows::core::Result<IShellLibrary> {
     com_sta();
     unsafe {
-        let lib: IShellLibrary = CoCreateInstance(&ShellLibrary, None, CLSCTX_INPROC_SERVER)?;
+        let lib: IShellLibrary = windows::core::create_instance(&ShellLibrary)?;
         lib.LoadLibraryFromItem(&item(path)?, if write { STGM_READWRITE.0 } else { STGM_READ.0 })?;
         Ok(lib)
     }
@@ -141,7 +141,7 @@ fn apply_with(op: &LibraryOp, open: impl Fn(&FsPath, bool) -> windows::core::Res
     match op {
         LibraryOp::Create(name) => unsafe {
             com_sta();
-            let lib: IShellLibrary = CoCreateInstance(&ShellLibrary, None, CLSCTX_INPROC_SERVER).map_err(err)?;
+            let lib: IShellLibrary = windows::core::create_instance(&ShellLibrary).map_err(err)?;
             let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
             lib.SaveInKnownFolder(&FOLDERID_Libraries as *const GUID, PCWSTR(wide.as_ptr()), LSF_FAILIFTHERE).map(drop).map_err(err)
         },

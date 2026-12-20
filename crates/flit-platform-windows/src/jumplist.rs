@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 use windows::core::{Interface, GUID, HSTRING, PCWSTR};
 use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
-use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::UI::Shell::Common::{IObjectArray, IObjectCollection};
 use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
 use windows::Win32::UI::Shell::{DestinationList, EnumerableObjectCollection, ICustomDestinationList, IShellLinkW, ShellLink};
@@ -67,7 +66,7 @@ fn shell32() -> PathBuf {
 }
 
 unsafe fn link(exe: &Path, e: &Entry, icon: (&Path, i32)) -> windows::core::Result<IShellLinkW> {
-    let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+    let link: IShellLinkW = windows::core::create_instance(&ShellLink)?;
     link.SetPath(PCWSTR(wide(&exe.to_string_lossy()).as_ptr()))?;
     link.SetArguments(PCWSTR(wide(&e.args).as_ptr()))?;
     link.SetIconLocation(PCWSTR(wide(&icon.0.to_string_lossy()).as_ptr()), icon.1)?;
@@ -91,7 +90,7 @@ unsafe fn removed_args(removed: &IObjectArray) -> Vec<String> {
 }
 
 unsafe fn collection(exe: &Path, entries: &[Entry], icon: (&Path, i32)) -> windows::core::Result<IObjectArray> {
-    let items: IObjectCollection = CoCreateInstance(&EnumerableObjectCollection, None, CLSCTX_INPROC_SERVER)?;
+    let items: IObjectCollection = windows::core::create_instance(&EnumerableObjectCollection)?;
     for e in entries {
         items.AddObject(&link(exe, e, icon)?)?;
     }
@@ -107,7 +106,7 @@ pub fn update(pinned: &[Location], frequent: &[Location]) {
 }
 
 unsafe fn build(exe: &Path, pinned: &[Location], frequent: &[Location]) -> windows::core::Result<()> {
-    let list: ICustomDestinationList = CoCreateInstance(&DestinationList, None, CLSCTX_INPROC_SERVER)?;
+    let list: ICustomDestinationList = windows::core::create_instance(&DestinationList)?;
     if crate::aumid::adopted() {
         list.SetAppID(&HSTRING::from(crate::toast::APP_ID))?;
     }

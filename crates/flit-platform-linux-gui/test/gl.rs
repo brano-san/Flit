@@ -130,6 +130,14 @@ fn renderer(dev: &GlDevice, side: (u32, u32)) -> GlRenderer {
 }
 
 #[test]
+fn texture_upload_checks_the_buffer_before_calling_gl() {
+    let slot = Slot { x: 0, y: 0, w: 2, h: 3 };
+    assert_eq!(upload_pixels(slot, &[1; 25]), Some(&[1; 24][..]));
+    assert_eq!(upload_pixels(slot, &[1; 23]), None);
+    assert_eq!(upload_pixels(Slot { w: u32::MAX, h: u32::MAX, ..slot }, &[]), None);
+}
+
+#[test]
 fn inspector_respects_the_device_texture_limit() {
     let mut dev = GlDevice::headless().unwrap();
     assert!(dev.shared.max_texture_size >= 2048);

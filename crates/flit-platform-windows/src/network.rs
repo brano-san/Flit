@@ -24,9 +24,8 @@ pub(crate) fn discovery_warning(enabled: impl FnOnce() -> Option<bool>) -> Optio
 
 pub(crate) fn discovery_enabled() -> Option<bool> {
     use windows::Win32::NetworkManagement::WindowsFirewall::{INetFwPolicy2, NetFwPolicy2};
-    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
     crate::com_sta();
-    let policy: INetFwPolicy2 = unsafe { CoCreateInstance(&NetFwPolicy2, None, CLSCTX_INPROC_SERVER) }.ok()?;
+    let policy: INetFwPolicy2 = windows::core::create_instance(&NetFwPolicy2).ok()?;
     let active = unsafe { policy.CurrentProfileTypes() }.ok()?;
     discovery_state(active, |profile| unsafe { policy.get_FirewallEnabled(profile) }.ok().map(|enabled| enabled.0 != 0), || unsafe { policy.get_IsRuleGroupCurrentlyEnabled(&windows::core::BSTR::from("@FirewallAPI.dll,-32752")) }.ok().map(|enabled| enabled.0 != 0))
 }

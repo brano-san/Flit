@@ -5,7 +5,6 @@ use windows::core::PCWSTR;
 use windows::Data::Pdf::{PdfDocument, PdfPageRenderOptions};
 use windows::Storage::Streams::{DataReader, IRandomAccessStream, InMemoryRandomAccessStream};
 use windows::Win32::Graphics::Imaging::*;
-use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::System::WinRT::CreateRandomAccessStreamOnFile;
 use windows::Win32::UI::Shell::SHCreateMemStream;
 
@@ -76,7 +75,7 @@ pub(crate) fn page(req: &PreviewRequest, page: u32, tile: Option<pdf::Tile>) -> 
 
 fn decode(bytes: &[u8]) -> Option<Bitmap> {
     unsafe {
-        let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+        let factory: IWICImagingFactory = windows::core::create_instance(&CLSID_WICImagingFactory).ok()?;
         let stream = SHCreateMemStream(Some(bytes))?;
         let decoder = factory.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand).ok()?;
         let frame = decoder.GetFrame(0).ok()?;

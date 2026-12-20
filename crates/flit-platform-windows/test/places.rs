@@ -41,7 +41,7 @@ fn namespace_link(target: &str, link: &Path) {
     unsafe {
         let mut pidl = std::ptr::null_mut();
         SHParseDisplayName(PCWSTR(name.as_ptr()), None, &mut pidl, 0, None).unwrap();
-        let sl: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+        let sl: IShellLinkW = windows::core::create_instance(&ShellLink).unwrap();
         sl.SetIDList(pidl).unwrap();
         ILFree(Some(pidl));
         sl.cast::<IPersistFile>().unwrap().Save(PCWSTR(file.as_ptr()), true).unwrap();

@@ -41,6 +41,7 @@ hashbrown = { version = "0.17", default-features = false }
 memchr = "2.7"
 regex = "1.13.2"
 bumpalo = { version = "3.20.4", features = ["collections"] }
+bytemuck = { version = "1.25.2", features = ["derive"] }
 smallvec = "1.16.7"
 serde = { version = "1", features = ["derive"] }
 postcard = { version = "1.2", default-features = false, features = ["use-std"] }

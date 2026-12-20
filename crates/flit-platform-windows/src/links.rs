@@ -7,7 +7,7 @@ use std::os::windows::ffi::OsStrExt;
 use windows::core::{Interface, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Storage::FileSystem::*;
-use windows::Win32::System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER};
+use windows::Win32::System::Com::IPersistFile;
 use windows::Win32::System::IO::DeviceIoControl;
 use windows::Win32::System::Ioctl::FSCTL_SET_REPARSE_POINT;
 use windows::Win32::System::SystemServices::IO_REPARSE_TAG_MOUNT_POINT;
@@ -139,7 +139,7 @@ pub(crate) fn create(kind: LinkKind, target: &FsPath, path: &FsPath) -> windows:
             let reserved = std::fs::File::create_new(std_path(path)).map_err(|e| error(WIN32_ERROR(e.raw_os_error().unwrap_or(ERROR_GEN_FAILURE.0 as i32) as u32)))?;
             drop(reserved);
             let result = (|| {
-                let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+                let link: IShellLinkW = windows::core::create_instance(&ShellLink)?;
                 link.SetPath(PCWSTR(target.to_wide(false).as_ptr()))?;
                 if let Some(dir) = target.parent() {
                     link.SetWorkingDirectory(PCWSTR(dir.to_wide(false).as_ptr()))?;
@@ -154,7 +154,7 @@ pub(crate) fn create(kind: LinkKind, target: &FsPath, path: &FsPath) -> windows:
     }
 }
 
-fn hold_folder(dir: &FsPath) -> windows::core::Result<(crate::walk_index::Handle, String)> {
+fn hold_folder(dir: &FsPath) -> windows::core::Result<(std::os::windows::io::OwnedHandle, String)> {
     let (folder, info) = crate::fs::hold_directory(dir, FILE_READ_ATTRIBUTES.0, FILE_SHARE_READ | FILE_SHARE_WRITE)?;
     let id = format!("{:08x}{:08x}{:08x}", info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow);
     Ok((folder, id))

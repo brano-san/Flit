@@ -10,9 +10,7 @@ publish = false
 [dependencies]
 flit-core.workspace = true
 ed25519-compact.workspace = true
-
-[target.'cfg(windows)'.dependencies]
-windows = { workspace = true, features = ["Win32_Security_Cryptography"] }
+getrandom = "0.4.4"
 
 [lints]
 workspace = true

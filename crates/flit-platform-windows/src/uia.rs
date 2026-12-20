@@ -2,14 +2,12 @@
 
 use flit_core::a11y::{Role, Tree, ROOT_ID};
 use std::collections::HashMap;
-use std::mem::ManuallyDrop;
 use std::sync::{Arc, Mutex};
-use windows::core::BSTR;
-use windows::Win32::Foundation::{HWND, LPARAM, POINT, VARIANT_FALSE, VARIANT_TRUE, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
 use windows::Win32::System::Com::SAFEARRAY;
 use windows::Win32::System::Ole::{SafeArrayCreateVector, SafeArrayPutElement};
-use windows::Win32::System::Variant::{VARENUM, VARIANT, VARIANT_0_0_0, VT_BOOL, VT_BSTR, VT_I4};
+use windows::Win32::System::Variant::{VARIANT, VT_I4};
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 use windows_core::{implement, Error, IUnknown, IUnknownImpl, Interface, Result, HRESULT};
@@ -116,26 +114,16 @@ fn control_type(role: Role) -> UIA_CONTROLTYPE_ID {
     }
 }
 
-fn variant(vt: VARENUM, set: impl FnOnce(&mut VARIANT_0_0_0)) -> VARIANT {
-    let mut v = VARIANT::default();
-    unsafe {
-        let inner = &mut *v.Anonymous.Anonymous;
-        inner.vt = vt;
-        set(&mut inner.Anonymous);
-    }
-    v
-}
-
 fn text(s: &str) -> VARIANT {
-    variant(VT_BSTR, |a| a.bstrVal = ManuallyDrop::new(BSTR::from(s)))
+    VARIANT::from(s)
 }
 
 fn flag(b: bool) -> VARIANT {
-    variant(VT_BOOL, |a| a.boolVal = if b { VARIANT_TRUE } else { VARIANT_FALSE })
+    VARIANT::from(b)
 }
 
 fn int(i: i32) -> VARIANT {
-    variant(VT_I4, |a| a.lVal = i)
+    VARIANT::from(i)
 }
 
 impl Element {

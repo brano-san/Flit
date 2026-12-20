@@ -9,8 +9,8 @@ use std::cell::Cell;
 use std::path::Path;
 use std::rc::Rc;
 use std::thread::ThreadId;
-use windows::core::{Error, Interface, HRESULT, PCSTR};
-use windows::Win32::Foundation::{CloseHandle, E_INVALIDARG, E_POINTER, HANDLE, HMODULE};
+use windows::core::{Error, Interface, Owned, HRESULT, PCSTR};
+use windows::Win32::Foundation::{E_INVALIDARG, E_POINTER, HANDLE, HMODULE};
 use windows::Win32::Graphics::Direct3D::*;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::DirectComposition::*;
@@ -45,18 +45,6 @@ pub struct D3dDevice {
     gpu: Gpu,
     render_thread: Cell<Option<ThreadId>>,
     pub warp: bool,
-}
-
-unsafe impl Send for D3dDevice {}
-
-struct Waitable(HANDLE);
-
-impl Drop for Waitable {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = CloseHandle(self.0);
-        }
-    }
 }
 
 pub(crate) struct Composition {
@@ -99,7 +87,7 @@ pub struct D3dRenderer {
 }
 
 struct Presentation {
-    waitable: Waitable,
+    waitable: Owned<HANDLE>,
     swap: IDXGISwapChain2,
     shown: bool,
     sync: Rc<FrameSync>,
@@ -249,7 +237,7 @@ impl D3dRenderer {
         let globals = buffer(device, size_of::<Globals>(), D3D11_BIND_CONSTANT_BUFFER)?;
         let (atlas, atlas_srv) = texture(device, atlas_size)?;
         if let Some(present) = &present {
-            present.sync.waitable.set(present.waitable.0);
+            present.sync.waitable.set(*present.waitable);
             present.sync.waited.set(false);
         }
         tracing::info!(warp = dev.warp, "renderer ready");
@@ -457,7 +445,7 @@ fn png(w: u32, h: u32, raw: &[u8]) -> Vec<u8> {
 
 impl Drop for Presentation {
     fn drop(&mut self) {
-        if self.sync.waitable.get() == self.waitable.0 {
+        if self.sync.waitable.get() == *self.waitable {
             self.sync.waitable.set(HANDLE::default());
             self.sync.waited.set(false);
         }
@@ -495,7 +483,7 @@ impl Renderer for D3dRenderer {
             };
             let swap: IDXGISwapChain2 = factory.CreateSwapChainForComposition(device, &desc, None).map_err(err)?.cast().map_err(err)?;
             swap.SetMaximumFrameLatency(1).map_err(err)?;
-            let waitable = Waitable(swap.GetFrameLatencyWaitableObject());
+            let waitable = Owned::new(swap.GetFrameLatencyWaitableObject());
 
             if window.sync.composition.borrow().is_none() {
                 *window.sync.composition.borrow_mut() = Some(Composition::new(window.hwnd())?);

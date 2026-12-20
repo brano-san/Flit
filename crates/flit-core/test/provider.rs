@@ -4,6 +4,18 @@ use crate::sort::{CaseMode, SortKeys};
 use std::time::Duration;
 
 #[test]
+fn wiping_a_password_keeps_its_allocation_reusable() {
+    let mut text = String::with_capacity(64);
+    text.push_str("abc\0\u{1f512}");
+    let capacity = text.capacity();
+    wipe(&mut text);
+    assert!(text.is_empty());
+    assert_eq!(text.capacity(), capacity);
+    wipe(&mut text);
+    assert!(text.is_empty());
+}
+
+#[test]
 fn legacy_link_operation_bytes_remain_compatible_and_typed_links_roundtrip() {
     let dest = FsPath::parse(r"C:\out").unwrap();
     let source = FsPath::parse(r"C:\a").unwrap();

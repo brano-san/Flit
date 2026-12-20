@@ -69,6 +69,25 @@ fn flit_menu(t: &TempDir, inline: bool) -> ShellMenu {
 }
 
 #[test]
+fn a_submenu_is_owned_by_its_parent_only_after_attachment() -> windows::core::Result<()> {
+    let child = popup()?;
+    let raw = *child;
+    unsafe {
+        assert!(attach_more(HMENU::default(), child).is_err());
+        assert!(!IsMenu(raw).as_bool());
+        let parent = popup()?;
+        let child = popup()?;
+        let raw = *child;
+        attach_more(*parent, child)?;
+        assert_eq!(GetSubMenu(*parent, 0), raw);
+        assert!(IsMenu(raw).as_bool());
+        drop(parent);
+        assert!(!IsMenu(raw).as_bool());
+    }
+    Ok(())
+}
+
+#[test]
 fn shell_labels_lose_their_accelerators_and_split_off_their_keys() {
     assert_eq!(plain_label("Open &with	Ctrl+O"), ("Open with".to_owned(), "Ctrl+O".to_owned()));
     assert_eq!(plain_label("R&&D"), ("R&D".to_owned(), String::new()));
@@ -421,9 +440,8 @@ fn a_command_picked_at_once_from_a_prepared_menu_reaches_the_worker_that_owns_it
     std::fs::write(t.0.join("a.txt"), "x").unwrap();
     let m = target(&t, &["a.txt"]);
     let id = unsafe {
-        let (menu, hmenu) = query(HWND::default(), &m).unwrap();
+        let (menu, _hmenu) = query(HWND::default(), &m).unwrap();
         let id = (FIRST_ID..LAST_ID).find(|&id| verb(&menu, (id - FIRST_ID) as usize).is_some_and(|v| v.eq_ignore_ascii_case("copy")));
-        let _ = DestroyMenu(hmenu);
         id.expect("Copy is offered for a text file")
     };
     let owner = HWND::default();
@@ -515,8 +533,7 @@ fn bench_menu_prepare() {
             .collect::<Vec<_>>()
     };
     let shell_only = time(&|k| unsafe {
-        let (_, h) = query(HWND::default(), &shell_menu(k, false)).unwrap();
-        let _ = DestroyMenu(h);
+        let (_menu, _hmenu) = query(HWND::default(), &shell_menu(k, false)).unwrap();
     });
     let lazy = time(&|k| unsafe {
         let h = CreatePopupMenu().unwrap();

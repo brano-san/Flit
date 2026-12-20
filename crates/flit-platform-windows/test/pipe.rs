@@ -83,7 +83,7 @@ fn the_writer_can_interrupt_an_idle_index_connection() {
     let name = test_pipe("disconnect");
     let handle = unsafe { CreateNamedPipeW(PCWSTR(wide(&name).as_ptr()), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_REJECT_REMOTE_CLIENTS, 1, PIPE_BUFFER, PIPE_BUFFER, 0, None) };
     assert!(!handle.is_invalid());
-    let mut conn = PipeConn::new(handle, None).unwrap();
+    let mut conn = PipeConn::new(unsafe { OwnedHandle::from_raw_handle(handle.0) }, None).unwrap();
     let _client = connect_to(&name).unwrap();
     assert!(accept(handle));
     let writer = conn.try_clone().unwrap();

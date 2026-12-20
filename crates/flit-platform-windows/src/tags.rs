@@ -1,5 +1,4 @@
 use crate::fs::{map_attrs, NtFs, DRIVE_FIXED};
-use crate::walk_index::Handle;
 use flit_core::listing::Meta;
 use flit_core::path::PathKind;
 use flit_core::tags::FileKey;
@@ -7,6 +6,7 @@ use flit_core::FsPath;
 use flit_platform::{Fs, Resolved};
 use rayon::prelude::*;
 use std::collections::HashMap;
+use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::*;
 use windows::Win32::Storage::FileSystem::*;
@@ -15,9 +15,9 @@ const DRIVE_REMOVABLE: u32 = 2;
 const SHARE: FILE_SHARE_MODE = FILE_SHARE_MODE(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0 | FILE_SHARE_DELETE.0);
 const FLAGS: FILE_FLAGS_AND_ATTRIBUTES = FILE_FLAGS_AND_ATTRIBUTES(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0);
 
-fn open(path: &FsPath) -> Option<Handle> {
+fn open(path: &FsPath) -> Option<OwnedHandle> {
     let wide = path.to_wide(true);
-    unsafe { CreateFileW(PCWSTR(wide.as_ptr()), FILE_READ_ATTRIBUTES.0, SHARE, None, OPEN_EXISTING, FLAGS, None) }.ok().map(Handle)
+    crate::fs::open_existing(&wide, FILE_READ_ATTRIBUTES.0, SHARE, FLAGS).ok()
 }
 
 fn local_drive(letter: u8) -> bool {
@@ -25,14 +25,14 @@ fn local_drive(letter: u8) -> bool {
     matches!(unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) }, DRIVE_FIXED | DRIVE_REMOVABLE)
 }
 
-fn is_ntfs(h: &Handle) -> bool {
+fn is_ntfs(h: &OwnedHandle) -> bool {
     let mut fs = [0u16; 16];
-    unsafe { GetVolumeInformationByHandleW(h.0, None, None, None, None, Some(&mut fs)) }.is_ok() && fs.starts_with(&[b'N' as u16, b'T' as u16, b'F' as u16, b'S' as u16, 0])
+    unsafe { GetVolumeInformationByHandleW(HANDLE(h.as_raw_handle()), None, None, None, None, Some(&mut fs)) }.is_ok() && fs.starts_with(&[b'N' as u16, b'T' as u16, b'F' as u16, b'S' as u16, 0])
 }
 
-fn info(h: &Handle) -> Option<BY_HANDLE_FILE_INFORMATION> {
+fn info(h: &OwnedHandle) -> Option<BY_HANDLE_FILE_INFORMATION> {
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
-    unsafe { GetFileInformationByHandle(h.0, &mut info) }.ok().map(|()| info)
+    unsafe { GetFileInformationByHandle(HANDLE(h.as_raw_handle()), &mut info) }.ok().map(|()| info)
 }
 
 fn key_of(info: &BY_HANDLE_FILE_INFORMATION) -> FileKey {
@@ -56,10 +56,10 @@ fn time(t: FILETIME) -> i64 {
     ((t.dwHighDateTime as i64) << 32) | t.dwLowDateTime as i64
 }
 
-fn final_path(h: &Handle) -> Option<FsPath> {
+fn final_path(h: &OwnedHandle) -> Option<FsPath> {
     let mut buf = vec![0u16; 1024];
     loop {
-        let n = unsafe { GetFinalPathNameByHandleW(h.0, &mut buf, GETFINALPATHNAMEBYHANDLE_FLAGS(FILE_NAME_NORMALIZED.0 | VOLUME_NAME_DOS.0)) } as usize;
+        let n = unsafe { GetFinalPathNameByHandleW(HANDLE(h.as_raw_handle()), &mut buf, GETFINALPATHNAMEBYHANDLE_FLAGS(FILE_NAME_NORMALIZED.0 | VOLUME_NAME_DOS.0)) } as usize;
         if n == 0 {
             return None;
         }
@@ -73,7 +73,7 @@ fn final_path(h: &Handle) -> Option<FsPath> {
 }
 
 struct Root {
-    handle: Handle,
+    handle: OwnedHandle,
     spinning: bool,
 }
 
@@ -93,10 +93,9 @@ fn volume_roots() -> HashMap<u32, Root> {
     roots
 }
 
-fn resolve(root: &Handle, id: u64) -> Resolved {
-    let desc = FILE_ID_DESCRIPTOR { dwSize: size_of::<FILE_ID_DESCRIPTOR>() as u32, Type: FileIdType, Anonymous: FILE_ID_DESCRIPTOR_0 { FileId: id as i64 } };
-    let h = match unsafe { OpenFileById(root.0, &desc, FILE_READ_ATTRIBUTES.0, SHARE, None, FLAGS) } {
-        Ok(h) => Handle(h),
+fn resolve(root: &OwnedHandle, id: u64) -> Resolved {
+    let h = match crate::fs::open_by_id(root, id, FILE_READ_ATTRIBUTES.0) {
+        Ok(h) => h,
         Err(e) if [ERROR_INVALID_PARAMETER, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND].map(|c| c.to_hresult()).contains(&e.code()) => return Resolved::Gone,
         Err(_) => return Resolved::Unavailable,
     };

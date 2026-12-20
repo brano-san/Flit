@@ -3,9 +3,18 @@ use flit_core::render::Rect;
 use std::sync::mpsc;
 use windows::core::w;
 use windows::Win32::Foundation::LRESULT;
-use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED};
+use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::*;
+
+#[test]
+fn property_values_have_the_expected_variant_types() {
+    use windows::Win32::System::Variant::{VT_BOOL, VT_BSTR};
+    assert_eq!(text("Flit").vt(), VT_BSTR);
+    assert_eq!(flag(true).vt(), VT_BOOL);
+    assert_eq!(flag(false).vt(), VT_BOOL);
+    assert_eq!(int(-1).vt(), VT_I4);
+}
 
 const WM_TEST_FOCUS: u32 = WM_APP + 20;
 const WM_TEST_GROW: u32 = WM_APP + 21;
@@ -99,7 +108,7 @@ fn a_hidden_window_exposes_names_roles_and_help_through_ui_automation() {
     let hwnd = HWND(rx.recv().unwrap() as _);
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).unwrap();
+        let uia: IUIAutomation = windows::core::create_instance(&CUIAutomation).unwrap();
         let root = uia.ElementFromHandle(hwnd).unwrap();
         assert_eq!(root.CurrentName().unwrap().display().to_string(), "Flit test");
         let seen = names(&uia, &root);

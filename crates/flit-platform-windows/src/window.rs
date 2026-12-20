@@ -17,14 +17,14 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use windows::core::{w, BOOL, PCWSTR};
+use windows::core::{w, Owned, BOOL, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CLOAK, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::Graphics::Gdi::{
     GetSysColor, SYS_COLOR_INDEX, COLOR_BTNFACE, COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_HOTLIGHT, COLOR_WINDOW, COLOR_WINDOWTEXT, ClientToScreen, GetMonitorInfoW, MonitorFromRect, MonitorFromWindow, ScreenToClient, ValidateRect, MONITORINFO,
     MONITOR_DEFAULTTONEAREST,
 };
-use windows::Win32::System::DataExchange::{AddClipboardFormatListener, CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber, IsClipboardFormatAvailable, SetClipboardData};
+use windows::Win32::System::DataExchange::{AddClipboardFormatListener, CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber, IsClipboardFormatAvailable};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_BINARY, RRF_RT_REG_DWORD};
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE};
@@ -38,7 +38,6 @@ use windows::Win32::UI::Input::Touch::{SetGestureConfig, GESTURECONFIG, GID_PAN}
 use windows::Win32::System::Threading::WaitForSingleObjectEx;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::UI::Shell::{ITaskbarList3, TaskbarList, TBPF_NOPROGRESS, TBPF_NORMAL, TBPF_PAUSED};
 
 const WM_WAKE: u32 = WM_APP + 1;
@@ -135,7 +134,7 @@ thread_local! {
 }
 
 fn taskbar_list() -> Option<ITaskbarList3> {
-    let list: ITaskbarList3 = unsafe { CoCreateInstance(&TaskbarList, None, CLSCTX_INPROC_SERVER) }.map_err(|e| tracing::warn!("no taskbar progress: {}", e.message())).ok()?;
+    let list: ITaskbarList3 = windows::core::create_instance(&TaskbarList).map_err(|e| tracing::warn!("no taskbar progress: {}", e.message())).ok()?;
     unsafe { list.HrInit() }.map_err(|e| tracing::warn!("no taskbar progress: {}", e.message())).ok()?;
     Some(list)
 }
@@ -433,14 +432,12 @@ impl WindowTransfer for Win32Window {
             }
             let _ = EmptyClipboard();
             if let Ok(h) = GlobalAlloc(GMEM_MOVEABLE, w.len() * 2) {
-                let p = GlobalLock(h) as *mut u16;
-                let owned_by_clipboard = !p.is_null() && {
+                let h = Owned::new(h);
+                let p = GlobalLock(*h) as *mut u16;
+                if !p.is_null() {
                     std::ptr::copy_nonoverlapping(w.as_ptr(), p, w.len());
-                    let _ = GlobalUnlock(h);
-                    SetClipboardData(CF_UNICODETEXT.0 as u32, Some(HANDLE(h.0))).is_ok()
-                };
-                if !owned_by_clipboard {
-                    let _ = GlobalFree(Some(h));
+                    let _ = GlobalUnlock(*h);
+                    crate::clipboard::put_global(CF_UNICODETEXT.0 as u32, h);
                 }
             }
             let _ = CloseClipboard();

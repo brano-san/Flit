@@ -12,7 +12,7 @@ use std::ffi::CStr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use windows::core::{w, Interface, PCSTR, PCWSTR, PSTR};
+use windows::core::{w, Interface, Owned, PCSTR, PCWSTR, PSTR};
 use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{ClientToScreen, GetObjectW, BITMAP, HGDIOBJ};
 use windows::Win32::System::Com::IDataObject;
@@ -127,7 +127,7 @@ enum Job {
 struct Prepared {
     gen: u64,
     menu: ShellMenu,
-    hmenu: HMENU,
+    hmenu: Owned<HMENU>,
     active: Active,
 }
 
@@ -155,7 +155,8 @@ impl ShellItems {
 }
 
 struct Shown {
-    hmenu: HMENU,
+    _hmenu: Owned<HMENU>,
+    active: Active,
     palette: Option<(isize, u64)>,
     menu: ShellMenu,
     pt: POINT,
@@ -203,7 +204,6 @@ pub(crate) fn place(item: &ShellItem) -> Place {
 
 thread_local! {
     static QUEUE: RefCell<Vec<(isize, ShellUi)>> = const { RefCell::new(Vec::new()) };
-    static ACTIVE: RefCell<Option<Active>> = const { RefCell::new(None) };
     static SHOWN: RefCell<Option<Shown>> = const { RefCell::new(None) };
     static PREPARED: RefCell<Option<Prepared>> = const { RefCell::new(None) };
     static BUSY: Cell<bool> = const { Cell::new(false) };
@@ -437,7 +437,7 @@ unsafe extern "system" fn worker_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
 
 fn drop_prepared() {
     if let Some(p) = PREPARED.take() {
-        let _ = unsafe { DestroyMenu(p.hmenu) };
+        drop(p.hmenu);
         let mut ready = locked(&READY);
         if ready.as_ref().is_some_and(|r| r.gen == p.gen) {
             *ready = None;
@@ -455,16 +455,15 @@ unsafe fn prepare(worker: HWND) {
     let Some((gen, owner, menu)) = want else { return };
     let started = Instant::now();
     let _busy = Busy::start(owner, None);
-    let Ok(hmenu) = CreatePopupMenu() else { return };
-    let active = match fill(HWND(owner as _), &menu, hmenu) {
+    let Ok(hmenu) = popup() else { return };
+    let active = match fill(HWND(owner as _), &menu, *hmenu) {
         Ok(a) => a,
         Err(e) => {
             tracing::warn!("shell menu prefetch: {e}");
-            let _ = DestroyMenu(hmenu);
             return;
         }
     };
-    let entries = shell_items(active.menu.as_ref(), hmenu);
+    let entries = shell_items(active.menu.as_ref(), *hmenu);
     tracing::info!("context menu prepared in {:.1} ms, {} commands", started.elapsed().as_secs_f64() * 1e3, entries.ids.len());
     PREPARED.set(Some(Prepared { gen, menu: menu.clone(), hmenu, active }));
     if locked(&WANT).as_ref().is_none_or(|w| w.0 != gen) {
@@ -480,22 +479,14 @@ unsafe fn adopt(owner: isize, prep: u64, m: &ShellMenu, pt: POINT) -> Result<(),
     let (hmenu, active) = match PREPARED.take() {
         Some(p) if p.gen == prep => (p.hmenu, p.active),
         other => {
-            if let Some(p) = other {
-                let _ = DestroyMenu(p.hmenu);
-            }
-            let hmenu = CreatePopupMenu().map_err(err)?;
+            drop(other);
+            let hmenu = popup().map_err(err)?;
             let _busy = Busy::start(owner, None);
-            match fill(HWND(owner as _), m, hmenu) {
-                Ok(a) => (hmenu, a),
-                Err(e) => {
-                    let _ = DestroyMenu(hmenu);
-                    return Err(e);
-                }
-            }
+            let active = fill(HWND(owner as _), m, *hmenu)?;
+            (hmenu, active)
         }
     };
-    ACTIVE.set(Some(active));
-    SHOWN.set(Some(Shown { hmenu, menu: m.clone(), pt, palette: None }));
+    SHOWN.set(Some(Shown { _hmenu: hmenu, active, menu: m.clone(), pt, palette: None }));
     Ok(())
 }
 
@@ -574,6 +565,23 @@ fn in_bin(p: &FsPath) -> bool {
 }
 
 impl Pidls {
+    pub(crate) fn from_items(items: &[IShellItem]) -> Result<Self, PlatformError> {
+        let mut out = Self { abs: Vec::with_capacity(items.len()) };
+        for item in items {
+            out.push_item(item)?;
+        }
+        Ok(out)
+    }
+
+    fn push_item(&mut self, item: &IShellItem) -> Result<(), PlatformError> {
+        self.abs.push(unsafe { SHGetIDListFromObject(item) }.map_err(err)?);
+        Ok(())
+    }
+
+    pub(crate) fn as_slice(&self) -> &[*mut ITEMIDLIST] {
+        &self.abs
+    }
+
     pub(crate) fn parse(paths: &[FsPath]) -> Result<Self, PlatformError> {
         Self::parse_paths(paths, true)
     }
@@ -593,7 +601,7 @@ impl Pidls {
         for p in paths {
             if is_recycled(p) {
                 let item = found.next().flatten().ok_or_else(|| PlatformError::new(-1, flit_core::tr_en!(flit_core::i18n::S::ErrorsEngineNotInBin, path = p.display())))?;
-                out.abs.push(unsafe { SHGetIDListFromObject(&item) }.map_err(err)?);
+                out.push_item(&item)?;
                 continue;
             }
             if p.kind() == PathKind::Shell {
@@ -608,7 +616,7 @@ impl Pidls {
                     }
                 }
                 let item = crate::namespace::item(p).map_err(|e| PlatformError::new(e.code, format!("{}: {e}", p.display())))?;
-                out.abs.push(unsafe { SHGetIDListFromObject(&item) }.map_err(err)?);
+                out.push_item(&item)?;
                 continue;
             }
             let mut pidl = std::ptr::null_mut();
@@ -698,16 +706,15 @@ unsafe fn query_into(hwnd: HWND, m: &ShellMenu, hmenu: HMENU, at: u32) -> Result
     Ok(menu)
 }
 
+pub(crate) fn popup() -> windows::core::Result<Owned<HMENU>> {
+    unsafe { CreatePopupMenu().map(|h| Owned::new(h)) }
+}
+
 #[cfg(test)]
-unsafe fn query(hwnd: HWND, m: &ShellMenu) -> Result<(IContextMenu, HMENU), PlatformError> {
-    let hmenu = CreatePopupMenu().map_err(err)?;
-    match query_into(hwnd, m, hmenu, 0) {
-        Ok(menu) => Ok((menu, hmenu)),
-        Err(e) => {
-            let _ = DestroyMenu(hmenu);
-            Err(e)
-        }
-    }
+unsafe fn query(hwnd: HWND, m: &ShellMenu) -> Result<(IContextMenu, Owned<HMENU>), PlatformError> {
+    let hmenu = popup().map_err(err)?;
+    let menu = query_into(hwnd, m, *hmenu, 0)?;
+    Ok((menu, hmenu))
 }
 
 pub(crate) fn prewarm() {
@@ -723,12 +730,12 @@ fn warm(menus: &[ShellMenu]) {
         }
         let started = Instant::now();
         let _busy = Busy::start(0, None);
-        let Ok(hmenu) = (unsafe { CreatePopupMenu() }) else { break };
-        if let Ok(active) = unsafe { fill(HWND::default(), m, hmenu) } {
-            let entries = unsafe { shell_items(active.menu.as_ref(), hmenu) };
+        let Ok(hmenu) = popup() else { break };
+        if let Ok(active) = unsafe { fill(HWND::default(), m, *hmenu) } {
+            let entries = unsafe { shell_items(active.menu.as_ref(), *hmenu) };
+            drop(hmenu);
             tracing::info!("shell menu warmed in {:.1} ms, {} commands", started.elapsed().as_secs_f64() * 1e3, entries.ids.len());
         }
-        let _ = unsafe { DestroyMenu(hmenu) };
     }
     let _ = unsafe { SetThreadPriority(thread, THREAD_PRIORITY_NORMAL) };
 }
@@ -780,7 +787,10 @@ unsafe fn move_item(from: HMENU, i: i32, to: HMENU) -> windows::core::Result<()>
     let mut info = MENUITEMINFOW { cbSize: size_of::<MENUITEMINFOW>() as u32, fMask: common | if text { MIIM_FTYPE | MIIM_STRING | MIIM_BITMAP } else { MIIM_TYPE }, dwTypeData: windows::core::PWSTR(buf.as_mut_ptr()), cch: buf.len() as u32 - 1, ..Default::default() };
     GetMenuItemInfoW(from, i as u32, true, &mut info)?;
     RemoveMenu(from, i as u32, MF_BYPOSITION)?;
-    InsertMenuItemW(to, GetMenuItemCount(Some(to)).max(0) as u32, true, &info)
+    let submenu = Owned::new(info.hSubMenu);
+    InsertMenuItemW(to, GetMenuItemCount(Some(to)).max(0) as u32, true, &info)?;
+    let _ = Owned::into_raw(submenu);
+    Ok(())
 }
 
 unsafe fn lift_apps(menu: &IContextMenu, more: HMENU, hmenu: HMENU) -> usize {
@@ -835,21 +845,27 @@ unsafe fn fill(hwnd: HWND, m: &ShellMenu, hmenu: HMENU) -> Result<Active, Platfo
         }
         return Ok(active);
     }
-    let more = CreatePopupMenu().map_err(err)?;
-    match query_into(hwnd, m, more, 0) {
+    let more = popup().map_err(err)?;
+    match query_into(hwnd, m, *more, 0) {
         Ok(menu) => {
-            if lift_apps(&menu, more, hmenu) > 0 {
+            if lift_apps(&menu, *more, hmenu) > 0 {
                 AppendMenuW(hmenu, MF_SEPARATOR, 0, None).map_err(err)?;
             }
             active.menu = Some(menu);
         }
         Err(e) => tracing::warn!("shell menu: {e}"),
     }
-    if GetMenuItemCount(Some(more)) <= 0 {
-        AppendMenuW(more, MF_GRAYED, 0, w!("No more options")).map_err(err)?;
+    if GetMenuItemCount(Some(*more)) <= 0 {
+        AppendMenuW(*more, MF_GRAYED, 0, w!("No more options")).map_err(err)?;
     }
-    AppendMenuW(hmenu, MF_POPUP, more.0 as usize, w!("Show more options")).map_err(err)?;
+    attach_more(hmenu, more).map_err(err)?;
     Ok(active)
+}
+
+unsafe fn attach_more(parent: HMENU, more: Owned<HMENU>) -> windows::core::Result<()> {
+    AppendMenuW(parent, MF_POPUP, more.0 as usize, w!("Show more options"))?;
+    let _ = Owned::into_raw(more);
+    Ok(())
 }
 
 pub(crate) fn plain_label(text: &str) -> (String, String) {
@@ -969,20 +985,13 @@ unsafe fn show_menu(owner: isize, gen: u64, m: &ShellMenu, pt: POINT, ticket: Op
     }
     release();
     let started = Instant::now();
-    let hmenu = CreatePopupMenu().map_err(err)?;
+    let hmenu = popup().map_err(err)?;
     let busy = Busy::start(owner, Some(gen));
-    let active = match fill(HWND(owner as _), m, hmenu) {
-        Ok(a) => a,
-        Err(e) => {
-            let _ = DestroyMenu(hmenu);
-            return Err(e);
-        }
-    };
-    let entries = shell_items(active.menu.as_ref(), hmenu);
+    let active = fill(HWND(owner as _), m, *hmenu)?;
+    let entries = shell_items(active.menu.as_ref(), *hmenu);
     drop(busy);
-    ACTIVE.set(Some(active));
     tracing::info!("context menu shell items ready in {:.1} ms, {} commands, {}", started.elapsed().as_secs_f64() * 1e3, entries.ids.len(), if m.inline { "inline" } else { "in a submenu" });
-    SHOWN.set(Some(Shown { hmenu, menu: m.clone(), pt, palette: ticket.map(|ticket| (owner, ticket)) }));
+    SHOWN.set(Some(Shown { _hmenu: hmenu, active, menu: m.clone(), pt, palette: ticket.map(|ticket| (owner, ticket)) }));
     if CURRENT.load(Ordering::SeqCst) != gen {
         release();
         return Ok(());
@@ -992,30 +1001,24 @@ unsafe fn show_menu(owner: isize, gen: u64, m: &ShellMenu, pt: POINT, ticket: Op
 }
 
 fn release() {
-    if let Some(s) = SHOWN.take() {
-        let _ = unsafe { DestroyMenu(s.hmenu) };
-    }
-    ACTIVE.set(None);
+    SHOWN.take();
 }
 
 unsafe fn pick(owner: isize, cmd: Option<u32>, shift: bool, ctrl: bool) -> Result<(), PlatformError> {
     let Some(shown) = SHOWN.take() else { return Ok(()) };
-    let menu = ACTIVE.take().and_then(|a| a.menu);
-    let result = match (cmd, menu) {
+    match (cmd, shown.active.menu.as_ref()) {
         (Some(cmd @ FIRST_ID..=LAST_ID), Some(menu)) => {
             let id = (cmd - FIRST_ID) as usize;
-            match verb(&menu, id).filter(|v| SHELL_VERBS.iter().any(|s| v.eq_ignore_ascii_case(s))) {
+            match verb(menu, id).filter(|v| SHELL_VERBS.iter().any(|s| v.eq_ignore_ascii_case(s))) {
                 Some(v) => {
                     deliver(owner, None, Event::ShellVerb(v));
                     Ok(())
                 }
-                None => invoke(HWND(owner as _), &menu, id, &shown, shift, ctrl),
+                None => invoke(HWND(owner as _), menu, id, &shown, shift, ctrl),
             }
         }
         _ => Ok(()),
-    };
-    let _ = DestroyMenu(shown.hmenu);
-    result
+    }
 }
 
 unsafe fn invoke(hwnd: HWND, menu: &IContextMenu, id: usize, shown: &Shown, shift: bool, ctrl: bool) -> Result<(), PlatformError> {
@@ -1069,12 +1072,10 @@ const CMIC_MASK_NOASYNC: u32 = windows::Win32::UI::Shell::SEE_MASK_NOASYNC;
 fn invoke_verb_masked(hwnd: HWND, paths: &[FsPath], verb: &CStr, mask: u32) -> Result<(), PlatformError> {
     let menu: IContextMenu = Pidls::parse_for_ui(paths)?.ui_object(hwnd)?;
     unsafe {
-        let hmenu = CreatePopupMenu().map_err(err)?;
-        let _ = menu.QueryContextMenu(hmenu, 0, FIRST_ID, LAST_ID, CMF_NORMAL);
+        let hmenu = popup().map_err(err)?;
+        let _ = menu.QueryContextMenu(*hmenu, 0, FIRST_ID, LAST_ID, CMF_NORMAL);
         let info = CMINVOKECOMMANDINFO { cbSize: size_of::<CMINVOKECOMMANDINFO>() as u32, fMask: mask, hwnd, lpVerb: PCSTR(verb.as_ptr() as *const u8), nShow: SW_SHOWNORMAL.0, ..Default::default() };
-        let invoked = menu.InvokeCommand(&info).map_err(err);
-        let _ = DestroyMenu(hmenu);
-        invoked
+        menu.InvokeCommand(&info).map_err(err)
     }
 }
 

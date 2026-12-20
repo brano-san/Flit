@@ -10,21 +10,9 @@ const USAGE: &str = "usage:
   flit-sign manifest <version> <pub-date> <base-url> <notes-file> <archive>...
 sign and manifest read the base64 secret key from FLIT_UPDATE_KEY";
 
-#[cfg(windows)]
-fn entropy(buf: &mut [u8]) -> Result<(), String> {
-    use windows::Win32::Security::Cryptography::{BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG};
-    unsafe { BCryptGenRandom(None, buf, BCRYPT_USE_SYSTEM_PREFERRED_RNG) }.ok().map_err(|e| format!("BCryptGenRandom: {e}"))
-}
-
-#[cfg(not(windows))]
-fn entropy(buf: &mut [u8]) -> Result<(), String> {
-    use std::io::Read;
-    std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(buf)).map_err(|e| format!("/dev/urandom: {e}"))
-}
-
 fn keygen() -> Result<(), String> {
     let mut seed = [0u8; Seed::BYTES];
-    entropy(&mut seed)?;
+    getrandom::fill(&mut seed).map_err(|e| format!("getrandom: {e}"))?;
     let pair = KeyPair::from_seed(Seed::new(seed));
     println!("public: {}", base64_encode(pair.pk.as_ref()));
     println!("secret: {}", base64_encode(&seed));

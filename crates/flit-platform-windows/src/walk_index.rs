@@ -11,6 +11,7 @@ use flit_search::proto::{VolumeInfo, VolumeState};
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::mem::{offset_of, size_of};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use windows::core::PCWSTR;
@@ -29,18 +30,6 @@ const SYNTHETIC: u64 = 1 << 63;
 
 type Record = FILE_NOTIFY_EXTENDED_INFORMATION;
 
-pub(crate) struct Handle(pub HANDLE);
-unsafe impl Send for Handle {}
-unsafe impl Sync for Handle {}
-
-impl Drop for Handle {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = CloseHandle(self.0);
-        }
-    }
-}
-
 #[derive(Default)]
 struct Queue {
     buffers: Vec<Vec<u8>>,
@@ -49,15 +38,15 @@ struct Queue {
 
 struct RootWatch {
     queue: Arc<Mutex<Queue>>,
-    stop: Arc<Handle>,
+    stop: Arc<OwnedHandle>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl RootWatch {
     fn start(root: &FsPath) -> Option<Self> {
-        let dir = Handle(open_dir(root, FILE_LIST_DIRECTORY.0, true).ok()?);
-        let stop = Arc::new(Handle(unsafe { CreateEventW(None, true, false, PCWSTR::null()) }.ok()?));
-        let event = Handle(unsafe { CreateEventW(None, true, false, PCWSTR::null()) }.ok()?);
+        let dir = open_dir(root, FILE_LIST_DIRECTORY.0, true).ok()?;
+        let stop = Arc::new(unsafe { CreateEventW(None, true, false, PCWSTR::null()).map(|h| OwnedHandle::from_raw_handle(h.0)) }.ok()?);
+        let event = unsafe { CreateEventW(None, true, false, PCWSTR::null()).map(|h| OwnedHandle::from_raw_handle(h.0)) }.ok()?;
         let queue = Arc::new(Mutex::new(Queue::default()));
         let (armed_tx, armed) = bounded(1);
         let (q, stop_h) = (queue.clone(), stop.clone());
@@ -74,7 +63,7 @@ impl RootWatch {
 impl Drop for RootWatch {
     fn drop(&mut self) {
         unsafe {
-            let _ = SetEvent(self.stop.0);
+            let _ = SetEvent(HANDLE(self.stop.as_raw_handle()));
         }
         if let Some(t) = self.thread.take() {
             let _ = t.join();
@@ -82,16 +71,16 @@ impl Drop for RootWatch {
     }
 }
 
-fn watch_loop(dir: Handle, event: Handle, stop: Arc<Handle>, queue: Arc<Mutex<Queue>>, armed: crossbeam_channel::Sender<bool>) {
+fn watch_loop(dir: OwnedHandle, event: OwnedHandle, stop: Arc<OwnedHandle>, queue: Arc<Mutex<Queue>>, armed: crossbeam_channel::Sender<bool>) {
     let filter = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_ATTRIBUTES | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_CREATION;
     let mut buf = vec![0u64; WATCH_BUFFER / 8];
     let mut first = true;
     loop {
-        let mut ov = OVERLAPPED { hEvent: event.0, ..Default::default() };
+        let mut ov = OVERLAPPED { hEvent: HANDLE(event.as_raw_handle()), ..Default::default() };
         unsafe {
-            let _ = ResetEvent(event.0);
+            let _ = ResetEvent(HANDLE(event.as_raw_handle()));
         }
-        let issued = unsafe { ReadDirectoryChangesExW(dir.0, buf.as_mut_ptr() as _, WATCH_BUFFER as u32, true, filter, None, Some(&mut ov), None, ReadDirectoryNotifyExtendedInformation) };
+        let issued = unsafe { ReadDirectoryChangesExW(HANDLE(dir.as_raw_handle()), buf.as_mut_ptr() as _, WATCH_BUFFER as u32, true, filter, None, Some(&mut ov), None, ReadDirectoryNotifyExtendedInformation) };
         if first {
             let _ = armed.send(issued.is_ok());
             first = false;
@@ -100,16 +89,16 @@ fn watch_loop(dir: Handle, event: Handle, stop: Arc<Handle>, queue: Arc<Mutex<Qu
             queue.lock().unwrap_or_else(|e| e.into_inner()).overflow = true;
             return;
         }
-        let woke = unsafe { WaitForMultipleObjects(&[event.0, stop.0], false, INFINITE) };
+        let woke = unsafe { WaitForMultipleObjects(&[HANDLE(event.as_raw_handle()), HANDLE(stop.as_raw_handle())], false, INFINITE) };
         let mut n = 0u32;
         if woke != WAIT_OBJECT_0 {
             unsafe {
-                let _ = CancelIoEx(dir.0, Some(&ov));
-                let _ = GetOverlappedResult(dir.0, &ov, &mut n, true);
+                let _ = CancelIoEx(HANDLE(dir.as_raw_handle()), Some(&ov));
+                let _ = GetOverlappedResult(HANDLE(dir.as_raw_handle()), &ov, &mut n, true);
             }
             return;
         }
-        let ok = unsafe { GetOverlappedResult(dir.0, &ov, &mut n, false) }.is_ok();
+        let ok = unsafe { GetOverlappedResult(HANDLE(dir.as_raw_handle()), &ov, &mut n, false) }.is_ok();
         let mut q = queue.lock().unwrap_or_else(|e| e.into_inner());
         if ok && n > 0 {
             let bytes = unsafe { std::slice::from_raw_parts(buf.as_ptr() as *const u8, (n as usize).min(WATCH_BUFFER)) };
@@ -193,7 +182,7 @@ fn read_dir_ids(job: &Job, synthetic: &AtomicU64, subdirs: &mut Vec<Job>) -> Bat
         }
     }
     let Ok(h) = open_dir(&job.path, FILE_LIST_DIRECTORY.0, false) else { return Batch { parent: job.id, ..Default::default() } };
-    let batch = list(&Handle(h), job.id, synthetic);
+    let batch = list(&h, job.id, synthetic);
     subdirs.extend(batch.subdirs().map(|(name, id)| Job { path: job.path.join(name), id }));
     batch
 }
@@ -205,8 +194,8 @@ thread_local! {
 
 static BACKGROUND_WALK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
-fn list(h: &Handle, parent: u64, synthetic: &AtomicU64) -> Batch {
-    crate::io_priority::idle(h.0);
+fn list(h: &OwnedHandle, parent: u64, synthetic: &AtomicU64) -> Batch {
+    crate::io_priority::idle(HANDLE(h.as_raw_handle()));
     let mut batch = Batch { parent, ..Default::default() };
     LIST_BUFFER.with_borrow_mut(|buf| {
         if buf.is_empty() {
@@ -215,7 +204,7 @@ fn list(h: &Handle, parent: u64, synthetic: &AtomicU64) -> Batch {
         let mut first = true;
         loop {
             let mut iosb = IO_STATUS_BLOCK::default();
-            let st = unsafe { NtQueryDirectoryFile(h.0, None, None, None, &mut iosb, buf.as_mut_ptr() as _, DIR_BUFFER as u32, FileIdBothDirectoryInformation, 0, None, u8::from(first)) };
+            let st = unsafe { NtQueryDirectoryFile(HANDLE(h.as_raw_handle()), None, None, None, &mut iosb, buf.as_mut_ptr() as _, DIR_BUFFER as u32, FileIdBothDirectoryInformation, 0, None, u8::from(first)) };
             if st.is_err() || st == STATUS_NO_MORE_FILES {
                 break;
             }
@@ -270,9 +259,9 @@ fn media(root: &FsPath) -> Media {
 }
 
 pub(crate) fn file_id(path: &FsPath) -> Option<u64> {
-    let h = Handle(open_dir(path, FILE_READ_ATTRIBUTES.0, false).ok()?);
+    let h = open_dir(path, FILE_READ_ATTRIBUTES.0, false).ok()?;
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
-    unsafe { GetFileInformationByHandle(h.0, &mut info) }.ok()?;
+    unsafe { GetFileInformationByHandle(HANDLE(h.as_raw_handle()), &mut info) }.ok()?;
     Some(((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64)
 }
 
@@ -292,21 +281,15 @@ fn relative(root: &FsPath, rel: &[u16]) -> FsPath {
 }
 
 enum Live {
-    Journal(Handle),
+    Journal(OwnedHandle),
     Watch(Option<RootWatch>),
 }
 
-fn open_journal(root: &FsPath) -> Option<(Handle, USN_JOURNAL_DATA_V0)> {
-    let h = Handle(open_dir(root, FILE_READ_ATTRIBUTES.0, false).ok()?);
-    crate::io_priority::idle(h.0);
-    let j = query_journal(h.0).ok()?;
+fn open_journal(root: &FsPath) -> Option<(OwnedHandle, USN_JOURNAL_DATA_V0)> {
+    let h = open_dir(root, FILE_READ_ATTRIBUTES.0, false).ok()?;
+    crate::io_priority::idle(HANDLE(h.as_raw_handle()));
+    let j = query_journal(HANDLE(h.as_raw_handle())).ok()?;
     Some((h, j))
-}
-
-fn open_id(hint: &Handle, id: u64) -> Option<Handle> {
-    let desc = FILE_ID_DESCRIPTOR { dwSize: size_of::<FILE_ID_DESCRIPTOR>() as u32, Type: FileIdType, Anonymous: FILE_ID_DESCRIPTOR_0 { FileId: id as i64 } };
-    let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
-    Some(Handle(unsafe { OpenFileById(hint.0, &desc, FILE_LIST_DIRECTORY.0, share, None, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT) }.ok()?))
 }
 
 #[derive(Default)]
@@ -330,13 +313,13 @@ impl Touched {
     }
 }
 
-fn read_journal(dir: &Handle, from: Checkpoint, touched: &mut Touched) -> Option<i64> {
+fn read_journal(dir: &OwnedHandle, from: Checkpoint, touched: &mut Touched) -> Option<i64> {
     let mut next = from.next;
     let mut buf = vec![0u64; JOURNAL_BUFFER / 8];
     loop {
         let input = READ_USN_JOURNAL_DATA_V0 { StartUsn: next, ReasonMask: u32::MAX, ReturnOnlyOnClose: 0, Timeout: 0, BytesToWaitFor: 0, UsnJournalID: from.journal };
         let mut got = 0u32;
-        unsafe { DeviceIoControl(dir.0, FSCTL_READ_UNPRIVILEGED_USN_JOURNAL, Some(&input as *const _ as _), size_of::<READ_USN_JOURNAL_DATA_V0>() as u32, Some(buf.as_mut_ptr() as _), JOURNAL_BUFFER as u32, Some(&mut got), None) }.ok()?;
+        unsafe { DeviceIoControl(HANDLE(dir.as_raw_handle()), FSCTL_READ_UNPRIVILEGED_USN_JOURNAL, Some(&input as *const _ as _), size_of::<READ_USN_JOURNAL_DATA_V0>() as u32, Some(buf.as_mut_ptr() as _), JOURNAL_BUFFER as u32, Some(&mut got), None) }.ok()?;
         let bytes = unsafe { std::slice::from_raw_parts(buf.as_ptr() as *const u8, (got as usize).min(JOURNAL_BUFFER)) };
         let after = i64::from_le_bytes(bytes.get(..8)?.try_into().ok()?);
         usn_records(&bytes[8..]).for_each(|r| touched.push(&r));
@@ -347,7 +330,7 @@ fn read_journal(dir: &Handle, from: Checkpoint, touched: &mut Touched) -> Option
     }
 }
 
-fn relist<S: IndexSink>(dir: &Handle, touched: Touched, sink: &mut S, synthetic: &AtomicU64) {
+fn relist<S: IndexSink>(dir: &OwnedHandle, touched: Touched, sink: &mut S, synthetic: &AtomicU64) {
     for &id in &touched.removed {
         sink.remove(id);
     }
@@ -362,7 +345,7 @@ fn relist<S: IndexSink>(dir: &Handle, touched: Touched, sink: &mut S, synthetic:
         if !listed.insert(d) {
             continue;
         }
-        let Some(h) = open_id(dir, d) else { continue };
+        let Ok(h) = crate::fs::open_by_id(dir, d, FILE_LIST_DIRECTORY.0) else { continue };
         let batch = list(&h, d, synthetic);
         queue.extend(batch.subdirs().map(|(_, id)| id).filter(|&id| !sink.knows(id)));
         batch.feed(sink);
@@ -390,8 +373,8 @@ impl WalkIndex {
         true
     }
 
-    fn follow<S: IndexSink>(&self, dir: &Handle, from: Checkpoint, sink: &mut S) -> Option<Checkpoint> {
-        let j = query_journal(dir.0).ok()?;
+    fn follow<S: IndexSink>(&self, dir: &OwnedHandle, from: Checkpoint, sink: &mut S) -> Option<Checkpoint> {
+        let j = query_journal(HANDLE(dir.as_raw_handle())).ok()?;
         if j.UsnJournalID != from.journal || from.next < j.FirstUsn || from.next < j.LowestValidUsn {
             return None;
         }

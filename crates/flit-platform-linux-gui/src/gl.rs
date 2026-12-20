@@ -28,6 +28,7 @@ mod shader {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy, bytemuck::NoUninit)]
 struct Globals {
     viewport: [f32; 2],
     text_contrast: f32,
@@ -133,8 +134,7 @@ unsafe fn replace_image(gl: &glow::Context, slot: &mut Option<glow::Texture>, im
 }
 
 unsafe fn update_image(gl: &glow::Context, tex: glow::Texture, b: &Bitmap, mipmaps: bool) {
-    update(gl, tex, Slot { x: 0, y: 0, w: b.width, h: b.height }, &b.rgba);
-    if mipmaps {
+    if update(gl, tex, Slot { x: 0, y: 0, w: b.width, h: b.height }, &b.rgba) && mipmaps {
         gl.generate_mipmap(glow::TEXTURE_2D);
     }
 }
@@ -159,9 +159,22 @@ unsafe fn cleared_texture(gl: &glow::Context, side: u32) -> Result<glow::Texture
     Ok(t)
 }
 
-unsafe fn update(gl: &glow::Context, tex: glow::Texture, slot: Slot, rgba: &[u8]) {
+fn rgba_len(w: u32, h: u32) -> Option<usize> {
+    (w as usize).checked_mul(h as usize)?.checked_mul(4)
+}
+
+fn upload_pixels(slot: Slot, rgba: &[u8]) -> Option<&[u8]> {
+    rgba.get(..rgba_len(slot.w, slot.h)?)
+}
+
+unsafe fn update(gl: &glow::Context, tex: glow::Texture, slot: Slot, rgba: &[u8]) -> bool {
+    let Some(pixels) = upload_pixels(slot, rgba) else {
+        tracing::warn!("invalid texture upload size");
+        return false;
+    };
     gl.bind_texture(glow::TEXTURE_2D, Some(tex));
-    gl.tex_sub_image_2d(glow::TEXTURE_2D, 0, slot.x as i32, slot.y as i32, slot.w as i32, slot.h as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(Some(&rgba[..(slot.w * slot.h * 4) as usize])));
+    gl.tex_sub_image_2d(glow::TEXTURE_2D, 0, slot.x as i32, slot.y as i32, slot.w as i32, slot.h as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(Some(pixels)));
+    true
 }
 
 impl GlDevice {
@@ -428,7 +441,7 @@ impl GlRenderer {
             gl.blend_func_separate(glow::ONE, dst, glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
             let globals = Globals { viewport: [w as f32, h as f32], text_contrast: 0.5, pad: 0.0 };
             gl.bind_buffer(glow::UNIFORM_BUFFER, Some(self.globals));
-            gl.buffer_data_u8_slice(glow::UNIFORM_BUFFER, bytes(std::slice::from_ref(&globals)), glow::STREAM_DRAW);
+            gl.buffer_data_u8_slice(glow::UNIFORM_BUFFER, bytemuck::cast_slice(std::slice::from_ref(&globals)), glow::STREAM_DRAW);
             gl.bind_buffer_base(glow::UNIFORM_BUFFER, 0, Some(self.globals));
             for (unit, tex) in [Some(self.atlas), self.thumbs, self.preview, self.backdrop].into_iter().enumerate() {
                 gl.active_texture(glow::TEXTURE0 + unit as u32);
@@ -438,7 +451,7 @@ impl GlRenderer {
             if n > 0 {
                 gl.bind_vertex_array(Some(self.vao));
                 gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.instances));
-                gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes(&list.instances), glow::STREAM_DRAW);
+                gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytemuck::cast_slice(&list.instances), glow::STREAM_DRAW);
                 gl.draw_arrays_instanced(glow::TRIANGLE_STRIP, 0, 4, n as i32);
                 gl.bind_vertex_array(None);
             }
@@ -470,8 +483,9 @@ impl GlRenderer {
 
     fn read_rgba(&self) -> Result<Vec<u8>, RenderError> {
         let (w, h) = self.size;
+        let len = rgba_len(w, h).ok_or_else(|| RenderError::Other(err("pixel buffer size overflow")))?;
         let row = w as usize * 4;
-        let mut pixels = vec![0; row * h as usize];
+        let mut pixels = vec![0; len];
         let gl = &self.shared.gl;
         let error = unsafe {
             gl.read_pixels(0, 0, w as i32, h as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut pixels)));
@@ -483,10 +497,6 @@ impl GlRenderer {
             _ => Err(RenderError::Other(err(format!("OpenGL pixel readback failed: {error:#x}")))),
         }
     }
-}
-
-fn bytes<T>(data: &[T]) -> &[u8] {
-    unsafe { std::slice::from_raw_parts(data.as_ptr().cast(), size_of_val(data)) }
 }
 
 impl Drop for GlRenderer {

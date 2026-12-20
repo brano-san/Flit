@@ -149,7 +149,7 @@ pub(crate) fn write_jpeg(path: &std::path::Path, width: u32, height: u32, seed: 
     }
     com_sta();
     unsafe {
-        let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).unwrap();
+        let wic: IWICImagingFactory = windows::core::create_instance(&CLSID_WICImagingFactory).unwrap();
         let stream = wic.CreateStream().unwrap();
         stream.InitializeFromFilename(PCWSTR(name.as_ptr()), 0x4000_0000).unwrap();
         let enc = wic.CreateEncoder(&GUID_ContainerFormatJpeg, std::ptr::null()).unwrap();

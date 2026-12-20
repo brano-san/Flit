@@ -4,7 +4,6 @@ use std::ffi::c_void;
 use windows::core::{Error, Interface, Result};
 use windows::Win32::Foundation::E_INVALIDARG;
 use windows::Win32::Graphics::Direct3D::{D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, D3D11_SRV_DIMENSION_TEXTURE2D, D3D_FEATURE_LEVEL_11_0};
-use windows::Win32::Graphics::Direct3D10::ID3D10Multithread;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::DXGI_ERROR_UNSUPPORTED;
@@ -39,7 +38,7 @@ pub(crate) struct ToneMapper {
     device: ID3D11Device,
     immediate: ID3D11DeviceContext,
     deferred: ID3D11DeviceContext,
-    multithread: ID3D10Multithread,
+    multithread: ID3D11Multithread,
     vs: ID3D11VertexShader,
     ps: ID3D11PixelShader,
     constants: ID3D11Buffer,

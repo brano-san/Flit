@@ -60,7 +60,7 @@ pub mod kind {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, bytemuck::NoUninit)]
 pub struct Instance {
     pub rect: [f32; 4],
     pub uv: [f32; 4],

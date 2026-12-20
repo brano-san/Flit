@@ -34,7 +34,7 @@ impl Drop for Temp {
 fn temp_library(dir: &Path, name: &str) -> FsPath {
     com_sta();
     unsafe {
-        let lib: IShellLibrary = CoCreateInstance(&ShellLibrary, None, CLSCTX_INPROC_SERVER).unwrap();
+        let lib: IShellLibrary = windows::core::create_instance(&ShellLibrary).unwrap();
         let dir = FsPath::parse(dir.to_str().unwrap()).unwrap();
         let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
         path_of(&lib.Save(&item(&dir).unwrap(), PCWSTR(wide.as_ptr()), LSF_OVERRIDEEXISTING).unwrap()).unwrap()

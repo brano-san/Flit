@@ -1,5 +1,4 @@
 use crate::fs::{map_attrs, open_dir};
-use crate::walk_index::Handle;
 use crossbeam_channel::Sender;
 use flit_core::listing::{ChangeKind, DirChange, Meta};
 use flit_core::path::PathKind;
@@ -7,9 +6,10 @@ use flit_core::{name, FsPath, ProviderEvent, TabId};
 use flit_platform::{PlatformError, Wake, Watcher};
 use std::collections::HashMap;
 use std::mem::offset_of;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::sync::{Arc, Mutex, MutexGuard};
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::INVALID_HANDLE_VALUE;
+use windows::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
 use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::IO::{CancelIoEx, CreateIoCompletionPort, GetQueuedCompletionStatus, PostQueuedCompletionStatus, OVERLAPPED};
 use windows::Win32::System::Threading::INFINITE;
@@ -20,7 +20,7 @@ const QUIT: usize = 0;
 type Record = FILE_NOTIFY_EXTENDED_INFORMATION;
 
 pub struct DirWatcher {
-    port: Arc<Handle>,
+    port: Arc<OwnedHandle>,
     state: Arc<Mutex<State>>,
 }
 
@@ -54,9 +54,13 @@ fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
     state.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+fn completion_port() -> windows::core::Result<OwnedHandle> {
+    unsafe { CreateIoCompletionPort(INVALID_HANDLE_VALUE, None, 0, 1).map(|h| OwnedHandle::from_raw_handle(h.0)) }
+}
+
 impl Watcher for DirWatcher {
     fn new(events: Sender<ProviderEvent>, wake: Wake) -> Result<Self, PlatformError> {
-        let port = Arc::new(Handle(unsafe { CreateIoCompletionPort(INVALID_HANDLE_VALUE, None, 0, 1) }.map_err(crate::err)?));
+        let port = Arc::new(completion_port().map_err(crate::err)?);
         let state = Arc::new(Mutex::new(State::default()));
         let (thread_port, thread_state) = (port.clone(), state.clone());
         std::thread::Builder::new().name("flit-watcher".into()).spawn(move || run(&thread_port, &thread_state, events, wake)).map_err(|e| PlatformError::new(-1, format!("cannot start watcher: {e}")))?;
@@ -81,7 +85,7 @@ impl DirWatcher {
             .iter()
             .filter_map(|root| {
                 let mut path = root.clone();
-                while !path.is_root() && open_dir(&path, FILE_LIST_DIRECTORY.0, true).map(Handle).is_err() {
+                while !path.is_root() && open_dir(&path, FILE_LIST_DIRECTORY.0, true).is_err() {
                     path = path.parent()?;
                 }
                 Some(path)
@@ -104,13 +108,13 @@ impl DirWatcher {
             st.latest.insert(tab, gen);
             dirs
         };
-        let opened: Vec<(&FsPath, Handle)> = dirs.iter().filter_map(|d| Some((d, Handle(open_dir(d, FILE_LIST_DIRECTORY.0, true).ok()?)))).collect();
+        let opened: Vec<(&FsPath, OwnedHandle)> = dirs.iter().filter_map(|d| Some((d, open_dir(d, FILE_LIST_DIRECTORY.0, true).ok()?))).collect();
         let mut st = lock(&self.state);
         let mut keys = Vec::new();
         for (path, h) in opened {
             st.last_key += 1;
             let key = st.last_key;
-            if unsafe { CreateIoCompletionPort(h.0, Some(self.port.0), key, 0) }.is_err() {
+            if unsafe { CreateIoCompletionPort(HANDLE(h.as_raw_handle()), Some(HANDLE(self.port.as_raw_handle())), key, 0) }.is_err() {
                 continue;
             }
             st.slots.insert(key, Watch { tab, gen, path: path.clone(), dir: h, ov: Box::default(), buf: vec![0u64; BUFFER / 8], closing: false, rescan, extended: true });
@@ -129,7 +133,7 @@ impl DirWatcher {
 impl Drop for DirWatcher {
     fn drop(&mut self) {
         unsafe {
-            let _ = PostQueuedCompletionStatus(self.port.0, 0, QUIT, None);
+            let _ = PostQueuedCompletionStatus(HANDLE(self.port.as_raw_handle()), 0, QUIT, None);
         }
     }
 }
@@ -138,7 +142,7 @@ struct Watch {
     tab: TabId,
     gen: u64,
     path: FsPath,
-    dir: Handle,
+    dir: OwnedHandle,
     ov: Box<OVERLAPPED>,
     buf: Vec<u64>,
     closing: bool,
@@ -160,13 +164,13 @@ impl Watch {
     fn read(&mut self, class: READ_DIRECTORY_NOTIFY_INFORMATION_CLASS) -> bool {
         let filter = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_ATTRIBUTES | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_CREATION;
         *self.ov = OVERLAPPED::default();
-        unsafe { ReadDirectoryChangesExW(self.dir.0, self.buf.as_mut_ptr() as _, BUFFER as u32, false, filter, None, Some(&mut *self.ov), None, class).is_ok() }
+        unsafe { ReadDirectoryChangesExW(HANDLE(self.dir.as_raw_handle()), self.buf.as_mut_ptr() as _, BUFFER as u32, false, filter, None, Some(&mut *self.ov), None, class).is_ok() }
     }
 
     fn cancel(&mut self) {
         self.closing = true;
         unsafe {
-            let _ = CancelIoEx(self.dir.0, Some(&*self.ov));
+            let _ = CancelIoEx(HANDLE(self.dir.as_raw_handle()), Some(&*self.ov));
         }
     }
 
@@ -295,11 +299,11 @@ fn changes(dir: &FsPath, notices: Vec<Notice>, extended: bool) -> Option<Vec<Dir
         .collect()
 }
 
-fn run(port: &Handle, state: &Mutex<State>, events: Sender<ProviderEvent>, wake: Wake) {
+fn run(port: &OwnedHandle, state: &Mutex<State>, events: Sender<ProviderEvent>, wake: Wake) {
     let mut quitting = false;
     loop {
         let (mut n, mut key, mut ov) = (0u32, 0usize, std::ptr::null_mut::<OVERLAPPED>());
-        let ok = unsafe { GetQueuedCompletionStatus(port.0, &mut n, &mut key, &mut ov, INFINITE) }.is_ok();
+        let ok = unsafe { GetQueuedCompletionStatus(HANDLE(port.as_raw_handle()), &mut n, &mut key, &mut ov, INFINITE) }.is_ok();
         if !ok && ov.is_null() {
             break;
         }

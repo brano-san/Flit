@@ -263,9 +263,9 @@ fn compact_and_tagged_directory_records_return_the_same_files_and_metadata() {
     t.file("é😀.txt", 183);
     t.file(".hidden", 17);
     let read = |mut record| {
-        let h = Handle(open_dir(&fs_path(&t.0), FILE_LIST_DIRECTORY.0, false).unwrap());
+        let h = open_dir(&fs_path(&t.0), FILE_LIST_DIRECTORY.0, false).unwrap();
         let mut buf = vec![0; BUFFER / 8];
-        let used = query_dir(h.0, &mut buf, true, &mut record).unwrap().unwrap();
+        let used = query_dir(HANDLE(h.as_raw_handle()), &mut buf, true, &mut record).unwrap().unwrap();
         let mut files = std::collections::BTreeMap::new();
         each_entry(&buf, used, record, &mut |name, meta, id, accessed, reparse| {
             assert_eq!(id == 0, record == DirectoryRecord::Full);
@@ -364,7 +364,7 @@ fn link_targets_lose_their_verbatim_prefixes() {
 fn large_property_totals_saturate_inside_a_directory() {
     let t = Temp::new("max-scan");
     t.file("x", 1);
-    let handle = Handle(open_dir(&fs_path(&t.0), FILE_LIST_DIRECTORY.0, false).unwrap());
+    let handle = open_dir(&fs_path(&t.0), FILE_LIST_DIRECTORY.0, false).unwrap();
     let mut counts = DirStats { size: u64::MAX, ..Default::default() };
     scan(&handle, &|| true, &mut counts, |_| unreachable!()).unwrap();
     assert_eq!(counts, DirStats { size: u64::MAX, files: 1, folders: 0, partial: true });
@@ -374,7 +374,7 @@ fn large_property_totals_saturate_inside_a_directory() {
 fn large_property_totals_saturate_across_subdirectories() {
     let t = Temp::new("max-tree");
     t.file("x", 1);
-    let handle = Handle(open_dir(&fs_path(&t.0), FILE_LIST_DIRECTORY.0, false).unwrap());
+    let handle = open_dir(&fs_path(&t.0), FILE_LIST_DIRECTORY.0, false).unwrap();
     let tree = Tree {
         idx: 0,
         bytes: AtomicU64::new(u64::MAX),
@@ -389,9 +389,22 @@ fn large_property_totals_saturate_across_subdirectories() {
 }
 
 #[test]
+fn opening_a_handle_requires_a_terminated_path() {
+    for name in [&[][..], &[65]] {
+        assert_eq!(open_existing(name, 0, FILE_SHARE_NONE, FILE_FLAGS_AND_ATTRIBUTES(0)).unwrap_err().code(), ERROR_INVALID_PARAMETER.to_hresult());
+    }
+}
+
+#[test]
 fn a_failed_size_query_returns_its_ntstatus() {
     let mut counts = DirStats::default();
-    let invalid = Handle(HANDLE::default());
+    struct Invalid;
+    impl AsRawHandle for Invalid {
+        fn as_raw_handle(&self) -> std::os::windows::io::RawHandle {
+            std::ptr::null_mut()
+        }
+    }
+    let invalid = Invalid;
     let error = scan(&invalid, &|| true, &mut counts, |_| panic!("invalid directory produced an entry")).unwrap_err();
     assert_eq!(error.code, STATUS_INVALID_HANDLE.0 as u32 as i64);
     assert_eq!(counts, DirStats::default());

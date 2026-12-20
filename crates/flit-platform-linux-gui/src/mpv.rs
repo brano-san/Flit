@@ -257,7 +257,7 @@ impl Canvas {
 }
 
 #[repr(C, align(64))]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct Block([u8; ROW_ALIGN]);
 
 #[derive(Default)]
@@ -266,12 +266,12 @@ struct Scratch(Vec<Block>);
 impl Scratch {
     fn draw(&mut self, surface: &mut dyn Surface, size: (u32, u32)) -> Option<Bitmap> {
         let stride = stride(size.0);
-        let len = stride * size.1 as usize;
+        let len = stride.checked_mul(size.1 as usize)?;
         let blocks = len.div_ceil(ROW_ALIGN);
         if self.0.len() < blocks {
             self.0.resize(blocks, Block([0; ROW_ALIGN]));
         }
-        let pixels = unsafe { std::slice::from_raw_parts_mut(self.0.as_mut_ptr().cast::<u8>(), len) };
+        let pixels = &mut bytemuck::cast_slice_mut(&mut self.0)[..len];
         surface.draw(size, stride, pixels).then(|| Bitmap { width: size.0, height: size.1, rgba: to_rgba(pixels, size, stride) })
     }
 }

@@ -119,14 +119,12 @@ fn on_worker(dest: FsPath, moving: bool) -> OpOutcome {
 }
 
 fn url_data(url: &str) -> IDataObject {
-    use windows::Win32::System::Com::STGMEDIUM;
     use windows::Win32::UI::Shell::SHCreateDataObject;
     let data: IDataObject = unsafe { SHCreateDataObject(None, None, None) }.unwrap();
     let wide: Vec<u8> = url.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
     unsafe {
         let h = crate::clipboard::global(&wide).unwrap();
-        let medium = STGMEDIUM { tymed: TYMED_HGLOBAL.0 as u32, u: windows::Win32::System::Com::STGMEDIUM_0 { hGlobal: h }, pUnkForRelease: std::mem::ManuallyDrop::new(None) };
-        data.SetData(&etc(format(CFSTR_INETURLW), -1, TYMED_HGLOBAL.0 as u32), &medium, true).unwrap();
+        crate::clipboard::set_global(&data, &etc(format(CFSTR_INETURLW), -1, TYMED_HGLOBAL.0 as u32), h, true).unwrap();
     }
     data
 }
@@ -173,6 +171,7 @@ fn a_drop_flit_declined_is_released_and_never_saved() {
 fn repository_urls_come_from_the_native_link_format() {
     crate::com_sta();
     let data = url_data("https://github.com/owner/repo?tab=readme");
+    assert!(bytes_up_to(&data, CFSTR_INETURLW, 1).is_none());
     let url = read_drop_url(&data).unwrap();
     assert_eq!(flit_core::git::dropped_repo_url(&url), Some("https://github.com/owner/repo"));
     assert!(read_drop_url(&url_data(&format!("https://example.org/{}.git", "a".repeat(MAX_REPO_URL)))).is_none());

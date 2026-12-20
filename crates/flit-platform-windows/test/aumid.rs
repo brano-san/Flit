@@ -20,7 +20,7 @@ impl Drop for Dir {
 fn make_link(link: &Path, target: &Path, id: Option<&str>) {
     crate::com_sta();
     unsafe {
-        let shell: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+        let shell: IShellLinkW = windows::core::create_instance(&ShellLink).unwrap();
         shell.SetPath(PCWSTR(wide(target).as_ptr())).unwrap();
         if let Some(id) = id {
             let store: IPropertyStore = shell.cast().unwrap();
@@ -177,7 +177,7 @@ fn writing_the_identity_keeps_arguments_icon_folder_and_run_as_administrator() {
     let icon = d.0.join("icon.ico");
     crate::com_sta();
     unsafe {
-        let shell: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+        let shell: IShellLinkW = windows::core::create_instance(&ShellLink).unwrap();
         shell.SetPath(PCWSTR(wide(&exe).as_ptr())).unwrap();
         shell.SetArguments(PCWSTR(wide(Path::new(ARGS)).as_ptr())).unwrap();
         shell.SetWorkingDirectory(PCWSTR(wide(&work).as_ptr())).unwrap();

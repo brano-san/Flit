@@ -1,7 +1,6 @@
 use crate::fileops::std_path;
 use crate::fs::{hold_bin_directory, open_dir, open_relative, NtFs, DRIVE_FIXED};
 use crate::instance::user_sid;
-use crate::walk_index::Handle;
 use flit_core::listing::{attr, Listing, Meta};
 use flit_core::recycle::{self as bin, BIN_FOLDER};
 use flit_core::sort::CaseMode;
@@ -12,8 +11,10 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::Write;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use windows::core::PCWSTR;
 use windows::Wdk::Storage::FileSystem::FILE_NON_DIRECTORY_FILE;
+use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives, MoveFileExW, ReadFile, FILE_ATTRIBUTE_DIRECTORY, FILE_FLAG_WRITE_THROUGH, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_READ, FILE_TRAVERSE, MOVE_FILE_FLAGS};
 
 const HEADER: usize = 24;
@@ -68,20 +69,20 @@ thread_local! {
     static INFO_BUFFER: RefCell<Vec<u8>> = RefCell::new(vec![0; MAX_INFO]);
 }
 
-fn read_info(dir: &Handle, name: &[u8]) -> Option<Info> {
+fn read_info(dir: &OwnedHandle, name: &[u8]) -> Option<Info> {
     let mut wide = Vec::with_capacity(name.len());
     name::to_utf16(name, &mut wide);
     let h = open_relative(dir, &wide, FILE_READ_DATA.0, FILE_NON_DIRECTORY_FILE.0)?;
     INFO_BUFFER.with_borrow_mut(|buf| {
         let mut n = 0u32;
-        unsafe { ReadFile(h.0, Some(buf), Some(&mut n), None) }.ok()?;
+        unsafe { ReadFile(HANDLE(h.as_raw_handle()), Some(buf), Some(&mut n), None) }.ok()?;
         parse_info(&buf[..n as usize])
     })
 }
 
 pub(crate) fn list(roots: &[FsPath], out: &mut ListingBuilder<'_>) -> Result<(), FsError> {
     for root in roots {
-        let (Some(l), Ok(dir)) = (entries(root), open_dir(root, FILE_LIST_DIRECTORY.0, false).map(Handle)) else { continue };
+        let (Some(l), Ok(dir)) = (entries(root), open_dir(root, FILE_LIST_DIRECTORY.0, false)) else { continue };
         let payloads: HashMap<&[u8], u32> = (0..l.len() as u32).filter_map(|i| Some((l.name(i).strip_prefix(b"$R")?, l.entries[i as usize].attrs))).collect();
         let items: Vec<(&[u8], u32, u32)> = (0..l.len() as u32)
             .filter_map(|i| {
@@ -247,7 +248,7 @@ pub(crate) fn find_recycled(original: &FsPath, stamp: flit_core::undo::Stamp) ->
 pub(crate) fn is_original(recycled: &FsPath, original: &FsPath) -> bool {
     let info = || {
         let file = info_file(recycled)?;
-        let dir = Handle(open_dir(&file.parent()?, FILE_LIST_DIRECTORY.0, false).ok()?);
+        let dir = open_dir(&file.parent()?, FILE_LIST_DIRECTORY.0, false).ok()?;
         let info = read_info(&dir, file.file_name())?;
         FsPath::from_utf16(&info.path)
     };
@@ -281,7 +282,7 @@ pub(crate) fn full(roots: &[FsPath]) -> bool {
 fn bin_on_ready_volume(root: &FsPath) -> bool {
     let Some(bin) = root.parent() else { return false };
     let Some(volume) = bin.parent() else { return false };
-    if open_dir(&volume, FILE_TRAVERSE.0, false).map(Handle).is_err() {
+    if open_dir(&volume, FILE_TRAVERSE.0, false).is_err() {
         return false;
     }
     let Ok(_parent) = crate::fs::hold_directory(&bin, FILE_READ_ATTRIBUTES.0, FILE_SHARE_READ) else { return true };

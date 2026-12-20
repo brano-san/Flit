@@ -3,8 +3,7 @@ use std::ops::Deref;
 use std::sync::{Mutex, MutexGuard};
 use std::thread::ThreadId;
 use windows::Win32::Foundation::RPC_E_WRONG_THREAD;
-use windows::Win32::Graphics::Direct3D11::ID3D11Device;
-use windows::Win32::Media::MediaFoundation::IMFAttributes;
+use windows::Win32::Media::MediaFoundation::{IMFAttributes, IMFMediaType, IMFSample, IMFDXGIDeviceManager, IMFVideoSampleAllocatorEx};
 use windows::Win32::System::Com::ITypeInfo;
 
 pub(crate) struct ThreadBound<T> {
@@ -47,7 +46,10 @@ mod sealed {
 
 use sealed::FreeThreadedInterface;
 
-impl FreeThreadedInterface for ID3D11Device {}
+impl FreeThreadedInterface for IMFMediaType {}
+impl FreeThreadedInterface for IMFSample {}
+impl FreeThreadedInterface for IMFDXGIDeviceManager {}
+impl FreeThreadedInterface for IMFVideoSampleAllocatorEx {}
 impl FreeThreadedInterface for IMFAttributes {}
 impl FreeThreadedInterface for ITypeInfo {}
 
@@ -57,6 +59,10 @@ pub(crate) struct FreeThreaded<T>(T);
 impl<T: FreeThreadedInterface> FreeThreaded<T> {
     pub(crate) fn new(value: T) -> Self {
         Self(value)
+    }
+
+    pub(crate) fn into_inner(self) -> T {
+        self.0
     }
 }
 

@@ -22,7 +22,7 @@ use windows::Win32::Storage::FileSystem::{
 };
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
 use windows::Win32::UI::Shell::*;
-use windows::Win32::UI::WindowsAndMessaging::{CreatePopupMenu, DestroyMenu, SW_SHOWNORMAL};
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows_core::{implement, ComObject, Ref};
 
 #[implement(IFileOperationProgressSink)]
@@ -247,22 +247,14 @@ pub(crate) unsafe fn recycled_items(paths: &[FsPath]) -> Result<Vec<Option<IShel
 unsafe fn undelete(items: &[IShellItem]) -> Result<(), PlatformError> {
     let bin: IShellItem = SHGetKnownFolderItem(&FOLDERID_RecycleBinFolder, KF_FLAG_DEFAULT, None).map_err(err)?;
     let folder: IShellFolder = bin.BindToHandler(None, &BHID_SFObject).map_err(err)?;
-    let pidls = items.iter().map(|i| SHGetIDListFromObject(i).map_err(err)).collect::<Result<Vec<_>, _>>();
-    let result = pidls.as_ref().map_err(Clone::clone).and_then(|pidls| {
-        let children: Vec<_> = pidls.iter().map(|&p| ILFindLastID(p) as *const _).collect();
-        let owner = owner_window().unwrap_or_default();
-        let menu: IContextMenu = folder.GetUIObjectOf(owner, &children, None).map_err(err)?;
-        let hmenu = CreatePopupMenu().map_err(err)?;
-        let _ = menu.QueryContextMenu(hmenu, 0, 1, 0x7FFF, CMF_NORMAL);
-        let info = CMINVOKECOMMANDINFO { cbSize: size_of::<CMINVOKECOMMANDINFO>() as u32, hwnd: owner, lpVerb: s!("undelete"), nShow: SW_SHOWNORMAL.0, ..Default::default() };
-        let invoked = menu.InvokeCommand(&info).map_err(err);
-        let _ = DestroyMenu(hmenu);
-        invoked
-    });
-    for p in pidls.into_iter().flatten() {
-        ILFree(Some(p));
-    }
-    result
+    let pidls = crate::context_menu::Pidls::from_items(items)?;
+    let children: Vec<_> = pidls.as_slice().iter().map(|&p| ILFindLastID(p) as *const _).collect();
+    let owner = owner_window().unwrap_or_default();
+    let menu: IContextMenu = folder.GetUIObjectOf(owner, &children, None).map_err(err)?;
+    let hmenu = crate::context_menu::popup().map_err(err)?;
+    let _ = menu.QueryContextMenu(*hmenu, 0, 1, 0x7FFF, CMF_NORMAL);
+    let info = CMINVOKECOMMANDINFO { cbSize: size_of::<CMINVOKECOMMANDINFO>() as u32, hwnd: owner, lpVerb: s!("undelete"), nShow: SW_SHOWNORMAL.0, ..Default::default() };
+    menu.InvokeCommand(&info).map_err(err)
 }
 
 unsafe fn restore(pairs: &[(FsPath, FsPath)]) -> OpOutcome {

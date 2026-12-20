@@ -8,8 +8,7 @@ use flit_core::FsPath;
 use windows::core::{w, Interface, GUID, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{GENERIC_READ, LPARAM, PROPERTYKEY, WPARAM};
 use windows::Win32::Graphics::Imaging::*;
-use windows::Win32::System::Com::StructuredStorage::{PropVariantClear, PropVariantToUInt16, PropVariantToUInt64, PROPVARIANT};
-use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyDescription, IPropertyDescriptionList, IPropertyStore, PSFormatForDisplayAlloc, PSGetPropertyKeyFromName, GETPROPERTYSTOREFLAGS, GPS_BESTEFFORT, GPS_FASTPROPERTIESONLY, PDFF_DEFAULT};
 use windows::Win32::UI::Shell::{AssocQueryStringW, IShellItem2, SHCreateItemFromParsingName, ASSOCF_NOTRUNCATE, ASSOCSTR_SHELLEXTENSION};
@@ -27,7 +26,7 @@ const ICON_FILE_LIMIT: u64 = 16 << 20;
 
 pub(crate) fn decode_image(path: &FsPath, max: u32) -> Option<Bitmap> {
     unsafe {
-        let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+        let factory: IWICImagingFactory = windows::core::create_instance(&CLSID_WICImagingFactory).ok()?;
         let name = path.to_wide(true);
         let decoded = factory.CreateDecoderFromFilename(PCWSTR(name.as_ptr()), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand).ok().and_then(|decoder| decode_first(&factory, &decoder, max));
         decoded.or_else(|| decode_icon(&factory, path, max))
@@ -108,9 +107,7 @@ unsafe fn orientation(frame: &IWICBitmapFrameDecode) -> u16 {
     if reader.GetMetadataByName(w!("System.Photo.Orientation"), &mut v).is_err() {
         return 1;
     }
-    let o = PropVariantToUInt16(&v).unwrap_or(1);
-    let _ = PropVariantClear(&mut v);
-    o
+    u16::try_from(&v).unwrap_or(1)
 }
 
 pub(crate) fn store_flags(not_local: bool) -> GETPROPERTYSTOREFLAGS {
@@ -139,17 +136,13 @@ fn column_keys() -> &'static [Option<PROPERTYKEY>] {
 }
 
 unsafe fn display_value(store: &IPropertyStore, key: &PROPERTYKEY) -> String {
-    let Ok(mut value) = store.GetValue(key) else { return String::new() };
+    let Ok(value) = store.GetValue(key) else { return String::new() };
     let text = PSFormatForDisplayAlloc(key, &value, PDFF_DEFAULT).ok().and_then(|p: PWSTR| take_pwstr(p)).map(|w| String::from_utf16_lossy(&w));
-    let _ = PropVariantClear(&mut value);
     text.map(|t| t.replace(['\u{200E}', '\u{200F}', '\u{202A}', '\u{202C}'], "").trim().to_owned()).unwrap_or_default()
 }
 
 unsafe fn number_value(store: &IPropertyStore, key: Option<PROPERTYKEY>) -> Option<u64> {
-    let mut value = store.GetValue(&key?).ok()?;
-    let n = PropVariantToUInt64(&value).ok();
-    let _ = PropVariantClear(&mut value);
-    n
+    u64::try_from(&store.GetValue(&key?).ok()?).ok()
 }
 
 pub(crate) fn inspector_values(path: &FsPath, keys: &[(&str, S)]) -> Vec<(String, String)> {
@@ -243,9 +236,8 @@ fn shell_properties(path: &FsPath) -> Vec<PropGroup> {
             if label.is_empty() || desc.GetPropertyKey(&mut key).is_err() {
                 continue;
             }
-            let Ok(mut value) = store.GetValue(&key) else { continue };
+            let Ok(value) = store.GetValue(&key) else { continue };
             let text = PSFormatForDisplayAlloc(&key, &value, PDFF_DEFAULT).ok().and_then(|p: PWSTR| take_pwstr(p)).map(|w| String::from_utf16_lossy(&w));
-            let _ = PropVariantClear(&mut value);
             let Some(text) = text.filter(|t| !t.trim().is_empty()) else { continue };
             let row = (label, text.replace(['\u{200E}', '\u{200F}'], ""));
             match groups.last_mut() {

@@ -10,7 +10,7 @@ use flit_core::{FsPath, Location};
 use flit_platform::{PlatformError, Shell};
 use windows::core::{w, Interface, PCWSTR};
 use windows::Win32::Foundation::{ERROR_CANCELLED, HWND, SIZE};
-use windows::Win32::System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER, STGM_READ};
+use windows::Win32::System::Com::{IPersistFile, STGM_READ};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetFileAttributesW, FILE_FLAGS_AND_ATTRIBUTES, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_SYSTEM, INVALID_FILE_ATTRIBUTES};
 use windows::Win32::System::Threading::GetCurrentProcessId;
@@ -538,7 +538,7 @@ impl Shell for ShellCom {
     fn browse(&mut self, exts: &[&str], folder: bool, start: Option<&FsPath>) -> Option<FsPath> {
         let spec: Vec<u16> = exts.iter().map(|e| format!("*.{e}")).collect::<Vec<_>>().join(";").encode_utf16().chain(Some(0)).collect();
         unsafe {
-            let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+            let dialog: IFileOpenDialog = windows::core::create_instance(&FileOpenDialog).ok()?;
             let pick = if folder { FOS_PICKFOLDERS } else { FOS_FILEMUSTEXIST };
             dialog.SetOptions(dialog.GetOptions().ok()? | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | pick).ok()?;
             if !exts.is_empty() {
@@ -727,7 +727,7 @@ fn shell_execute(c: &Command, mask: u32) -> Result<bool, PlatformError> {
 }
 
 pub(crate) unsafe fn link_target(link: &FsPath) -> Option<FsPath> {
-    let sl: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+    let sl: IShellLinkW = windows::core::create_instance(&ShellLink).ok()?;
     sl.cast::<IPersistFile>().ok()?.Load(PCWSTR(wide(link).as_ptr()), STGM_READ).ok()?;
     let mut buf = [0u16; 1024];
     sl.GetPath(&mut buf, std::ptr::null_mut(), 0).ok()?;

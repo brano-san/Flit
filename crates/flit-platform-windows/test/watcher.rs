@@ -139,19 +139,19 @@ fn closed_tabs_release_their_watch_generations_after_cancellation() {
 #[test]
 fn a_stopped_watch_lives_until_its_queued_completion_is_dequeued() {
     let (root, dir) = temp_dir("stop");
-    let port = unsafe { CreateIoCompletionPort(INVALID_HANDLE_VALUE, None, 0, 1) }.unwrap();
+    let port = completion_port().unwrap();
     let h = open_dir(&dir, FILE_LIST_DIRECTORY.0, true).unwrap();
     let key = 7;
-    unsafe { CreateIoCompletionPort(h, Some(port), key, 0) }.unwrap();
+    unsafe { CreateIoCompletionPort(HANDLE(h.as_raw_handle()), Some(HANDLE(port.as_raw_handle())), key, 0) }.unwrap();
     let mut st = State::default();
-    st.slots.insert(key, Watch { tab: 1, gen: 1, path: dir, dir: Handle(h), ov: Box::default(), buf: vec![0u64; BUFFER / 8], closing: false, rescan: false, extended: true });
+    st.slots.insert(key, Watch { tab: 1, gen: 1, path: dir, dir: h, ov: Box::default(), buf: vec![0u64; BUFFER / 8], closing: false, rescan: false, extended: true });
     assert!(st.slots.get_mut(&key).unwrap().issue());
     std::fs::write(root.join("x"), b"1").unwrap();
     std::thread::sleep(Duration::from_millis(300));
     st.stop(key);
     assert!(st.slots.contains_key(&key), "the buffer and OVERLAPPED stay alive while the completion is still queued");
     let (mut n, mut got, mut ov) = (0u32, 0usize, std::ptr::null_mut::<OVERLAPPED>());
-    let ok = unsafe { GetQueuedCompletionStatus(port, &mut n, &mut got, &mut ov, 5000) }.is_ok();
+    let ok = unsafe { GetQueuedCompletionStatus(HANDLE(port.as_raw_handle()), &mut n, &mut got, &mut ov, 5000) }.is_ok();
     assert_eq!(got, key);
     assert_eq!(ov as *const OVERLAPPED, &*st.slots[&key].ov as *const OVERLAPPED);
     if ok && n > 0 {
@@ -159,9 +159,7 @@ fn a_stopped_watch_lives_until_its_queued_completion_is_dequeued() {
     }
     st.close(key);
     assert!(st.slots.is_empty());
-    unsafe {
-        let _ = windows::Win32::Foundation::CloseHandle(port);
-    }
+    drop(port);
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -241,26 +239,26 @@ fn plain_records_from_fat_and_network_volumes_are_parsed() {
 #[test]
 fn a_volume_without_extended_notices_still_reports_changes_with_metadata() {
     let (root, dir) = temp_dir("plain");
-    let port = unsafe { CreateIoCompletionPort(INVALID_HANDLE_VALUE, None, 0, 1) }.unwrap();
+    let port = completion_port().unwrap();
     let h = open_dir(&dir, FILE_LIST_DIRECTORY.0, true).unwrap();
     let key = 5;
-    unsafe { CreateIoCompletionPort(h, Some(port), key, 0) }.unwrap();
+    unsafe { CreateIoCompletionPort(HANDLE(h.as_raw_handle()), Some(HANDLE(port.as_raw_handle())), key, 0) }.unwrap();
     let state = Arc::new(Mutex::new(State::default()));
     {
         let mut st = lock(&state);
-        st.slots.insert(key, Watch { tab: 2, gen: 4, path: dir, dir: Handle(h), ov: Box::default(), buf: vec![0u64; BUFFER / 8], closing: false, rescan: false, extended: false });
+        st.slots.insert(key, Watch { tab: 2, gen: 4, path: dir, dir: h, ov: Box::default(), buf: vec![0u64; BUFFER / 8], closing: false, rescan: false, extended: false });
         assert!(st.slots.get_mut(&key).unwrap().issue());
         st.by_tab.insert(2, vec![key]);
     }
     let (tx, rx) = crossbeam_channel::unbounded();
-    let port = Arc::new(Handle(port));
+    let port = Arc::new(port);
     let (thread_port, thread_state) = (port.clone(), state.clone());
     let worker = std::thread::spawn(move || run(&thread_port, &thread_state, tx, Arc::new(|| {})));
     std::fs::write(root.join("pasted.bin"), b"12345").unwrap();
     assert!(wait_for(&rx, |c| c.name == b"pasted.bin" && c.kind != ChangeKind::Removed && c.meta.as_ref().is_some_and(|m| m.size == 5)));
     assert!(!lock(&state).slots[&key].extended);
     unsafe {
-        let _ = PostQueuedCompletionStatus(port.0, 0, QUIT, None);
+        let _ = PostQueuedCompletionStatus(HANDLE(port.as_raw_handle()), 0, QUIT, None);
     }
     worker.join().unwrap();
     let _ = std::fs::remove_dir_all(&root);

@@ -817,12 +817,9 @@ pub const ASK_SAVING: u32 = 8;
 pub const ASK_ANONYMOUS: u32 = 16;
 
 pub fn wipe(s: &mut String) {
-    let bytes = unsafe { s.as_mut_vec() };
-    for b in bytes.iter_mut() {
-        unsafe { std::ptr::write_volatile(b, 0) };
-    }
-    std::sync::atomic::compiler_fence(Ordering::SeqCst);
-    bytes.clear();
+    use zeroize::Zeroize;
+    s.as_mut_str().zeroize();
+    s.clear();
 }
 
 #[derive(Default)]

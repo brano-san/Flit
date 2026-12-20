@@ -7,18 +7,17 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use windows::core::{w, Interface, BSTR, PCWSTR};
+use windows::core::{w, Interface, Owned, BSTR, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, RPC_E_CALL_CANCELED, WPARAM};
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::System::Com::{CoCancelCall, CoEnableCallCancellation};
 use windows::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
-use windows::Win32::Graphics::Direct3D10::ID3D10Multithread;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Gdi::{CreateSolidBrush, DeleteObject, FillRect, HDC, HGDIOBJ};
 use windows::Win32::Media::MediaFoundation::*;
-use windows::Win32::System::Com::{CLSIDFromString, CoCreateInstance, CLSCTX_INPROC_SERVER, CLSCTX_LOCAL_SERVER, STGM_READ, STGM_SHARE_DENY_NONE};
+use windows::Win32::System::Com::{CLSIDFromString, CoCreateInstance, CLSCTX_LOCAL_SERVER, STGM_READ, STGM_SHARE_DENY_NONE};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::PropertiesSystem::{IInitializeWithFile, IInitializeWithStream};
 use windows::Win32::UI::Shell::{IInitializeWithItem, IPreviewHandler, IPreviewHandlerVisuals, IShellItem, SHCreateItemFromParsingName, SHCreateStreamOnFileEx};
@@ -495,11 +494,12 @@ fn cut(host: HWND, change: impl FnOnce(&mut Cut)) {
     unsafe {
         match gap {
             Some((placed, g)) => {
-                let region = CreateRectRgn(0, 0, placed.w.round() as i32, placed.h.round() as i32);
-                let opening = CreateRectRgn(g.left, g.top, g.right, g.bottom);
-                CombineRgn(Some(region), Some(region), Some(opening), RGN_DIFF);
-                let _ = DeleteObject(HGDIOBJ(opening.0));
-                SetWindowRgn(host, Some(region), true);
+                let region = Owned::new(CreateRectRgn(0, 0, placed.w.round() as i32, placed.h.round() as i32));
+                let opening = Owned::new(CreateRectRgn(g.left, g.top, g.right, g.bottom));
+                CombineRgn(Some(*region), Some(*region), Some(*opening), RGN_DIFF);
+                if SetWindowRgn(host, Some(*region), true) != 0 {
+                    let _ = Owned::into_raw(region);
+                }
             }
             None => {
                 SetWindowRgn(host, None, true);
@@ -682,7 +682,7 @@ unsafe fn video_device() -> windows::core::Result<VideoDevice> {
     let mut device = None;
     D3D11CreateDevice(None, D3D_DRIVER_TYPE_HARDWARE, HMODULE::default(), D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut device), None, None)?;
     let device = device.ok_or_else(windows::core::Error::empty)?;
-    let _ = device.cast::<ID3D10Multithread>()?.SetMultithreadProtected(true);
+    let _ = device.cast::<ID3D11Multithread>()?.SetMultithreadProtected(true);
     let (mut token, mut manager) = (0, None);
     MFCreateDXGIDeviceManager(&mut token, &mut manager)?;
     let manager = manager.ok_or_else(windows::core::Error::empty)?;
@@ -724,7 +724,7 @@ unsafe fn open_media(path: &FsPath, host: HWND, video: bool, volume: f32) -> win
 }
 
 unsafe fn create_engine(host: Option<HWND>, video: bool, gpu: Option<&VideoDevice>) -> windows::core::Result<IMFMediaEngine> {
-    let factory: IMFMediaEngineClassFactory = CoCreateInstance(&CLSID_MFMediaEngineClassFactory, None, CLSCTX_INPROC_SERVER)?;
+    let factory: IMFMediaEngineClassFactory = windows::core::create_instance(&CLSID_MFMediaEngineClassFactory)?;
     let mut attrs = None;
     MFCreateAttributes(&mut attrs, 4)?;
     let attrs = attrs.ok_or_else(windows::core::Error::empty)?;

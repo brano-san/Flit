@@ -1,4 +1,3 @@
-use crate::walk_index::Handle;
 use flit_core::desktop_ini::DesktopIni;
 use flit_core::listing::{attr, DirStats, Meta};
 use flit_core::path::PathKind;
@@ -6,6 +5,7 @@ use flit_core::{FsError, FsErrorKind, FsPath, ListingBuilder};
 use flit_platform::Fs;
 use std::cell::RefCell;
 use std::mem::offset_of;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use windows::core::{PCWSTR, PWSTR};
@@ -40,29 +40,43 @@ fn nt_error(st: NTSTATUS) -> FsError {
     FsError { code: st.0 as u32 as i64, ..fs_error(WIN32_ERROR(code)) }
 }
 
-pub(crate) fn open_dir(dir: &FsPath, access: u32, overlapped: bool) -> Result<HANDLE, FsError> {
+pub(crate) fn open_existing(name: &[u16], access: u32, share: FILE_SHARE_MODE, flags: FILE_FLAGS_AND_ATTRIBUTES) -> windows::core::Result<OwnedHandle> {
+    if name.last() != Some(&0) {
+        return Err(ERROR_INVALID_PARAMETER.to_hresult().into());
+    }
+    unsafe { CreateFileW(PCWSTR(name.as_ptr()), access, share, None, OPEN_EXISTING, flags, None).map(|h| OwnedHandle::from_raw_handle(h.0)) }
+}
+
+pub(crate) fn open_by_id(root: &OwnedHandle, id: u64, access: u32) -> windows::core::Result<OwnedHandle> {
+    let desc = FILE_ID_DESCRIPTOR { dwSize: size_of::<FILE_ID_DESCRIPTOR>() as u32, Type: FileIdType, Anonymous: FILE_ID_DESCRIPTOR_0 { FileId: id as i64 } };
+    let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    let flags = FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT;
+    unsafe { OpenFileById(HANDLE(root.as_raw_handle()), &desc, access, share, None, flags).map(|h| OwnedHandle::from_raw_handle(h.0)) }
+}
+
+pub(crate) fn open_dir(dir: &FsPath, access: u32, overlapped: bool) -> Result<OwnedHandle, FsError> {
     open_directory(dir, access, overlapped, false)
 }
 
-fn open_directory(dir: &FsPath, access: u32, overlapped: bool, nofollow: bool) -> Result<HANDLE, FsError> {
+fn open_directory(dir: &FsPath, access: u32, overlapped: bool, nofollow: bool) -> Result<OwnedHandle, FsError> {
     let wide = dir.to_wide(true);
     let mut flags = if overlapped { FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED } else { FILE_FLAG_BACKUP_SEMANTICS };
     if nofollow {
         flags |= FILE_FLAG_OPEN_REPARSE_POINT;
     }
-    unsafe { CreateFileW(PCWSTR(wide.as_ptr()), access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, None, OPEN_EXISTING, flags, None).map_err(|e| fs_error(WIN32_ERROR::from_error(&e).unwrap_or(ERROR_GEN_FAILURE))) }
+    open_existing(&wide, access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, flags).map_err(|e| fs_error(WIN32_ERROR::from_error(&e).unwrap_or(ERROR_GEN_FAILURE)))
 }
 
-pub(crate) fn hold_bin_directory(dir: &FsPath) -> windows::core::Result<Handle> {
+pub(crate) fn hold_bin_directory(dir: &FsPath) -> windows::core::Result<OwnedHandle> {
     hold_directory(dir, FILE_READ_ATTRIBUTES.0 | FILE_TRAVERSE.0, FILE_SHARE_READ).map(|(h, _)| h)
 }
 
-pub(crate) fn hold_directory(dir: &FsPath, access: u32, share: FILE_SHARE_MODE) -> windows::core::Result<(Handle, BY_HANDLE_FILE_INFORMATION)> {
+pub(crate) fn hold_directory(dir: &FsPath, access: u32, share: FILE_SHARE_MODE) -> windows::core::Result<(OwnedHandle, BY_HANDLE_FILE_INFORMATION)> {
     let wide = dir.to_wide(true);
     let flags = FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT;
-    let folder = Handle(unsafe { CreateFileW(PCWSTR(wide.as_ptr()), access, share, None, OPEN_EXISTING, flags, None) }?);
+    let folder = open_existing(&wide, access, share, flags)?;
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
-    unsafe { GetFileInformationByHandle(folder.0, &mut info) }?;
+    unsafe { GetFileInformationByHandle(HANDLE(folder.as_raw_handle()), &mut info) }?;
     if info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT.0 | FILE_ATTRIBUTE_DIRECTORY.0) != FILE_ATTRIBUTE_DIRECTORY.0 {
         return Err(windows::core::Error::from_hresult(ERROR_ACCESS_DENIED.to_hresult()));
     }
@@ -138,12 +152,12 @@ pub(crate) fn shown_target(raw: &std::path::Path) -> Option<FsPath> {
 pub(crate) fn link_info(path: &FsPath) -> Option<LinkInfo> {
     let wide = path.to_wide(true);
     let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
-    let h = Handle(unsafe { CreateFileW(PCWSTR(wide.as_ptr()), FILE_READ_ATTRIBUTES.0, share, None, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, None) }.ok()?);
+    let h = open_existing(&wide, FILE_READ_ATTRIBUTES.0, share, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).ok()?;
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
-    unsafe { GetFileInformationByHandle(h.0, &mut info) }.ok()?;
+    unsafe { GetFileInformationByHandle(HANDLE(h.as_raw_handle()), &mut info) }.ok()?;
     let mut tag = FILE_ATTRIBUTE_TAG_INFO::default();
     if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
-        unsafe { GetFileInformationByHandleEx(h.0, FileAttributeTagInfo, &mut tag as *mut _ as _, size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32) }.ok()?;
+        unsafe { GetFileInformationByHandleEx(HANDLE(h.as_raw_handle()), FileAttributeTagInfo, &mut tag as *mut _ as _, size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32) }.ok()?;
     }
     drop(h);
     let target = || std::fs::read_link(crate::fileops::std_path(path)).ok().and_then(|t| shown_target(&t));
@@ -224,27 +238,27 @@ thread_local! {
     static LIST_BUFFER: std::cell::Cell<Vec<u64>> = const { std::cell::Cell::new(Vec::new()) };
 }
 
-pub(crate) fn open_relative(parent: &Handle, name: &[u16], access: u32, options: u32) -> Option<Handle> {
+pub(crate) fn open_relative(parent: &OwnedHandle, name: &[u16], access: u32, options: u32) -> Option<OwnedHandle> {
     let bytes = (name.len() * 2) as u16;
     let object = UNICODE_STRING { Length: bytes, MaximumLength: bytes, Buffer: PWSTR(name.as_ptr() as *mut u16) };
-    let attrs = OBJECT_ATTRIBUTES { Length: size_of::<OBJECT_ATTRIBUTES>() as u32, RootDirectory: parent.0, ObjectName: &object, Attributes: OBJ_CASE_INSENSITIVE, ..Default::default() };
+    let attrs = OBJECT_ATTRIBUTES { Length: size_of::<OBJECT_ATTRIBUTES>() as u32, RootDirectory: HANDLE(parent.as_raw_handle()), ObjectName: &object, Attributes: OBJ_CASE_INSENSITIVE, ..Default::default() };
     let (mut h, mut iosb) = (HANDLE::default(), IO_STATUS_BLOCK::default());
     let share = (FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE).0;
     let st = unsafe { NtOpenFile(&mut h, access | SYNCHRONIZE.0, &attrs, &mut iosb, share, options | FILE_SYNCHRONOUS_IO_NONALERT.0) };
-    st.is_ok().then(|| Handle(h))
+    st.is_ok().then(|| unsafe { OwnedHandle::from_raw_handle(h.0) })
 }
 
-fn open_child(parent: &Handle, name: &[u16]) -> Option<Handle> {
+fn open_child(parent: &OwnedHandle, name: &[u16]) -> Option<OwnedHandle> {
     open_relative(parent, name, FILE_LIST_DIRECTORY.0, FILE_DIRECTORY_FILE.0 | FILE_OPEN_FOR_BACKUP_INTENT.0)
 }
 
-fn scan(dir: &Handle, keep_going: &dyn Fn() -> bool, totals: &mut DirStats, mut subdir: impl FnMut(&[u16])) -> Result<(), FsError> {
-    crate::io_priority::idle(dir.0);
+fn scan(dir: &impl AsRawHandle, keep_going: &dyn Fn() -> bool, totals: &mut DirStats, mut subdir: impl FnMut(&[u16])) -> Result<(), FsError> {
+    crate::io_priority::idle(HANDLE(dir.as_raw_handle()));
     SCAN_BUFFER.with_borrow_mut(|buf| {
         let mut first = true;
         while keep_going() {
             let mut iosb = IO_STATUS_BLOCK::default();
-            let st = unsafe { NtQueryDirectoryFile(dir.0, None, None, None, &mut iosb, buf.as_mut_ptr() as _, BUFFER as u32, FileFullDirectoryInformation, 0, None, u8::from(first)) };
+            let st = unsafe { NtQueryDirectoryFile(HANDLE(dir.as_raw_handle()), None, None, None, &mut iosb, buf.as_mut_ptr() as _, BUFFER as u32, FileFullDirectoryInformation, 0, None, u8::from(first)) };
             if st == STATUS_NO_MORE_FILES || (first && st == STATUS_NO_SUCH_FILE) {
                 break;
             }
@@ -265,13 +279,13 @@ fn scan(dir: &Handle, keep_going: &dyn Fn() -> bool, totals: &mut DirStats, mut 
 }
 
 struct Subdirs {
-    parent: Handle,
+    parent: OwnedHandle,
     names: Vec<u16>,
     ends: Vec<usize>,
 }
 
 impl Subdirs {
-    fn open(&self, k: usize) -> Option<Handle> {
+    fn open(&self, k: usize) -> Option<OwnedHandle> {
         let start = k.checked_sub(1).map_or(0, |p| self.ends[p]);
         open_child(&self.parent, &self.names[start..self.ends[k]])
     }
@@ -299,11 +313,11 @@ fn saturating_fetch_add(cell: &AtomicU64, amount: u64) -> u64 {
 }
 
 impl Tree<'_> {
-    fn enter(&self, open: impl FnOnce() -> Option<Handle>) -> Option<Handle> {
+    fn enter(&self, open: impl FnOnce() -> Option<OwnedHandle>) -> Option<OwnedHandle> {
         (self.keep_going)().then(open).flatten()
     }
 
-    fn visit<'s>(&'s self, s: &rayon::Scope<'s>, dir: Option<Handle>) {
+    fn visit<'s>(&'s self, s: &rayon::Scope<'s>, dir: Option<OwnedHandle>) {
         if let Some(parent) = dir {
             let mut subdirs = Subdirs { parent, names: Vec::new(), ends: Vec::new() };
             let mut counts = DirStats::default();
@@ -526,11 +540,11 @@ impl NtFs {
         if let Some(listed) = flit_archive::read_dir(dir, out, <crate::Windows as flit_platform::SystemPlatform>::utc_offset_minutes()) {
             return listed;
         }
-        let handle = Handle(match open_dir(dir, FILE_LIST_DIRECTORY.0, false) {
+        let handle = match open_dir(dir, FILE_LIST_DIRECTORY.0, false) {
             Err(e) if crate::network::needs_logon(dir, &e) && crate::network::logon(dir) => open_dir(dir, FILE_LIST_DIRECTORY.0, false)?,
             opened => opened?,
-        });
-        let h = handle.0;
+        };
+        let h = HANDLE(handle.as_raw_handle());
         if background {
             crate::io_priority::idle(h);
         }
@@ -609,13 +623,13 @@ impl Fs for NtFs {
         }
         let letter = path.as_bytes()[0];
         let dev: Vec<u16> = r"\\.\".encode_utf16().chain([letter as u16, b':' as u16, 0]).collect();
+        let h = open_existing(&dev, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_FLAGS_AND_ATTRIBUTES(0)).ok()?;
         unsafe {
-            let h = CreateFileW(PCWSTR(dev.as_ptr()), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, FILE_FLAGS_AND_ATTRIBUTES(0), None).ok()?;
             let query = STORAGE_PROPERTY_QUERY { PropertyId: StorageDeviceSeekPenaltyProperty, QueryType: PropertyStandardQuery, ..Default::default() };
             let mut desc = DEVICE_SEEK_PENALTY_DESCRIPTOR::default();
             let mut n = 0u32;
-            let r = DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, Some(&query as *const _ as _), size_of::<STORAGE_PROPERTY_QUERY>() as u32, Some(&mut desc as *mut _ as _), size_of::<DEVICE_SEEK_PENALTY_DESCRIPTOR>() as u32, Some(&mut n), None);
-            let _ = CloseHandle(h);
+            let r =
+                DeviceIoControl(HANDLE(h.as_raw_handle()), IOCTL_STORAGE_QUERY_PROPERTY, Some(&query as *const _ as _), size_of::<STORAGE_PROPERTY_QUERY>() as u32, Some(&mut desc as *mut _ as _), size_of::<DEVICE_SEEK_PENALTY_DESCRIPTOR>() as u32, Some(&mut n), None);
             r.ok().map(|()| desc.IncursSeekPenalty != 0)
         }
     }
@@ -652,7 +666,7 @@ impl Fs for NtFs {
             rayon::scope(|s| {
                 for (tree, (_, name)) in trees.iter().zip(items).rev() {
                     let path = dir.join(name);
-                    s.spawn(move |s| tree.visit(s, tree.enter(|| open_dir(&path, FILE_LIST_DIRECTORY.0, false).ok().map(Handle))));
+                    s.spawn(move |s| tree.visit(s, tree.enter(|| open_dir(&path, FILE_LIST_DIRECTORY.0, false).ok())));
                 }
             })
         };
@@ -669,14 +683,14 @@ impl Fs for NtFs {
 mod tests;
 
 fn visit_directory(dir: &FsPath, mut visit: impl FnMut(&[u16], Meta, u64, bool) -> bool) -> Result<(), FsError> {
-    let h = Handle(open_directory(dir, FILE_LIST_DIRECTORY.0, false, true)?);
+    let h = open_directory(dir, FILE_LIST_DIRECTORY.0, false, true)?;
     let mut buf = LIST_BUFFER.take();
     buf.resize(BUFFER / 8, 0);
     let mut first = true;
     let mut more = true;
     let mut record = DirectoryRecord::WithId;
     while more {
-        let Some(used) = query_dir(h.0, &mut buf, first, &mut record)? else { break };
+        let Some(used) = query_dir(HANDLE(h.as_raw_handle()), &mut buf, first, &mut record)? else { break };
         first = false;
         each_entry(&buf, used, record, &mut |name, meta, id, _, reparse| {
             more = more && visit(name, meta, id, reparse);

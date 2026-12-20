@@ -846,6 +846,7 @@ version = "0.16.0"
 dependencies = [
  "arc-swap",
  "bumpalo",
+ "bytemuck",
  "criterion",
  "encoding_rs",
  "hashbrown 0.17.2",
@@ -859,6 +860,7 @@ dependencies = [
  "smallvec",
  "tracing",
  "unicode-ident",
+ "zeroize",
 ]
 
 [[package]]
@@ -933,6 +935,7 @@ dependencies = [
 name = "flit-platform-linux-gui"
 version = "0.16.0"
 dependencies = [
+ "bytemuck",
  "crossbeam-channel",
  "flit-archive",
  "flit-core",
@@ -1014,7 +1017,7 @@ version = "0.16.0"
 dependencies = [
  "ed25519-compact",
  "flit-core",
- "windows",
+ "getrandom",
 ]
 
 [[package]]

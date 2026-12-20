@@ -1,9 +1,9 @@
-use crate::walk_index::Handle;
 use flit_core::FsPath;
 use flit_search::engine::Visibility;
 use flit_search::index::{VolumeIndex, NONE};
 use std::collections::HashMap;
 use std::io;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::sync::RwLock;
 use std::time::{Duration, Instant};
 use windows::core::{BOOL, PCWSTR};
@@ -19,12 +19,12 @@ const ROOT_KEY: u64 = u64::MAX;
 type Cache = HashMap<String, HashMap<u64, bool>>;
 
 pub(crate) struct TokenAccess {
-    token: Handle,
+    token: OwnedHandle,
     cache: RwLock<(Instant, Cache)>,
 }
 
 impl TokenAccess {
-    pub fn new(token: Handle) -> Self {
+    pub fn new(token: OwnedHandle) -> Self {
         Self { token, cache: RwLock::new((Instant::now(), Cache::new())) }
     }
 
@@ -36,7 +36,7 @@ impl TokenAccess {
             std::process::abort();
         }
         opened.map_err(io::Error::other)?;
-        Ok(Self::new(Handle(token)))
+        Ok(Self::new(unsafe { OwnedHandle::from_raw_handle(token.0) }))
     }
 
     fn check(&self, path: &[u16]) -> bool {
@@ -55,7 +55,7 @@ impl TokenAccess {
         let mut privileges = PRIVILEGE_SET::default();
         let mut privileges_len = size_of::<PRIVILEGE_SET>() as u32;
         let (mut granted, mut status) = (0u32, BOOL(0));
-        let checked = unsafe { AccessCheck(sd, self.token.0, FILE_LIST_DIRECTORY.0, &mapping, Some(&mut privileges), &mut privileges_len, &mut granted, &mut status) };
+        let checked = unsafe { AccessCheck(sd, HANDLE(self.token.as_raw_handle()), FILE_LIST_DIRECTORY.0, &mapping, Some(&mut privileges), &mut privileges_len, &mut granted, &mut status) };
         checked.is_ok() && status.as_bool()
     }
 }

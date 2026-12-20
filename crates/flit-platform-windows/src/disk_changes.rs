@@ -4,11 +4,11 @@ use flit_core::i18n::S;
 use flit_core::path::PathKind;
 use std::collections::{HashMap, VecDeque};
 use std::mem::size_of;
+use std::os::windows::io::AsRawHandle;
 use windows::Win32::Foundation::*;
 use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::IO::DeviceIoControl;
 use windows::Win32::System::Ioctl::*;
-use windows::core::PCWSTR;
 
 const BYTES: usize = 256 * 1024;
 const CREATE: u32 = USN_REASON_FILE_CREATE;
@@ -32,8 +32,8 @@ pub fn read(root: &FsPath, filter: &Filter, cancelled: &dyn Fn() -> bool) -> Res
     }
     let device: Vec<u16> = format!(r"\\.\{}", crate::walk_index::volume_id(root)).encode_utf16().chain(Some(0)).collect();
     let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
-    let handle = crate::walk_index::Handle(unsafe { CreateFileW(PCWSTR(device.as_ptr()), GENERIC_READ.0, share, None, OPEN_EXISTING, FILE_FLAGS_AND_ATTRIBUTES(0), None) }.map_err(failure)?);
-    let journal = crate::mft::query_journal(handle.0).map_err(failure)?;
+    let handle = crate::fs::open_existing(&device, GENERIC_READ.0, share, FILE_FLAGS_AND_ATTRIBUTES(0)).map_err(failure)?;
+    let journal = crate::mft::query_journal(HANDLE(handle.as_raw_handle())).map_err(failure)?;
     let mut reports = Rows::new(filter);
     let mut next = journal.FirstUsn.max(journal.LowestValidUsn);
     let mut buf = vec![0u8; BYTES];
@@ -44,7 +44,7 @@ pub fn read(root: &FsPath, filter: &Filter, cancelled: &dyn Fn() -> bool) -> Res
         }
         let input = READ_USN_JOURNAL_DATA_V0 { StartUsn: next, ReasonMask: mask | CLOSE, ReturnOnlyOnClose: 0, Timeout: 0, BytesToWaitFor: 0, UsnJournalID: journal.UsnJournalID };
         let mut got = 0;
-        unsafe { DeviceIoControl(handle.0, FSCTL_READ_USN_JOURNAL, Some(&input as *const _ as _), size_of::<READ_USN_JOURNAL_DATA_V0>() as u32, Some(buf.as_mut_ptr().cast()), buf.len() as u32, Some(&mut got), None) }.map_err(failure)?;
+        unsafe { DeviceIoControl(HANDLE(handle.as_raw_handle()), FSCTL_READ_USN_JOURNAL, Some(&input as *const _ as _), size_of::<READ_USN_JOURNAL_DATA_V0>() as u32, Some(buf.as_mut_ptr().cast()), buf.len() as u32, Some(&mut got), None) }.map_err(failure)?;
         let Some(page) = buf.get(..got as usize) else {
             return Err(Error::Failed(S::DiskChangesJournalUnavailable.en().into()));
         };

@@ -1,6 +1,6 @@
 use crate::err;
 use crate::fs::{map_attrs, open_dir};
-use crate::walk_index::{file_id, fixed_drives, volume_id, Handle, WalkIndex};
+use crate::walk_index::{file_id, fixed_drives, volume_id, WalkIndex};
 use flit_core::listing::attr;
 use flit_core::{name, FsPath};
 use flit_platform::{IndexSource, PlatformError};
@@ -8,6 +8,7 @@ use flit_search::index::{Checkpoint, IndexRecord, IndexSink};
 use flit_search::proto::{VolumeInfo, VolumeState};
 use std::collections::{HashMap, HashSet};
 use std::mem::size_of;
+use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::*;
 use windows::Win32::Storage::FileSystem::*;
@@ -227,8 +228,8 @@ fn read_mft<S: IndexSink>(volume: HANDLE, sink: &mut S) -> Result<Vec<Meta>, Pla
 }
 
 struct Ntfs {
-    volume: Handle,
-    root: Handle,
+    volume: OwnedHandle,
+    root: OwnedHandle,
     root_id: u64,
     journal: u64,
     hidden: Hidden,
@@ -237,18 +238,18 @@ struct Ntfs {
 fn open_ntfs(root: &FsPath) -> Result<Ntfs, PlatformError> {
     let device: Vec<u16> = format!(r"\\.\{}", volume_id(root)).encode_utf16().chain(Some(0)).collect();
     let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
-    let volume = Handle(unsafe { CreateFileW(PCWSTR(device.as_ptr()), GENERIC_READ.0, share, None, OPEN_EXISTING, FILE_FLAGS_AND_ATTRIBUTES(0), None) }.map_err(err)?);
-    crate::io_priority::idle(volume.0);
-    let journal = query_journal(volume.0).map_err(err)?;
+    let volume = crate::fs::open_existing(&device, GENERIC_READ.0, share, FILE_FLAGS_AND_ATTRIBUTES(0)).map_err(err)?;
+    crate::io_priority::idle(HANDLE(volume.as_raw_handle()));
+    let journal = query_journal(HANDLE(volume.as_raw_handle())).map_err(err)?;
     let dir = open_dir(root, FILE_READ_ATTRIBUTES.0, false).map_err(|e| PlatformError::new(e.code, format!("cannot open {}", root.display())))?;
     let root_id = file_id(root).ok_or_else(|| PlatformError::new(-1, format!("cannot identify {}", root.display())))?;
-    Ok(Ntfs { volume, root: Handle(dir), root_id, journal: journal.UsnJournalID, hidden: Hidden::new(root_id) })
+    Ok(Ntfs { volume, root: dir, root_id, journal: journal.UsnJournalID, hidden: Hidden::new(root_id) })
 }
 
 impl Ntfs {
     fn prepare<S: IndexSink>(&self, sink: &mut S) -> Result<(USN_JOURNAL_DATA_V0, Vec<Meta>), PlatformError> {
-        let journal = query_journal(self.volume.0).map_err(err)?;
-        Ok((journal, read_mft(self.volume.0, sink)?))
+        let journal = query_journal(HANDLE(self.volume.as_raw_handle())).map_err(err)?;
+        Ok((journal, read_mft(HANDLE(self.volume.as_raw_handle()), sink)?))
     }
 
     fn emit<S: IndexSink>(&mut self, journal: USN_JOURNAL_DATA_V0, meta: &[Meta], sink: &mut S) -> Result<Checkpoint, PlatformError> {
@@ -261,7 +262,7 @@ impl Ntfs {
         let (mut wide, mut leaf) = (Vec::new(), Vec::new());
         loop {
             let mut got = 0u32;
-            let r = unsafe { DeviceIoControl(self.volume.0, FSCTL_ENUM_USN_DATA, Some(&input as *const _ as _), size_of::<MFT_ENUM_DATA_V0>() as u32, Some(buf.as_mut_ptr() as _), IO_BUFFER as u32, Some(&mut got), None) };
+            let r = unsafe { DeviceIoControl(HANDLE(self.volume.as_raw_handle()), FSCTL_ENUM_USN_DATA, Some(&input as *const _ as _), size_of::<MFT_ENUM_DATA_V0>() as u32, Some(buf.as_mut_ptr() as _), IO_BUFFER as u32, Some(&mut got), None) };
             if let Err(e) = r {
                 if WIN32_ERROR::from_error(&e) == Some(ERROR_HANDLE_EOF) {
                     break;
@@ -292,14 +293,12 @@ impl Ntfs {
     }
 
     fn stat(&self, frn: u64) -> Option<(u64, i64, u32)> {
-        let desc = FILE_ID_DESCRIPTOR { dwSize: size_of::<FILE_ID_DESCRIPTOR>() as u32, Type: FileIdType, Anonymous: FILE_ID_DESCRIPTOR_0 { FileId: frn as i64 } };
-        let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
-        let h = Handle(unsafe { OpenFileById(self.root.0, &desc, FILE_READ_ATTRIBUTES.0, share, None, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT) }.ok()?);
+        let h = crate::fs::open_by_id(&self.root, frn, FILE_READ_ATTRIBUTES.0).ok()?;
         let mut info = BY_HANDLE_FILE_INFORMATION::default();
-        unsafe { GetFileInformationByHandle(h.0, &mut info) }.ok()?;
+        unsafe { GetFileInformationByHandle(HANDLE(h.as_raw_handle()), &mut info) }.ok()?;
         let mut tag = FILE_ATTRIBUTE_TAG_INFO::default();
         if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
-            let _ = unsafe { GetFileInformationByHandleEx(h.0, FileAttributeTagInfo, &mut tag as *mut _ as _, size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32) };
+            let _ = unsafe { GetFileInformationByHandleEx(HANDLE(h.as_raw_handle()), FileAttributeTagInfo, &mut tag as *mut _ as _, size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32) };
         }
         let dir = info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0;
         let size = if dir { 0 } else { ((info.nFileSizeHigh as u64) << 32) | info.nFileSizeLow as u64 };
@@ -308,7 +307,7 @@ impl Ntfs {
     }
 
     fn changes<S: IndexSink>(&mut self, from: Checkpoint, sink: &mut S) -> Result<Option<Checkpoint>, PlatformError> {
-        let Ok(journal) = query_journal(self.volume.0) else { return Ok(None) };
+        let Ok(journal) = query_journal(HANDLE(self.volume.as_raw_handle())) else { return Ok(None) };
         if journal.UsnJournalID != from.journal || from.next < journal.FirstUsn || from.next < journal.LowestValidUsn {
             return Ok(None);
         }
@@ -318,7 +317,7 @@ impl Ntfs {
         loop {
             let input = READ_USN_JOURNAL_DATA_V0 { StartUsn: next, ReasonMask: u32::MAX, ReturnOnlyOnClose: 0, Timeout: 0, BytesToWaitFor: 0, UsnJournalID: from.journal };
             let mut got = 0u32;
-            let r = unsafe { DeviceIoControl(self.volume.0, FSCTL_READ_USN_JOURNAL, Some(&input as *const _ as _), size_of::<READ_USN_JOURNAL_DATA_V0>() as u32, Some(buf.as_mut_ptr() as _), IO_BUFFER as u32, Some(&mut got), None) };
+            let r = unsafe { DeviceIoControl(HANDLE(self.volume.as_raw_handle()), FSCTL_READ_USN_JOURNAL, Some(&input as *const _ as _), size_of::<READ_USN_JOURNAL_DATA_V0>() as u32, Some(buf.as_mut_ptr() as _), IO_BUFFER as u32, Some(&mut got), None) };
             if let Err(e) = r {
                 return match WIN32_ERROR::from_error(&e) {
                     Some(ERROR_JOURNAL_ENTRY_DELETED | ERROR_JOURNAL_DELETE_IN_PROGRESS | ERROR_JOURNAL_NOT_ACTIVE) => Ok(None),

@@ -5,6 +5,7 @@ use crossbeam_channel::{bounded, Receiver};
 use flit_platform::{Duplex, OnClient, PlatformError};
 use flit_search::engine::Visibility;
 use std::io::{self, Read, Write};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows::core::PCWSTR;
@@ -22,27 +23,15 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 const PIPE_BUFFER: u32 = 64 * 1024;
 const CLIENT_RIGHTS: &str = "0x12008b";
 
-struct Owned(HANDLE);
-unsafe impl Send for Owned {}
-unsafe impl Sync for Owned {}
-
-impl Drop for Owned {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = CloseHandle(self.0);
-        }
-    }
-}
-
 pub struct PipeConn {
-    pipe: Arc<Owned>,
-    event: Owned,
+    pipe: Arc<OwnedHandle>,
+    event: OwnedHandle,
     timeout: Option<Duration>,
     peer_sid: Option<String>,
 }
 
-fn event() -> io::Result<Owned> {
-    Ok(Owned(unsafe { CreateEventW(None, true, false, PCWSTR::null()) }.map_err(io::Error::other)?))
+fn event() -> io::Result<OwnedHandle> {
+    unsafe { CreateEventW(None, true, false, PCWSTR::null()).map(|h| OwnedHandle::from_raw_handle(h.0)) }.map_err(io::Error::other)
 }
 
 fn wait_ms(t: Option<Duration>) -> u32 {
@@ -50,8 +39,8 @@ fn wait_ms(t: Option<Duration>) -> u32 {
 }
 
 impl PipeConn {
-    fn new(h: HANDLE, peer_sid: Option<String>) -> io::Result<Self> {
-        let pipe = Arc::new(Owned(h));
+    fn new(h: OwnedHandle, peer_sid: Option<String>) -> io::Result<Self> {
+        let pipe = Arc::new(h);
         Ok(Self { pipe, event: event()?, timeout: None, peer_sid })
     }
 
@@ -60,14 +49,14 @@ impl PipeConn {
     }
 
     pub(crate) fn client_access(&self) -> io::Result<TokenAccess> {
-        TokenAccess::of_pipe_client(self.pipe.0)
+        TokenAccess::of_pipe_client(HANDLE(self.pipe.as_raw_handle()))
     }
 
     fn io(&mut self, timeout: Option<Duration>, start: impl FnOnce(HANDLE, &mut OVERLAPPED) -> windows::core::Result<()>) -> io::Result<usize> {
-        let h = self.pipe.0;
-        let mut ov = OVERLAPPED { hEvent: self.event.0, ..Default::default() };
+        let h = HANDLE(self.pipe.as_raw_handle());
+        let mut ov = OVERLAPPED { hEvent: HANDLE(self.event.as_raw_handle()), ..Default::default() };
         unsafe {
-            let _ = ResetEvent(self.event.0);
+            let _ = ResetEvent(HANDLE(self.event.as_raw_handle()));
         }
         if let Err(e) = start(h, &mut ov) {
             if e.code() != ERROR_IO_PENDING.to_hresult() {
@@ -75,7 +64,7 @@ impl PipeConn {
             }
         }
         let mut n = 0u32;
-        let wait = unsafe { WaitForSingleObject(self.event.0, wait_ms(timeout)) };
+        let wait = unsafe { WaitForSingleObject(HANDLE(self.event.as_raw_handle()), wait_ms(timeout)) };
         let failed = (wait == WAIT_FAILED).then(io::Error::last_os_error);
         if wait != WAIT_OBJECT_0 {
             unsafe {
@@ -135,7 +124,7 @@ impl Duplex for PipeConn {
     }
 
     fn disconnect_client(&self) -> io::Result<()> {
-        unsafe { DisconnectNamedPipe(self.pipe.0) }.map_err(io_err)
+        unsafe { DisconnectNamedPipe(HANDLE(self.pipe.as_raw_handle())) }.map_err(io_err)
     }
 
     fn access(&self) -> io::Result<Option<Arc<dyn Visibility>>> {
@@ -154,15 +143,14 @@ fn peer_sid(pid: windows::core::Result<u32>) -> Option<String> {
     let pid = pid.ok()?;
     unsafe {
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
-        let sid = process_user_sid(process);
-        let _ = CloseHandle(process);
-        sid
+        let process = OwnedHandle::from_raw_handle(process.0);
+        process_user_sid(HANDLE(process.as_raw_handle()))
     }
 }
 
 pub fn server_sid(conn: &PipeConn) -> Option<String> {
     let mut pid = 0u32;
-    peer_sid(unsafe { GetNamedPipeServerProcessId(conn.pipe.0, &mut pid) }.map(|()| pid))
+    peer_sid(unsafe { GetNamedPipeServerProcessId(HANDLE(conn.pipe.as_raw_handle()), &mut pid) }.map(|()| pid))
 }
 
 pub fn connect_to(name: &str) -> Result<PipeConn, PlatformError> {
@@ -170,7 +158,7 @@ pub fn connect_to(name: &str) -> Result<PipeConn, PlatformError> {
     let flags = FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION;
     let deadline = Instant::now() + CONNECT_TIMEOUT;
     let h = loop {
-        match unsafe { CreateFileW(PCWSTR(name.as_ptr()), (GENERIC_READ | GENERIC_WRITE).0, FILE_SHARE_NONE, None, OPEN_EXISTING, flags, None) } {
+        match crate::fs::open_existing(&name, (GENERIC_READ | GENERIC_WRITE).0, FILE_SHARE_NONE, flags) {
             Ok(h) => break h,
             Err(e) if e.code() == ERROR_PIPE_BUSY.to_hresult() && Instant::now() < deadline => unsafe {
                 let _ = WaitNamedPipeW(PCWSTR(name.as_ptr()), 250);
@@ -223,7 +211,7 @@ impl Drop for Slot {
 
 fn accept(h: HANDLE) -> bool {
     let Ok(ev) = event() else { return false };
-    let mut ov = OVERLAPPED { hEvent: ev.0, ..Default::default() };
+    let mut ov = OVERLAPPED { hEvent: HANDLE(ev.as_raw_handle()), ..Default::default() };
     match unsafe { ConnectNamedPipe(h, Some(&mut ov)) } {
         Ok(()) => true,
         Err(e) if e.code() == ERROR_PIPE_CONNECTED.to_hresult() => true,
@@ -257,7 +245,7 @@ pub fn listen_at(name: &str, max_clients: usize, on_client: OnClient<PipeConn>) 
             return Err(crate::win_error(e.code().0 as i64, format!("cannot create the index pipe (another process may own its name): {}", crate::error_reason(&e))));
         }
         first = false;
-        let owned = Owned(h);
+        let owned = unsafe { OwnedHandle::from_raw_handle(h.0) };
         if !accept(h) {
             continue;
         }
@@ -271,8 +259,7 @@ pub fn listen_at(name: &str, max_clients: usize, on_client: OnClient<PipeConn>) 
             tracing::warn!("rejected index client {pid} ({client:?})");
             continue;
         }
-        std::mem::forget(owned);
-        let Ok(conn) = PipeConn::new(h, client) else { continue };
+        let Ok(conn) = PipeConn::new(owned, client) else { continue };
         let on_client = on_client.clone();
         let _ = std::thread::Builder::new().name("flit-indexd-client".into()).spawn(move || {
             let _slot = slot;

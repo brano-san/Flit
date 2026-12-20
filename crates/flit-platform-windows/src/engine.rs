@@ -8,6 +8,7 @@ use flit_core::tr_en;
 use flit_platform::transfer::{Children, Mode, Outcome as Res, Pairs};
 use flit_platform::{Fs, Job, PlatformError, PlatformErrorKind};
 use std::ffi::c_void;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::*;
 use windows::Win32::Storage::FileSystem::*;
@@ -84,9 +85,9 @@ pub(crate) fn undo_stamp(path: &FsPath) -> std::io::Result<(flit_core::undo::Sta
         return Err(std::io::Error::from(std::io::ErrorKind::Unsupported));
     }
     let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
-    let handle = crate::walk_index::Handle(unsafe { CreateFileW(PCWSTR(wide(path).as_ptr()), FILE_READ_ATTRIBUTES.0, share, None, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, None) }.map_err(io_error)?);
+    let handle = crate::fs::open_existing(&wide(path), FILE_READ_ATTRIBUTES.0, share, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).map_err(io_error)?;
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
-    unsafe { GetFileInformationByHandle(handle.0, &mut info) }.map_err(io_error)?;
+    unsafe { GetFileInformationByHandle(HANDLE(handle.as_raw_handle()), &mut info) }.map_err(io_error)?;
     let file = u64::from(info.nFileIndexHigh) << 32 | u64::from(info.nFileIndexLow);
     if file == 0 {
         return Err(std::io::Error::from(std::io::ErrorKind::Unsupported));
@@ -1384,8 +1385,8 @@ fn process_is_live(pid: u32) -> bool {
     use windows::Win32::System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE};
     match unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) } {
         Ok(handle) => {
-            let handle = crate::walk_index::Handle(handle);
-            unsafe { WaitForSingleObject(handle.0, 0) != WAIT_OBJECT_0 }
+            let handle = unsafe { OwnedHandle::from_raw_handle(handle.0) };
+            unsafe { WaitForSingleObject(HANDLE(handle.as_raw_handle()), 0) != WAIT_OBJECT_0 }
         }
         Err(error) => code(&error) != ERROR_INVALID_PARAMETER,
     }

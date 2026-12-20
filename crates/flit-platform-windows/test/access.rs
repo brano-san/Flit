@@ -68,10 +68,10 @@ fn wide(p: &Path) -> Vec<u16> {
 fn own_token() -> TokenAccess {
     let mut process = HANDLE::default();
     unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY, &mut process) }.unwrap();
-    let process = Handle(process);
+    let process = unsafe { OwnedHandle::from_raw_handle(process.0) };
     let mut dup = HANDLE::default();
-    unsafe { DuplicateToken(process.0, SecurityIdentification, &mut dup) }.unwrap();
-    TokenAccess::new(Handle(dup))
+    unsafe { DuplicateToken(HANDLE(process.as_raw_handle()), SecurityIdentification, &mut dup) }.unwrap();
+    TokenAccess::new(unsafe { OwnedHandle::from_raw_handle(dup.0) })
 }
 
 fn visible(v: &VolumeIndex, access: &dyn Visibility) -> Vec<String> {

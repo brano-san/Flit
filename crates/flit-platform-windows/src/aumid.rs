@@ -6,7 +6,7 @@ use windows::core::{Interface, GUID, HSTRING, PCWSTR};
 use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::Storage::FileSystem::{ReplaceFileW, REPLACEFILE_IGNORE_MERGE_ERRORS};
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
-use windows::Win32::System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER, STGM, STGM_READ, STGM_READWRITE};
+use windows::Win32::System::Com::{IPersistFile, STGM, STGM_READ, STGM_READWRITE};
 use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
 use windows::Win32::UI::Shell::{IShellLinkW, SHGetKnownFolderPath, SetCurrentProcessExplicitAppUserModelID, ShellLink, FOLDERID_CommonStartMenu, FOLDERID_Desktop, FOLDERID_PublicDesktop, FOLDERID_StartMenu, FOLDERID_UserPinned, KF_FLAG_DEFAULT};
 
@@ -147,7 +147,7 @@ pub(crate) struct ShellLinks;
 
 impl ShellLinks {
     unsafe fn load(link: &Path, mode: STGM) -> windows::core::Result<IShellLinkW> {
-        let shell: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+        let shell: IShellLinkW = windows::core::create_instance(&ShellLink)?;
         shell.cast::<IPersistFile>()?.Load(PCWSTR(wide(link).as_ptr()), mode)?;
         Ok(shell)
     }

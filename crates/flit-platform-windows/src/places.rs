@@ -5,13 +5,13 @@ use flit_core::{FsPath, Location};
 use flit_core::i18n::S;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
-use windows::core::{w, Interface, PCWSTR, PWSTR};
+use windows::core::{w, Interface, Owned, PCWSTR, PWSTR};
 use windows::Win32::Foundation::ERROR_NO_MORE_ITEMS;
 use windows::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW, FILE_ATTRIBUTE_DIRECTORY, WIN32_FIND_DATAW};
-use windows::Win32::System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER, STGM_READ};
+use windows::Win32::System::Com::{IPersistFile, STGM_READ};
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegEnumKeyExW, RegGetValueW, RegNotifyChangeKeyValue, RegOpenKeyExW, HKEY, HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_NOTIFY, KEY_READ, REG_NOTIFY_CHANGE_LAST_SET, REG_NOTIFY_CHANGE_NAME, REG_ROUTINE_FLAGS, RRF_RT_ANY,
-    RRF_RT_REG_BINARY, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
+    RegEnumKeyExW, RegGetValueW, RegNotifyChangeKeyValue, RegOpenKeyExW, HKEY, HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_NOTIFY, KEY_READ, REG_NOTIFY_CHANGE_LAST_SET, REG_NOTIFY_CHANGE_NAME, REG_ROUTINE_FLAGS, RRF_RT_ANY, RRF_RT_REG_BINARY,
+    RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
 };
 use windows::Win32::UI::Shell::{AssocQueryStringW, ILFree, IShellLinkW, SHGetKnownFolderPath, SHGetNameFromIDList, SHLoadIndirectString, ShellLink, ASSOCF_NONE, ASSOCSTR_FRIENDLYDOCNAME, FOLDERID_Recent, KF_FLAG_DEFAULT, SIGDN_DESKTOPABSOLUTEPARSING};
 
@@ -109,7 +109,7 @@ pub fn business_onedrive() -> Vec<(String, Location)> {
     for index in 0.. {
         let mut buf = [0u16; 256];
         let mut len = buf.len() as u32;
-        let status = unsafe { RegEnumKeyExW(key.0, index, Some(PWSTR(buf.as_mut_ptr())), &mut len, None, None, None, None) };
+        let status = unsafe { RegEnumKeyExW(*key, index, Some(PWSTR(buf.as_mut_ptr())), &mut len, None, None, None, None) };
         if status.is_err() {
             if status != ERROR_NO_MORE_ITEMS {
                 tracing::debug!(?status, "cannot enumerate OneDrive accounts");
@@ -117,7 +117,7 @@ pub fn business_onedrive() -> Vec<(String, Location)> {
             break;
         }
         let sub = String::from_utf16_lossy(&buf[..len as usize]);
-        accounts.extend(business_account(&sub, |name| string(key.0, Some(&sub), Some(name))));
+        accounts.extend(business_account(&sub, |name| string(*key, Some(&sub), Some(name))));
     }
     accounts.sort_by_key(|(index, _)| *index);
     accounts.into_iter().map(|(_, place)| place).collect()
@@ -142,7 +142,7 @@ fn shortcut(link: &Path) -> Option<(FsPath, bool)> {
     let mut buf = [0u16; 1024];
     let mut found = WIN32_FIND_DATAW::default();
     unsafe {
-        let sl: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        let sl: IShellLinkW = windows::core::create_instance(&ShellLink).ok()?;
         sl.cast::<IPersistFile>().ok()?.Load(PCWSTR(wide.as_ptr()), STGM_READ).ok()?;
         sl.GetPath(&mut buf, &mut found, 0).ok()?;
         let n = buf.iter().position(|&c| c == 0)?;
@@ -198,8 +198,8 @@ pub fn watch_lxss(changed: Box<dyn Fn() + Send>) {
         if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, LXSS, None, KEY_NOTIFY, &mut key) }.is_err() {
             return;
         }
-        let key = Key(key);
-        while unsafe { RegNotifyChangeKeyValue(key.0, true, REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET, None, false) }.is_ok() {
+        let key = unsafe { Owned::new(key) };
+        while unsafe { RegNotifyChangeKeyValue(*key, true, REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET, None, false) }.is_ok() {
             changed();
         }
     };
@@ -215,20 +215,20 @@ fn lxss() -> Vec<(String, Option<FsPath>)> {
         if RegOpenKeyExW(HKEY_CURRENT_USER, LXSS, None, KEY_READ, &mut key).is_err() {
             return out;
         }
-        let key = Key(key);
+        let key = Owned::new(key);
         for index in 0.. {
             let mut sub = [0u16; 256];
             let mut len = sub.len() as u32;
-            if RegEnumKeyExW(key.0, index, Some(PWSTR(sub.as_mut_ptr())), &mut len, None, None, None, None).is_err() {
+            if RegEnumKeyExW(*key, index, Some(PWSTR(sub.as_mut_ptr())), &mut len, None, None, None, None).is_err() {
                 break;
             }
             let text = |value: PCWSTR| {
                 let mut buf = [0u16; 1024];
                 let mut size = (buf.len() * 2) as u32;
-                RegGetValueW(key.0, PCWSTR(sub.as_ptr()), value, RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr() as _), Some(&mut size)).is_ok().then(|| wide_str(&buf))
+                RegGetValueW(*key, PCWSTR(sub.as_ptr()), value, RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr() as _), Some(&mut size)).is_ok().then(|| wide_str(&buf))
             };
             let (mut state, mut state_size) = (INSTALLED, 4u32);
-            let _ = RegGetValueW(key.0, PCWSTR(sub.as_ptr()), w!("State"), RRF_RT_REG_DWORD, None, Some(&mut state as *mut u32 as _), Some(&mut state_size));
+            let _ = RegGetValueW(*key, PCWSTR(sub.as_ptr()), w!("State"), RRF_RT_REG_DWORD, None, Some(&mut state as *mut u32 as _), Some(&mut state_size));
             match text(w!("DistributionName")) {
                 Some(distro) if state == INSTALLED && valid_distro(&distro) && !out.iter().any(|(d, _)| *d == distro) => out.push((distro, text(w!("ShortcutPath")).and_then(|p| FsPath::parse(&p)))),
                 _ => {}
@@ -282,22 +282,14 @@ pub fn wsl_shortcut(distro: &str) -> Option<FsPath> {
     lxss().into_iter().find(|(d, _)| d.eq_ignore_ascii_case(distro))?.1
 }
 
-struct Key(HKEY);
-
-impl Drop for Key {
-    fn drop(&mut self) {
-        let _ = unsafe { RegCloseKey(self.0) };
-    }
-}
-
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
 
-fn open_key(root: HKEY, sub: &str) -> Option<Key> {
+fn open_key(root: HKEY, sub: &str) -> Option<Owned<HKEY>> {
     let mut key = HKEY::default();
     unsafe { RegOpenKeyExW(root, PCWSTR(wide(sub).as_ptr()), None, KEY_READ, &mut key) }.ok().ok()?;
-    Some(Key(key))
+    Some(unsafe { Owned::new(key) })
 }
 
 fn query(key: HKEY, sub: Option<&str>, name: Option<&str>, kind: REG_ROUTINE_FLAGS, data: Option<*mut std::ffi::c_void>, mut size: u32) -> Option<usize> {
@@ -362,7 +354,7 @@ fn shell_new(key: HKEY, ext: &str, dirs: &[PathBuf]) -> Option<NewTemplate> {
 
 fn class_template(ext: &str, dirs: &[PathBuf]) -> Option<NewTemplate> {
     let key = open_key(HKEY_CLASSES_ROOT, &format!(r"{ext}\ShellNew")).or_else(|| open_key(HKEY_CLASSES_ROOT, &format!(r"{ext}\{}\ShellNew", string(HKEY_CLASSES_ROOT, Some(ext), None)?)))?;
-    shell_new(key.0, ext, dirs)
+    shell_new(*key, ext, dirs)
 }
 
 pub fn templates() -> Vec<NewTemplate> {

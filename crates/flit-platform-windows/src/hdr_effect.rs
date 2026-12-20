@@ -41,7 +41,7 @@ pub(crate) fn create(device: &ID3D11Device, failed: Arc<AtomicBool>) -> Result<I
     unsafe {
         let attributes = attributes()?;
         attributes.SetUINT32(&MF_SA_D3D11_AWARE, 1)?;
-        Ok(Effect { failed, attributes: FreeThreaded::new(attributes), state: Mutex::new(State::default()), device: FreeThreaded::new(device.clone()) }.into())
+        Ok(Effect { failed, attributes: FreeThreaded::new(attributes), state: Mutex::new(State::default()), device: device.clone() }.into())
     }
 }
 
@@ -50,30 +50,28 @@ struct Effect {
     failed: Arc<AtomicBool>,
     attributes: FreeThreaded<IMFAttributes>,
     state: Mutex<State>,
-    device: FreeThreaded<ID3D11Device>,
+    device: ID3D11Device,
 }
 
 #[derive(Default)]
 struct State {
     input: Option<Input>,
-    output: Option<IMFMediaType>,
+    output: Option<FreeThreaded<IMFMediaType>>,
     output_changed: bool,
-    pending: Option<IMFSample>,
+    pending: Option<FreeThreaded<IMFSample>>,
     managed_device: Option<ManagedDevice>,
     gpu: Option<Gpu>,
 }
 
-unsafe impl Send for State {}
-
 struct Input {
-    kind: IMFMediaType,
+    kind: FreeThreaded<IMFMediaType>,
     color: Option<HdrColor>,
 }
 
 struct Gpu {
     device: ID3D11Device,
     mapper: ToneMapper,
-    allocator: IMFVideoSampleAllocatorEx,
+    allocator: FreeThreaded<IMFVideoSampleAllocatorEx>,
 }
 
 unsafe fn attributes() -> Result<IMFAttributes> {
@@ -120,7 +118,7 @@ impl Input {
         if kind.GetGUID(&MF_MT_MAJOR_TYPE)? != MFMediaType_Video || MFCalculateImageSize(&kind.GetGUID(&MF_MT_SUBTYPE)?, width, height).unwrap_or(0) == 0 {
             return Err(MF_E_INVALIDMEDIATYPE.into());
         }
-        Ok(Self { kind: kind.clone(), color: HdrColor::from_type(kind) })
+        Ok(Self { kind: FreeThreaded::new(kind.clone()), color: HdrColor::from_type(kind) })
     }
 
     unsafe fn output_type(&self, index: u32) -> Result<IMFMediaType> {
@@ -149,7 +147,7 @@ impl Input {
 }
 
 struct ManagedDevice {
-    manager: IMFDXGIDeviceManager,
+    manager: FreeThreaded<IMFDXGIDeviceManager>,
     device: ID3D11Device,
 }
 
@@ -162,13 +160,13 @@ unsafe fn manager_device(unknown: &IUnknown) -> Result<ManagedDevice> {
     service?;
     let device = ID3D11Device::from_raw(raw);
     closed?;
-    Ok(ManagedDevice { device, manager })
+    Ok(ManagedDevice { device, manager: FreeThreaded::new(manager) })
 }
 
 impl Gpu {
     unsafe fn new(device: &ID3D11Device, output: &IMFMediaType, managed: Option<&ManagedDevice>) -> Result<Self> {
         let manager = if let Some(shared) = managed.filter(|shared| shared.device == *device) {
-            shared.manager.clone()
+            (*shared.manager).clone()
         } else {
             let (mut token, mut manager) = (0, None);
             MFCreateDXGIDeviceManager(&mut token, &mut manager)?;
@@ -183,7 +181,7 @@ impl Gpu {
         let attrs = attributes()?;
         attrs.SetUINT32(&MF_SA_D3D11_BINDFLAGS, D3D11_BIND_RENDER_TARGET.0 as u32)?;
         allocator.InitializeSampleAllocatorEx(2, OUTPUT_POOL_LIMIT, &attrs, output)?;
-        Ok(Self { device: device.clone(), mapper: ToneMapper::new(device)?, allocator })
+        Ok(Self { device: device.clone(), mapper: ToneMapper::new(device)?, allocator: FreeThreaded::new(allocator) })
     }
 }
 
@@ -201,7 +199,7 @@ unsafe fn upload(buffer: &IMFMediaBuffer, input: &IMFMediaType, mapper: &mut Ton
 impl State {
     fn take_passthrough(&mut self) -> Option<IMFSample> {
         if self.input.as_ref()?.color.is_none() {
-            self.pending.take()
+            self.pending.take().map(FreeThreaded::into_inner)
         } else {
             None
         }
@@ -372,7 +370,7 @@ impl IMFTransform_Impl for Effect_Impl {
             }
         }
         if flags & MFT_SET_TYPE_TEST_ONLY.0 as u32 == 0 {
-            state.output = ty.cloned();
+            state.output = ty.cloned().map(FreeThreaded::new);
             state.output_changed = false;
             state.gpu = None;
         }
@@ -381,11 +379,11 @@ impl IMFTransform_Impl for Effect_Impl {
 
     fn GetInputCurrentType(&self, id: u32) -> Result<IMFMediaType> {
         stream(id)?;
-        self.lock().input.as_ref().map(|input| input.kind.clone()).ok_or_else(|| MF_E_TRANSFORM_TYPE_NOT_SET.into())
+        self.lock().input.as_ref().map(|input| (*input.kind).clone()).ok_or_else(|| MF_E_TRANSFORM_TYPE_NOT_SET.into())
     }
     fn GetOutputCurrentType(&self, id: u32) -> Result<IMFMediaType> {
         stream(id)?;
-        self.lock().output.clone().ok_or_else(|| MF_E_TRANSFORM_TYPE_NOT_SET.into())
+        self.lock().output.as_deref().cloned().ok_or_else(|| MF_E_TRANSFORM_TYPE_NOT_SET.into())
     }
     fn GetInputStatus(&self, id: u32) -> Result<u32> {
         stream(id)?;
@@ -430,7 +428,7 @@ impl IMFTransform_Impl for Effect_Impl {
         if state.pending.is_some() {
             return Err(MF_E_NOTACCEPTING.into());
         }
-        state.pending = Some(sample.ok()?.clone());
+        state.pending = Some(FreeThreaded::new(sample.ok()?.clone()));
         Ok(())
     }
 
