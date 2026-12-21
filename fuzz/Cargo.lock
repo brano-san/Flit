@@ -381,7 +381,7 @@ dependencies = [
 
 [[package]]
 name = "flit-archive"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "bzip2",
  "crc32fast",
@@ -402,10 +402,11 @@ dependencies = [
 
 [[package]]
 name = "flit-core"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "arc-swap",
  "bumpalo",
+ "bytemuck",
  "encoding_rs",
  "hashbrown",
  "pulldown-cmark",
@@ -416,6 +417,7 @@ dependencies = [
  "serde_json",
  "smallvec",
  "tracing",
+ "zeroize",
 ]
 
 [[package]]
@@ -431,7 +433,7 @@ dependencies = [
 
 [[package]]
 name = "flit-platform"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "crc32fast",
  "crossbeam-channel",
@@ -447,7 +449,7 @@ dependencies = [
 
 [[package]]
 name = "flit-proto"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "flit-core",
  "postcard",
@@ -456,7 +458,7 @@ dependencies = [
 
 [[package]]
 name = "flit-search"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "flit-core",
  "flit-proto",
