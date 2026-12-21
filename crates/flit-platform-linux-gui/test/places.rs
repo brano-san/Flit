@@ -713,3 +713,8 @@ fn explicit_share_probe_checks_the_requested_path_and_preserves_file_mounts() {
     assert!(!probe_share(&file, dir.path()).unwrap());
     assert!(probe_share(&nested.join("gone"), dir.path()).is_err());
 }
+
+#[test]
+fn recent_href_keeps_uri_punctuation_and_escapes_raw_bytes_in_uppercase() {
+    assert_eq!(recent_href(b"/a b/\xff%#?!$()*+,;=:@~"), "file:///a%20b/%FF%25%23%3F!$()*+,;=:@~");
+}

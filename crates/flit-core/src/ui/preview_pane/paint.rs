@@ -585,7 +585,7 @@ impl App {
             let top = b.y + y + self.s(4.0) - self.preview.scroll;
             g.dl.rect(Rect::new(b.x, top, b.w, 1.0), t.separator);
             y += self.s(8.0);
-            let groups = self.preview.props.clone();
+            let groups = std::mem::take(&mut self.preview.props);
             if self.preview.props_loading {
                 self.text_line(g, &mut y, S::PreviewReading.t(), self.ui_font(12.5), t.text_dim);
             }
@@ -597,6 +597,7 @@ impl App {
                 }
                 y += self.s(4.0);
             }
+            self.preview.props = groups;
         }
         if s.entry.is_some() || s.many.is_some() {
             let b = self.preview.r.body;
@@ -766,21 +767,21 @@ impl App {
         y
     }
 
-    fn draw_types<B: TextBackend>(&mut self, g: &mut Gfx<B>, t: &Theme) -> f32 {
+    fn draw_types<B: TextBackend>(&self, g: &mut Gfx<B>, t: &Theme) -> f32 {
         let b = self.preview.r.body;
         let font = self.ui_font(12.5);
         let m = g.metrics(font);
         let h = self.s(ROW + 4.0);
         let icons = self.icon_font(12.0);
         let mut y = 0.0;
-        for SelectionType { label, count: n, dir } in self.preview.types.clone() {
+        for &SelectionType { ref label, count: n, dir } in &self.preview.types {
             let top = b.y + y - self.preview.scroll;
             if top + h >= b.y && top <= b.bottom() {
                 let base = (top + (h + m.ascent - m.descent) / 2.0).round();
                 centered(g, Rect::new(b.x, top, self.s(18.0), h), if dir { crate::ui::G_FOLDER } else { crate::ui::G_FILE }, icons, if dir { t.accent } else { t.text_dim });
                 let count = crate::ui::thousands(n as u64);
                 let cw = g.measure(&count, font);
-                g.text(b.x + self.s(26.0), base, &label, font, t.text, b.w - self.s(34.0) - cw);
+                g.text(b.x + self.s(26.0), base, label, font, t.text, b.w - self.s(34.0) - cw);
                 g.text(b.right() - cw, base, &count, font, t.text_dim, f32::INFINITY);
             }
             y += h;
@@ -819,7 +820,7 @@ impl App {
         r.h
     }
 
-    fn draw_folder<B: TextBackend>(&mut self, g: &mut Gfx<B>, t: &Theme, f: &FolderSummary) -> f32 {
+    fn draw_folder<B: TextBackend>(&mut self, g: &mut Gfx<B>, t: &Theme, f: &std::sync::Arc<FolderSummary>) -> f32 {
         let b = self.preview.r.body;
         let font = self.ui_font(12.5);
         let m = g.metrics(font);
@@ -829,17 +830,26 @@ impl App {
         let name_w = (b.w - size_w - date_w).max(0.0);
         let head = Rect::new(b.x, b.y, b.w, self.s(24.0));
         let query = self.preview.query();
-        let mut lower = String::new();
-        let mut shown = 0;
+        let filtered = !query.is_empty();
+        let cache = &mut self.preview.folder_filter;
+        if filtered && (cache.query != query || cache.source.as_ptr() != std::sync::Arc::as_ptr(f)) {
+            cache.source = std::sync::Arc::downgrade(f);
+            cache.query = query;
+            cache.matches.clear();
+            let mut lower = String::new();
+            for (i, entry) in f.entries.iter().enumerate() {
+                if folded_contains(&entry.name, &cache.query, &mut lower) {
+                    cache.matches.push(i);
+                }
+            }
+        }
+        let shown = if filtered { cache.matches.len() } else { f.entries.len() };
         let mut y = head.h;
         let mut text = String::new();
-        for e in &f.entries {
-            if !folded_contains(&e.name, &query, &mut lower) {
-                continue;
-            }
-            shown += 1;
+        for row in 0..shown {
             let top = b.y + y - self.preview.scroll;
             if top + h >= head.bottom() && top <= b.bottom() {
+                let e = &f.entries[if filtered { self.preview.folder_filter.matches[row] } else { row }];
                 let base = (top + (h + m.ascent - m.descent) / 2.0).round();
                 centered(g, Rect::new(b.x, top, self.s(18.0), h), if e.dir { crate::ui::G_FOLDER } else { crate::ui::G_FILE }, icons, if e.dir { t.accent } else { t.text_dim });
                 g.text(b.x + self.s(24.0), base, &e.name, font, t.text, name_w - self.s(30.0));

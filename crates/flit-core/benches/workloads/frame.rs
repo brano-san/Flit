@@ -158,6 +158,31 @@ fn inspector(name: &str, meta: Meta, data: PreviewData, now: Instant) -> (App, G
     (app, gfx)
 }
 
+pub fn inspector_props(c: &mut Criterion) {
+    use flit_core::input::{Key, Mods};
+    use flit_core::preview::PropGroup;
+
+    let now = Instant::now();
+    let (mut app, mut gfx) = inspector("report.docx", Meta::default(), PreviewData::Basic { poster: None, note: None }, now);
+    app.on_event(&Event::Key { key: Key::Char('I'), mods: Mods { ctrl: true, ..Default::default() }, pressed: true }, now);
+    app.frame(&mut gfx, now);
+    let gen = app
+        .drain_effects()
+        .find_map(|e| match e {
+            Effect::Preview(r) if r.details => Some(r.gen),
+            _ => None,
+        })
+        .ok_or("properties request")
+        .unwrap_or_else(measure::fail);
+    let groups = (0..8).map(|i| PropGroup { title: format!("Group {i}"), rows: (0..20).map(|j| (format!("Property {j}"), format!("Value {i}-{j}"))).collect() }).collect();
+    app.on_preview(gen, PreviewData::Props(groups));
+    bench(c, "wave7_frame_props_160", || {
+        app.frame(&mut gfx, now);
+        black_box(&gfx.dl);
+        app.drain_effects().for_each(drop);
+    });
+}
+
 pub fn inspector_folder(c: &mut Criterion) {
     let mut folder = FolderSummary::default();
     for i in 0..FOLDER_ROWS {

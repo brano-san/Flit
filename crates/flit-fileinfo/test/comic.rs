@@ -178,3 +178,19 @@ fn comics_without_images_or_info_and_damaged_ones() {
         }
     });
 }
+
+#[test]
+fn cached_page_order_matches_stable_natural_order_including_exact_ties() {
+    let names = ["Page 2", "Page 02", "page 2", "Páge 2", "Page 10", "Страница", "ΟΣ", "ß", "東京", "Page 2"];
+    let entries: Vec<_> = (0..4096)
+        .map(|index| {
+            let path = format!("Том {}/{} {}.PNG", index % 3, names[index % names.len()], index * 13 % 97);
+            Entry { index, name: path.clone(), path }
+        })
+        .collect();
+    let mut expected: Vec<_> = entries.iter().collect();
+    expected.sort_by(|a, b| flit_core::sort::natural_cmp(a.path.as_bytes(), b.path.as_bytes(), CaseMode::Insensitive));
+    let mut actual: Vec<_> = entries.iter().collect();
+    sort_images(&mut actual);
+    assert!(actual.iter().zip(expected).all(|(a, b)| a.index == b.index));
+}

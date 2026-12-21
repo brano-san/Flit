@@ -292,3 +292,16 @@ fn an_icon_offers_its_largest_png_picture() {
     assert_eq!(icon_png(&ico[..40]), None, "entries past the end are ignored");
     assert_eq!(icon_png(b"\x89PNG\r\n\x1a\n"), None);
 }
+
+#[test]
+fn hex_rows_keep_offsets_padding_tones_and_ascii_columns() {
+    let bytes = [0, 0x41, 0x20, 0xff, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 0x42];
+    let doc = hex_doc(&bytes, 20);
+    assert!(doc.truncated);
+    assert_eq!(doc.paras.len(), 2);
+    assert_eq!(doc.text, format!("00000000  00 41 20 FF 01 02 03 04  05 06 07 08 09 0A 0B 0C  .A .............00000010  42{}B", " ".repeat(48)));
+    assert_eq!(doc.run_text(&doc.runs[0]), "00000000  00 ");
+    assert_eq!(doc.runs[0].tone, Tone::Dim);
+    assert_eq!(doc.runs[2].tone, Tone::String);
+    assert!(hex_doc(&[0; HEX_BYTES + 1], HEX_BYTES as u64 + 1).truncated);
+}

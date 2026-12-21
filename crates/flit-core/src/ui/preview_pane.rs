@@ -336,6 +336,13 @@ struct Rects {
 }
 
 #[derive(Default)]
+struct FolderFilter {
+    source: std::sync::Weak<FolderSummary>,
+    query: String,
+    matches: Vec<usize>,
+}
+
+#[derive(Default)]
 pub(super) struct PreviewPane {
     pub state: PaneState,
     pub look: Look,
@@ -349,6 +356,7 @@ pub(super) struct PreviewPane {
     scroll: f32,
     extent: f32,
     folder_shown: usize,
+    folder_filter: FolderFilter,
     hscroll: f32,
     hmax: f32,
     card_scroll: f32,

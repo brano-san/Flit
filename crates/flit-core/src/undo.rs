@@ -3,7 +3,7 @@ use crate::i18n::S;
 use crate::location::ProviderId;
 use crate::path::{FsPath, PathKind};
 use crate::provider::{AccessChange, FileOp, OpReport};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 const DEPTH: usize = 100;
 
@@ -45,28 +45,44 @@ pub enum Origin {
     Redo,
 }
 
+fn path_key(path: &FsPath) -> Vec<u8> {
+    if path.case_sensitive() {
+        path.as_bytes().to_vec()
+    } else {
+        path.as_bytes().to_ascii_lowercase()
+    }
+}
+
 pub fn check_paths(steps: &[FileOp]) -> Option<Vec<(FsPath, bool)>> {
     let mut seen = HashSet::new();
     let mut checks = Vec::new();
+    let mut add = |path: &FsPath, exists| {
+        if seen.insert(path_key(path)) {
+            checks.push((path.clone(), exists));
+        }
+    };
     for step in steps {
-        let pairs = match step {
-            FileOp::MoveTo(pairs) | FileOp::Restore(pairs) => pairs.clone(),
+        match step {
+            FileOp::MoveTo(pairs) | FileOp::Restore(pairs) => {
+                for (from, to) in pairs {
+                    add(from, true);
+                    if !to.same(from) {
+                        add(to, false);
+                    }
+                }
+            }
             FileOp::Rename { item, name } => {
-                let target = item.parent().map_or_else(|| item.clone(), |p| p.join(name));
-                vec![(item.clone(), target)]
+                add(item, true);
+                if let Some(parent) = item.parent() {
+                    let target = parent.join(name);
+                    if !target.same(item) {
+                        add(&target, false);
+                    }
+                }
             }
-            FileOp::Trash(paths) | FileOp::Delete(paths) => paths.iter().map(|p| (p.clone(), p.clone())).collect(),
-            FileOp::Access(changes) => changes.iter().map(|c| (c.item.clone(), c.item.clone())).collect(),
+            FileOp::Trash(paths) | FileOp::Delete(paths) => paths.iter().for_each(|p| add(p, true)),
+            FileOp::Access(changes) => changes.iter().for_each(|c| add(&c.item, true)),
             _ => return None,
-        };
-        for (from, to) in pairs {
-            let key = |p: &FsPath| if p.case_sensitive() { p.as_bytes().to_vec() } else { p.as_bytes().to_ascii_lowercase() };
-            if seen.insert(key(&from)) {
-                checks.push((from.clone(), true));
-            }
-            if !to.same(&from) && seen.insert(key(&to)) {
-                checks.push((to, false));
-            }
         }
     }
     Some(checks)
@@ -105,8 +121,15 @@ pub fn inverse_ops(report: &OpReport) -> Option<Vec<Step>> {
     if report.undo.unverified {
         return Some(vec![Step::Refuse(S::ErrorsOpsUndoSystem.en())]);
     }
-    if report.undo.replaced.iter().any(|(target, _)| items.iter().filter(|(_, to)| to.same(target)).take(2).count() > 1) {
-        return Some(vec![Step::Refuse(S::ErrorsOpsUndoUnavailable.en())]);
+    if !report.undo.replaced.is_empty() {
+        let mut matched: HashMap<_, _> = report.undo.replaced.iter().map(|(target, _)| (path_key(target), false)).collect();
+        for (_, to) in items {
+            if let Some(seen) = matched.get_mut(&path_key(to)) {
+                if std::mem::replace(seen, true) {
+                    return Some(vec![Step::Refuse(S::ErrorsOpsUndoUnavailable.en())]);
+                }
+            }
+        }
     }
     let created = || FileOp::Trash(items.iter().map(|(_, to)| to.clone()).collect());
     let mut steps = vec![Step::Run(match &report.op {

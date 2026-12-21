@@ -8,6 +8,7 @@ license.workspace = true
 
 [features]
 agent = []
+bench = []
 
 [[bin]]
 name = "flit-wsl-agent"
@@ -26,6 +27,14 @@ rustix.workspace = true
 [[bench]]
 name = "enumeration"
 harness = false
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+criterion.workspace = true
+
+[[bench]]
+name = "watches"
+harness = false
+required-features = ["bench"]
 
 [lints]
 workspace = true

@@ -21,7 +21,6 @@ use flit_core::path::FsPath;
 use flit_core::preview::{ArchivePreview, ArchiveRow, TEXT_CHARS};
 use flit_core::provider::FileOp;
 use flit_platform::{Job, OpOutcome, PlatformError, PlatformErrorKind};
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -82,15 +81,20 @@ struct Child<'a> {
 fn list(archive: &FsPath, inner: &str, out: &mut ListingBuilder<'_>, utc_offset: i32) -> Result<(), FsError> {
     let index = index::open(archive, utc_offset).map_err(fs_error)?;
     let prefix = if inner.is_empty() { String::new() } else { format!("{}/", names::fold(inner)) };
+    if prefix.is_empty() {
+        list_children(&prefix, &index.items, index.declared, out);
+    } else {
+        let ids = index.descendants(&prefix).ok_or(FsError { kind: FsErrorKind::NotFound, code: 3 })?;
+        list_children(&prefix, ids.into_iter().map(|i| &index.items[i]), index.declared, out);
+    }
+    Ok(())
+}
+
+fn list_children<'a>(prefix: &str, items: impl IntoIterator<Item = &'a index::Item>, declared: bool, out: &mut ListingBuilder<'_>) {
     let mut children = Vec::new();
     let mut at = HashMap::<&str, usize>::new();
-    let mut found = inner.is_empty();
-    for item in &index.items {
-        let Some(rest) = item.key.strip_prefix(prefix.as_str()) else {
-            found |= item.key == prefix.trim_end_matches('/') && item.dir;
-            continue;
-        };
-        found = true;
+    for item in items {
+        let rest = &item.key[prefix.len()..];
         let cut = rest.find('/');
         let name_len = cut.unwrap_or(rest.len());
         let key = &rest[..name_len];
@@ -104,26 +108,13 @@ fn list(archive: &FsPath, inner: &str, out: &mut ListingBuilder<'_>, utc_offset:
         c.dir |= cut.is_some() || item.dir;
         c.modified = c.modified.max(item.modified);
     }
-    if !found {
-        return Err(FsError { kind: FsErrorKind::NotFound, code: 3 });
-    }
     out.listing.archived = true;
-    let known = if index.declared { attr::SIZE_KNOWN } else { 0 };
+    let known = if declared { attr::SIZE_KNOWN } else { 0 };
     for c in children {
         let attrs = attr::ARCHIVED | known | if c.dir { attr::DIR | attr::SIZE_KNOWN } else { 0 };
         out.push(c.name.as_bytes(), Meta { size: c.size, modified: c.modified, created: 0, attrs });
     }
     out.batch_done();
-    Ok(())
-}
-
-fn paths_of(op: &FileOp) -> Vec<FsPath> {
-    let seen = RefCell::new(Vec::new());
-    op.map_paths(|p| {
-        seen.borrow_mut().push(p.clone());
-        Some(p.clone())
-    });
-    seen.into_inner()
 }
 
 pub fn file_op(op: &FileOp, job: &Job, env: &Env<'_>) -> Option<OpOutcome> {
@@ -143,7 +134,7 @@ pub fn file_op(op: &FileOp, job: &Job, env: &Env<'_>) -> Option<OpOutcome> {
             let (archive, _) = located.next()?;
             Some(done(extract::entries(&archive, items, dest, job, env)))
         }
-        op => paths_of(op).iter().any(inside).then(|| OpOutcome { items: Vec::new(), error: Some(PlatformError::new(-1, flit_core::i18n::S::ErrorsArchiveInside.en())) }),
+        op => (!op.all_paths(|p| !inside(p))).then(|| OpOutcome { items: Vec::new(), error: Some(PlatformError::new(-1, flit_core::i18n::S::ErrorsArchiveInside.en())) }),
     }
 }
 

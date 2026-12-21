@@ -314,5 +314,5 @@ fn tags(c: &mut Criterion) {
     bench(c, "tag_store_encode_10k", || postcard::to_stdvec(black_box(&store)).unwrap_or_else(measure::fail));
 }
 
-criterion_group!(workloads, inspector, frame::list, frame::operations, frame::search, frame::inspector_json, frame::inspector_folder, tags, recycle_bin, directories, typing, shared_initials, distinct_prefixes, frame::tree, frame::changes);
+criterion_group!(workloads, inspector, frame::list, frame::operations, frame::search, frame::inspector_json, frame::inspector_folder, frame::inspector_props, tags, recycle_bin, directories, typing, shared_initials, distinct_prefixes, frame::tree, frame::changes);
 criterion_main!(workloads);

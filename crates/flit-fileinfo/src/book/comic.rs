@@ -1,6 +1,6 @@
 use super::zipped::{parse, picture_of, Element, Zipped};
 use crate::{read_head, Cover, Field, Found, Section, MAX_ENTRY_BYTES, MAX_TEXT_BYTES};
-use flit_core::sort::{natural_cmp, CaseMode};
+use flit_core::sort::{encode_key, CaseMode};
 use std::fs::File;
 use std::io::{BufReader, Read, Seek};
 use std::path::Path;
@@ -73,10 +73,19 @@ fn visible(path: &str) -> bool {
     !path.ends_with('/') && path.split('/').all(|part| !part.starts_with('.') && !part.eq_ignore_ascii_case("__MACOSX"))
 }
 
+fn sort_images(images: &mut [&Entry]) {
+    images.sort_by_cached_key(|entry| {
+        let bytes = entry.path.as_bytes();
+        let mut key = Vec::with_capacity(bytes.len());
+        encode_key(bytes, CaseMode::Insensitive, &mut key);
+        (key, bytes)
+    });
+}
+
 fn read_from<R: Read + Seek>(mut source: Source<'_, R>, names: Vec<String>, container: Container) -> Option<Found> {
     let entries: Vec<Entry> = names.into_iter().enumerate().map(|(index, name)| Entry { index, path: name.replace('\\', "/").trim_start_matches('/').to_owned(), name }).filter(|e| visible(&e.path)).collect();
     let mut images: Vec<&Entry> = entries.iter().filter(|e| IMAGES.contains(&e.extension().as_str())).collect();
-    images.sort_by(|a, b| natural_cmp(a.path.as_bytes(), b.path.as_bytes(), CaseMode::Insensitive));
+    sort_images(&mut images);
     let mut found = Found::default();
     let info = |file: &str| entries.iter().filter(|e| e.file_name().eq_ignore_ascii_case(file)).min_by_key(|e| e.path.matches('/').count());
     let comic_info = info("ComicInfo.xml").and_then(|e| source.read(e, MAX_TEXT_BYTES as u64)).and_then(|b| parse(&b)).filter(|x| x.is("ComicInfo"));

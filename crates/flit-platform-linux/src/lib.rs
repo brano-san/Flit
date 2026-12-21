@@ -18,6 +18,11 @@ mod io_priority;
 #[path = "../test/temp.rs"]
 mod temp;
 
+#[cfg(feature = "bench")]
+pub use inotify::workload::event_burst;
+#[cfg(feature = "bench")]
+pub use walk::workload::full_budget;
+
 pub use fs::{space_entries, host, rename_local_noreplace, stat_path, xattr, xattr_names, LinuxFs};
 pub use inotify::{Inotify, Notice, Notify};
 pub use ops::run as run_op;

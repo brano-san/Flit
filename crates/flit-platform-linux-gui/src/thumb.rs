@@ -41,8 +41,15 @@ pub fn supported(path: &Path) -> bool {
 }
 
 pub fn freedesktop_name(path: &Path) -> String {
+    use std::fmt::Write;
+
     let uri = format!("file://{}", flit_platform_linux::percent_encode(path.as_os_str().as_bytes()));
-    Md5::digest(uri.as_bytes()).iter().map(|b| format!("{b:02x}")).collect::<String>() + ".png"
+    let mut name = String::with_capacity(36);
+    for b in Md5::digest(uri.as_bytes()) {
+        let _ = write!(name, "{b:02x}");
+    }
+    name.push_str(".png");
+    name
 }
 
 fn cached(path: &Path, cache: &Path, size: u32) -> Option<Bitmap> {

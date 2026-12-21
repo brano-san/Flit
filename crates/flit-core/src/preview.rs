@@ -530,20 +530,23 @@ pub const HEX_ROWS: usize = 120;
 pub const HEX_BYTES: usize = HEX_ROWS * 16;
 
 pub fn hex_doc(bytes: &[u8], total: u64) -> Doc {
+    use std::fmt::Write;
+
     let shown = &bytes[..bytes.len().min(HEX_BYTES)];
     let mut d = Doc { mono: true, truncated: total > shown.len() as u64, encoding: "HEX", ..Default::default() };
-    let mut cell = String::new();
+    let mut cell = String::with_capacity(16);
     for (row, chunk) in shown.chunks(16).enumerate() {
         cell.clear();
-        cell.push_str(&format!("{:08X}  ", row * 16));
+        let _ = write!(cell, "{:08X}  ", row * 16);
         d.run(&cell, Tone::Dim, false, true);
         for i in 0..16 {
-            let text = match chunk.get(i) {
-                Some(b) => format!("{b:02X} "),
-                None => "   ".to_owned(),
-            };
-            let tone = if chunk.get(i).is_some_and(|&b| b == 0) { Tone::Dim } else { Tone::Plain };
-            d.run(&text, tone, false, true);
+            if let Some(&b) = chunk.get(i) {
+                cell.clear();
+                let _ = write!(cell, "{b:02X} ");
+                d.run(&cell, if b == 0 { Tone::Dim } else { Tone::Plain }, false, true);
+            } else {
+                d.run("   ", Tone::Plain, false, true);
+            }
             if i == 7 {
                 d.run(" ", Tone::Plain, false, true);
             }

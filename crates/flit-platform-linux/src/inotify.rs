@@ -20,6 +20,12 @@ const MASK: u32 = libc::IN_CREATE | libc::IN_DELETE | libc::IN_MOVED_FROM | libc
 const RESCAN: u32 = libc::IN_DELETE_SELF | libc::IN_MOVE_SELF | libc::IN_IGNORED;
 const HEADER: usize = 16;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Delivery {
+    Detailed,
+    Dirty,
+}
+
 pub enum Notice {
     Changes(Vec<DirChange>),
     Rescan,
@@ -53,11 +59,19 @@ impl<K: Clone + Eq + Hash + Send + 'static> Notify<K> {
     }
 
     pub fn with_window(window: Duration, emit: impl Fn(K, Notice) + Send + 'static) -> io::Result<Self> {
+        Self::start(window, Delivery::Detailed, emit)
+    }
+
+    pub(crate) fn dirty(emit: impl Fn(K) + Send + 'static) -> io::Result<Self> {
+        Self::start(COALESCE, Delivery::Dirty, move |key, _| emit(key))
+    }
+
+    fn start(window: Duration, delivery: Delivery, emit: impl Fn(K, Notice) + Send + 'static) -> io::Result<Self> {
         let fd = Arc::new(File::from(inotify::init(CreateFlags::CLOEXEC)?));
         let watches = Arc::new(Mutex::new(Watches { dirs: HashMap::new(), keys: HashMap::new() }));
         let (rfd, rw) = (fd.clone(), watches.clone());
         let (shutdown, keep_alive) = io::pipe()?;
-        std::thread::Builder::new().name("flit-inotify".into()).spawn(move || read_loop(&rfd, shutdown, &rw, window, &emit))?;
+        std::thread::Builder::new().name("flit-inotify".into()).spawn(move || read_loop(&rfd, shutdown, &rw, window, delivery, &emit))?;
         Ok(Self { _keep_alive: keep_alive, fd, watches })
     }
 
@@ -119,7 +133,7 @@ fn launcher_label(dir: &Path, name: &[u8], meta: &flit_core::listing::Meta, laun
     }
 }
 
-fn flush<K: Clone>(watches: &Mutex<Watches<K>>, pending: HashMap<i32, Pending>, overflow: bool, emit: &dyn Fn(K, Notice)) {
+fn flush<K: Clone>(watches: &Mutex<Watches<K>>, pending: HashMap<i32, Pending>, overflow: bool, delivery: Delivery, emit: &dyn Fn(K, Notice)) {
     if overflow {
         let keys: Vec<_> = lock(watches).keys.keys().cloned().collect();
         for key in keys {
@@ -139,6 +153,10 @@ fn flush<K: Clone>(watches: &Mutex<Watches<K>>, pending: HashMap<i32, Pending>, 
         let mut names = p.names;
         names.retain(|name| !flit_platform::pending::is_stage_name(name));
         if names.is_empty() {
+            continue;
+        }
+        if delivery == Delivery::Dirty {
+            keys.into_iter().for_each(|k| emit(k, Notice::Rescan));
             continue;
         }
         let hidden = hidden_list_in(&dir);
@@ -164,7 +182,7 @@ fn flush<K: Clone>(watches: &Mutex<Watches<K>>, pending: HashMap<i32, Pending>, 
     }
 }
 
-fn read_loop<K: Clone>(mut fd: &File, shutdown: io::PipeReader, watches: &Mutex<Watches<K>>, window: Duration, emit: &dyn Fn(K, Notice)) {
+fn read_loop<K: Clone>(mut fd: &File, shutdown: io::PipeReader, watches: &Mutex<Watches<K>>, window: Duration, delivery: Delivery, emit: &dyn Fn(K, Notice)) {
     let mut buf = vec![0u8; 64 << 10];
     let mut pending = HashMap::new();
     let mut overflow = false;
@@ -192,7 +210,7 @@ fn read_loop<K: Clone>(mut fd: &File, shutdown: io::PipeReader, watches: &Mutex<
             deadline.get_or_insert_with(|| Instant::now() + window);
         }
         if deadline.is_some_and(|d| Instant::now() >= d) {
-            flush(watches, std::mem::take(&mut pending), std::mem::take(&mut overflow), emit);
+            flush(watches, std::mem::take(&mut pending), std::mem::take(&mut overflow), delivery, emit);
             deadline = None;
         }
     }
@@ -229,6 +247,10 @@ impl Watcher for Inotify {
         }
     }
 }
+
+#[cfg(feature = "bench")]
+#[path = "../benches/watches/inotify.rs"]
+pub mod workload;
 
 #[cfg(test)]
 #[path = "../test/inotify.rs"]

@@ -34,6 +34,22 @@ fn headers(c: &mut Criterion) {
     for (ext, bytes) in [("zip", zip), ("tar", tar)] {
         let file = Fixture::new(&format!("headers.{ext}"), &bytes).unwrap_or_else(measure::fail);
         let archive = path(&file.0);
+        if ext == "zip" {
+            measure::bench(c, "wave7_zip_index_4096", || {
+                flit_archive::forget(&archive);
+                flit_archive::preview(&archive).unwrap_or_else(measure::fail)
+            });
+            let folders: Vec<_> = (0..64).map(|i| archive.join(format!("folder-{i}").as_bytes())).collect();
+            let mut next = 0;
+            measure::bench(c, "wave7_zip_folder_4096", || {
+                let mut accept = |_: &flit_core::ListingBuilder<'_>| true;
+                let mut out = flit_core::ListingBuilder::new(flit_core::sort::CaseMode::Insensitive, &mut accept);
+                flit_archive::read_dir(&folders[next], &mut out, 0).ok_or("folder").unwrap_or_else(measure::fail).unwrap_or_else(measure::fail);
+                next = (next + 1) % folders.len();
+                assert_eq!(out.listing.entries.len(), 64);
+                black_box(out);
+            });
+        }
         let items = (0..512).map(|i| archive.join(format!("folder-{}", i % 64).as_bytes()).join(format!("report-{i}.txt").as_bytes())).collect();
         let op = FileOp::Copy { items, dest: path(&file.0.with_extension("out")) };
         let env = flit_archive::Env { utc_offset: 0, free_space: &|_| Some(0) };

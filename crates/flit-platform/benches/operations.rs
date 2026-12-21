@@ -144,5 +144,33 @@ fn tree(c: &mut Criterion) {
     });
 }
 
-criterion_group!(platform, operations, reservations, tree);
+fn undo(c: &mut Criterion) {
+    use flit_core::provider::Resolve;
+    use flit_core::undo::Stamp;
+    use flit_platform::{replay, Job};
+
+    let dest = FsPath::parse(r"C:\target").ok_or("directory").unwrap_or_else(measure::fail);
+    let source = FsPath::parse(r"C:\source").ok_or("directory").unwrap_or_else(measure::fail);
+    let pairs: Vec<_> = (0..2048)
+        .map(|i| {
+            let name = format!("{i:05}.txt");
+            (source.join(name.as_bytes()), dest.join(name.as_bytes()))
+        })
+        .collect();
+    let fs = replay::FileSystem { stamp: |_| Ok((Stamp { size: 1, modified: 0, device: 1, file: 1, access: None }, false)), children: |_| Ok(Vec::new()) };
+    for count in [0, 1024] {
+        let prepare = || {
+            let job = Job::detached(Resolve::Replace);
+            for (i, (_, to)) in pairs.iter().take(count).enumerate() {
+                job.replaced(to.clone(), Some(dest.join(format!("backup-{i}").as_bytes())));
+            }
+            (FileOp::MoveTo(pairs.clone()), pairs.clone(), job)
+        };
+        c.bench_function(&format!("wave7_replay_2048_replaced_{count}"), |b| {
+            b.iter_batched(prepare, |(op, items, job)| replay::report(op, items, Some(fs), &job), criterion::BatchSize::LargeInput);
+        });
+    }
+}
+
+criterion_group!(platform, undo, operations, reservations, tree);
 criterion_main!(platform);

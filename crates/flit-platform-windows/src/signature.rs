@@ -102,7 +102,12 @@ unsafe fn member(admin: isize, path: &[u16], file: HANDLE) -> Option<Outcome> {
     }
     let mut cat = CATALOG_INFO { cbStruct: size_of::<CATALOG_INFO>() as u32, ..Default::default() };
     let outcome = if CryptCATCatalogInfoFromContext(context, &mut cat, 0).is_ok() {
-        let mut tag: Vec<u16> = hash.iter().flat_map(|b| format!("{b:02X}").encode_utf16().collect::<Vec<_>>()).collect();
+        let digits = b"0123456789ABCDEF";
+        let mut tag = Vec::with_capacity(hash.len() * 2 + 1);
+        for &b in &hash {
+            tag.push(u16::from(digits[usize::from(b >> 4)]));
+            tag.push(u16::from(digits[usize::from(b & 15)]));
+        }
         tag.push(0);
         let mut info = WINTRUST_CATALOG_INFO {
             cbStruct: size_of::<WINTRUST_CATALOG_INFO>() as u32,

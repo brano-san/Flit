@@ -1086,3 +1086,74 @@ fn growing_zip_inputs_resume_full_chunks_after_the_eof_probe() {
     assert_eq!(piece_size(5, 6), piece_size(u64::MAX, 0));
     assert!(piece_size(5, 6) > 1024);
 }
+
+#[test]
+fn every_archive_folder_matches_the_original_scan_in_entry_order() {
+    let t = Temp::new("folder-order");
+    let paths =
+        ["Docs/Zeta/Deep/First.txt", "docs/a", "DOCS/zETA/deep/FIRST.txt", "Docs/Empty/", "docS/A/child", "Docs/Alpha", "Docs/Alpha", "Docs/Zeta/deep/sub/last", "docs/Zeta/", "Docs-2/another", "Docs.ext/file", "Docs/Ζήτα/δ", "docs/ζήτα/Δ", "Other/Only/", "docs/"];
+    let entries: Vec<_> = paths.iter().map(|name| (name.as_bytes(), name.as_bytes(), 0x800)).collect();
+    t.write("folders.zip", &raw_zip(&entries));
+    let archive = t.fs("folders.zip");
+    let index = index::open(&archive, 0).unwrap();
+    let mut folders = std::collections::BTreeSet::from([String::new()]);
+    for path in paths {
+        for (i, _) in path.match_indices('/') {
+            folders.insert(path[..i].to_lowercase());
+        }
+    }
+    for folder in folders {
+        let prefix = if folder.is_empty() { String::new() } else { format!("{folder}/") };
+        let mut expected: Vec<(String, u64, i64, bool)> = Vec::new();
+        for item in &index.items {
+            let Some(rest) = item.key.strip_prefix(&prefix) else { continue };
+            let key = rest.split('/').next().unwrap();
+            let spelling = &item.path[prefix.len()..prefix.len() + key.len()];
+            let dir = item.dir || rest.contains('/');
+            if let Some(child) = expected.iter_mut().find(|c| names::fold(&c.0) == key) {
+                child.1 = child.1.saturating_add(item.size);
+                child.2 = child.2.max(item.modified);
+                child.3 |= dir;
+            } else {
+                expected.push((spelling.into(), item.size, item.modified, dir));
+            }
+        }
+        let mut go = |_: &ListingBuilder<'_>| true;
+        let mut out = ListingBuilder::new(CaseMode::Sensitive, &mut go);
+        list(&archive, &folder, &mut out, 0).unwrap();
+        let actual: Vec<_> = out.listing.entries.iter().enumerate().map(|(i, e)| (String::from_utf8_lossy(out.listing.name(i as u32)).into_owned(), e.size, e.modified, e.is_dir())).collect();
+        assert_eq!(actual, expected, "{folder}");
+    }
+    assert_eq!(names(&archive.join(b"Missing")).unwrap_err().kind, FsErrorKind::NotFound);
+    assert_eq!(names(&archive.join(b"Docs").join(b"Alpha")).unwrap_err().kind, FsErrorKind::NotFound);
+}
+
+#[test]
+fn zip_unicode_names_links_and_rejections_preserve_raw_names_and_ordinals() {
+    let t = Temp::new("stored-names");
+    let raw = b"legacy.txt";
+    let mut zip = raw_zip(&[(b"../bad", b"", 0), (b"Link", b"target", 0), (raw, b"one", 0), (b"plain", b"two", 0)]);
+    let headers: Vec<_> = zip.windows(4).enumerate().filter_map(|(i, w)| (w == 0x0201_4b50u32.to_le_bytes()).then_some(i)).collect();
+    let link = headers[1];
+    zip[link + 5] = 3;
+    zip[link + 38..link + 42].copy_from_slice(&(0o120_000u32 << 16).to_le_bytes());
+    let name = "本.txt".as_bytes();
+    let mut extra = 0x7075u16.to_le_bytes().to_vec();
+    extra.extend(((name.len() + 5) as u16).to_le_bytes());
+    extra.push(1);
+    extra.extend(crc32fast::hash(raw).to_le_bytes());
+    extra.extend(name);
+    let at = headers[2] + 30;
+    zip[at..at + 2].copy_from_slice(&(extra.len() as u16).to_le_bytes());
+    zip.splice(headers[3]..headers[3], extra);
+    let size = (zip.len() - 22 - headers[0]) as u32;
+    let at = zip.len() - 10;
+    zip[at..at + 4].copy_from_slice(&size.to_le_bytes());
+    t.write("names.zip", &zip);
+    let index = index::open(&t.fs("names.zip"), 0).unwrap();
+    assert_eq!(index.links, ["link"]);
+    assert_eq!(index.rejected, ["../bad", "Link"]);
+    assert_eq!(index.entries, 4);
+    let items: Vec<_> = index.items.iter().map(|i| (i.ordinal, i.path.as_str(), i.stored_name.as_slice())).collect();
+    assert_eq!(items, [(2, "本.txt", raw.as_slice()), (3, "plain", b"plain".as_slice())]);
+}

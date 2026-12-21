@@ -44,8 +44,16 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
 }
 
 pub fn build_id(binary: &[u8]) -> String {
-    let hex: String = sha256(binary)[..8].iter().map(|b| format!("{b:02x}")).collect();
-    format!("{}-{hex}", env!("CARGO_PKG_VERSION"))
+    use std::fmt::Write;
+
+    let version = env!("CARGO_PKG_VERSION");
+    let mut id = String::with_capacity(version.len() + 17);
+    id.push_str(version);
+    id.push('-');
+    for b in &sha256(binary)[..8] {
+        let _ = write!(id, "{b:02x}");
+    }
+    id
 }
 
 #[cfg(test)]

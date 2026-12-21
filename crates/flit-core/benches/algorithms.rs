@@ -301,5 +301,24 @@ fn tags(c: &mut Criterion) {
     bench(c, "tags_counts_32x10k", || (0..MAX_TAGS).map(|k| std::hint::black_box(&tags).count(k)).sum::<usize>());
 }
 
-criterion_group!(algorithms, trees, stats, updates, tags);
+fn wave7(c: &mut Criterion) {
+    use flit_core::provider::FileOp;
+    use flit_core::query_attrs::finish_folder_counts;
+    use std::hint::black_box;
+
+    let dest = FsPath::parse(r"C:\bench").ok_or("path").unwrap_or_else(measure::fail);
+    let items = (0..4096).map(|i| dest.join(format!("report-{i}.txt").as_bytes())).collect();
+    let op = FileOp::Copy { items, dest };
+    bench(c, "wave7_all_paths_4096", || black_box(&op).all_paths(|p| !p.case_sensitive()));
+
+    let counts: Vec<_> = (0..20_000).map(|i| (format!("dir{i:05}").into_bytes(), i * 7919 % 101)).collect();
+    c.bench_function("wave7_top_counts_20k", |b| {
+        b.iter_batched(|| counts.clone(), finish_folder_counts, BatchSize::LargeInput);
+    });
+
+    let bytes = (0..flit_core::preview::HEX_BYTES).map(|i| i as u8).collect::<Vec<_>>();
+    bench(c, "wave7_hex_doc", || flit_core::preview::hex_doc(black_box(&bytes), bytes.len() as u64));
+}
+
+criterion_group!(algorithms, wave7, trees, stats, updates, tags);
 criterion_main!(algorithms);

@@ -77,6 +77,9 @@ fn folder_filter_counts_all_matching_rows_including_those_outside_the_viewport()
     a.on_event(&Event::Char('д'), Instant::now());
     frame(&mut a);
     assert_eq!(a.preview.folder_shown, 100);
+    a.preview.scroll = 500.0;
+    frame(&mut a);
+    assert_eq!(a.preview.folder_shown, 100);
     a.on_event(&Event::Char('z'), Instant::now());
     frame(&mut a);
     assert_eq!(a.preview.folder_shown, 0);
@@ -85,6 +88,9 @@ fn folder_filter_counts_all_matching_rows_including_those_outside_the_viewport()
     a.on_event(&Event::Char('ς'), Instant::now());
     frame(&mut a);
     assert_eq!(a.preview.folder_shown, 1);
+    a.on_preview(a.preview.gen, PreviewData::Folder(FolderSummary::default().finish(true)));
+    frame(&mut a);
+    assert_eq!(a.preview.folder_shown, 0);
 }
 
 #[test]
@@ -530,6 +536,8 @@ fn properties_card_details_and_many_items() {
     assert_eq!(a.preview.props.len(), 1);
     frame(&mut a);
     assert!(a.preview.card_extent > 0.0);
+    frame(&mut a);
+    assert_eq!(a.preview.props[0].rows[0].1, "3");
     a.preview_click(PaneHit::CardClose);
     assert!(!a.preview.look.card);
     press(&mut a, Key::Char('A'), Mods { ctrl: true, ..Mods::default() });

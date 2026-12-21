@@ -210,9 +210,12 @@ fn real(v: f64) -> String {
 }
 
 fn blob(bytes: &[u8], size: usize) -> String {
-    let mut out = String::from("x'");
+    use std::fmt::Write;
+
+    let mut out = String::with_capacity(2 * BLOB_PREFIX + 6);
+    out.push_str("x'");
     for b in bytes.iter().take(BLOB_PREFIX) {
-        out.push_str(&format!("{b:02X}"));
+        let _ = write!(out, "{b:02X}");
     }
     if size > BLOB_PREFIX {
         out.push('…');

@@ -178,3 +178,67 @@ fn dropped_content_debug_never_reveals_its_body() {
     assert!(!shown.contains("115, 121, 110, 116"));
     assert!(shown.contains("private.txt") && shown.contains("22"));
 }
+
+#[test]
+fn path_predicates_visit_exactly_the_mapped_paths_and_stop_at_first_failure() {
+    let path = |name| FsPath::parse(name).unwrap();
+    let items = || vec![path("/a"), path("/b")];
+    let pairs = || vec![(path("/a"), path("/b")), (path("/c"), path("/d"))];
+    let dest = || path("/out");
+    let kind = LinkKind::Hard;
+    let key = crate::tags::FileKey { volume: 1, id: 2 };
+    let backups = || vec![DedupBackup { target: path("/old"), trash: path("/trash"), linked: key, saved: key }];
+    for op in [
+        FileOp::Trash(items()),
+        FileOp::Copy { items: items(), dest: dest() },
+        FileOp::Move { items: items(), dest: dest() },
+        FileOp::Link { items: items(), dest: dest() },
+        FileOp::Rename { item: path("/a"), name: vec![] },
+        FileOp::NewFolder { dir: dest(), name: vec![] },
+        FileOp::NewFile { dir: dest(), name: vec![], template: Template::Copy(path("/template")) },
+        FileOp::NewStream { item: path("/a"), name: vec![] },
+        FileOp::MoveTo(pairs()),
+        FileOp::Restore(pairs()),
+        FileOp::Paste { dest: dest() },
+        FileOp::Delete(items()),
+        FileOp::Purge(pairs()),
+        FileOp::EmptyBin,
+        FileOp::Flatten(items()),
+        FileOp::Archive(ArchiveOp::Compress { items: items(), archive: dest(), options: Default::default() }),
+        FileOp::Archive(ArchiveOp::Extract { archives: items(), dest: Some(dest()), place: Default::default() }),
+        FileOp::Archive(ArchiveOp::Extract { archives: items(), dest: None, place: Default::default() }),
+        FileOp::Archive(ArchiveOp::Open { item: path("/a") }),
+        FileOp::FolderIcon { folder: dest(), icon: Some(path("/icon")), index: 0 },
+        FileOp::FolderIcon { folder: dest(), icon: None, index: 0 },
+        FileOp::InstallFonts(items()),
+        FileOp::LockScreen(dest()),
+        FileOp::PasteLink { dest: dest() },
+        FileOp::SetAccess { items: items(), edit: Default::default() },
+        FileOp::Access(items().into_iter().map(|item| AccessChange { item, from: Default::default(), to: Default::default() }).collect()),
+        FileOp::SetAttributes { items: items(), set: 0, clear: 0, unblock: false },
+        FileOp::PasteDropped { dest: dest(), moving: false, data: None },
+        FileOp::GrantAccess(dest()),
+        FileOp::LinkAs { items: items(), dest: dest(), kind },
+        FileOp::PasteLinkAs { dest: dest(), kind },
+        FileOp::Segments { source: path("/a"), dest: dest(), part_size: None },
+        FileOp::Dedup { keep: path("/keep"), candidates: items(), backups: backups() },
+        FileOp::RestoreDedup { keep: path("/keep"), backups: backups() },
+    ] {
+        let mapped = std::cell::RefCell::new(Vec::new());
+        op.map_paths(|p| {
+            mapped.borrow_mut().push(p.clone());
+            Some(p.clone())
+        })
+        .unwrap();
+        let mapped = mapped.into_inner();
+        for stop in 0..=mapped.len() {
+            let mut seen = Vec::new();
+            let ok = op.all_paths(|p| {
+                seen.push(p.clone());
+                seen.len() <= stop
+            });
+            assert_eq!(ok, stop == mapped.len(), "{op:?}");
+            assert_eq!(seen, mapped[..(stop + 1).min(mapped.len())], "{op:?}");
+        }
+    }
+}

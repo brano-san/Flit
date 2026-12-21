@@ -363,3 +363,25 @@ fn explicit_walk_stays_on_requested_roots() {
     assert_eq!(index.volumes().unwrap().into_iter().map(|v| v.id).collect::<Vec<_>>(), [a, b]);
     assert!(crate::LinuxIndex::walk_source(&["relative".into()]).is_err());
 }
+
+#[test]
+fn full_budget_sync_keeps_live_watches_and_reuses_released_slots() {
+    let t = Temp::new("sync-budget");
+    put(&t, "a/file", 1);
+    put(&t, "b/file", 1);
+    let mut w = WalkIndex::with_roots(vec![("v".into(), t.path().to_owned(), "ext4".into())]).watching(t.path().to_owned(), 2);
+    let mut v = VolumeIndex::new("v", t.path().as_os_str().as_bytes(), b'/');
+    w.scan("v", &mut v).unwrap();
+    let ino = |name| std::fs::metadata(t.path().join(name)).unwrap().ino();
+    let initial = HashSet::from([ino(""), ino("a")]);
+    w.trees.get_mut("v").unwrap().shape += 1;
+    w.sync("v");
+    let live = w.live.as_ref().unwrap();
+    assert_eq!(live.watched["v"], initial);
+    assert_eq!(live.synced["v"], w.trees["v"].shape);
+    let tree = w.trees.get_mut("v").unwrap();
+    tree.dirs.remove(&ino("a"));
+    tree.shape += 1;
+    w.sync("v");
+    assert_eq!(w.live.as_ref().unwrap().watched["v"], HashSet::from([ino(""), ino("b")]));
+}

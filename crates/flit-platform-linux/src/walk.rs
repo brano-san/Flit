@@ -320,7 +320,7 @@ impl WalkIndex {
         if self.live.is_none() {
             let dirty: Arc<Mutex<HashSet<Key>>> = Arc::default();
             let mark = dirty.clone();
-            let Ok(notify) = Notify::new(move |key, _| {
+            let Ok(notify) = Notify::dirty(move |key| {
                 lock(&mark).insert(key);
             }) else {
                 self.budget = 0;
@@ -329,18 +329,23 @@ impl WalkIndex {
             self.live = Some(Live { notify, dirty, watched: HashMap::new(), synced: HashMap::new() });
         }
         let Some(live) = self.live.as_mut() else { return };
-        let mut watched = live.watched.remove(volume).unwrap_or_default();
+        let mut used = live.watched.values().map(HashSet::len).sum::<usize>();
+        let watched = live.watched.entry(volume.to_owned()).or_default();
         watched.retain(|id| {
             let keep = tree.dirs.get(id).is_some_and(|d| watchable(&d.path, home));
             if !keep {
+                used -= 1;
                 live.notify.unwatch(&(volume.to_owned(), *id));
             }
             keep
         });
-        let used = live.watched.values().map(HashSet::len).sum::<usize>() + watched.len();
+        live.synced.insert(volume.to_owned(), tree.shape);
+        if used >= self.budget {
+            return;
+        }
         let mut fresh: Vec<(u64, &Path)> = tree.dirs.iter().filter(|(id, d)| !watched.contains(id) && watchable(&d.path, home)).map(|(id, d)| (*id, d.path.as_path())).collect();
         fresh.sort_by(|a, b| a.1.components().count().cmp(&b.1.components().count()).then_with(|| a.1.cmp(b.1)));
-        for (id, path) in fresh.into_iter().take(self.budget.saturating_sub(used)) {
+        for (id, path) in fresh.into_iter().take(self.budget - used) {
             match live.notify.watch((volume.to_owned(), id), path) {
                 Ok(()) => {
                     watched.insert(id);
@@ -349,8 +354,6 @@ impl WalkIndex {
                 Err(_) => {}
             }
         }
-        live.watched.insert(volume.to_owned(), watched);
-        live.synced.insert(volume.to_owned(), tree.shape);
     }
 
     fn unwatch_volume(&mut self, volume: &str) {
@@ -451,6 +454,10 @@ impl IndexSource for WalkIndex {
         self.follow && discover().is_ok_and(|(roots, keys)| self.retarget(roots, keys))
     }
 }
+
+#[cfg(feature = "bench")]
+#[path = "../benches/watches/walk.rs"]
+pub mod workload;
 
 #[cfg(test)]
 #[path = "../test/walk.rs"]

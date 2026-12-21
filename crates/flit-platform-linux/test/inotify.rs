@@ -33,7 +33,7 @@ fn overflow_rescans_allow_callbacks_to_change_subscriptions() {
     let (watcher, _rx) = notify();
     watcher.watch(1, dir.path()).unwrap();
     watcher.watch(2, dir.path()).unwrap();
-    flush(&watcher.watches, HashMap::new(), true, &|key, notice| {
+    flush(&watcher.watches, HashMap::new(), true, Delivery::Detailed, &|key, notice| {
         assert!(matches!(notice, Notice::Rescan));
         assert!(watcher.watches.try_lock().is_ok());
         assert!(watcher.unwatch(&key));
@@ -206,7 +206,7 @@ fn staged_writes_do_not_wake_subscribers_and_one_subscriber_takes_the_original_n
     let emit = |key, notice| tx.send((key, notice)).unwrap();
     for _ in 0..100 {
         parse(&event(1, libc::IN_MODIFY, b".flit-stage-data.flit-partial"), &mut pending, &mut overflow);
-        flush(&watches, std::mem::take(&mut pending), overflow, &emit);
+        flush(&watches, std::mem::take(&mut pending), overflow, Delivery::Detailed, &emit);
     }
     let empty = rx.try_iter().count();
     for i in 0..256 {
@@ -215,7 +215,7 @@ fn staged_writes_do_not_wake_subscribers_and_one_subscriber_takes_the_original_n
         parse(&bytes, &mut pending, &mut overflow);
     }
     let names: Vec<_> = pending[&1].names.iter().map(|name| name.as_ptr()).collect();
-    flush(&watches, pending, overflow, &emit);
+    flush(&watches, pending, overflow, Delivery::Detailed, &emit);
     let mut reused = 0;
     for key in [1, 2] {
         let (actual, Notice::Changes(changes)) = rx.try_recv().unwrap() else { panic!("unexpected rescan") };
@@ -226,4 +226,35 @@ fn staged_writes_do_not_wake_subscribers_and_one_subscriber_takes_the_original_n
         }
     }
     assert_eq!((empty, reused), (0, 256));
+}
+
+#[test]
+fn dirty_batches_emit_the_same_keys_as_detailed_batches_without_records() {
+    let dir = Temp::new("dirty-batches");
+    let watches = Mutex::new(Watches { dirs: HashMap::from([(1, (dir.path().to_owned(), vec![1, 2])), (2, (dir.path().to_owned(), vec![3]))]), keys: HashMap::from([(1, 1), (2, 1), (3, 2)]) });
+    let stage = event(2, libc::IN_CREATE, b".flit-stage-data.flit-partial");
+    let named = event(1, libc::IN_MODIFY, b"file");
+    for (bytes, expected) in [
+        (stage.clone(), vec![]),
+        ([named.clone(), named, stage].concat(), vec![1, 2]),
+        (event(2, libc::IN_ATTRIB, b""), vec![3]),
+        (event(1, libc::IN_DELETE, b".hidden"), vec![1, 2]),
+        (event(2, libc::IN_IGNORED, b""), vec![3]),
+        (event(-1, libc::IN_Q_OVERFLOW, b""), vec![1, 2, 3]),
+    ] {
+        for delivery in [Delivery::Detailed, Delivery::Dirty] {
+            let (mut pending, mut overflow) = (HashMap::new(), false);
+            parse(&bytes, &mut pending, &mut overflow);
+            let keys = std::cell::RefCell::new(Vec::new());
+            flush(&watches, pending, overflow, delivery, &|key, notice| {
+                if delivery == Delivery::Dirty {
+                    assert!(matches!(notice, Notice::Rescan));
+                }
+                keys.borrow_mut().push(key);
+            });
+            let mut keys = keys.into_inner();
+            keys.sort_unstable();
+            assert_eq!(keys, expected);
+        }
+    }
 }

@@ -133,3 +133,35 @@ fn history_lists_transitive_dependencies_newest_first_and_failed_undo_remains_av
     assert!(!journal.running());
     assert_eq!(journal.entries(Origin::Undo).last().unwrap().id, ids[3]);
 }
+
+#[test]
+fn only_duplicate_replaced_destinations_prevent_large_replays() {
+    for root in [p("/target"), p(r"C:\target")] {
+        let items: Vec<_> = (0..4096).map(|i| (p("/source"), root.join(format!("File{i}").as_bytes()))).collect();
+        let mut made = OpReport::new(FileOp::Copy { items: Vec::new(), dest: root.clone() }, items);
+        made.undo.replaced = made.items.iter().take(2048).map(|(_, to)| (to.clone(), Some(p("/backup")))).collect();
+        made.undo.replaced.push(made.undo.replaced[0].clone());
+        made.items.push(made.items[3000].clone());
+        assert!(matches!(inverse_ops(&made).unwrap().as_slice(), [Step::Run(FileOp::Trash(_)), Step::Run(FileOp::Restore(_))]));
+        made.items.push((p("/other"), root.join(b"file2047")));
+        let refusal = Some(vec![Step::Refuse(S::ErrorsOpsUndoUnavailable.en())]);
+        if root.case_sensitive() {
+            assert_ne!(inverse_ops(&made), refusal);
+        } else {
+            assert_eq!(inverse_ops(&made), refusal);
+        }
+        made.items.push(made.items[2047].clone());
+        assert_eq!(inverse_ops(&made), refusal);
+        made.undo.unverified = true;
+        assert_eq!(inverse_ops(&made), Some(vec![Step::Refuse(S::ErrorsOpsUndoSystem.en())]));
+        made.undo.replaced[1024].1 = None;
+        assert_eq!(inverse_ops(&made), Some(vec![Step::Refuse(S::ErrorsOpsUndoBackup.en())]));
+    }
+}
+
+#[test]
+fn checks_keep_first_spelling_and_existence_across_steps() {
+    let steps = [FileOp::MoveTo(vec![(p(r"C:\A"), p(r"C:\b"))]), FileOp::Rename { item: p(r"C:\B"), name: b"c".to_vec() }, FileOp::Trash(vec![p(r"C:\a"), p("/d")]), FileOp::Delete(vec![p("/D")])];
+    assert_eq!(check_paths(&steps).unwrap(), [(p(r"C:\A"), true), (p(r"C:\b"), false), (p(r"C:\c"), false), (p("/d"), true), (p("/D"), true)]);
+    assert!(check_paths(&[FileOp::EmptyBin]).is_none());
+}

@@ -41,5 +41,15 @@ fn metadata(c: &mut Criterion) {
     }
 }
 
-criterion_group!(fileinfo, metadata);
+fn comic(c: &mut Criterion) {
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    for i in 0..2048 {
+        zip.start_file(format!("Volume 2/Page {}.png", i * 7919 % 2048), options).unwrap_or_else(measure::fail);
+    }
+    let file = Fixture::new("comic.cbz", &zip.finish().unwrap_or_else(measure::fail).into_inner()).unwrap_or_else(measure::fail);
+    measure::bench(c, "wave7_comic_2048", || flit_fileinfo::read(black_box(&file.0), 256).ok_or("comic").unwrap_or_else(measure::fail));
+}
+
+criterion_group!(fileinfo, comic, metadata);
 criterion_main!(fileinfo);

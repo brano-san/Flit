@@ -28,11 +28,8 @@ fn newer_descendants(fs: FileSystem, root: &FsPath, cutoff: i128, device: u64, j
     Ok(())
 }
 
-fn make_step(steps: Vec<FileOp>, fs: FileSystem) -> Step {
+fn make_step(steps: Vec<FileOp>, paths: Vec<(FsPath, bool)>, fs: FileSystem) -> Step {
     let captured_ns = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok().map(|elapsed| elapsed.as_nanos() as i128);
-    let Some(paths) = undo::check_paths(&steps) else {
-        return Step::Refuse(S::ErrorsOpsUndoUnavailable.en());
-    };
     let mut checks = Vec::with_capacity(paths.len());
     for (path, exists) in paths {
         let stamp = if exists {
@@ -72,8 +69,7 @@ pub fn report(op: FileOp, items: Vec<(FsPath, FsPath)>, fs: Option<FileSystem>, 
 fn attach(report: &mut OpReport, fs: Option<FileSystem>) {
     if let (Some(fs), Some(steps)) = (fs, steps(report)) {
         report.undo.checked = match steps {
-            Ok(ops) if undo::check_paths(&ops).is_none() => None,
-            Ok(ops) => Some(make_step(ops, fs)),
+            Ok(ops) => undo::check_paths(&ops).map(|paths| make_step(ops, paths, fs)),
             Err(message) => Some(Step::Refuse(message)),
         };
     }
@@ -186,7 +182,11 @@ fn execute(sh: &mut impl FileOps, replay: &Replay, fs: Option<FileSystem>, job: 
     } else if backwards.is_empty() {
         None
     } else {
-        Some(make_step(backwards.into_iter().rev().flatten().collect(), fs))
+        let ops: Vec<_> = backwards.into_iter().rev().flatten().collect();
+        Some(match undo::check_paths(&ops) {
+            Some(paths) => make_step(ops, paths, fs),
+            None => Step::Refuse(S::ErrorsOpsUndoUnavailable.en()),
+        })
     };
     (out, next)
 }

@@ -177,8 +177,12 @@ impl SearchPaths {
 pub type FolderCounts = Vec<(Vec<u8>, u64)>;
 
 pub(crate) fn top_counts<K: Ord>(mut counts: Vec<(K, u64)>, limit: usize) -> Vec<(K, u64)> {
-    counts.sort_unstable_by(|(a, x), (b, y)| y.cmp(x).then_with(|| a.cmp(b)));
-    counts.truncate(limit);
+    let order = |(a, x): &(K, u64), (b, y): &(K, u64)| y.cmp(x).then_with(|| a.cmp(b));
+    if counts.len() > limit {
+        counts.select_nth_unstable_by(limit, order);
+        counts.truncate(limit);
+    }
+    counts.sort_unstable_by(order);
     if counts.capacity() - counts.len() >= 1024 {
         counts.shrink_to_fit();
     }

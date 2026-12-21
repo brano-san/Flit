@@ -6,7 +6,7 @@ use flit_platform::PlatformError;
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::SystemTime;
 
 const TICKS_PER_SEC: i64 = 10_000_000;
@@ -30,6 +30,7 @@ pub struct Item {
 pub struct Index {
     pub format: Format,
     pub items: Vec<Item>,
+    pub by_parent: OnceLock<Vec<usize>>,
     pub rejected: Vec<String>,
     pub declared: bool,
     pub entries: usize,
@@ -38,6 +39,35 @@ pub struct Index {
     pub sevenz: Option<sevenz_rust2::Archive>,
     pub links: Vec<String>,
     pub legacy: Option<Encoding>,
+}
+
+fn parent(key: &str) -> &str {
+    key.rfind('/').map_or("", |i| &key[..=i])
+}
+
+impl Index {
+    pub fn descendants(&self, prefix: &str) -> Option<Vec<usize>> {
+        let key = |i: usize| self.items[i].key.as_str();
+        let order = |i| (parent(key(i)), key(i));
+        let sorted = self.by_parent.get_or_init(|| {
+            let mut ids: Vec<_> = (0..self.items.len()).collect();
+            ids.sort_unstable_by_key(|&i| order(i));
+            ids
+        });
+        let start = sorted.partition_point(|&i| parent(key(i)) < prefix);
+        let tail = &sorted[start..];
+        let count = tail.partition_point(|&i| parent(key(i)).starts_with(prefix));
+        if count == 0 {
+            let folder = prefix.trim_end_matches('/');
+            let pos = sorted.partition_point(|&i| order(i) < (parent(folder), folder));
+            if !sorted[pos..].iter().take_while(|&&i| key(i) == folder).any(|&i| self.items[i].dir) {
+                return None;
+            }
+        }
+        let mut ids = tail[..count].to_vec();
+        ids.sort_unstable();
+        Some(ids)
+    }
 }
 
 pub(crate) struct Raw {
@@ -430,17 +460,30 @@ fn build(archive: &FsPath, path: &Path, len: u64, offset_min: i32) -> Result<Ind
     }
     let legacy = chosen.or(detected);
     let unpacked = raws.iter().filter(|r| !r.dir).fold(0u64, |total, r| total.saturating_add(r.size));
-    let mut index = Index { format, items: Vec::with_capacity(raws.len()), rejected: Vec::new(), declared: !matches!(format, Format::Gz | Format::Zst | Format::Xz | Format::Bz2), entries: raws.len(), packed: len, unpacked, sevenz, links: Vec::new(), legacy };
+    let mut index = Index {
+        format,
+        by_parent: OnceLock::new(),
+        items: Vec::with_capacity(raws.len()),
+        rejected: Vec::new(),
+        declared: !matches!(format, Format::Gz | Format::Zst | Format::Xz | Format::Bz2),
+        entries: raws.len(),
+        packed: len,
+        unpacked,
+        sevenz,
+        links: Vec::new(),
+        legacy,
+    };
     for (ordinal, r) in raws.into_iter().enumerate() {
         let text = entry_text(&r.name, r.utf8, legacy);
-        let stored_name = if format == Format::Zip { r.stored.clone().unwrap_or_else(|| r.name.clone()) } else { Vec::new() };
+        let safe = names::safe_path(&text);
         if r.link {
-            if let Some(path) = names::safe_path(&text) {
-                index.links.push(fold(&path));
+            if let Some(path) = &safe {
+                index.links.push(fold(path));
             }
         }
-        match names::safe_path(&text).filter(|_| !r.link) {
+        match safe.filter(|_| !r.link) {
             Some(path) => {
+                let stored_name = if format == Format::Zip { r.stored.unwrap_or(r.name) } else { Vec::new() };
                 let key = fold(&path);
                 index.items.push(Item { path, key, size: if r.dir { 0 } else { r.size }, modified: r.modified, dir: r.dir, mode: r.mode, ordinal, stored_name });
             }

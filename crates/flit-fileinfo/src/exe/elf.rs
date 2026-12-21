@@ -407,7 +407,7 @@ impl<R: Read + Seek> Elf<'_, R> {
                 let (Some(name), Some(desc)) = (raw.get(name_at..name_at.saturating_add(namesz as usize)), raw.get(desc_at..desc_at.saturating_add(descsz as usize))) else { break };
                 let name = name.strip_suffix(b"\0").unwrap_or(name);
                 match (name, kind) {
-                    (b"GNU", 3) if build_id.is_none() && !desc.is_empty() => build_id = Some(desc.iter().map(|b| format!("{b:02x}")).collect()),
+                    (b"GNU", 3) if build_id.is_none() && !desc.is_empty() => build_id = Some(crate::der::hex(desc)),
                     (b"GNU", 1) if minimum.is_none() => minimum = self.abi_tag(desc),
                     (b"FreeBSD", 1) if minimum.is_none() => minimum = self.at.u32(desc, 0).map(|v| format!("FreeBSD {}.{}", v / 100_000, v / 1000 % 100)),
                     (b"Android", 1) if minimum.is_none() => minimum = self.at.u32(desc, 0).map(|v| format!("Android API {v}")),

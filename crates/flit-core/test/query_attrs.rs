@@ -69,3 +69,13 @@ fn unicode_short_keys_merge_before_ranking_against_long_extensions() {
     assert_eq!(extensions[..2], [("12345678".into(), 3), ("k".into(), 2)]);
     assert_eq!(extensions[127], ("0000125".into(), 1));
 }
+
+#[test]
+fn top_counts_matches_complete_sort_across_ties_and_limits() {
+    let counts: Vec<_> = (0..2048).rev().map(|i| (i, i * 31 % 7)).collect();
+    let mut sorted = counts.clone();
+    sorted.sort_by_key(|&(key, count)| (std::cmp::Reverse(count), key));
+    for limit in [0, 1, 5, 128, 256, 2047, 2048, 2049] {
+        assert_eq!(top_counts(counts.clone(), limit), sorted[..limit.min(sorted.len())]);
+    }
+}

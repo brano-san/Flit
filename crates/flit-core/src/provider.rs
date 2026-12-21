@@ -414,8 +414,26 @@ impl FileOp {
         matches!(self, Self::Copy { .. } | Self::Move { .. } | Self::MoveTo(_))
     }
 
-    pub fn all_paths(&self, f: impl Fn(&FsPath) -> bool) -> bool {
-        self.map_paths(|p| f(p).then(|| p.clone())).is_some()
+    pub fn all_paths(&self, mut f: impl FnMut(&FsPath) -> bool) -> bool {
+        self.visit_paths(&mut f)
+    }
+
+    fn visit_paths<'a>(&'a self, f: &mut impl FnMut(&'a FsPath) -> bool) -> bool {
+        match self {
+            Self::Trash(items) | Self::Delete(items) | Self::Flatten(items) | Self::InstallFonts(items) | Self::SetAccess { items, .. } | Self::SetAttributes { items, .. } => items.iter().all(f),
+            Self::Copy { items, dest } | Self::Move { items, dest } | Self::Link { items, dest } | Self::LinkAs { items, dest, .. } | Self::Archive(ArchiveOp::Compress { items, archive: dest, .. }) => items.iter().all(&mut *f) && f(dest),
+            Self::Rename { item, .. } | Self::NewStream { item, .. } | Self::Archive(ArchiveOp::Open { item }) | Self::LockScreen(item) | Self::GrantAccess(item) => f(item),
+            Self::NewFolder { dir, .. } | Self::NewFile { dir, .. } => f(dir),
+            Self::Paste { dest } | Self::PasteLink { dest } | Self::PasteLinkAs { dest, .. } | Self::PasteDropped { dest, .. } => f(dest),
+            Self::MoveTo(pairs) | Self::Restore(pairs) | Self::Purge(pairs) => pairs.iter().all(|(a, b)| f(a) && f(b)),
+            Self::EmptyBin => true,
+            Self::Archive(ArchiveOp::Extract { archives, dest, .. }) => archives.iter().all(&mut *f) && dest.as_ref().is_none_or(f),
+            Self::FolderIcon { folder, icon, .. } => f(folder) && icon.as_ref().is_none_or(f),
+            Self::Access(changes) => changes.iter().all(|change| f(&change.item)),
+            Self::Segments { source, dest, .. } => f(source) && f(dest),
+            Self::Dedup { keep, candidates, backups } => f(keep) && candidates.iter().all(&mut *f) && backups.iter().all(|b| f(&b.target) && f(&b.trash)),
+            Self::RestoreDedup { keep, backups } => f(keep) && backups.iter().all(|b| f(&b.target) && f(&b.trash)),
+        }
     }
 
     pub fn map_paths(&self, f: impl Fn(&FsPath) -> Option<FsPath>) -> Option<FileOp> {

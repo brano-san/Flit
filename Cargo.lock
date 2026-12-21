@@ -923,6 +923,7 @@ dependencies = [
 name = "flit-platform-linux"
 version = "0.16.0"
 dependencies = [
+ "criterion",
  "crossbeam-channel",
  "flit-core",
  "flit-platform",
