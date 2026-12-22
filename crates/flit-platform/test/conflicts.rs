@@ -178,3 +178,16 @@ fn properties_and_conflict_collection_use_foreground_lists() {
     fs.dir_sizes(&path("/source"), &[(0, b"tree".to_vec())], &|| true, &|_, stats| assert_eq!(stats.size, 123));
     assert_eq!(fs.background.load(std::sync::atomic::Ordering::Relaxed), 1);
 }
+
+#[test]
+fn a_target_freed_by_an_earlier_pair_is_not_a_conflict_until_it_is_filled_again() {
+    let fs = Files { items: ["/d/1", "/d/2", "/d/3", "/d/x"].iter().map(|p| (path(p), Meta::default())).collect() };
+    let pair = |from: &str, to: &str| (path(from), path(to));
+    let chained = vec![pair("/d/3", "/d/4"), pair("/d/2", "/d/3"), pair("/d/1", "/d/2")];
+    assert!(collect(&fs, &FileOp::MoveTo(chained), &OpCtl::default()).is_empty());
+    let refilled = vec![pair("/d/3", "/d/4"), pair("/d/2", "/d/3"), pair("/d/x", "/d/3")];
+    let found = collect(&fs, &FileOp::MoveTo(refilled), &OpCtl::default());
+    assert_eq!(found.iter().map(|c| &c.source).collect::<Vec<_>>(), [&path("/d/x")]);
+    let blocked = vec![pair("/d/1", "/d/2"), pair("/d/2", "/d/3")];
+    assert_eq!(collect(&fs, &FileOp::MoveTo(blocked), &OpCtl::default()).len(), 2);
+}

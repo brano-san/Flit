@@ -45,7 +45,7 @@ pub enum Origin {
     Redo,
 }
 
-fn path_key(path: &FsPath) -> Vec<u8> {
+pub fn path_key(path: &FsPath) -> Vec<u8> {
     if path.case_sensitive() {
         path.as_bytes().to_vec()
     } else {
@@ -145,7 +145,7 @@ pub fn inverse_ops(report: &OpReport) -> Option<Vec<Step>> {
             FileOp::RestoreDedup { keep: keep.clone(), backups: backups.clone() }
         }
         FileOp::RestoreDedup { keep, .. } => FileOp::Dedup { keep: keep.clone(), candidates: items.iter().map(|(_, to)| to.clone()).collect(), backups: Vec::new() },
-        FileOp::Move { .. } | FileOp::MoveTo(_) | FileOp::Flatten(_) => FileOp::MoveTo(items.iter().map(|(from, to)| (to.clone(), from.clone())).collect()),
+        FileOp::Move { .. } | FileOp::MoveTo(_) | FileOp::Flatten(_) => FileOp::MoveTo(items.iter().rev().map(|(from, to)| (to.clone(), from.clone())).collect()),
         FileOp::Rename { .. } => {
             let (old, new) = &items[0];
             FileOp::Rename { item: new.clone(), name: old.file_name().to_vec() }

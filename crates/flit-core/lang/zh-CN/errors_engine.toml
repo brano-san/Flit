@@ -45,3 +45,4 @@ admin_unsafe = "只有在系统范围内安装 Flit（文件归 root 所有）�
 admin_tool = "{tool} 不是归 root 所有的系统程序，Flit 不会以管理员身份运行该程序"
 admin_not_started = "管理员代理无法启动：{why}"
 admin_unavailable = "此命令在管理员标签页中不可用"
+same_item = "{path}：源和目标是同一个项目"

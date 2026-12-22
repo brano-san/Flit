@@ -156,3 +156,33 @@ fn changed_or_cancelled_stages_never_arm_deletion() {
     drop(record);
     assert_eq!(replay(&state, tree(1)), (0, true));
 }
+
+#[test]
+fn an_unfinished_record_waits_until_its_volume_is_back() {
+    fn missing(_: &FsPath) -> io::Result<(Stamp, bool)> {
+        Err(io::ErrorKind::NotFound.into())
+    }
+    fn mounted(path: &FsPath, device: u64) -> io::Result<(Stamp, bool)> {
+        if path.is_root() {
+            return Ok((Stamp { device, file: 9, size: 0, modified: 0, access: None }, true));
+        }
+        missing(path)
+    }
+    fn unidentified(path: &FsPath) -> io::Result<(Stamp, bool)> {
+        if path.is_root() {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        missing(path)
+    }
+    let children: fn(&FsPath) -> io::Result<Vec<FsPath>> = |_| Ok(Vec::new());
+    type ReadStamp = fn(&FsPath) -> io::Result<(Stamp, bool)>;
+    let stamps: [(ReadStamp, bool); 4] = [(missing, true), (|p| mounted(p, 2), true), (|p| mounted(p, 1), false), (unidentified, false)];
+    for (stamp, kept) in stamps {
+        let (state, _, record) = staged();
+        let log = record.log.clone();
+        drop(record);
+        recover(&state, |_| false, FileSystem { stamp, children }, |_| unreachable!(), |_, _, _| unreachable!(), |_| unreachable!());
+        assert_eq!(log.exists(), kept);
+        fs::remove_dir_all(state).unwrap();
+    }
+}

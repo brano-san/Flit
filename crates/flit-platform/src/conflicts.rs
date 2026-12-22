@@ -2,8 +2,10 @@ use crate::Fs;
 use flit_core::listing::attr;
 use flit_core::provider::{Conflict, FileOp, OpCtl};
 use flit_core::sort::CaseMode;
+use flit_core::undo::path_key;
 use flit_core::{FsPath, ListingBuilder};
 use std::borrow::Cow;
+use std::collections::HashSet;
 
 const MAX_REVIEW_ROWS: usize = 5000;
 
@@ -13,7 +15,15 @@ pub fn collect(fs: &dyn Fs, op: &FileOp, ctl: &OpCtl) -> Vec<Conflict> {
     }
     match op {
         FileOp::Copy { items, dest } | FileOp::Move { items, dest } => review(fs, ctl, items.iter().map(|source| (Cow::Borrowed(source), Cow::Owned(dest.join(source.file_name()))))),
-        FileOp::MoveTo(pairs) => review(fs, ctl, pairs.iter().map(|(from, to)| (Cow::Borrowed(from), Cow::Borrowed(to)))),
+        FileOp::MoveTo(pairs) => {
+            let mut freed = HashSet::new();
+            let occupied = pairs.iter().filter(|(from, to)| {
+                let free = freed.remove(&path_key(to));
+                freed.insert(path_key(from));
+                !free
+            });
+            review(fs, ctl, occupied.map(|(from, to)| (Cow::Borrowed(from), Cow::Borrowed(to))).collect::<Vec<_>>().into_iter())
+        }
         _ => Vec::new(),
     }
 }

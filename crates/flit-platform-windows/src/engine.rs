@@ -79,15 +79,26 @@ fn ticks(t: FILETIME) -> i64 {
     ((t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64) as i64
 }
 
+fn open_object(path: &FsPath) -> windows::core::Result<OwnedHandle> {
+    let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    crate::fs::open_existing(&wide(path), FILE_READ_ATTRIBUTES.0, share, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+}
+
+fn resolved(path: &FsPath) -> Option<FsPath> {
+    crate::fs::shown_target(&std::fs::canonicalize(crate::fileops::std_path(path)).ok()?)
+}
+
 pub(crate) fn undo_stamp(path: &FsPath) -> std::io::Result<(flit_core::undo::Stamp, bool)> {
     use flit_core::path::PathKind;
     if !matches!(path.kind(), PathKind::Drive | PathKind::Unc | PathKind::Verbatim) {
         return Err(std::io::Error::from(std::io::ErrorKind::Unsupported));
     }
-    let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
-    let handle = crate::fs::open_existing(&wide(path), FILE_READ_ATTRIBUTES.0, share, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).map_err(io_error)?;
+    let handle = open_object(path).map_err(io_error)?;
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
-    unsafe { GetFileInformationByHandle(HANDLE(handle.as_raw_handle()), &mut info) }.map_err(io_error)?;
+    unsafe { GetFileInformationByHandle(HANDLE(handle.as_raw_handle()), &mut info) }.map_err(|error| match code(&error) {
+        ERROR_INVALID_FUNCTION | ERROR_NOT_SUPPORTED => std::io::ErrorKind::Unsupported.into(),
+        _ => io_error(error),
+    })?;
     let file = u64::from(info.nFileIndexHigh) << 32 | u64::from(info.nFileIndexLow);
     if file == 0 {
         return Err(std::io::Error::from(std::io::ErrorKind::Unsupported));
@@ -411,6 +422,8 @@ pub(crate) struct Engine<'a> {
     recycle: &'a dyn Recycle,
     pending_state: Option<std::path::PathBuf>,
     replacement_stage: Option<LinkStage>,
+    files: flit_platform::replay::FileSystem,
+    ancestors: (Option<FsPath>, Vec<(FsPath, (u64, u64))>),
     #[cfg(test)]
     fail_after_chunk: Option<fn(u64) -> Option<WIN32_ERROR>>,
 }
@@ -433,6 +446,8 @@ impl<'a> Engine<'a> {
             recycle: &SystemRecycle,
             pending_state: pending_state(),
             replacement_stage: None,
+            files: undo_fs(),
+            ancestors: Default::default(),
             #[cfg(test)]
             fail_after_chunk: None,
         }
@@ -576,7 +591,7 @@ impl<'a> Engine<'a> {
     fn ask(&self, src: &FsPath, from: Meta, dst: &FsPath) -> Option<Resolve> {
         let to = stat(dst).unwrap_or_default();
         let choice = self.job.resolve(Conflict { source: src.clone(), target: dst.clone(), from, to })?;
-        Some(if choice == Resolve::Replace && is_dir(&from) != is_dir(&to) { Resolve::KeepBoth } else { choice })
+        Some(if choice == Resolve::Replace && (is_dir(&from) != is_dir(&to) || is_dir_link(&from)) { Resolve::KeepBoth } else { choice })
     }
 
     fn chunk(&self) -> Chunk<'a> {
@@ -594,16 +609,55 @@ impl<'a> Engine<'a> {
         copy_file(from, to, size, &self.chunk())
     }
 
+    fn identity(&self, path: &FsPath) -> Option<(u64, u64)> {
+        (self.files.stamp)(path).ok().map(|(stamp, _)| (stamp.device, stamp.file))
+    }
+
+    fn stage_beside(&mut self, dst: &FsPath) -> windows::core::Result<LinkStage> {
+        match self.replacement_stage.take() {
+            Some(stage) if stage.dir.parent() == dst.parent() => Ok(stage),
+            _ => LinkStage::new(dst, LinkKind::Hard, false, self.pending_state.as_deref()),
+        }
+    }
+
+    fn same_entry(&mut self, src: &FsPath, dst: &FsPath) -> bool {
+        if !src.file_name().eq_ignore_ascii_case(dst.file_name()) {
+            return false;
+        }
+        let Ok(stage) = self.stage_beside(dst) else { return false };
+        let shared = src.parent().is_some_and(|dir| open_object(&dir.join(stage.dir.file_name())).is_ok());
+        self.replacement_stage = Some(stage);
+        shared
+    }
+
+    fn same_folder(&self, src: &FsPath, dst: &FsPath, removes: bool) -> bool {
+        let known = self.identity(src).zip(resolved(dst).and_then(|dst| self.identity(&dst))).map(|(a, b)| a == b);
+        if known == Some(false) && !removes {
+            return false;
+        }
+        match LinkStage::new(&dst.join(b"probe"), LinkKind::Hard, false, None) {
+            Ok(probe) => open_object(&src.join(probe.dir.file_name())).is_ok(),
+            Err(_) => known != Some(false),
+        }
+    }
+
+    fn holds(&mut self, src: &FsPath, dst: &FsPath) -> bool {
+        let Some(id) = self.identity(src) else { return false };
+        if self.ancestors.0.as_ref() != Some(dst) {
+            let existing = std::iter::successors(Some(dst.clone()), FsPath::parent).find_map(|path| resolved(&path));
+            let above = std::iter::successors(existing, FsPath::parent).filter_map(|path| Some((path.clone(), self.identity(&path)?))).collect();
+            self.ancestors = (Some(dst.clone()), above);
+        }
+        self.ancestors.1.iter().any(|(path, above)| *above == id && self.same_folder(src, path, false))
+    }
+
     fn replace_file(&mut self, src: &FsPath, dst: &FsPath, size: u64, mode: Mode) -> windows::core::Result<()> {
         let chunk = self.chunk();
         self.replace_staged(src, dst, mode, |stage| copy_file(src, stage, size, &chunk))
     }
 
     fn replace_staged(&mut self, src: &FsPath, dst: &FsPath, mode: Mode, copy: impl FnOnce(&FsPath) -> windows::core::Result<()>) -> windows::core::Result<()> {
-        let mut stage = match self.replacement_stage.take() {
-            Some(stage) if stage.dir.parent() == dst.parent() => stage,
-            _ => LinkStage::new(dst, LinkKind::Hard, false, self.pending_state.as_deref())?,
-        };
+        let mut stage = self.stage_beside(dst)?;
         if mode != Mode::Move {
             stage.made = true;
             if let Err(error) = copy(&stage.path) {
@@ -623,13 +677,24 @@ impl<'a> Engine<'a> {
             if self.job.cancelled() {
                 return Err(ERROR_CANCELLED.to_hresult().into());
             }
-            let state = self.pending_state.as_deref().ok_or(ERROR_PATH_NOT_FOUND.to_hresult())?;
-            let (stamp, _) = undo_stamp(dst)?;
+            let stamp = match (self.files.stamp)(dst) {
+                Ok((stamp, _)) => Some(stamp),
+                Err(error) if error.kind() == std::io::ErrorKind::Unsupported => None,
+                Err(error) => return Err(error.into()),
+            };
             let attrs = unsafe { GetFileAttributesW(PCWSTR(wide(dst).as_ptr())) };
             if attrs == INVALID_FILE_ATTRIBUTES {
                 return Err(windows::core::Error::from_thread());
             }
-            Some(flit_platform::pending::stage_delete(state, dst, stamp, attrs & FILE_ATTRIBUTE_HIDDEN.0 != 0, |from, to| move_file(from, to, MOVE_FILE_FLAGS(0)).map_err(io_error))?)
+            let aside = |from: &FsPath, to: &FsPath| move_file(from, to, MOVE_FILE_FLAGS(0)).map_err(io_error);
+            Some(match stamp {
+                Some(stamp) => {
+                    let state = self.pending_state.as_deref().ok_or(ERROR_PATH_NOT_FOUND.to_hresult())?;
+                    let (path, record) = flit_platform::pending::stage_delete(state, dst, stamp, attrs & FILE_ATTRIBUTE_HIDDEN.0 != 0, aside)?;
+                    (path, Some(record))
+                }
+                None => (flit_platform::pending::set_aside(dst, aside)?, None),
+            })
         } else {
             None
         };
@@ -641,10 +706,17 @@ impl<'a> Engine<'a> {
                 move_file(saved, dst, MOVE_FILE_FLAGS(0)).is_ok()
             }
         };
-        let placed = if mode == Mode::Move { move_file(src, dst, MOVE_FILE_FLAGS(0)) } else { stage.place(dst, false) };
+        let source_gone = if mode == Mode::Across { open_object(src).err() } else { None };
+        let placed = if let Some(error) = source_gone {
+            Err(error)
+        } else if mode == Mode::Move {
+            move_file(src, dst, MOVE_FILE_FLAGS(0))
+        } else {
+            stage.place(dst, false)
+        };
         if let Err(error) = placed {
             if restore_old() {
-                if let Some((_, record)) = backup_record {
+                if let Some((_, Some(record))) = backup_record {
                     record.finish();
                 }
             } else {
@@ -655,11 +727,13 @@ impl<'a> Engine<'a> {
             return Err(error);
         }
         if mode == Mode::Across {
-            if let Err(error) = delete_file(src) {
+            let source_is_new = placed_stamp.is_some_and(|(new, _)| self.identity(src) == Some((new.device, new.file)));
+            let removed = if source_is_new { Err(ERROR_FILE_EXISTS.to_hresult().into()) } else { delete_file(src) };
+            if let Err(error) = removed {
                 let displaced = placed_stamp.is_some_and(|stamp| undo_stamp(dst).is_ok_and(|current| current == stamp)) && move_file(dst, &stage.path, MOVE_FILE_FLAGS(0)).is_ok();
                 stage.made = displaced;
                 if displaced && restore_old() {
-                    if let Some((_, record)) = backup_record {
+                    if let Some((_, Some(record))) = backup_record {
                         record.finish();
                     }
                 } else {
@@ -677,7 +751,9 @@ impl<'a> Engine<'a> {
             unprotect(&old);
             match delete_file(&old) {
                 Ok(()) => {
-                    record.finish();
+                    if let Some(record) = record {
+                        record.finish();
+                    }
                     true
                 }
                 Err(error) => {
@@ -713,6 +789,10 @@ impl<'a> Engine<'a> {
         }
         if mode != Mode::Move && is_dir_link(&m) {
             self.note(tr_en!(S::ErrorsEngineLinkSkipped, path = src.display()));
+            return Res::Nothing;
+        }
+        if dir && top && mode != Mode::Move && dst.parent().is_some_and(|parent| self.holds(src, &parent)) {
+            self.note(tr_en!(S::ErrorsEngineInside, path = src.display()));
             return Res::Nothing;
         }
         if !dir && mode != Mode::Move {
@@ -772,8 +852,22 @@ impl<'a> Engine<'a> {
             if exists(&dst) {
                 match self.ask(src, m, &dst) {
                     Some(Resolve::KeepBoth) => dst = free_name(&dst, dir),
-                    Some(Resolve::Replace) if dir => return self.merge(src, &dst, mode),
-                    Some(Resolve::Replace) => replace = true,
+                    Some(Resolve::Replace) => {
+                        let same = if dir { self.same_folder(src, &dst, mode == Mode::Across) } else { self.same_entry(src, &dst) };
+                        if same {
+                            self.note(tr_en!(S::ErrorsEngineSameItem, path = src.display()));
+                            return Res::Nothing;
+                        }
+                        if !dir {
+                            replace = true;
+                            continue;
+                        }
+                        if (top || stat(&dst).is_some_and(|m| is_dir_link(&m))) && self.holds(src, &dst) {
+                            self.note(tr_en!(S::ErrorsEngineInside, path = src.display()));
+                            return Res::Nothing;
+                        }
+                        return self.merge(src, &dst, mode);
+                    }
                     Some(Resolve::Skip | Resolve::SkipSame | Resolve::ReplaceOlder) => {
                         self.skip(&m);
                         return Res::Nothing;
@@ -1199,7 +1293,7 @@ impl<'a> Engine<'a> {
     }
 
     fn delete_tree(&mut self, p: &FsPath, m: &Meta, top: bool, inventory: Option<&flit_platform::pending::Inventory>) -> bool {
-        if inventory.is_some_and(|list| !undo_stamp(p).is_ok_and(|(stamp, _)| list.contains(p, stamp.device, stamp.file))) {
+        if inventory.is_some_and(|list| !self.identity(p).is_some_and(|(device, file)| list.contains(p, device, file))) {
             self.note(format!("{}: {}", p.display(), flit_core::fmt::io_reason(&std::io::ErrorKind::WouldBlock.into())));
             return false;
         }
@@ -1263,13 +1357,17 @@ impl<'a> Engine<'a> {
             .map(|(item, meta)| {
                 let state = state?;
                 let _ = meta.as_ref().filter(|_| !self.stopped())?;
-                let (stamp, _) = undo_stamp(item).ok()?;
+                let (stamp, _) = (self.files.stamp)(item).ok()?;
                 let attributes = unsafe { GetFileAttributesW(PCWSTR(wide(item).as_ptr())) };
                 if attributes == INVALID_FILE_ATTRIBUTES {
                     return None;
                 }
                 let hidden = attributes & FILE_ATTRIBUTE_HIDDEN.0 != 0;
                 let (path, record) = flit_platform::pending::stage_delete(state, item, stamp, hidden, |from, to| move_file(from, to, MOVE_FILE_FLAGS(0)).map_err(io_error)).ok()?;
+                if !record.matches_path(&path, self.files) && move_file(&path, item, MOVE_FILE_FLAGS(0)).is_ok() {
+                    record.finish();
+                    return None;
+                }
                 let _ = set_hidden(&path, true);
                 self.touch(item.parent());
                 Some((path, record, hidden))
@@ -1289,7 +1387,7 @@ impl<'a> Engine<'a> {
             let mut original_available = true;
             if let Some((path, record, hidden)) = stage {
                 use flit_platform::pending::Preparation;
-                match record.prepare(&path, is_dir(&m) && !is_dir_link(&m), undo_fs(), || self.stopped()) {
+                match record.prepare(&path, is_dir(&m) && !is_dir_link(&m), self.files, || self.stopped()) {
                     Ok(Preparation::Skipped) => {}
                     Ok(Preparation::Ready(inventory)) => deleted = self.delete_tree(&path, &m, true, inventory.as_ref()),
                     Err(error) if !self.stopped() => {
@@ -1303,7 +1401,7 @@ impl<'a> Engine<'a> {
                     record.finish();
                 } else {
                     record.keep();
-                    let restored = if record.matches_path(&path, undo_fs()) { move_file(&path, item, MOVE_FILE_FLAGS(0)) } else { Err(ERROR_INVALID_DATA.to_hresult().into()) };
+                    let restored = if record.matches_path(&path, self.files) { move_file(&path, item, MOVE_FILE_FLAGS(0)) } else { Err(ERROR_INVALID_DATA.to_hresult().into()) };
                     match restored {
                         Ok(()) => {
                             record.finish();
@@ -1319,8 +1417,9 @@ impl<'a> Engine<'a> {
                 }
             } else if !self.stopped() {
                 self.touch(item.parent());
-                if is_dir(&m) && !is_dir_link(&m) {
-                    match flit_platform::pending::in_place(state, item, undo_fs(), || self.stopped()) {
+                let unidentified = (self.files.stamp)(item).is_err_and(|error| error.kind() == std::io::ErrorKind::Unsupported);
+                if is_dir(&m) && !is_dir_link(&m) && !unidentified {
+                    match flit_platform::pending::in_place(state, item, self.files, || self.stopped()) {
                         Ok((record, inventory)) => {
                             deleted = self.delete_tree(item, &m, true, Some(&inventory));
                             record.finish();

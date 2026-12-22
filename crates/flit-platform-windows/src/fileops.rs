@@ -274,8 +274,12 @@ unsafe fn restore(pairs: &[(FsPath, FsPath)]) -> OpOutcome {
             error = Some(e);
         }
     }
-    let items = pairs.iter().zip(&found).filter(|(_, f)| f.is_some()).map(|(p, _)| p.clone()).filter(|(_, original)| exists(original)).collect();
+    let items = pairs.iter().zip(&found).filter(|(_, f)| f.is_some()).map(|(p, _)| p.clone()).filter(came_back).collect();
     OpOutcome { items, error }
+}
+
+fn came_back((recycled, original): &(FsPath, FsPath)) -> bool {
+    exists(original) && !exists(recycled)
 }
 
 fn parent_and_name(p: &FsPath) -> Result<(IShellItem, Vec<u16>), PlatformError> {

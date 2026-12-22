@@ -45,3 +45,4 @@ admin_unsafe = "Administratorrechte sind nur verfügbar, wenn Flit systemweit in
 admin_tool = "{tool} ist kein Systemprogramm im Besitz von root. Flit kann es daher nicht als Administrator ausführen"
 admin_not_started = "Der Administrator-Agent konnte nicht starten: {why}"
 admin_unavailable = "Dieser Befehl ist in einem Administrator-Tab nicht verfügbar"
+same_item = "{path}: Quelle und Ziel sind dasselbe Element"
