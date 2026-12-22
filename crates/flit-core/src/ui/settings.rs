@@ -1032,7 +1032,7 @@ impl App {
             return;
         }
         let old = std::mem::replace(&mut self.settings.shown_lang, l);
-        for t in &mut self.tabs.items {
+        for t in self.tabs.all_mut() {
             if let Some(message) = &mut t.status {
                 message.text = i18n::relocalize(&message.text, old).into_owned();
             }
@@ -1086,20 +1086,17 @@ impl App {
             return;
         }
         self.settings.hide_companions = on;
-        for k in 0..self.tabs.items.len() {
-            self.sync_spec(k);
-            self.resort(k);
-        }
+        self.each_pane(Self::resort);
     }
 
     fn set_show_hidden(&mut self, on: bool) {
         self.show_hidden = on;
-        for k in 0..self.tabs.items.len() {
-            if self.tabs.items[k].view_spec.show_hidden != on {
-                self.tabs.items[k].view_spec.show_hidden = on;
-                self.resort(k);
+        self.each_pane(|a, k| {
+            if a.tabs.items[k].view_spec.show_hidden != on {
+                a.tabs.items[k].view_spec.show_hidden = on;
+                a.resort(k);
             }
-        }
+        });
     }
 }
 

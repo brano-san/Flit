@@ -27,6 +27,10 @@ pub(super) struct Tabs {
 }
 
 impl Tabs {
+    pub(super) fn all_mut(&mut self) -> impl Iterator<Item = &mut Tab> {
+        self.items.iter_mut().chain(self.panels.list.iter_mut().flat_map(|p| &mut p.tabs))
+    }
+
     pub(super) fn new(tab_base: crate::provider::TabId) -> Self {
         Self { next_tab: tab_base + 1, ..Self::default() }
     }
@@ -355,7 +359,7 @@ impl App {
     }
 
     pub fn refresh_folder_labels(&mut self) {
-        for tab in self.tabs.items.iter_mut().chain(self.tabs.panels.list.iter_mut().flat_map(|p| &mut p.tabs)) {
+        for tab in self.tabs.all_mut() {
             self.dirty |= tab.relabel_crumbs();
         }
     }
