@@ -165,3 +165,226 @@ fn checks_keep_first_spelling_and_existence_across_steps() {
     assert_eq!(check_paths(&steps).unwrap(), [(p(r"C:\A"), true), (p(r"C:\b"), false), (p(r"C:\c"), false), (p("/d"), true), (p("/D"), true)]);
     assert!(check_paths(&[FileOp::EmptyBin]).is_none());
 }
+
+struct Past {
+    id: u64,
+    provider: ProviderId,
+    paths: Vec<FsPath>,
+    step: Step,
+}
+
+#[derive(Default)]
+struct Model {
+    undo: Vec<Past>,
+    redo: Vec<Past>,
+    current: Option<(Origin, usize, Past)>,
+    ids: u64,
+}
+
+impl Model {
+    fn stack(&mut self, origin: Origin) -> &mut Vec<Past> {
+        if origin == Origin::Undo {
+            &mut self.undo
+        } else {
+            &mut self.redo
+        }
+    }
+
+    fn retry(&mut self) {
+        if let Some((origin, at, past)) = self.current.take() {
+            let stack = self.stack(origin);
+            stack.insert(at.min(stack.len()), past);
+        }
+    }
+
+    fn record(&mut self, origin: Origin, provider: &ProviderId, report: &OpReport) {
+        let step = inverse(report);
+        let target = if origin == Origin::Undo { Origin::Redo } else { Origin::Undo };
+        let past = match (origin, step) {
+            (Origin::Fresh, None) => return,
+            (_, None) => return self.retry(),
+            (Origin::Fresh, Some(step)) => {
+                self.redo.clear();
+                self.ids += 1;
+                Past { id: self.ids, provider: provider.clone(), paths: report.items.iter().flat_map(|(a, b)| [a.clone(), b.clone()]).collect(), step }
+            }
+            (_, Some(step)) => Past { step, ..self.current.take().unwrap().2 },
+        };
+        let stack = self.stack(target);
+        stack.push(past);
+        if stack.len() > DEPTH {
+            stack.remove(0);
+        }
+    }
+
+    fn blockers(&self, origin: Origin, at: usize) -> Vec<u64> {
+        let stack = if origin == Origin::Undo { &self.undo } else { &self.redo };
+        let meets = |a: &Past, b: &Past| a.provider == b.provider && a.paths.iter().any(|x| b.paths.iter().any(|y| x.same(y) || x.is_inside(y) || y.is_inside(x)));
+        let mut affected = vec![&stack[at]];
+        for later in &stack[at + 1..] {
+            if affected.iter().any(|earlier| meets(earlier, later)) {
+                affected.push(later);
+            }
+        }
+        affected[1..].iter().rev().map(|past| past.id).collect()
+    }
+}
+
+fn checked(mut report: OpReport) -> OpReport {
+    if let Some(Step::Run(op)) = inverse(&report) {
+        report.undo.checked = Some(Step::Checked(Replay { steps: vec![op], checks: Vec::new(), recheck_tree: false, captured_ns: None }));
+    }
+    report
+}
+
+fn random_operation(random: &mut Random) -> OpReport {
+    let items: Vec<_> = (0..1 + random.below(3)).map(|_| (random.path(), random.path())).collect();
+    let from: Vec<FsPath> = items.iter().map(|(from, _)| from.clone()).collect();
+    let created = |path: &FsPath| vec![(path.clone(), path.clone())];
+    let mut report = match random.below(9) {
+        0..3 => OpReport::new(FileOp::Move { items: from, dest: p("/") }, items),
+        3 => OpReport::new(FileOp::Copy { items: from, dest: p("/") }, items),
+        4 => OpReport::new(FileOp::Trash(from), items),
+        5 => OpReport::new(FileOp::Trash(from.clone()), from.iter().flat_map(created).collect()),
+        6 => OpReport::new(FileOp::NewFolder { dir: p("/"), name: Vec::new() }, created(&from[0])),
+        7 => OpReport::new(FileOp::Rename { item: from[0].clone(), name: Vec::new() }, vec![items[0].clone()]),
+        _ => OpReport::new(FileOp::Delete(from), items),
+    };
+    report.undo.unverified = random.below(12) == 0;
+    if random.below(2) == 0 {
+        return checked(report);
+    }
+    if random.below(4) == 0 {
+        report.undo.replaced.push((report.items[0].1.clone(), Some(random.path())));
+    }
+    report
+}
+
+fn replayed(random: &mut Random, step: &Step) -> OpReport {
+    let op = match step {
+        Step::Run(op) => op.clone(),
+        Step::Checked(replay) => replay.steps[0].clone(),
+        Step::Refuse(_) => unreachable!(),
+    };
+    let mut items: Vec<_> = match &op {
+        FileOp::MoveTo(pairs) | FileOp::Restore(pairs) => pairs.clone(),
+        FileOp::Trash(paths) => paths.iter().map(|path| (path.clone(), random.path())).collect(),
+        FileOp::Delete(paths) => paths.iter().map(|path| (path.clone(), path.clone())).collect(),
+        FileOp::Rename { item, name } => vec![(item.clone(), item.parent().unwrap_or_else(|| p("/")).join(name))],
+        op => unreachable!("{op:?}"),
+    };
+    match random.below(4) {
+        0 => items.truncate(1),
+        1 => items.truncate(0),
+        _ => {}
+    }
+    let report = OpReport::new(op, items);
+    if random.below(2) == 0 {
+        checked(report)
+    } else {
+        report
+    }
+}
+
+#[test]
+fn random_histories_keep_the_order_dependencies_and_depth_of_a_plain_list() {
+    let providers = [ProviderId::Local, ProviderId::Local, ProviderId::Wsl("Ubuntu".into())];
+    let mut evicted = 0;
+    let mut blocked = 0;
+    for seed in 0..24 {
+        let mut random = Random::new(seed);
+        let (mut journal, mut model) = (Journal::default(), Model::default());
+        let fresh = if seed % 2 == 0 { 9 } else { 5 };
+        for turn in 0..260 {
+            if random.below(10) < fresh {
+                let (report, provider) = (random_operation(&mut random), &providers[random.below(providers.len())]);
+                journal.record(Origin::Fresh, provider.clone(), &report);
+                model.record(Origin::Fresh, provider, &report);
+                evicted += usize::from(model.ids as usize > model.undo.len() && model.undo.len() == DEPTH);
+            } else if let Some((origin, _, past)) = &model.current {
+                let (origin, provider) = (*origin, past.provider.clone());
+                if random.below(3) == 0 {
+                    journal.retry();
+                    model.retry();
+                } else {
+                    let report = replayed(&mut random, &past.step);
+                    journal.record(origin, provider.clone(), &report);
+                    model.record(origin, &provider, &report);
+                }
+            } else {
+                let origin = if random.below(3) == 0 { Origin::Redo } else { Origin::Undo };
+                let stack = model.stack(origin);
+                let at = random.below(stack.len() + 1);
+                let id = (random.below(2) == 0).then(|| stack.get(at).map_or(u64::MAX, |past| past.id));
+                let at = if id.is_some() { at } else { stack.len().wrapping_sub(1) };
+                let expected = stack.get(at).map(|past| (past.provider.clone(), past.step.clone()));
+                assert_eq!(journal.begin(origin, id), expected, "seed {seed} turn {turn}");
+                match expected {
+                    Some((_, Step::Refuse(_))) if id.is_none() => drop(stack.remove(at)),
+                    Some((_, Step::Refuse(_))) | None => {}
+                    Some(_) => {
+                        let past = stack.remove(at);
+                        model.current = Some((origin, at, past));
+                    }
+                }
+            }
+            assert_eq!(journal.running(), model.current.is_some());
+            for (origin, stack) in [(Origin::Undo, &model.undo), (Origin::Redo, &model.redo)] {
+                let actual: Vec<_> = journal.entries(origin).iter().map(|e| (e.id, &e.provider, &e.step)).collect();
+                let expected: Vec<_> = stack.iter().map(|past| (past.id, &past.provider, &past.step)).collect();
+                assert_eq!(actual, expected, "seed {seed} turn {turn} {origin:?}");
+                if !stack.is_empty() {
+                    let at = random.below(stack.len());
+                    let expected = model.blockers(origin, at);
+                    blocked += usize::from(!expected.is_empty());
+                    assert_eq!(journal.blockers(origin, stack[at].id), expected, "seed {seed} turn {turn} {origin:?} {at}");
+                }
+                if turn % 32 == 0 {
+                    let expected: Vec<_> = (0..stack.len()).map(|at| model.blockers(origin, at)).collect();
+                    assert_eq!(journal.entries(origin).iter().map(|e| journal.blockers(origin, e.id)).collect::<Vec<_>>(), expected, "seed {seed} turn {turn} {origin:?}");
+                }
+            }
+        }
+    }
+    assert!(evicted > 100 && blocked > 1000, "the histories must reach the interesting states: {evicted} {blocked}");
+}
+
+#[test]
+fn undoing_part_of_a_deduplication_keeps_the_rest_undoable() {
+    let key = |id| crate::tags::FileKey { volume: 1, id };
+    let backup = |name: &str| crate::provider::DedupBackup { target: p("/files").join(name.as_bytes()), trash: p("/backup").join(name.as_bytes()), linked: key(1), saved: key(2) };
+    let mut journal = Journal::default();
+    let made = FileOp::Dedup { keep: p("/files/a"), candidates: vec![p("/files/b"), p("/files/c")], backups: vec![backup("b"), backup("c")] };
+    journal.record(Origin::Fresh, ProviderId::Local, &report(made, &[("/files/a", "/files/b"), ("/files/a", "/files/c")]));
+    let Some((provider, Step::Run(restore))) = journal.begin(Origin::Undo, None) else { panic!("a deduplication with backups can be undone") };
+    journal.record(Origin::Undo, provider, &report(restore, &[("/files/a", "/files/b")]));
+    assert_eq!(journal.depth(), (1, 1));
+    let rest = &journal.entries(Origin::Undo)[0];
+    assert_eq!(rest.step, Step::Run(FileOp::RestoreDedup { keep: p("/files/a"), backups: vec![backup("c")] }));
+    assert_eq!(rest.example, p("/files/c"));
+}
+
+struct Random(u64);
+
+impl Random {
+    fn new(seed: u64) -> Self {
+        Self(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        ((self.0 >> 33) as usize) % n
+    }
+
+    fn path(&mut self) -> FsPath {
+        const ROOTS: [&str; 6] = [r"C:\", r"D:\", r"\\srv\share\", r"\\SRV\share\", "/", r"C:\"];
+        const NAMES: [&str; 9] = ["a", "A", "ab", "b", "B c", "d", "e", "é", "f.txt"];
+        let mut path = FsPath::parse(ROOTS[self.below(ROOTS.len())]).unwrap();
+        for _ in 0..self.below(4) {
+            path = path.join(NAMES[self.below(NAMES.len())].as_bytes());
+        }
+        path
+    }
+}
