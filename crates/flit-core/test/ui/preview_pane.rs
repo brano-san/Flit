@@ -2373,7 +2373,7 @@ fn rapid_arrow_navigation_keeps_the_last_rendered_mixed_preview() {
     a.animations = false;
     a.set_pane_state(PaneState { visible: true, ..Default::default() });
     select(&mut a, "docs");
-    let start = Instant::now();
+    let start = Instant::now().checked_sub(HOLD_PREVIEW_FOR * 2).unwrap();
     for (index, (name, _)) in entries.into_iter().enumerate() {
         let now = start + Duration::from_millis(index as u64 * 24);
         if index != 0 {
