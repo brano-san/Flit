@@ -1,6 +1,8 @@
 use crate::engine::{order_of, Engine, ResultSet, Visibility};
+use crate::index::{IndexSink, Order, VolumeIndex, FRESH_CHUNK};
 use crate::proto::{Message, Sort, VolumeInfo};
 use crate::query::{self, Clock, Query};
+use flit_core::attr;
 use flit_core::query_attrs::{Facets, FolderCounts};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
@@ -38,6 +40,40 @@ impl SharedIndex {
             drop(engine);
             self.write().build_order(order);
         }
+    }
+
+    pub fn compact(&self, id: &str) -> bool {
+        let (revision, epoch, records, live, name_bytes, mut copy) = {
+            let engine = self.read();
+            let Some(v) = engine.volumes.iter().find(|v| v.id == id && v.pending() == 0) else { return false };
+            (v.snapshot_revision().clone(), v.epoch, v.len(), v.live(), v.lower.len(), VolumeIndex::new(&v.id, &v.root, v.sep))
+        };
+        let same = |v: &VolumeIndex| v.id == id && v.epoch == epoch && Arc::ptr_eq(v.snapshot_revision(), &revision);
+        copy.reserve(live + 1, name_bytes);
+        for from in (0..records).step_by(FRESH_CHUNK) {
+            let engine = self.read();
+            let Some(v) = engine.volumes.iter().find(|v| same(v)) else { return false };
+            for i in from..(from + FRESH_CHUNK).min(records) {
+                if v.attrs[i].bits() & attr::DELETED == 0 {
+                    copy.upsert(&v.record(i as u32));
+                }
+            }
+        }
+        copy.commit();
+        for order in [Order::Path, Order::Size, Order::Modified] {
+            if self.read().volumes.iter().any(|v| same(v) && v.has_order(order)) {
+                copy.build_order(order);
+            }
+        }
+        copy.shrink();
+        copy.epoch = epoch + 1;
+        let mut engine = self.write();
+        let Some(v) = engine.volumes.iter_mut().find(|v| same(v)) else { return false };
+        let sparse = std::mem::replace(v, copy);
+        engine.version += 1;
+        drop(engine);
+        drop(sparse);
+        true
     }
 
     pub fn set_volume(&self, info: VolumeInfo) {

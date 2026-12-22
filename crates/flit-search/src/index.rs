@@ -256,6 +256,11 @@ impl VolumeIndex {
         }
     }
 
+    pub(crate) fn record(&self, i: u32) -> IndexRecord<'_> {
+        let k = i as usize;
+        IndexRecord { id: self.ids[k], parent: self.parent_id(i), name: self.name(i), size: self.sizes[k], modified: self.modified[k], attrs: self.attrs[k].bits() & KEPT_ATTRS }
+    }
+
     pub fn has_order(&self, order: Order) -> bool {
         order == Order::Name || self.built & (1 << order as u8) != 0
     }

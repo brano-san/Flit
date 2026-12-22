@@ -261,3 +261,42 @@ fn rejected_queries_drop_old_summaries_and_never_request_a_sort() {
     assert_eq!(out, [Message::QueryDone { gen: 2, total: 0, version: 2 }]);
     assert!(!index.read().has_order(crate::index::Order::Size));
 }
+
+#[test]
+fn compaction_drops_deleted_slots_and_refreshes_open_queries() {
+    let index = shared();
+    {
+        let mut e = index.write();
+        let v = &mut e.volumes[0];
+        v.upsert(&IndexRecord { id: 50, parent: 5, name: b"Folder", size: 0, modified: 0, attrs: attr::DIR });
+        for k in 0..60u64 {
+            v.upsert(&IndexRecord { id: 100 + k, parent: 50, name: format!("File{k:03}.txt").as_bytes(), size: k, modified: 0, attrs: 0 });
+        }
+        for k in 60..100u64 {
+            v.remove(100 + k);
+        }
+        v.commit();
+        v.build_order(Order::Path);
+        e.version += 1;
+    }
+    let latest = AtomicU64::new(1);
+    let mut session = Session::new(index.clone(), 0);
+    let before = run(&mut session, &latest, query(1, "file"));
+    let (slots, epoch) = {
+        let e = index.read();
+        (e.volumes[0].len(), e.volumes[0].epoch)
+    };
+    assert_eq!(slots, 102);
+    assert!(index.compact("C:"));
+    assert!(!index.compact("Q:"));
+    {
+        let e = index.read();
+        let v = &e.volumes[0];
+        assert_eq!((v.len(), v.live(), e.version), (62, 61, 3));
+        assert!(v.epoch > epoch && v.has_order(Order::Path) && !v.has_order(Order::Size));
+        assert!(v.lookup(100).is_some() && v.lookup(199).is_none());
+    }
+    let after = run(&mut session, &latest, Message::GetRows { gen: 1, from: 0, to: FIRST_PAGE });
+    assert_eq!(after[0], Message::QueryDone { gen: 1, total: 60, version: 3 });
+    assert_eq!(after[1], before[1]);
+}

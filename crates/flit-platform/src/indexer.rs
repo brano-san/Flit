@@ -13,6 +13,7 @@ const FLUSH_MIN: Duration = Duration::from_millis(250);
 const FLUSH_COST_FACTOR: u32 = 4;
 const CHECK_EVERY: usize = 4096;
 const SAVE_EVERY: Duration = Duration::from_secs(300);
+const DEAD_FLOOR: usize = if cfg!(test) { 1 << 6 } else { 1 << 16 };
 const VOLUMES_EVERY: Duration = Duration::from_secs(5);
 
 pub fn root_of(id: &str) -> (Vec<u8>, u8) {
@@ -154,6 +155,10 @@ fn scan<S: IndexSource>(source: &mut S, shared: &SharedIndex, info: &VolumeInfo)
     }
 }
 
+fn sparse(shared: &SharedIndex, id: &str) -> bool {
+    shared.read().volumes.iter().find(|v| v.id == id).is_some_and(|v| v.len() - v.live() > v.live().max(DEAD_FLOOR))
+}
+
 fn load_snapshot(dir: &Path, id: &str, key: &str) -> Option<(VolumeIndex, Checkpoint)> {
     let (v, cp) = snapshot::load_file(&dir.join(snapshot::file_name(key))).ok()?;
     (v.id == id && (v.root.clone(), v.sep) == root_of(id)).then_some((v, cp))
@@ -228,6 +233,9 @@ impl Slot {
                         self.point = next;
                         feed.flush(VolumeState::Ready);
                         self.dirty |= feed.dirty;
+                        if feed.dirty && sparse(shared, &self.info.id) {
+                            shared.compact(&self.info.id);
+                        }
                     }
                     Err(e) => {
                         self.point = None;
