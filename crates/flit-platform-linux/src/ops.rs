@@ -887,7 +887,7 @@ impl<'a> Engine<'a> {
                 let (saved, restored) = if let Some((trash, backup)) = &recycled {
                     let restored = new_is_away
                         && host(backup).ok_or_else(|| errno(libc::EINVAL)).and_then(|p| trash.entry(p)).is_ok_and(|(info, _)| {
-                            let restored = top(backup).and_then(|from| rename_exact(from.dir.as_fd(), &from.name, ddir, dname)).is_ok();
+                            let restored = top(backup).and_then(|from| rename_free(from.dir.as_fd(), &from.name, ddir, dname)).is_ok();
                             if restored {
                                 let _ = std::fs::remove_file(info);
                             }

@@ -1401,3 +1401,29 @@ fn a_full_disk_ends_the_operation_instead_of_failing_file_by_file() {
     assert!(!t.path().join("copy").exists());
     assert_eq!(engine.failed, 1);
 }
+
+#[test]
+fn a_failed_replacement_returns_the_old_file_from_the_trash_without_exclusive_renames() {
+    if unsafe { libc::getuid() } == 0 {
+        return skip("root can remove files from read-only folders");
+    }
+    for mode in [Mode::Move, Mode::Across] {
+        let t = Temp::new("ops-trash-rollback");
+        let trash = trash_in(&t);
+        let (source, into) = (t.path().join("source"), t.path().join("into"));
+        write(&source.join("held"), "incoming");
+        write(&into.join("held"), "old");
+        std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o555)).unwrap();
+        REFUSED.set(Refused::RenameAndLink);
+        let job = quiet(Resolve::Replace);
+        let mut engine = Engine { trash: Some(&trash), ..Engine::new(&job) };
+        let result = transfer(&mut engine, &source.join("held"), &into.join("held"), mode);
+        REFUSED.set(Refused::Nothing);
+        std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(matches!(result, Res::Nothing));
+        assert!(engine.error().is_some());
+        assert_eq!((read(&source.join("held")), read(&into.join("held"))), ("incoming".into(), "old".into()), "{mode:?}");
+        assert_eq!(listing(&into), [b"held"]);
+        assert!(job.take_replaced().is_empty());
+    }
+}
