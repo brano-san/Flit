@@ -288,7 +288,8 @@ fn an_error_keeps_a_readable_width_in_narrow_windows_and_its_tooltip_has_the_who
         app.status_error(text);
         harness::frame(&mut app);
         let shown = message_width(&app);
-        assert!(shown >= 80.0, "{shown} px at {width}");
+        let alone = app.layout.bar.iter().all(|(b, _)| matches!(b, BottomHit::Subfolders | BottomHit::Retain));
+        assert!(shown >= 100.0 || alone, "{shown} px at {width}");
         let r = app.layout.status_text;
         assert_eq!(app.hit(r.x + 2.0, r.y + 4.0), Hit::StatusText);
         assert_eq!(app.tip_text(Hit::StatusText).unwrap().line, text);

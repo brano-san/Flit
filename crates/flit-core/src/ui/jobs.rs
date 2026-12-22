@@ -989,8 +989,8 @@ impl App {
                 targets.push((id, hit));
                 if role == Role::ListItem {
                     parent = node;
-                    tree.nodes[node].value = job.status();
-                    tree.nodes[node].help = job.detail(self.style.decimal);
+                    let (status, detail) = (job.status(), job.detail(self.style.decimal));
+                    (tree.nodes[node].value, tree.nodes[node].help) = if status.is_empty() { (detail, String::new()) } else { (status, detail) };
                     if self.ops.jobs.cursor_row() == Some(row) {
                         tree.nodes[node].selected = true;
                         focus = node;

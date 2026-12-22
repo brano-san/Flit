@@ -426,7 +426,9 @@ pub(crate) fn lzh_name(header: &delharc::LhaHeader) -> Vec<u8> {
             [EXT_HEADER_FILENAME, data @ ..] => name = until_nul(data),
             [EXT_HEADER_PATH, data @ ..] => {
                 path.extend(data.iter().map(|&c| if c == 0xFF { b'/' } else { c }));
-                path.push(b'/');
+                if path.last() != Some(&b'/') {
+                    path.push(b'/');
+                }
             }
             _ => {}
         }

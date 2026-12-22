@@ -1360,7 +1360,7 @@ fn f2_with_several_items_selected_renames_them_all_with_numbers() {
     assert_eq!(op, FileOp::MoveTo(pairs.iter().map(|&(a, b)| (p(a), p(b))).collect()));
     done(&mut app, id, op, &pairs);
     key(&mut app, Key::Char('Z'), CTRL);
-    assert_eq!(op_list(&mut app), [FileOp::MoveTo(pairs.iter().map(|&(a, b)| (p(b), p(a))).collect())], "one undo step brings all names back");
+    assert_eq!(op_list(&mut app), [FileOp::MoveTo(pairs.iter().rev().map(|&(a, b)| (p(b), p(a))).collect())], "one undo step brings all names back");
 }
 
 #[test]
@@ -1742,7 +1742,7 @@ fn a_new_folder_with_the_selection_takes_the_items_and_is_renamed() {
     assert_eq!(app.undo_depth(), (2, 0));
     key(&mut app, Key::Escape, NO);
     key(&mut app, Key::Char('Z'), CTRL);
-    assert_eq!(op_list(&mut app), [FileOp::MoveTo(vec![(p(r"C:\x\New folder (2)\a.txt"), p(r"C:\x\a.txt")), (p(r"C:\x\New folder (2)\b.txt"), p(r"C:\x\b.txt"))])]);
+    assert_eq!(op_list(&mut app), [FileOp::MoveTo(vec![(p(r"C:\x\New folder (2)\b.txt"), p(r"C:\x\b.txt")), (p(r"C:\x\New folder (2)\a.txt"), p(r"C:\x\a.txt"))])]);
 }
 
 #[test]

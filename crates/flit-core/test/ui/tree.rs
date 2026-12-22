@@ -649,7 +649,7 @@ fn a_removed_folder_takes_its_rows_and_a_new_one_with_that_name_starts_closed() 
     assert_eq!(rows(&app), ["beta", "z.txt"]);
     changes(&mut app, "alpha", vec![Added]);
     assert_eq!(rows(&app), ["alpha", "beta", "z.txt"]);
-    focus(&mut app, "alpha");
+    pick_nested(&mut app, "", "alpha");
     key(&mut app, Key::Right, false);
     answer_probes(&mut app, &[("alpha", &["new.txt"])]);
     assert_eq!(rows(&app), ["alpha", "new.txt", "beta", "z.txt"]);

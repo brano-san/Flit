@@ -406,6 +406,12 @@ fn quick(job: &Job, mut files: Vec<(usize, FsPath, FsPath, u64)>, across: bool) 
     files.into_iter().zip(done).filter_map(|((i, from, to, _), ok)| ok.into_inner().then_some((i, from, to)))
 }
 
+#[derive(Default)]
+struct Ancestors {
+    of: Option<FsPath>,
+    folders: Vec<(FsPath, (u64, u64))>,
+}
+
 pub(crate) struct Engine<'a> {
     bin: bool,
     job: &'a Job,
@@ -423,7 +429,7 @@ pub(crate) struct Engine<'a> {
     pending_state: Option<std::path::PathBuf>,
     replacement_stage: Option<LinkStage>,
     files: flit_platform::replay::FileSystem,
-    ancestors: (Option<FsPath>, Vec<(FsPath, (u64, u64))>),
+    ancestors: Ancestors,
     #[cfg(test)]
     fail_after_chunk: Option<fn(u64) -> Option<WIN32_ERROR>>,
 }
@@ -447,7 +453,7 @@ impl<'a> Engine<'a> {
             pending_state: pending_state(),
             replacement_stage: None,
             files: undo_fs(),
-            ancestors: Default::default(),
+            ancestors: Ancestors::default(),
             #[cfg(test)]
             fail_after_chunk: None,
         }
@@ -643,12 +649,12 @@ impl<'a> Engine<'a> {
 
     fn holds(&mut self, src: &FsPath, dst: &FsPath) -> bool {
         let Some(id) = self.identity(src) else { return false };
-        if self.ancestors.0.as_ref() != Some(dst) {
+        if self.ancestors.of.as_ref() != Some(dst) {
             let existing = std::iter::successors(Some(dst.clone()), FsPath::parent).find_map(|path| resolved(&path));
             let above = std::iter::successors(existing, FsPath::parent).filter_map(|path| Some((path.clone(), self.identity(&path)?))).collect();
-            self.ancestors = (Some(dst.clone()), above);
+            self.ancestors = Ancestors { of: Some(dst.clone()), folders: above };
         }
-        self.ancestors.1.iter().any(|(path, above)| *above == id && self.same_folder(src, path, false))
+        self.ancestors.folders.iter().any(|(path, above)| *above == id && self.same_folder(src, path, false))
     }
 
     fn replace_file(&mut self, src: &FsPath, dst: &FsPath, size: u64, mode: Mode) -> windows::core::Result<()> {

@@ -287,8 +287,23 @@ impl App {
         let [reserve, least] = [MESSAGE_W, MESSAGE_MIN_W].map(|most| if important { full.min(self.s(most)) + undo_room + 2.0 * pad } else { self.s(6.0) });
         let filter_end = self.nav.filter.field.x + self.s(super::filter::MIN_W) + 2.0 * bw + self.s(10.0);
         let limit = filter_end + reserve;
-        let fixed_w = if self.tab().mode.zoomed() { self.s(ZOOM_W) + self.s(4.0) } else { 0.0 } + 2.0 * bw + self.s(8.0);
-        let controls = !important || right - fixed_w >= filter_end + least;
+        let tab = self.tab();
+        let current = tab.view.as_ref().filter(|v| v.snap().gen == tab.gen && !tab.location().is_home_page());
+        let counters = current.map(|v| {
+            let (spec, all, shown) = (v.snap().view, v.all_counts(), v.shown_counts());
+            let label = |n: usize, total: usize, hidden: bool| match hidden {
+                true => bumpalo::format!(in arena, "0/{}", total),
+                false if n == total => bumpalo::format!(in arena, "{}", total),
+                false => bumpalo::format!(in arena, "{}/{}", n, total),
+            };
+            let (files, dirs) = (label(shown.files, all.files, spec.hide_files), label(shown.dirs, all.dirs, spec.hide_dirs));
+            ([(BottomHit::Files, files), (BottomHit::Folders, dirs)], v.snap().done && tab.loading.is_none())
+        });
+        let counters_w: f32 = counters.iter().flat_map(|(labels, _)| labels).map(|(_, label)| self.counter_w(g, label) + self.s(2.0)).sum();
+        let zoom_w = if self.tab().mode.zoomed() { self.s(ZOOM_W) + self.s(4.0) } else { 0.0 };
+        let live_w = if self.tab().live_off.is_some() { bw + self.s(4.0) } else { 0.0 };
+        let counted = if right - counters_w >= limit { counters_w } else { 0.0 };
+        let controls = right - zoom_w - 2.0 * bw - self.s(8.0) - live_w - counted >= filter_end + least;
         let (mode, zoom) = (self.tab().mode, self.tab().zoom);
         if controls {
             let zr = Rect::new(right - self.s(ZOOM_W), r.y + self.s(2.0), self.s(ZOOM_W), r.h - self.s(4.0));
@@ -326,22 +341,12 @@ impl App {
         let branch = self.git_branch_label().filter(|_| !in_bin);
         let branch_min = g.measure(G_BRANCH, font) + self.s(16.0);
 
-        let tab = self.tab();
-        let current = tab.view.as_ref().filter(|v| v.snap().gen == tab.gen && !tab.location().is_home_page());
-        if let Some(v) = current {
-            let (spec, all, shown) = (v.snap().view, v.all_counts(), v.shown_counts());
-            let label = |n: usize, total: usize, hidden: bool| match hidden {
-                true => bumpalo::format!(in arena, "0/{}", total),
-                false if n == total => bumpalo::format!(in arena, "{}", total),
-                false => bumpalo::format!(in arena, "{}/{}", n, total),
-            };
-            let (files, dirs) = (label(shown.files, all.files, spec.hide_files), label(shown.dirs, all.dirs, spec.hide_dirs));
-            let settled = v.snap().done && tab.loading.is_none();
-            for (b, label) in [(BottomHit::Files, &files), (BottomHit::Folders, &dirs)] {
+        if let Some((labels, settled)) = &counters {
+            for (b, label) in labels {
                 if right - self.counter_w(g, label) < limit {
                     break;
                 }
-                right = self.counter(g, t, right, b, label, settled);
+                right = self.counter(g, t, right, *b, label, *settled);
             }
         }
         let mut arrived = bumpalo::collections::Vec::new_in(arena);
