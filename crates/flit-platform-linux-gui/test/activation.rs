@@ -1,3 +1,4 @@
+use crate::skip::skip;
 use super::*;
 use std::collections::HashMap;
 use std::ffi::OsStr;
@@ -70,8 +71,7 @@ fn x11_startup_ids_carry_the_server_time_and_quote_the_remove_message() {
 #[test]
 fn an_x_server_gives_a_startup_id_with_its_time() {
     if std::env::var_os("DISPLAY").is_none() {
-        eprintln!("no X server, skipped");
-        return;
+        return skip("no X server");
     }
     let id = x11_token().unwrap();
     assert!(startup_time(&id).is_some_and(|t| t > 0), "{id}");

@@ -1,3 +1,4 @@
+use crate::skip::skip;
 use super::*;
 use x11rb::protocol::xproto::{MapState, BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, MOTION_NOTIFY_EVENT};
 use x11rb::protocol::xtest::ConnectionExt as _;
@@ -21,13 +22,11 @@ fn missing_displays_do_not_pin_xlib() {
         true
     };
     if loaded() {
-        eprintln!("Xlib is already in use");
-        return;
+        return skip("Xlib is already in use");
     }
     let handle = open(0);
     if handle.is_null() {
-        eprintln!("Xlib is unavailable");
-        return;
+        return skip("Xlib is unavailable");
     }
     for _ in 0..16 {
         release_pointer_of(std::ptr::null_mut());
@@ -118,8 +117,7 @@ fn receive(conn: &XCBConnection, atoms: &Atoms, window: Window) -> Dropped {
 fn files_dragged_out_reach_an_xdnd_target_as_a_uri_list() {
     let _pointer = POINTER_USERS.lock().unwrap_or_else(|e| e.into_inner());
     if std::env::var_os("DISPLAY").is_none() {
-        eprintln!("no X server, skipped");
-        return;
+        return skip("no X server");
     }
     let input = input_connection();
     let (conn, screen) = XCBConnection::connect(None).unwrap();
@@ -388,8 +386,7 @@ const SHIFT_L: u32 = 0xffe1;
 fn shift_moves_and_esc_cancels_a_drag_out_of_flit() {
     let _pointer = POINTER_USERS.lock().unwrap_or_else(|e| e.into_inner());
     if std::env::var_os("DISPLAY").is_none() {
-        eprintln!("no X server, skipped");
-        return;
+        return skip("no X server");
     }
     let (plain, outcome, atoms) = drag_scene(&[], false);
     assert!(matches!(outcome, Outcome::Dropped(_)));
@@ -450,7 +447,7 @@ fn a_single_action_drag_carries_no_description() {
 fn a_slow_drag_source_still_receives_the_button_release() {
     let _pointer = POINTER_USERS.lock().unwrap_or_else(|e| e.into_inner());
     if std::env::var_os("DISPLAY").is_none() {
-        return;
+        return skip("no X server");
     }
     let (seen, outcome, atoms) = drag_scene_after(&[], false, Duration::from_millis(650));
     assert!(matches!(outcome, Outcome::Dropped(_)));

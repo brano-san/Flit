@@ -1,3 +1,4 @@
+use crate::skip::skip;
 use super::*;
 
 const EIGHTHS: [(c_int, c_int); 8] = [(1, 8), (1, 4), (3, 8), (1, 2), (5, 8), (3, 4), (7, 8), (1, 1)];
@@ -19,12 +20,12 @@ fn libturbojpeg_decodes_like_jpeg_decoder_when_it_is_installed() {
     let src = t.path().join("g.jpg");
     let made = std::process::Command::new("convert").args(["-size", "800x600", "gradient:red-blue", src.to_str().unwrap()]).status().is_ok_and(|s| s.success());
     if !made {
-        return;
+        return skip("ImageMagick is missing");
     }
     let data = std::fs::read(&src).unwrap();
     let Some(b) = decode(&data, 96) else {
         assert!(api().is_none(), "libturbojpeg is loaded but did not decode");
-        return;
+        return skip("libturbojpeg is missing");
     };
     assert_eq!((b.width, b.height), (100, 75));
     assert_eq!(b.rgba.len(), 100 * 75 * 4);

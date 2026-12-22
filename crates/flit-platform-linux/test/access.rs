@@ -1,3 +1,4 @@
+use crate::skip::skip;
 use super::super::run;
 use crate::temp::Temp;
 use flit_core::provider::{AccessEdit, Enclosed, FileOp, ModeEdit, Resolve};
@@ -76,7 +77,7 @@ fn a_group_of_the_user_is_set_and_reported_for_undo() {
     let n = unsafe { libc::getgroups(0, std::ptr::null_mut()) };
     let mut groups = vec![0 as libc::gid_t; n.max(0) as usize];
     unsafe { libc::getgroups(n, groups.as_mut_ptr()) };
-    let Some(&other) = groups.iter().find(|&&g| g != before) else { return };
+    let Some(&other) = groups.iter().find(|&&g| g != before) else { return skip("the user belongs to one group") };
     let (report, error) = performed(FileOp::SetAccess { items: vec![fp(&f)], edit: AccessEdit { group: Some(other), ..Default::default() } });
     assert_eq!(error, None);
     assert_eq!(std::fs::metadata(&f).unwrap().gid(), other);

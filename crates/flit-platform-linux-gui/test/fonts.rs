@@ -1,3 +1,4 @@
+use crate::skip::skip;
 use super::*;
 
 fn file(path: &[u8], index: u32) -> FontFile {
@@ -92,7 +93,7 @@ fn the_desktop_font_and_hinting_are_read_from_gnome_and_kde_settings() {
 fn an_unknown_desktop_font_falls_back_to_the_fontconfig_default() {
     assert_eq!(gnome_font_family("''"), None);
     assert_eq!(kde_font_family("[General]\nfixed=Hack,10\n"), None);
-    let Some(fc) = Fontconfig::load() else { return };
+    let Some(fc) = Fontconfig::load() else { return skip("Fontconfig is missing") };
     assert_eq!(fc.resolve(None, Some("No Such Font Family 4242")).ui, fc.resolve(None, None).ui);
 }
 
@@ -145,7 +146,7 @@ fn a_changed_gnome_key_is_combined_with_the_other_two() {
 
 #[test]
 fn fontconfig_reports_its_rendering_preferences() {
-    let Some(fc) = Fontconfig::load() else { return };
+    let Some(fc) = Fontconfig::load() else { return skip("Fontconfig is missing") };
     let p = fc.prefs(None);
     assert_ne!(p.antialias, Some(false), "fontconfig antialiases outline fonts by default: {p:?}");
 }

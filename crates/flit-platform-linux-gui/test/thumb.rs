@@ -1,3 +1,4 @@
+use crate::skip::skip;
 use super::*;
 use crate::temp::Temp;
 use std::time::Instant;
@@ -115,7 +116,7 @@ fn jpegs_decode_at_a_reduced_scale() {
     let t = Temp::new("thumb-jpeg");
     let src = t.path().join("p.jpg");
     if !convert(&["-size", "640x480", "gradient:red-blue", src.to_str().unwrap()]) {
-        return;
+        return skip("ImageMagick is missing");
     }
     let b = thumbnail(&src, 96, None).unwrap();
     assert_eq!((b.width, b.height), (96, 72));
@@ -154,7 +155,7 @@ fn an_embedded_exif_thumbnail_is_used_when_it_is_large_enough() {
     let t = Temp::new("thumb-exif");
     let (big, small) = (t.path().join("big.jpg"), t.path().join("small.jpg"));
     if !convert(&["-size", "800x600", "xc:red", big.to_str().unwrap()]) || !convert(&["-size", "160x120", "xc:blue", small.to_str().unwrap()]) {
-        return;
+        return skip("ImageMagick is missing");
     }
     for le in [true, false] {
         let joined = with_exif_thumbnail(&std::fs::read(&big).unwrap(), &std::fs::read(&small).unwrap(), le);
@@ -200,7 +201,7 @@ fn exif_orientation_turns_the_picture() {
     let t = Temp::new("orient");
     let plain = t.path().join("p.jpg");
     if !convert(&["-size", "64x32", "xc:red", plain.to_str().unwrap()]) {
-        return;
+        return skip("ImageMagick is missing");
     }
     let turned = with_orientation(&std::fs::read(&plain).unwrap(), 6);
     assert_eq!(orientation(&turned), 6);

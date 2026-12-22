@@ -1,3 +1,4 @@
+use crate::skip::skip;
 use super::*;
 use crate::temp::Temp;
 use std::time::{Duration, SystemTime};
@@ -49,7 +50,7 @@ fn the_open_with_menu_lists_apps_for_every_selected_file() {
     let entries = vec![entry("editor.desktop", EDITOR), entry("viewer.desktop", VIEWER)];
     let fp = |p: &Path| crate::xdg::fs_path(p).unwrap();
     if crate::mime::mime_of(b"png").is_none() {
-        return;
+        return skip("shared-mime-info is missing");
     }
     let (items, launches) = open_with(&[fp(&a), fp(&b)], &entries, &Assoc::default());
     assert_eq!(items.len(), 3, "the app, a separator and Other application");

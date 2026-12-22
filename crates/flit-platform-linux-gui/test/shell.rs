@@ -1,3 +1,4 @@
+use crate::skip::skip;
 use super::*;
 use crate::temp::Temp;
 use flit_core::provider::{Resolve, Template};
@@ -134,7 +135,7 @@ fn pdf_info_requests_page_sizes_without_box_details() {
 #[test]
 fn pdf_pages_are_loaded_at_their_own_crop_and_rotation() {
     if on_path(OsStr::new("pdfinfo")).is_none() || on_path(OsStr::new("pdftoppm")).is_none() {
-        return;
+        return skip("pdfinfo or pdftoppm is missing");
     }
     let temp = Temp::new("pdf-preview");
     let path = temp.path().join("mixed pages.pdf");

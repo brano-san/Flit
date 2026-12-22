@@ -55,6 +55,10 @@ pub mod xdg;
 mod temp;
 
 #[cfg(test)]
+#[path = "../../flit-platform-linux/test/skip.rs"]
+mod skip;
+
+#[cfg(test)]
 #[path = "../test/frame.rs"]
 mod frame;
 

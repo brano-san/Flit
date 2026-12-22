@@ -18,6 +18,10 @@ mod io_priority;
 #[path = "../test/temp.rs"]
 mod temp;
 
+#[cfg(test)]
+#[path = "../test/skip.rs"]
+mod skip;
+
 #[cfg(feature = "bench")]
 pub use inotify::workload::event_burst;
 #[cfg(feature = "bench")]
