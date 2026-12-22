@@ -13,6 +13,7 @@ mod archive;
 mod batch_rename;
 mod columns;
 mod details;
+mod entry;
 mod ops;
 mod ops_extra;
 mod search;

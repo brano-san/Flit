@@ -1106,9 +1106,15 @@ impl App {
             Column::Created => format::datetime_in(&mut s, e.created, self.utc_offset_min, &self.style),
             Column::Origin => s.push_str(&name::display(recycle::origin(l, i))),
             Column::Tag => self.tag_text(&mut s, e.tags),
-            Column::GitStatus | Column::GitMessage | Column::GitAuthor | Column::GitDate | Column::GitHash => self.git_text(&mut s, l.name(i), col),
+            Column::GitStatus | Column::GitMessage | Column::GitAuthor | Column::GitDate | Column::GitHash => {
+                if l.is_root(i) {
+                    self.git_text(&mut s, l.name(i), col)
+                }
+            }
             Column::ImageSize | Column::Duration | Column::Artist | Column::Version | Column::DateTaken | Column::CameraModel | Column::Album | Column::Title | Column::Authors | Column::Company | Column::Rating | Column::Comment | Column::PortableTags => {
-                self.shell_prop_text(&mut s, l.name(i), col)
+                if l.is_root(i) {
+                    self.shell_prop_text(&mut s, l.name(i), col)
+                }
             }
             Column::Type => return self.type_text(arena, l, i),
             Column::Size => {

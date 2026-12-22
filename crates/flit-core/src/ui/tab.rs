@@ -11,9 +11,7 @@ use crate::listing::{attr, DirChange, DirSnapshot, FsError, FsErrorKind, Listing
 use crate::location::{Location, ProviderId};
 use crate::name;
 use crate::nav::History;
-use crate::path::FsPath;
 use crate::provider::{GenToken, ProviderRequest, SnapshotSlot, TabId};
-use crate::recycle;
 use crate::sort::{CaseMode, GroupField, GroupSpec, SortField, SortKeys, SortSpec, ViewSpec};
 use crate::view::DirView;
 use std::collections::VecDeque;
@@ -462,25 +460,6 @@ impl Tab {
         Some(crate::nav::Restore::capped(select, focus, self.scroll, self.scroll_target))
     }
 
-    pub(super) fn entry_location(&self, i: u32) -> Option<Location> {
-        let l = self.view.as_ref()?.listing();
-        l.entries.get(i as usize)?;
-        if self.view_loc.path().is_network() {
-            if let Some(location) = super::network::network_entry(l.name(i)) {
-                return Some(location);
-            }
-        }
-        Some(match self.view_loc.is_recycle_bin() {
-            true => recycle::original(l, i).map_or_else(|| self.view_loc.clone(), Location::from_local),
-            false => self.entry_dir(i).join(l.name(i)),
-        })
-    }
-
-    pub(super) fn entry_dir(&self, i: u32) -> Location {
-        let folder = self.view.as_ref().filter(|_| library::is_library(self.view_loc.path())).and_then(|v| FsPath::parse_exact(library::folder(v.listing(), i)));
-        folder.map_or_else(|| self.view_loc.clone(), Location::from_local)
-    }
-
     pub(super) fn selection(&self) -> Vec<u32> {
         let Some(v) = &self.view else { return Vec::new() };
         let mut sel: Vec<u32> = v.selected().collect();
@@ -560,6 +539,7 @@ impl Tab {
             .map(|&i| {
                 let mut rel = Vec::new();
                 crate::view::rel_path(l, i, v.separator(), &mut rel);
+                rel.iter_mut().filter(|b| **b == 0).for_each(|b| *b = b'/');
                 (i, rel)
             })
             .collect()

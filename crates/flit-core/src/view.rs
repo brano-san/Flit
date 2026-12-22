@@ -1,6 +1,6 @@
 use crate::filter::NameFilter;
 use crate::hash::{self, FxHashMap, FxHashSet, FxHasher};
-use crate::listing::{attr, reserve_change, ChangeKind, DirChange, DirSnapshot, DirStats, Label, Listing, PropKey};
+use crate::listing::{attr, reserve_change, ChangeKind, DirChange, DirSnapshot, DirStats, EntryKey, Label, Listing, PropKey};
 use crate::path::PathKind;
 use crate::sort::{self, GroupField, ViewSpec};
 use std::hash::Hasher;
@@ -307,7 +307,11 @@ impl DirView {
     }
 
     pub fn separator(&self) -> u8 {
-        separator(self.snap.path.kind())
+        let l = &self.snap.listing;
+        match self.snap.path.kind() {
+            PathKind::Computer if !l.is_empty() && l.name(0).starts_with(b"/") => 0,
+            kind => separator(kind),
+        }
     }
 
     pub fn depth(&self, i: u32) -> usize {
@@ -560,6 +564,33 @@ impl DirView {
         let l = &self.snap.listing;
         let names = self.names.get_or_insert_with(|| NameIndex::new(l));
         names.first.find(hash::hash(name), |&i| l.name(i) == name).copied()
+    }
+
+    pub fn locate(&self, keys: &[EntryKey]) -> Vec<Option<u32>> {
+        let l = self.listing();
+        let mut found = vec![None; keys.len()];
+        let mut wanted = FxHashMap::<&[u8], smallvec::SmallVec<[usize; 1]>>::default();
+        for (k, key) in keys.iter().enumerate() {
+            wanted.entry(&key.name).or_default().push(k);
+        }
+        for i in 0..l.len() as u32 {
+            if wanted.is_empty() {
+                break;
+            }
+            let name = l.name(i);
+            let Some(open) = wanted.get_mut(name) else { continue };
+            open.retain(|k| {
+                let hit = keys[*k].names(l, i) && self.is_visible(i);
+                if hit {
+                    found[*k] = Some(i);
+                }
+                !hit
+            });
+            if open.is_empty() {
+                wanted.remove(name);
+            }
+        }
+        found
     }
 
     pub(crate) fn is_visible(&self, i: u32) -> bool {

@@ -103,6 +103,26 @@ impl DirStats {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct EntryKey {
+    pub scope: Vec<u8>,
+    pub name: Vec<u8>,
+}
+
+impl EntryKey {
+    pub fn root(name: Vec<u8>) -> Self {
+        Self { scope: Vec::new(), name }
+    }
+
+    pub fn is_nested(&self) -> bool {
+        !self.scope.is_empty()
+    }
+
+    pub fn names(&self, l: &Listing, i: u32) -> bool {
+        l.name(i) == self.name && if self.scope.is_empty() { l.folder(i).is_empty() } else { l.scope(i) == self.scope }
+    }
+}
+
 #[derive(Clone, Default, Debug)]
 pub struct Listing {
     pub names: Vec<u8>,
@@ -173,7 +193,7 @@ pub fn version_number(s: &str) -> Option<u64> {
 
 impl Listing {
     pub fn git_hash(&self, i: u32) -> &str {
-        self.git.as_ref().and_then(|g| g.commits.get(self.name(i))).map_or("", |c| c.short_hash.as_str())
+        self.git.as_ref().filter(|_| self.is_root(i)).and_then(|g| g.commits.get(self.name(i))).map_or("", |c| c.short_hash.as_str())
     }
 
     pub fn labeled(&self, i: u32) -> Option<&str> {
@@ -231,6 +251,22 @@ impl Listing {
         } else {
             &[]
         }
+    }
+
+    pub fn is_root(&self, i: u32) -> bool {
+        self.entries[i as usize].attrs & attr::NESTED == 0
+    }
+
+    pub fn scope(&self, i: u32) -> &[u8] {
+        if self.entries[i as usize].attrs & attr::VOLUME != 0 {
+            &[]
+        } else {
+            self.tail(i)
+        }
+    }
+
+    pub fn key(&self, i: u32) -> EntryKey {
+        EntryKey { scope: self.scope(i).to_vec(), name: self.name(i).to_vec() }
     }
 
     pub fn stats(&self, i: u32) -> Option<DirStats> {

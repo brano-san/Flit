@@ -1,3 +1,4 @@
+use super::entry::branch;
 use super::tab::TreeFold;
 use super::{App, Effect, Focus, LayoutMode, Tab};
 use crate::hash::{hash, FxHashMap, FxHashSet};
@@ -58,7 +59,7 @@ impl Tab {
         }
     }
 
-    fn open_branch(&mut self, rel: Vec<u8>) {
+    pub(super) fn open_branch(&mut self, rel: Vec<u8>) {
         self.edit_open_paths(|paths| paths.insert(rel));
     }
 
@@ -358,8 +359,11 @@ impl App {
         let mut stack: Vec<_> = roots.into_iter().rev().map(|rel| (rel, mode != Expansion::Children)).collect();
         while let Some((rel, open)) = stack.pop() {
             if open && !deep && !t.tree.loaded.contains(&rel) {
-                t.open_branch(rel.clone());
-                requests.push(rel);
+                let folder = t.view.as_ref().map_or_else(|| Some(t.view_loc.join(&rel)), |v| branch(v.listing(), &t.view_loc, &rel));
+                if let Some(folder) = folder {
+                    t.open_branch(rel.clone());
+                    requests.push((rel, folder));
+                }
                 continue;
             }
             if let Some((snap, sep)) = &snap {
@@ -393,16 +397,15 @@ impl App {
         if requests.is_empty() {
             return;
         }
-        let mut wanted: FxHashSet<_> = requests.iter().map(Vec::as_slice).collect();
+        let mut wanted: FxHashSet<_> = requests.iter().map(|(rel, _)| rel.as_slice()).collect();
         for probe in &mut t.tree.probes {
             if wanted.remove(probe.rel.as_slice()) {
                 probe.all |= all;
             }
         }
-        for rel in requests.iter().filter(|r| wanted.remove(r.as_slice())) {
+        for (rel, loc) in requests.iter().filter(|(rel, _)| wanted.remove(rel.as_slice())) {
             let gen = self.gen();
             let t = self.tab_mut();
-            let loc = t.view_loc.join(rel);
             let probe = Probe { rel: rel.clone(), gen, slot: Arc::default(), cancel: GenToken::default(), all };
             probe.cancel.set(gen);
             let mut view = t.view_spec;

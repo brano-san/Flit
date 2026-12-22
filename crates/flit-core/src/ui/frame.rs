@@ -660,7 +660,7 @@ impl App {
                 let corner = !mode.rows();
                 let replaces = boxed && !corner;
                 let name = listing.name(i);
-                let faded = e.attrs & attr::HIDDEN != 0 || (self.caps.unix_paths && name.starts_with(b".")) || cut.is_some_and(|c| c.contains(name));
+                let faded = e.attrs & attr::HIDDEN != 0 || (self.caps.unix_paths && name.starts_with(b".")) || cut.is_some_and(|c| c.contains(&listing.key(i)));
                 images.draw(g, t, row, i, p.icon, (!replaces).then_some(if faded { 0x70 } else { 0xFF }));
                 if boxed {
                     let from = g.dl.instances.len();
@@ -680,7 +680,7 @@ impl App {
                     (false, true) => t.text_dim,
                     (false, false) => t.name_ink(e.attrs),
                 };
-                if let Some(st) = tab.git_status(name) {
+                if let Some(st) = tab.git_status(name).filter(|_| listing.is_root(i)) {
                     let ir = p.icon;
                     let d = (ir.h * 0.42).max(self.cs(9.0)).round();
                     let br = Rect::new(ir.right() - d * 0.8, ir.bottom() - d * 0.8, d, d);
@@ -790,22 +790,18 @@ impl ListImages<'_> {
         let icon_px = app.layout.icon;
         let name = listing.name(i);
         let e = listing.entries[i as usize];
-        let row_dir = if self.in_library {
-            FsPath::parse_exact(crate::library::folder(listing, i))
-        } else if e.attrs & attr::NESTED != 0 {
-            self.shell_dir.as_ref().map(|d| d.join(listing.folder(i)))
-        } else {
-            None
-        };
+        let row_dir = if self.in_library || !listing.is_root(i) { self.tab.entry_dir(i).and_then(|d| d.to_windows()) } else { None };
         let dir = row_dir.as_ref().or(self.shell_dir.as_ref());
         let dir_key = if self.in_bin { recycle::origin(listing, i) } else { dir.map_or(&b""[..], |d| d.as_bytes()) };
         let (key, kind) = icon_key(name, listing.ext(i), &e, icon_px as u32, dir_key, app.icon_epoch);
         app.file_icons.see(key, kind);
         let thumb = self.thumb_size.filter(|_| !e.is_dir() && has_thumbnail(listing.ext(i))).map(|size| (hash::hash(&("thumb", dir_key, name, e.modified, e.size, size)), size));
         let thumbed = thumb.is_some_and(|(k, _)| alpha.is_some_and(|a| g.thumb(k, ir, a)));
-        if let (Some((k, size)), false, Some(d)) = (thumb, thumbed, dir) {
+        if let (Some((k, size)), false) = (thumb, thumbed) {
             if !app.thumbs.contains_key(&k) && !self.requests.thumbnails.iter().any(|r| r.key == k) {
-                self.requests.thumbnails.push(IconRequest { key: k, kind: IconKind::Thumbnail, path: d.join(name), size, gen: self.tab.gen, row: row as u32 });
+                if let Some(path) = self.tab.entry_windows(i) {
+                    self.requests.thumbnails.push(IconRequest { key: k, kind: IconKind::Thumbnail, path, size, gen: self.tab.gen, row: row as u32 });
+                }
             }
         }
         let Some(alpha) = alpha else { return };
@@ -817,7 +813,7 @@ impl ListImages<'_> {
             let path = match (wanted, self.in_bin) {
                 (false, _) => None,
                 (true, true) => recycle::recycled(listing, i),
-                (true, false) => row_dir.as_ref().map_or_else(|| self.tab.view_loc.join(name).to_windows(), |d| Some(d.join(name))),
+                (true, false) => self.tab.entry_windows(i),
             };
             if let Some(path) = path {
                 self.requests.icons.push(IconRequest { key, kind, path, size: icon_px as u32, gen: self.tab.gen, row: row as u32 });

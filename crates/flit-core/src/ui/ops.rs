@@ -2,6 +2,7 @@ mod rename;
 mod drag;
 
 use super::edit::{EditAction, Grab, LineEdit};
+use super::entry::{key_under, Entries};
 use super::menu::{Cmd, Mark};
 use super::palette::{Palette, Pick};
 use super::sidebar::Section;
@@ -11,7 +12,7 @@ use crate::library;
 use crate::hash::FxHashSet;
 use crate::open::OpenTarget;
 use crate::input::{CursorIcon, Event, Key, Mods, MouseButton};
-use crate::listing::{attr, ChangeKind, DirChange};
+use crate::listing::{attr, ChangeKind, DirChange, EntryKey};
 use crate::location::{Location, ProviderId};
 use crate::i18n::{P, S};
 use crate::path::{FsPath, PathKind};
@@ -147,6 +148,9 @@ fn selected_directory(dir: &FsPath, listing: &crate::listing::Listing, items: &[
         if selected.is_empty() {
             break;
         }
+        if entry.attrs & attr::NESTED != 0 {
+            continue;
+        }
         let name = listing.name(i as u32);
         let key = if sensitive {
             name
@@ -182,7 +186,7 @@ struct Slow {
 
 struct Cut {
     dir: Location,
-    names: FxHashSet<Vec<u8>>,
+    names: FxHashSet<EntryKey>,
     seq: Option<u32>,
 }
 
@@ -356,8 +360,9 @@ pub fn windows_names(dir: &FsPath, drives: &[super::Drive]) -> bool {
     mount.is_some_and(|d| WINDOWS_FS.iter().any(|f| d.file_system.eq_ignore_ascii_case(f)) || d.remote.as_deref().is_some_and(|r| r.starts_with("smb-share:")))
 }
 
-fn selected_paths(l: &crate::listing::Listing, dir: &FsPath, items: &[u32], focus: Option<u32>) -> (Vec<FsPath>, Option<FsPath>) {
-    let path = |i: u32| (l.entries[i as usize].attrs & attr::STREAM == 0).then(|| dir.join(l.name(i)));
+fn selected_paths(l: &crate::listing::Listing, at: &Location, items: &[u32], focus: Option<u32>) -> (Vec<FsPath>, Option<FsPath>) {
+    let mut entries = Entries::new(l, at);
+    let mut path = |i: u32| if l.entries[i as usize].attrs & attr::STREAM == 0 { entries.windows(i) } else { None };
     let paths = items.iter().map(|&i| path(i)).collect::<Option<Vec<_>>>().unwrap_or_default();
     (paths, focus.and_then(path))
 }
@@ -603,14 +608,9 @@ impl App {
         if t.view.as_ref().is_some_and(|v| items.iter().any(|&i| v.listing().entries[i as usize].attrs & attr::STREAM != 0)) {
             return Err(STREAMS_VIEW_ONLY.t());
         }
-        let plain = match (&t.view, &t.view_loc) {
-            (Some(v), Location::Local(dir)) if !t.view_loc.is_recycle_bin() && !library::is_library(dir) && !matches!(dir.kind(), PathKind::Home | PathKind::Computer) => Some((v.listing(), dir)),
-            _ => None,
-        };
-        match plain {
-            Some((l, dir)) => Ok(items.iter().map(|&i| dir.join(l.name(i))).collect()),
-            None => items.iter().map(|&i| t.entry_location(i)?.to_windows()).collect::<Option<Vec<_>>>().ok_or(S::UiOpsNamesNotShell.t()),
-        }
+        let Some(v) = &t.view else { return Ok(Vec::new()) };
+        let mut entries = Entries::new(v.listing(), &t.view_loc);
+        items.iter().map(|&i| entries.windows(i)).collect::<Option<Vec<_>>>().ok_or(S::UiOpsNamesNotShell.t())
     }
 
     pub fn selection_key(&self) -> (TabId, u64, u64, Option<u32>) {
@@ -621,21 +621,15 @@ impl App {
 
     pub fn selection_source(&self) -> std::sync::Arc<dyn Fn() -> (Vec<FsPath>, Option<FsPath>) + Send + Sync> {
         let t = self.tab();
-        let plain = match (&t.view, &t.view_loc) {
-            (Some(v), Location::Local(dir)) if !self.in_bin() && !library::is_library(dir) && !matches!(dir.kind(), PathKind::Home | PathKind::Computer) => Some((v.snap().clone(), dir.clone(), v.focus)),
-            _ => None,
-        };
-        let Some((snap, dir, focus)) = plain else {
-            let picked = self.selection_paths();
-            return std::sync::Arc::new(move || picked.clone());
-        };
+        let Some(v) = t.view.as_ref().filter(|_| !self.in_bin()) else { return std::sync::Arc::new(Default::default) };
+        let (snap, at, focus) = (v.snap().clone(), t.view_loc.clone(), v.focus);
         const RESOLVED_NOW: usize = 4096;
         let items = self.selected_items();
         if items.len() <= RESOLVED_NOW {
-            let picked = selected_paths(&snap.listing, &dir, &items, focus);
+            let picked = selected_paths(&snap.listing, &at, &items, focus);
             return std::sync::Arc::new(move || picked.clone());
         }
-        std::sync::Arc::new(move || selected_paths(&snap.listing, &dir, &items, focus))
+        std::sync::Arc::new(move || selected_paths(&snap.listing, &at, &items, focus))
     }
 
     pub fn selection_paths(&self) -> (Vec<FsPath>, Option<FsPath>) {
@@ -903,7 +897,7 @@ impl App {
         match paths {
             Ok(paths) => {
                 let t = self.tab();
-                self.ops.cut = t.view.as_ref().filter(|_| cut).map(|v| Cut { dir: t.view_loc.clone(), names: items.iter().map(|&i| v.listing().name(i).to_vec()).collect(), seq: None });
+                self.ops.cut = t.view.as_ref().filter(|_| cut).map(|v| Cut { dir: t.view_loc.clone(), names: items.iter().map(|&i| v.listing().key(i)).collect(), seq: None });
                 self.effects.push(Effect::SetClipboardFiles { paths, cut });
                 self.dirty = true;
             }
@@ -931,12 +925,12 @@ impl App {
         }
     }
 
-    pub(super) fn cut_names(&self) -> Option<&FxHashSet<Vec<u8>>> {
+    pub(super) fn cut_names(&self) -> Option<&FxHashSet<EntryKey>> {
         self.ops.cut.as_ref().filter(|c| c.dir == self.tab().view_loc).map(|c| &c.names)
     }
 
     pub fn is_cut(&self, name: &[u8]) -> bool {
-        self.cut_names().is_some_and(|n| n.contains(name))
+        self.cut_names().is_some_and(|n| n.contains(&EntryKey::root(name.to_vec())))
     }
 
     pub fn copy_selection(&mut self) {
@@ -1026,7 +1020,7 @@ impl App {
         let taken: FxHashSet<Vec<u8>> = match &self.tab().view {
             Some(v) => {
                 let l = v.listing();
-                (0..l.len() as u32).filter(|&i| l.entries[i as usize].attrs & attr::DELETED == 0).map(|i| l.name(i).to_ascii_lowercase()).filter(|n| n.starts_with(&prefix)).collect()
+                (0..l.len() as u32).filter(|&i| l.entries[i as usize].attrs & (attr::DELETED | attr::NESTED) == 0).map(|i| l.name(i).to_ascii_lowercase()).filter(|n| n.starts_with(&prefix)).collect()
             }
             None => FxHashSet::default(),
         };
