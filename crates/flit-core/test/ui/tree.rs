@@ -6,6 +6,8 @@ use crate::sort::{self, CaseMode, SortKeys, ViewSpec};
 use crate::text::tests::Mono;
 use crate::text::Gfx;
 use crate::ui::layouts::ZOOM_TREE;
+use crate::path::FsPath;
+use crate::provider::FileOp;
 use crate::ui::Persisted;
 use std::time::{Duration, Instant};
 
@@ -552,4 +554,276 @@ fn recursive_open_traverses_a_deep_loaded_tree_without_listing_it_again() {
     assert!(app.tab().tree.probes.is_empty());
     app.tree_close(true);
     assert_eq!(app.shown_rows(), 1);
+}
+
+fn partial(app: &mut App, top: &[&str], done: bool) {
+    let t = app.tab();
+    let mut snap = snapshot(t.gen, t.location(), t.view_spec, top, &[]);
+    snap.done = done;
+    t.slot.publish(Arc::new(snap));
+    app.poll();
+    frame(app);
+}
+
+fn rescan(app: &mut App) {
+    let (tab, gen) = (app.tab().id, app.tab().gen);
+    app.on_provider_event(crate::provider::ProviderEvent::Rescan { tab, gen }, Instant::now());
+}
+
+fn changes(app: &mut App, name: &str, kinds: Vec<crate::listing::ChangeKind>) {
+    use crate::listing::{DirChange, Label};
+    let (tab, gen) = (app.tab().id, app.tab().gen);
+    let changes = kinds.into_iter().map(|kind| DirChange { label: Label::Keep, kind, name: name.as_bytes().to_vec(), meta: Some(meta(!name.contains('.'))) }).collect();
+    app.on_provider_event(crate::provider::ProviderEvent::Changes { tab, gen, changes }, Instant::now());
+    frame(app);
+}
+
+fn picked(app: &App) -> Vec<String> {
+    let v = app.tab().view.as_ref().unwrap();
+    v.selected().map(|i| [v.listing().folder(i), v.listing().name(i)].map(String::from_utf8_lossy).join("/")).collect()
+}
+
+fn pick_nested(app: &mut App, folder: &str, name: &str) {
+    let v = app.tab_mut().view.as_mut().unwrap();
+    let i = (0..v.listing().len() as u32).find(|&i| v.is_visible(i) && v.listing().folder(i) == folder.as_bytes() && v.listing().name(i) == name.as_bytes()).unwrap();
+    v.clear_selection();
+    v.set_selected(i, true);
+    v.focus = Some(i);
+}
+
+fn expanded(children: &[&str]) -> App {
+    let mut app = tree_app();
+    focus(&mut app, "alpha");
+    key(&mut app, Key::Right, false);
+    answer_probes(&mut app, &[("alpha", children)]);
+    app
+}
+
+fn start(app: &mut App, op: FileOp) -> crate::provider::OpId {
+    app.drain_effects().for_each(drop);
+    app.start_confirmed(crate::location::ProviderId::Local, op);
+    app.drain_effects().find_map(|e| if let Effect::Provider { req: ProviderRequest::Op { id, .. }, .. } = e { Some(id) } else { None }).unwrap()
+}
+
+fn finish(app: &mut App, id: crate::provider::OpId, op: FileOp, items: &[(&str, &str)]) {
+    let items = items.iter().map(|(a, b)| (FsPath::parse(a).unwrap(), FsPath::parse(b).unwrap())).collect();
+    let tab = app.tab().id;
+    app.on_provider_event(crate::provider::ProviderEvent::OpDone { tab, id, error: None, report: Some(crate::provider::OpReport::new(op, items)) }, Instant::now());
+    frame(app);
+}
+
+#[test]
+fn a_folder_opened_while_the_listing_streams_keeps_its_children_when_it_ends() {
+    let mut app = tree_app();
+    rescan(&mut app);
+    partial(&mut app, &["alpha", "z.txt"], false);
+    focus(&mut app, "alpha");
+    key(&mut app, Key::Right, false);
+    answer_probes(&mut app, &[("alpha", &["child.txt"])]);
+    partial(&mut app, &["alpha", "z.txt", "other.txt"], true);
+    answer_probes(&mut app, &[("alpha", &["child.txt"])]);
+    assert_eq!(rows(&app), ["alpha", "child.txt", "other.txt", "z.txt"]);
+    assert_eq!(picked(&app), ["/alpha"]);
+}
+
+#[test]
+fn a_tree_reloaded_in_the_background_lists_its_open_folders_when_shown() {
+    let mut app = expanded(&["child.txt"]);
+    app.run_action("tab.new", Instant::now());
+    frame(&mut app);
+    let (tab, gen) = (app.tabs.items[0].id, app.tabs.items[0].gen);
+    app.on_provider_event(crate::provider::ProviderEvent::Rescan { tab, gen }, Instant::now());
+    let t = &app.tabs.items[0];
+    t.slot.publish(Arc::new(snapshot(t.gen, t.location(), t.view_spec, &["alpha", "beta", "z.txt"], &[])));
+    app.poll();
+    app.select_tab(0);
+    answer_probes(&mut app, &[("alpha", &["child.txt"])]);
+    assert_eq!(rows(&app), ["alpha", "child.txt", "beta", "z.txt"]);
+}
+
+#[test]
+fn a_removed_folder_takes_its_rows_and_a_new_one_with_that_name_starts_closed() {
+    use crate::listing::ChangeKind::{Added, Removed};
+    let mut app = expanded(&["old.txt"]);
+    changes(&mut app, "alpha", vec![Removed]);
+    assert_eq!(rows(&app), ["beta", "z.txt"]);
+    changes(&mut app, "alpha", vec![Added]);
+    assert_eq!(rows(&app), ["alpha", "beta", "z.txt"]);
+    focus(&mut app, "alpha");
+    key(&mut app, Key::Right, false);
+    answer_probes(&mut app, &[("alpha", &["new.txt"])]);
+    assert_eq!(rows(&app), ["alpha", "new.txt", "beta", "z.txt"]);
+}
+
+#[test]
+fn a_folder_with_a_longer_name_survives_the_removal_of_its_prefix() {
+    let mut app = app();
+    deliver(&mut app, &["alpha", "alphabet"], &[]);
+    app.run_action("view.layout.tree", Instant::now());
+    resort(&mut app);
+    app.run_action("select.all", Instant::now());
+    app.tree_open(false);
+    answer_probes(&mut app, &[("alpha", &["a.txt"]), ("alphabet", &["b.txt"])]);
+    changes(&mut app, "alpha", vec![crate::listing::ChangeKind::Removed]);
+    assert_eq!(rows(&app), ["alphabet", "b.txt"]);
+}
+
+#[test]
+fn a_reload_returns_the_selection_to_the_nested_row_and_not_to_its_namesake() {
+    let mut app = app();
+    deliver(&mut app, &["alpha", "same.txt"], &[]);
+    app.run_action("view.layout.tree", Instant::now());
+    resort(&mut app);
+    focus(&mut app, "alpha");
+    key(&mut app, Key::Right, false);
+    answer_probes(&mut app, &[("alpha", &["same.txt"])]);
+    pick_nested(&mut app, "alpha", "same.txt");
+    rescan(&mut app);
+    deliver(&mut app, &["alpha", "same.txt"], &[]);
+    assert_eq!(picked(&app), [""; 0], "the root namesake is not taken for it");
+    rescan(&mut app);
+    deliver(&mut app, &["alpha", "same.txt"], &[]);
+    answer_probes(&mut app, &[("alpha", &["same.txt"])]);
+    assert_eq!(picked(&app), ["alpha/same.txt"], "a second reload before the folder arrived keeps it too");
+    let v = app.tab().view.as_ref().unwrap();
+    assert_eq!(v.focus, v.selected().next());
+}
+
+#[test]
+fn a_choice_made_while_a_nested_selection_returns_wins() {
+    let mut app = expanded(&["child.txt"]);
+    pick_nested(&mut app, "alpha", "child.txt");
+    rescan(&mut app);
+    deliver(&mut app, &["alpha", "beta", "z.txt"], &[]);
+    focus(&mut app, "beta");
+    answer_probes(&mut app, &[("alpha", &["child.txt"])]);
+    assert_eq!(picked(&app), ["/beta"]);
+}
+
+#[test]
+fn a_selection_survives_a_second_reload_before_the_first_one_ends() {
+    let mut app = app();
+    deliver(&mut app, &["a.txt", "b.txt", "c.txt"], &[]);
+    focus(&mut app, "c.txt");
+    rescan(&mut app);
+    partial(&mut app, &["a.txt"], false);
+    rescan(&mut app);
+    deliver(&mut app, &["a.txt", "b.txt", "c.txt"], &[]);
+    assert_eq!(picked(&app), ["/c.txt"]);
+    app.run_action("nav.up", Instant::now());
+    rescan(&mut app);
+    deliver(&mut app, &["Work", "Other"], &[]);
+    assert_eq!(picked(&app), ["/Work"], "the folder left by Up is still selected");
+}
+
+#[test]
+fn a_choice_made_while_a_reload_streams_wins_over_the_old_selection() {
+    let mut app = app();
+    let all = ["a.txt", "b.txt", "c.txt"];
+    deliver(&mut app, &all, &[]);
+    focus(&mut app, "c.txt");
+    rescan(&mut app);
+    partial(&mut app, &all[..2], false);
+    focus(&mut app, "a.txt");
+    partial(&mut app, &all, true);
+    assert_eq!(picked(&app), ["/a.txt"]);
+    rescan(&mut app);
+    focus(&mut app, "b.txt");
+    deliver(&mut app, &all, &[]);
+    assert_eq!(picked(&app), ["/b.txt"], "also when it was made in the old listing");
+}
+
+#[test]
+fn rows_with_equal_names_have_their_own_accessible_elements() {
+    let mut app = tree_app();
+    deliver(&mut app, &["alpha", "beta"], &[]);
+    app.run_action("select.all", Instant::now());
+    app.tree_open(false);
+    answer_probes(&mut app, &[("alpha", &["same.txt"]), ("beta", &["same.txt"])]);
+    let ids: Vec<u64> = app.accessibility().nodes.iter().filter(|n| n.name == "same.txt").map(|n| n.id).collect();
+    assert_eq!(ids.len(), 2);
+    assert_ne!(ids[0], ids[1]);
+    app.on_event(&Event::A11ySelect(ids[1]), Instant::now());
+    assert_eq!(picked(&app), ["beta/same.txt"]);
+}
+
+#[test]
+fn an_accessible_row_that_moved_is_not_taken_for_another() {
+    let mut app = app();
+    deliver(&mut app, &["a.txt", "b.txt"], &[]);
+    let id = app.accessibility().nodes.iter().find(|n| n.name == "a.txt").unwrap().id;
+    let t = app.tab();
+    t.slot.publish(Arc::new(snapshot(t.gen, t.location(), t.view_spec, &["0.txt", "a.txt", "b.txt"], &[])));
+    app.poll();
+    app.on_event(&Event::A11ySelect(id), Instant::now());
+    assert!(!picked(&app).contains(&"/0.txt".to_owned()));
+}
+
+#[test]
+fn a_deleted_nested_file_leaves_the_tree_and_its_neighbour_is_selected() {
+    let mut app = expanded(&["a.txt", "b.txt", "c.txt"]);
+    pick_nested(&mut app, "alpha", "b.txt");
+    let op = FileOp::Trash(vec![FsPath::parse(r"C:\Work\alpha\b.txt").unwrap()]);
+    let id = start(&mut app, op.clone());
+    finish(&mut app, id, op, &[(r"C:\Work\alpha\b.txt", r"C:\Work\alpha\b.txt")]);
+    assert_eq!(rows(&app), ["alpha", "a.txt", "c.txt", "beta", "z.txt"]);
+    assert_eq!(picked(&app), ["alpha/c.txt"]);
+}
+
+#[test]
+fn a_deleted_file_in_a_closed_loaded_folder_does_not_return_with_it() {
+    let mut app = expanded(&["a.txt", "b.txt"]);
+    focus(&mut app, "alpha");
+    key(&mut app, Key::Left, false);
+    let op = FileOp::Delete(vec![FsPath::parse(r"C:\Work\alpha\b.txt").unwrap()]);
+    let id = start(&mut app, op.clone());
+    finish(&mut app, id, op, &[(r"C:\Work\alpha\b.txt", r"C:\Work\alpha\b.txt")]);
+    focus(&mut app, "alpha");
+    key(&mut app, Key::Right, false);
+    assert_eq!(rows(&app), ["alpha", "a.txt", "beta", "z.txt"]);
+}
+
+#[test]
+fn a_renamed_nested_file_stays_selected_under_its_new_name_without_a_reload() {
+    let mut app = expanded(&["a.txt", "b.txt"]);
+    pick_nested(&mut app, "alpha", "a.txt");
+    let gen = app.tab().gen;
+    let op = FileOp::Rename { item: FsPath::parse(r"C:\Work\alpha\a.txt").unwrap(), name: b"q.txt".to_vec() };
+    let id = start(&mut app, op.clone());
+    finish(&mut app, id, op, &[(r"C:\Work\alpha\a.txt", r"C:\Work\alpha\q.txt")]);
+    assert_eq!(rows(&app), ["alpha", "b.txt", "q.txt", "beta", "z.txt"]);
+    assert_eq!(picked(&app), ["alpha/q.txt"]);
+    assert_eq!(app.tab().gen, gen);
+}
+
+#[test]
+fn files_copied_into_a_loaded_folder_reload_the_tree_once() {
+    let mut app = expanded(&["a.txt"]);
+    let listed = |app: &mut App| app.drain_effects().filter(|e| matches!(e, Effect::Provider { req: ProviderRequest::List { path, .. }, .. } if path.as_bytes().ends_with(b"Work"))).count();
+    let op = FileOp::Copy { items: vec![FsPath::parse(r"C:\Work\z.txt").unwrap()], dest: FsPath::parse(r"C:\Work\alpha").unwrap() };
+    let id = start(&mut app, op.clone());
+    finish(&mut app, id, op.clone(), &[(r"C:\Work\z.txt", r"C:\Work\alpha\z.txt")]);
+    assert_eq!(listed(&mut app), 1);
+    deliver(&mut app, &["alpha", "beta", "z.txt"], &[]);
+    answer_probes(&mut app, &[("alpha", &["a.txt", "z.txt"])]);
+    assert_eq!(rows(&app), ["alpha", "a.txt", "z.txt", "beta", "z.txt"]);
+    let gen = app.tab().gen;
+    let id = start(&mut app, op.clone());
+    finish(&mut app, id, op, &[(r"C:\Work\z.txt", r"C:\Work\beta\z.txt")]);
+    assert_eq!(app.tab().gen, gen, "a folder never opened needs nothing");
+}
+
+#[test]
+fn a_probe_answered_after_a_recursive_listing_adds_no_second_rows() {
+    let mut app = tree_app();
+    focus(&mut app, "alpha");
+    key(&mut app, Key::Right, false);
+    let probe = (app.tab().tree.probes[0].gen, app.tab().tree.probes[0].slot.clone());
+    app.toggle_subfolders();
+    deliver(&mut app, &["alpha", "z.txt"], &[("alpha", "child.txt")]);
+    let place = app.tab().location().clone();
+    probe.1.publish(Arc::new(snapshot(probe.0, &place, ViewSpec::default(), &["child.txt"], &[])));
+    app.poll();
+    frame(&mut app);
+    assert_eq!(rows(&app), ["alpha", "child.txt", "z.txt"]);
 }

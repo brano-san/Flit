@@ -432,6 +432,7 @@ impl App {
         if self.tab().gen == 0 {
             self.load_tab(self.tabs.cur, None, Instant::now());
         }
+        self.reopen_tree(self.tabs.cur);
         self.wake_panels();
     }
 

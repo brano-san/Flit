@@ -1,5 +1,5 @@
 use super::columns::Pane;
-use super::tree::TreeState;
+use super::tree::{Awaited, TreeState};
 use crate::hash::FxHashSet;
 use super::field::Field;
 use super::details::Columns;
@@ -7,7 +7,7 @@ use super::layouts::{LayoutMode, Sizes};
 use super::{Effect, LoadStats};
 use crate::input::Mods;
 use crate::library;
-use crate::listing::{attr, DirChange, DirSnapshot, FsError, FsErrorKind, Listing, NOT_RESPONDING_CODE, NO_NETWORK_BROWSER_CODE};
+use crate::listing::{attr, ChangeKind, DirChange, DirSnapshot, EntryKey, FsError, FsErrorKind, Listing, NOT_RESPONDING_CODE, NO_NETWORK_BROWSER_CODE};
 use crate::location::{Location, ProviderId};
 use crate::name;
 use crate::nav::History;
@@ -25,13 +25,21 @@ pub(super) const SUBFOLDERS_MARK: &str = " [...]";
 pub(super) struct Loading {
     pub gen: u64,
     pub since: Instant,
-    pub select: Option<Vec<u8>>,
+    pub select: Option<EntryKey>,
     pub restore: Option<crate::nav::Restore>,
     scanned: u32,
     pub note: Option<String>,
     pub properties: bool,
     retries: usize,
     pub retry_at: Option<Instant>,
+    intent: u64,
+    scroll: f32,
+}
+
+pub(super) struct Kept {
+    pub select: Option<EntryKey>,
+    pub restore: Option<crate::nav::Restore>,
+    pub properties: bool,
 }
 
 pub(super) type UndoBar = (usize, Instant);
@@ -197,7 +205,7 @@ impl Tab {
         s
     }
 
-    pub(super) fn load(&mut self, gen: u64, select: Option<Vec<u8>>, restore: Option<crate::nav::Restore>, case: CaseMode, now: Instant, fx: &mut Vec<Effect>) {
+    pub(super) fn load(&mut self, gen: u64, select: Option<EntryKey>, restore: Option<crate::nav::Restore>, case: CaseMode, now: Instant, fx: &mut Vec<Effect>) {
         self.gen = gen;
         self.picture_scan = None;
         self.network_listing = false;
@@ -215,6 +223,7 @@ impl Tab {
             self.hidden_types.clear();
         }
         self.tree.drop_probes();
+        self.tree.awaited = None;
         if self.view_spec.sort.field == SortField::Origin && !loc.is_recycle_bin() {
             self.view_spec.sort = SortSpec::default();
         }
@@ -226,7 +235,8 @@ impl Tab {
             fx.push(Effect::Provider { provider: old, req: ProviderRequest::Watch { tab: self.id, gen, path: None } });
         }
         self.watching = Some(provider.clone());
-        self.loading = Some(Loading { gen, since: now, select, restore, scanned: 0, note: None, properties: false, retries: 0, retry_at: None });
+        let intent = self.view.as_ref().map_or(0, DirView::intent);
+        self.loading = Some(Loading { gen, since: now, select, restore, scanned: 0, note: None, properties: false, retries: 0, retry_at: None, intent, scroll: self.scroll_target });
         self.pending_diffs.clear();
         self.status = None;
         self.live_off = None;
@@ -320,10 +330,20 @@ impl Tab {
         let done = snap.done;
         let stale_view = snap.view != self.view_spec || self.view_spec.sort.field == crate::sort::SortField::GitHash;
         match &mut self.view {
-            Some(v) if v.snap().gen == snap.gen => v.replace(snap),
+            Some(v) if v.snap().gen == snap.gen => {
+                v.replace(snap);
+                self.tree.loaded.clear();
+            }
             _ => {
+                self.follow_user();
                 self.save_tree_paths();
-                self.view = Some(DirView::new(snap));
+                let intent = self.view.as_ref().map(DirView::intent);
+                let mut view = DirView::new(snap);
+                if let Some(l) = &mut self.loading {
+                    l.intent = intent.unwrap_or(l.intent);
+                    view.carry_intent(l.intent);
+                }
+                self.view = Some(view);
                 if self.view_loc != *self.location() {
                     (self.scroll_x, self.panes_back) = (0.0, 0.0);
                 }
@@ -340,15 +360,18 @@ impl Tab {
             v.set_git(self.git.clone());
         }
         if let Some(l) = self.loading.as_mut() {
-            if let Some(name) = &l.select {
+            if v.intent() != l.intent {
+                l.select = None;
+            }
+            if let Some(key) = &l.select {
                 let listing = v.listing();
-                let found = (l.scanned..listing.len() as u32).find(|&i| listing.name(i) == name.as_slice() && v.is_visible(i));
+                let found = (l.scanned..listing.len() as u32).find(|&i| key.names(listing, i) && v.is_visible(i));
                 l.scanned = listing.len() as u32;
                 if let Some(i) = found {
-                    v.clear_selection();
+                    v.unmark();
                     v.focus = Some(i);
                     v.anchor = Some(i);
-                    v.set_selected(i, true);
+                    v.mark(i, true);
                     l.select = None;
                     self.reveal_pending = true;
                     self.properties_due = std::mem::take(&mut l.properties);
@@ -356,29 +379,43 @@ impl Tab {
             }
         }
         if done {
-            if let Some(r) = self.loading.as_mut().and_then(|l| l.restore.take()) {
+            let kept = self.loading.take().filter(|l| l.intent == v.intent());
+            let (select, restore) = kept.map_or((None, None), |l| (l.select, l.restore));
+            let mut awaited = Awaited { keys: Vec::new(), focus: select, intent: v.intent(), scroll: self.scroll_target };
+            awaited.keys.extend(awaited.focus.clone());
+            if let Some(r) = restore {
                 if r.has_names() {
-                    v.clear_selection();
-                    let mut anchor = None;
-                    for name in &r.select {
-                        if let Some(i) = v.find(name).filter(|&i| v.is_visible(i)) {
-                            v.set_selected(i, true);
-                            anchor.get_or_insert(i);
-                        }
+                    v.unmark();
+                    let mut keys = r.select;
+                    let focus = r.focus.is_some();
+                    keys.extend(r.focus);
+                    let mut found = v.locate(&keys);
+                    let focused = if focus { found.pop().flatten() } else { None };
+                    if focus && focused.is_none() {
+                        awaited.focus = keys.pop();
                     }
-                    if let Some(i) = r.focus.as_ref().and_then(|n| v.find(n)).filter(|&i| v.is_visible(i)).or(anchor) {
+                    found.iter().flatten().for_each(|&i| v.mark(i, true));
+                    if let Some(i) = focused.or_else(|| found.iter().flatten().next().copied()) {
                         v.focus = Some(i);
                         v.anchor = Some(i);
                     }
+                    awaited.keys.extend(keys.into_iter().zip(&found).filter(|(_, i)| i.is_none()).map(|(key, _)| key));
                 }
-                self.scroll = r.scroll;
-                self.scroll_target = r.scroll_target;
+                if self.scroll_target == 0.0 {
+                    self.scroll = r.scroll;
+                    self.scroll_target = r.scroll_target;
+                }
+                awaited.scroll = self.scroll_target;
+            }
+            awaited.keys.retain(EntryKey::is_nested);
+            awaited.focus.take_if(|key| !key.is_nested());
+            if self.mode == LayoutMode::Tree && (!awaited.keys.is_empty() || awaited.focus.is_some()) {
+                self.tree.awaited = Some(awaited);
             }
             if v.snap().view.deep {
                 self.deep_gen = v.snap().gen;
             }
             self.stats.done = Some(v.snap().elapsed);
-            self.loading = None;
             self.relabel_crumbs();
             self.check_trail();
         }
@@ -390,6 +427,14 @@ impl Tab {
         if self.loading.is_some() || self.pending_diffs.is_empty() {
             return false;
         }
+        if v.listing().nested > 0 || v.tree_open().is_some_and(|open| !open.is_empty()) || !self.tree.saved_open_is_empty() {
+            let removed = self.pending_diffs.iter().filter(|c| c.kind == ChangeKind::Removed);
+            let gone = removed.filter(|c| v.find(&c.name).is_some_and(|i| v.listing().entries[i as usize].is_dir())).map(|c| c.name.clone()).collect::<FxHashSet<_>>();
+            if !gone.is_empty() {
+                self.forget_branches(&gone);
+            }
+        }
+        let Some(v) = self.view.as_mut() else { return false };
         let changed: Vec<Vec<u8>> = if self.props.is_idle() { Vec::new() } else { self.pending_diffs.iter().map(|c| c.name.clone()).collect() };
         self.reveal_pending |= v.apply_all(self.pending_diffs.drain(..));
         for name in changed {
@@ -447,17 +492,50 @@ impl Tab {
 
     pub(super) fn focused_name(&self) -> Option<Vec<u8>> {
         let v = self.view.as_ref()?;
-        Some(v.listing().name(v.focus?).to_vec())
+        let i = v.focus.filter(|&i| v.listing().is_root(i))?;
+        Some(v.listing().name(i).to_vec())
     }
 
     pub(super) fn capture(&self) -> Option<crate::nav::Restore> {
-        let v = self.view.as_ref()?;
-        if self.view_loc != *self.location() || !v.snap().done {
-            return None;
+        self.view.as_ref().filter(|v| v.snap().done)?;
+        self.capture_shown()
+    }
+
+    fn capture_shown(&self) -> Option<crate::nav::Restore> {
+        let v = self.view.as_ref().filter(|_| self.view_loc == *self.location())?;
+        let mut select: Vec<EntryKey> = v.selected().take(crate::nav::MAX_RESTORED_NAMES).map(|i| v.listing().key(i)).collect();
+        let mut focus = v.focus.map(|i| v.listing().key(i));
+        let mut scroll = (self.scroll, self.scroll_target);
+        if let Some(awaited) = self.tree.awaited.as_ref().filter(|a| a.intent == v.intent()) {
+            select.extend(awaited.keys.iter().cloned());
+            focus = awaited.focus.clone().or(focus);
+            scroll = (scroll.0.max(awaited.scroll), scroll.1.max(awaited.scroll));
         }
-        let select = v.selected().take(crate::nav::MAX_RESTORED_NAMES).map(|i| v.listing().name(i).to_vec()).collect();
-        let focus = self.focused_name();
-        Some(crate::nav::Restore::capped(select, focus, self.scroll, self.scroll_target))
+        Some(crate::nav::Restore::capped(select, focus, scroll.0, scroll.1))
+    }
+
+    fn user_moved(&self) -> bool {
+        self.view_loc == *self.location() && self.loading.as_ref().zip(self.view.as_ref()).is_some_and(|(l, v)| v.intent() != l.intent)
+    }
+
+    fn follow_user(&mut self) {
+        let shown = if self.user_moved() { self.capture_shown() } else { None };
+        let (here, at) = (self.view.is_some() && self.view_loc == *self.location(), (self.scroll, self.scroll_target));
+        let Some(l) = self.loading.as_mut() else { return };
+        if shown.is_some() {
+            l.select = None;
+            l.restore = shown;
+        } else if let Some(r) = l.restore.as_mut().filter(|_| here && at.1 != l.scroll) {
+            (r.scroll, r.scroll_target) = at;
+        }
+    }
+
+    pub(super) fn keep_place(&mut self) -> Kept {
+        self.follow_user();
+        let shown = self.capture();
+        let Some(l) = self.loading.take() else { return Kept { select: None, restore: shown, properties: false } };
+        let restore = if l.select.is_some() { l.restore } else { shown.or(l.restore) };
+        Kept { select: l.select, restore, properties: l.properties }
     }
 
     pub(super) fn selection(&self) -> Vec<u32> {

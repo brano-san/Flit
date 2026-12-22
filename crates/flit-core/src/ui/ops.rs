@@ -175,6 +175,7 @@ struct Pending {
     ctl: OpCtl,
     provider: ProviderId,
     optimistic_removal: bool,
+    intent: Option<u64>,
 }
 
 struct Slow {
@@ -193,7 +194,9 @@ struct Cut {
 struct Reveal {
     tab: TabId,
     dir: Location,
-    names: Vec<Vec<u8>>,
+    names: Vec<EntryKey>,
+    intent: Option<u64>,
+    scanned: Option<(u64, usize)>,
     rename: bool,
     started: bool,
     until: Instant,
@@ -218,12 +221,13 @@ struct Retry {
     id: OpId,
     tab: TabId,
     dir: Location,
-    old: Vec<u8>,
+    old: EntryKey,
     text: String,
 }
 
 struct Press {
     row: usize,
+    entry: Option<(u64, u32)>,
     x: f32,
     y: f32,
     deferred: bool,
@@ -523,6 +527,10 @@ fn same_location(a: &Location, b: &Location) -> bool {
     }
 }
 
+fn changes_source(op: &FileOp) -> bool {
+    matches!(op, FileOp::Move { .. } | FileOp::MoveTo(_) | FileOp::Rename { .. } | FileOp::Trash(_) | FileOp::Delete(_) | FileOp::Restore(_) | FileOp::Flatten(_))
+}
+
 fn removal_count(op: &FileOp) -> usize {
     match op {
         FileOp::Trash(items) | FileOp::Delete(items) => items.len(),
@@ -682,7 +690,8 @@ impl App {
                 }),
                 _ => false,
             };
-        self.ops.pending.push(Pending { id, tab, origin, then, ctl: ctl.clone(), provider: provider.clone(), optimistic_removal });
+        let intent = self.tabs.items.iter().find(|t| t.id == tab).and_then(|t| Some(t.view.as_ref()?.intent()));
+        self.ops.pending.push(Pending { id, tab, origin, then, ctl: ctl.clone(), provider: provider.clone(), optimistic_removal, intent });
         if optimistic_removal {
             let sources = match &op {
                 FileOp::Trash(items) | FileOp::Delete(items) => items,
@@ -1476,6 +1485,7 @@ impl App {
                 self.drop_gone(k, &p.provider, &report);
             }
         }
+        self.settle_nested(&p.provider, &report, now);
         if !matches!(p.then, Then::Clipboard | Then::Drag) {
             self.ops.journal.record(p.origin, p.provider.clone(), &report);
         }
@@ -1493,7 +1503,7 @@ impl App {
             }
             let root = t.view_loc.path().clone();
             let Some(v) = &mut t.view else { return };
-            let changes_source = matches!(report.op, FileOp::Move { .. } | FileOp::MoveTo(_) | FileOp::Rename { .. } | FileOp::Trash(_) | FileOp::Delete(_) | FileOp::Restore(_) | FileOp::Flatten(_));
+            let changes_source = changes_source(&report.op);
             let mut stale = smallvec::SmallVec::<[u32; 4]>::new();
             for path in report.items.iter().flat_map(|(from, to)| std::iter::once(to).chain(changes_source.then_some(from))) {
                 let mut child = path.clone();
@@ -1536,16 +1546,68 @@ impl App {
         }
         let Some(k) = k.filter(|_| p.then != Then::Nothing && !matches!(report.op, FileOp::Trash(_))) else { return };
         let dir = self.tabs.items[k].view_loc.clone();
-        let names: Vec<Vec<u8>> = match &p.then {
-            Then::Reveal(name) => vec![name.clone()],
-            _ => report.items.iter().map(|(_, to)| Location::on(&p.provider, to.clone())).filter(|to| to.parent().is_some_and(|p| same_location(&p, &dir))).map(|to| to.file_name().to_vec()).collect(),
+        let names: Vec<EntryKey> = match &p.then {
+            Then::Reveal(name) => vec![EntryKey::root(name.clone())],
+            _ if dir.provider() != p.provider => Vec::new(),
+            _ => report.items.iter().filter_map(|(_, to)| key_under(dir.path(), to)).filter(|key| !key.is_nested() || self.tabs.items[k].holds_folder(&key.scope)).collect(),
         };
         if !names.is_empty() {
             self.ops.reveal.retain(|r| r.tab != tab);
             let rename = matches!(p.then, Then::Rename | Then::Reveal(_));
-            self.ops.reveal.push(Reveal { tab, dir, names, rename, started: false, until: now + REVEAL_FOR });
+            self.ops.reveal.push(Reveal { tab, dir, names, intent: p.intent, scanned: None, rename, started: false, until: now + REVEAL_FOR });
             self.dirty |= k == self.tabs.cur;
         }
+    }
+
+    fn settle_nested(&mut self, provider: &ProviderId, report: &OpReport, now: Instant) {
+        let removal = matches!(report.op, FileOp::Trash(_) | FileOp::Delete(_));
+        let in_place = matches!(report.op, FileOp::Rename { .. } | FileOp::MoveTo(_));
+        let sources = changes_source(&report.op);
+        self.each_pane(|a, k| {
+            let t = &mut a.tabs.items[k];
+            let Some(v) = t.view.as_ref().filter(|v| v.listing().nested > 0 && v.snap().done && t.view_loc.provider() == *provider) else { return };
+            let root = t.view_loc.path();
+            if library::is_library(root) || root.kind() == PathKind::Computer {
+                if t.loading.is_none() && !report.items.is_empty() {
+                    a.reload(k, now);
+                }
+                return;
+            }
+            let (mut gone, mut names, mut taken) = (Vec::new(), Vec::new(), Vec::new());
+            let mut stale = false;
+            for (from, to) in &report.items {
+                let source = key_under(root, from).filter(|key| sources && key.is_nested());
+                let target = key_under(root, to).filter(|key| !removal && key.is_nested() && t.holds_folder(&key.scope));
+                let renamed = in_place && source.as_ref().zip(target.as_ref()).is_some_and(|(from, to)| from.scope == to.scope);
+                stale |= target.is_some() && !renamed;
+                if let Some(source) = source {
+                    gone.push(source);
+                    names.push(target.as_ref().filter(|_| renamed).map(|to| to.name.clone()));
+                }
+                taken.extend(target.filter(|_| renamed));
+            }
+            stale |= v.locate_live(&taken).iter().any(Option::is_some);
+            let in_view = !stale && t.loading.is_none();
+            let found = v.locate_live(&gone);
+            let (sep, l) = (v.separator(), v.listing());
+            let mut folders = FxHashSet::default();
+            for &i in found.iter().flatten().filter(|&&i| l.entries[i as usize].is_dir()) {
+                let mut path = Vec::new();
+                crate::view::rel_path(l, i, sep, &mut path);
+                folders.insert(path);
+            }
+            let rows: Vec<_> = found.into_iter().zip(names).filter_map(|(i, name)| Some((i?, name.filter(|_| in_view)))).collect();
+            if !folders.is_empty() {
+                t.forget_branches(&folders);
+            }
+            if let Some(v) = t.view.as_mut().filter(|_| !rows.is_empty()) {
+                t.reveal_pending |= v.replace_nested(rows);
+                a.dirty |= k == a.tabs.cur;
+            }
+            if stale && a.tabs.items[k].loading.is_none() {
+                a.reload(k, now);
+            }
+        });
     }
 
     fn drop_gone(&mut self, k: usize, provider: &ProviderId, report: &OpReport) {
@@ -1580,21 +1642,27 @@ impl App {
             return;
         }
         let Some(v) = t.view.as_mut() else { return };
+        if ops.rename.is_some() || r.intent.is_some_and(|intent| intent != v.intent()) {
+            ops.reveal.swap_remove(k);
+            return;
+        }
+        let size = Some((v.snap().gen, v.listing().len()));
+        let searched = std::mem::replace(&mut r.scanned, size) == size;
+        let nested: Vec<EntryKey> = if searched { Vec::new() } else { r.names.iter().filter(|key| key.is_nested()).cloned().collect() };
+        let mut nested = v.locate(&nested).into_iter();
         let mut found = Vec::new();
-        r.names.retain(|n| match v.find(n).filter(|&i| v.is_visible(i)) {
-            Some(i) => {
-                found.push(i);
-                false
-            }
-            None => true,
+        r.names.retain(|key| {
+            let row = if key.is_nested() { nested.next().flatten() } else { v.find(&key.name).filter(|&i| v.is_visible(i)) };
+            found.extend(row);
+            row.is_none()
         });
         let Some(&first) = found.first() else { return };
         if !r.started {
-            v.clear_selection();
+            v.unmark();
             r.started = true;
         }
         for &i in &found {
-            v.set_selected(i, true);
+            v.mark(i, true);
         }
         v.focus = Some(first);
         v.anchor = Some(first);

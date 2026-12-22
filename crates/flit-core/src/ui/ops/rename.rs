@@ -178,7 +178,7 @@ impl App {
         let windows = self.names_like_windows();
         let t = self.tab();
         let Some(v) = t.view.as_ref().filter(|v| t.id == r.tab && v.snap().gen == r.gen) else { return true };
-        let old = v.listing().name(r.idx).to_vec();
+        let (old, key) = (v.listing().name(r.idx).to_vec(), v.listing().key(r.idx));
         if let Some(volume) = r.volume.take() {
             let drive = FsPath::parse_bytes(&[old.as_slice(), b"\\"].concat());
             if let Some(drive) = drive.filter(|_| r.edit.text != volume) {
@@ -225,7 +225,7 @@ impl App {
         self.start_op_on(provider, tab, FileOp::Rename { item, name: target.file_name().to_vec() }, Origin::Fresh, Then::Select);
         if self.ops.next_id != before {
             let dir = self.tab().view_loc.clone();
-            self.ops.retry = Some(Retry { id: self.ops.next_id, tab, dir, old, text: r.edit.text });
+            self.ops.retry = Some(Retry { id: self.ops.next_id, tab, dir, old: key, text: r.edit.text });
         }
         true
     }
@@ -244,7 +244,7 @@ impl App {
             return false;
         }
         let Some(v) = self.tab_mut().view.as_mut() else { return false };
-        let Some(i) = v.find(&retry.old).filter(|&i| v.is_visible(i)) else { return false };
+        let Some(i) = v.locate(std::slice::from_ref(&retry.old))[0] else { return false };
         let dir = v.listing().entries[i as usize].is_dir();
         self.begin_rename(i, false);
         let Some(r) = self.ops.rename.as_mut() else { return false };

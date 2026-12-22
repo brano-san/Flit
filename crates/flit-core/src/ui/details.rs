@@ -7,7 +7,7 @@ use super::menu::ColumnCmd;
 use crate::fmt as format;
 use crate::i18n::S;
 use crate::input::{CursorIcon, MouseButton};
-use crate::listing::{attr, FsError, FsErrorKind, Listing};
+use crate::listing::{attr, EntryKey, FsError, FsErrorKind, Listing};
 use crate::location::Location;
 use crate::path::PathKind;
 use crate::name;
@@ -613,10 +613,10 @@ impl App {
     }
 
     pub(super) fn load_tab(&mut self, k: usize, select: Option<Vec<u8>>, now: Instant) {
-        self.load_tab_restored(k, select, None, now);
+        self.load_tab_restored(k, select.map(EntryKey::root), None, now);
     }
 
-    pub(super) fn load_tab_restored(&mut self, k: usize, select: Option<Vec<u8>>, restore: Option<crate::nav::Restore>, now: Instant) {
+    pub(super) fn load_tab_restored(&mut self, k: usize, select: Option<EntryKey>, restore: Option<crate::nav::Restore>, now: Instant) {
         let gen = self.gen();
         let arriving = self.tabs.items[k].view_loc != *self.tabs.items[k].location();
         let fresh = arriving || self.tabs.items[k].view.is_none();

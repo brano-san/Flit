@@ -133,7 +133,7 @@ fn a_file_location_shows_its_folder_with_the_file_selected() {
     let mut app = app_at(r"C:\x\f.txt");
     deliver(&mut app, &[], Some(FsErrorKind::NotADirectory));
     assert_eq!(app.tab().location(), &loc(r"C:\x"));
-    assert_eq!(app.tab().loading.as_ref().and_then(|l| l.select.clone()), Some(b"f.txt".to_vec()));
+    assert_eq!(app.tab().loading.as_ref().and_then(|l| l.select.clone()), Some(crate::listing::EntryKey::root(b"f.txt".to_vec())));
     assert!(!app.drain_effects().any(|e| matches!(e, Effect::Provider { req: ProviderRequest::Open { .. } | ProviderRequest::Launch { .. }, .. })));
 }
 

@@ -510,7 +510,7 @@ fn enter_opens_and_ctrl_enter_reveals_in_the_folder() {
     assert!(!app.search_active());
     assert_eq!(app.current_location(), &Location::parse(r"C:\data").unwrap());
     let t = app.tab();
-    assert_eq!(t.loading.as_ref().and_then(|l| l.select.clone()), Some(b"a.txt".to_vec()));
+    assert_eq!(t.loading.as_ref().and_then(|l| l.select.clone()), Some(crate::listing::EntryKey::root(b"a.txt".to_vec())));
     app.open_search();
     key(&mut app, Key::Down, NO);
     key(&mut app, Key::Down, NO);

@@ -3,9 +3,10 @@ use super::tab::TreeFold;
 use super::{App, Effect, Focus, LayoutMode, Tab};
 use crate::hash::{hash, FxHashMap, FxHashSet};
 use crate::input::{Key, Mods};
+use crate::listing::EntryKey;
 use crate::provider::{GenToken, ProviderRequest, SnapshotSlot};
 use crate::render::Rect;
-use crate::view::{rel_path, Line};
+use crate::view::{rel_path, within, Line};
 use hashbrown::HashTable;
 use std::sync::Arc;
 
@@ -24,15 +25,27 @@ pub(super) struct Probe {
     all: bool,
 }
 
+pub(super) struct Awaited {
+    pub keys: Vec<EntryKey>,
+    pub focus: Option<EntryKey>,
+    pub intent: u64,
+    pub scroll: f32,
+}
+
 #[derive(Default)]
 pub(super) struct TreeState {
     saved_open: FxHashSet<Vec<u8>>,
     pub loaded: FxHashSet<Vec<u8>>,
     pub probes: Vec<Probe>,
+    pub awaited: Option<Awaited>,
     pub swallow: Option<char>,
 }
 
 impl TreeState {
+    pub(super) fn saved_open_is_empty(&self) -> bool {
+        self.saved_open.is_empty()
+    }
+
     pub(super) fn reset(&mut self) {
         self.saved_open.clear();
         self.loaded.clear();
@@ -90,6 +103,45 @@ impl Tab {
             if probe.all && matches(&probe.rel) {
                 probe.all = false;
             }
+        }
+    }
+
+    pub(super) fn forget_branches(&mut self, gone: &FxHashSet<Vec<u8>>) {
+        let sep = self.view.as_ref().map_or(b'\\', |v| v.separator());
+        let inside = |path: &[u8]| within(path, sep, gone);
+        self.close_branches(inside);
+        self.tree.loaded.retain(|path| !inside(path));
+        self.tree.probes.retain(|p| {
+            let gone = inside(&p.rel);
+            if gone {
+                p.cancel.set(u64::MAX);
+            }
+            !gone
+        });
+    }
+
+    pub(super) fn holds_folder(&self, rel: &[u8]) -> bool {
+        self.deep_loaded() || self.tree.loaded.contains(rel)
+    }
+
+    fn settle_awaited(&mut self) {
+        let Some(mut awaited) = self.tree.awaited.take() else { return };
+        let Some(v) = self.view.as_mut().filter(|v| v.intent() == awaited.intent) else { return };
+        let focus = awaited.focus.take();
+        awaited.keys.extend(focus.clone());
+        let mut found = v.locate(&awaited.keys);
+        if focus.is_some() {
+            awaited.keys.pop();
+            match found.pop().flatten() {
+                Some(i) => (v.focus, v.anchor) = (Some(i), Some(i)),
+                None => awaited.focus = focus,
+            }
+        }
+        found.iter().flatten().for_each(|&i| v.mark(i, true));
+        let mut found = found.iter();
+        awaited.keys.retain(|_| found.next().is_some_and(Option::is_none));
+        if (!awaited.keys.is_empty() || awaited.focus.is_some()) && !self.tree.probes.is_empty() {
+            self.tree.awaited = Some(awaited);
         }
     }
 
@@ -417,19 +469,38 @@ impl App {
     }
 
     pub(super) fn reopen_tree(&mut self, k: usize) {
-        if k != self.tabs.cur || self.tabs.items[k].mode != LayoutMode::Tree {
+        let t = &self.tabs.items[k];
+        if k != self.tabs.cur || t.mode != LayoutMode::Tree || t.view.as_ref().is_none_or(|v| !v.snap().done) {
             return;
         }
         let mut open: Vec<Vec<u8>> = self.tabs.items[k].open_paths().iter().cloned().collect();
         open.sort_unstable_by_key(|r| r.len());
         self.expand(open, Expansion::Open);
+        let t = &mut self.tabs.items[k];
+        if t.tree.probes.is_empty() {
+            t.settle_awaited();
+        }
     }
 
     pub(super) fn poll_tree(&mut self) -> bool {
         let mut changed = false;
         let before = self.shown_rows();
+        let limit = if self.tab().tree.awaited.is_some() { self.max_scroll() } else { 0.0 };
         for k in 0..self.tabs.items.len() {
             let t = &mut self.tabs.items[k];
+            if t.view.as_ref().is_none_or(|v| !v.snap().done) {
+                continue;
+            }
+            if t.deep_loaded() {
+                let nested = t.tree.probes.iter().filter(|p| p.all).map(|p| p.rel.clone()).collect::<Vec<_>>();
+                t.tree.drop_probes();
+                if k == self.tabs.cur && !nested.is_empty() {
+                    self.expand(nested, Expansion::Children);
+                    self.tabs.items[k].apply_shape();
+                    changed = true;
+                }
+                continue;
+            }
             let mut done = Vec::new();
             t.tree.probes.retain(|p| match p.slot.take().filter(|s| s.gen == p.gen && s.done) {
                 Some(snap) => {
@@ -443,6 +514,14 @@ impl App {
             }
             if let Some(v) = &mut t.view {
                 v.graft_many(done.iter().map(|(rel, snap, _)| (rel.as_slice(), &snap.listing)));
+            }
+            let wanted = t.tree.awaited.as_ref().map(|a| (a.intent, a.scroll));
+            t.settle_awaited();
+            if let Some((intent, scroll)) = wanted.filter(|_| k == self.tabs.cur) {
+                let kept = t.view.as_ref().is_some_and(|v| v.intent() == intent);
+                if kept && (t.scroll_target == scroll || t.scroll_target == scroll.min(limit)) {
+                    (t.scroll, t.scroll_target) = (scroll, scroll);
+                }
             }
             let mut recursive = Vec::new();
             for (rel, snap, all) in done {
@@ -483,7 +562,8 @@ impl App {
         });
         if reload {
             let k = self.tabs.cur;
-            self.load_tab(k, self.tab().focused_name(), std::time::Instant::now());
+            let focused = self.tab().view.as_ref().and_then(|v| Some(v.listing().key(v.focus?)));
+            self.load_tab_restored(k, focused, None, std::time::Instant::now());
         }
         self.shape_view();
     }
