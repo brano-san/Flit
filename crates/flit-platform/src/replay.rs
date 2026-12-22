@@ -190,3 +190,7 @@ fn execute(sh: &mut impl FileOps, replay: &Replay, fs: Option<FileSystem>, job: 
     };
     (out, next)
 }
+
+#[cfg(test)]
+#[path = "../test/replay.rs"]
+mod tests;

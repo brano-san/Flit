@@ -186,3 +186,49 @@ fn an_unfinished_record_waits_until_its_volume_is_back() {
         fs::remove_dir_all(state).unwrap();
     }
 }
+
+#[test]
+fn a_tree_that_crosses_into_another_volume_is_never_armed_and_is_restored() {
+    fn mounted(path: &FsPath) -> io::Result<(Stamp, bool)> {
+        let (stamp, directory) = stamp(path)?;
+        Ok((Stamp { device: if path.file_name() == b"one" { 2 } else { 1 }, ..stamp }, directory))
+    }
+    let (state, path, record) = staged();
+    let system = FileSystem { stamp: mounted, ..tree(1) };
+    assert!(record.prepare(&path, true, system, || false).is_err());
+    assert!(!record.log.with_extension("delete").exists());
+    drop(record);
+    assert_eq!(replay(&state, system), (0, true));
+}
+
+#[test]
+fn recovery_stops_at_an_object_replaced_after_the_tree_was_checked() {
+    thread_local! {
+        static REPLACED: Cell<bool> = const { Cell::new(false) };
+    }
+    fn changing(path: &FsPath) -> io::Result<(Stamp, bool)> {
+        let (stamp, directory) = stamp(path)?;
+        Ok((Stamp { file: if REPLACED.get() { stamp.file + 10 } else { stamp.file }, ..stamp }, directory))
+    }
+    let (state, path, record) = staged();
+    let system = FileSystem { stamp: changing, ..tree(2) };
+    record.prepare(&path, true, system, || false).unwrap();
+    let log = record.log.clone();
+    drop(record);
+    let removed = Cell::new(0);
+    recover(
+        &state,
+        |_| false,
+        system,
+        |_| {
+            removed.set(removed.get() + 1);
+            REPLACED.set(true);
+            Ok(())
+        },
+        |_, _, _| unreachable!(),
+        |_| Ok(()),
+    );
+    assert_eq!(removed.get(), 1);
+    assert!(log.exists());
+    fs::remove_dir_all(state).unwrap();
+}

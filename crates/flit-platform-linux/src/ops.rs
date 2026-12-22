@@ -92,6 +92,18 @@ fn ancestors(dir: BorrowedFd<'_>) -> Vec<(u64, u64)> {
     }
 }
 
+enum Refusal {
+    Failed(io::Error),
+    SameItem,
+    LeftAside(String),
+}
+
+impl From<io::Error> for Refusal {
+    fn from(error: io::Error) -> Self {
+        Self::Failed(error)
+    }
+}
+
 type LastParent = Option<(FsPath, Rc<Parent>)>;
 
 struct Top {
@@ -150,8 +162,8 @@ fn lacks_exclusive_rename(e: &io::Error) -> bool {
 
 fn rename_noreplace(sdir: BorrowedFd<'_>, sname: &CStr, ddir: BorrowedFd<'_>, dname: &CStr) -> rustix::io::Result<()> {
     #[cfg(test)]
-    if tests::REFUSED.get() != tests::Refused::Nothing {
-        return Err(Errno::INVAL);
+    if let Some(error) = tests::REFUSED.get().rename_error(sname, dname) {
+        return Err(error);
     }
     fs::renameat_with(sdir, sname, ddir, dname, fs::RenameFlags::NOREPLACE)
 }
@@ -258,6 +270,46 @@ fn keep_link_meta(dir: BorrowedFd<'_>, name: &CStr, node: &Node) {
 
 fn read_link(dir: BorrowedFd<'_>, name: &CStr, hint: u64) -> io::Result<CString> {
     Ok(fs::readlinkat(dir, name, Vec::with_capacity((hint as usize).max(255) + 1))?)
+}
+
+fn sees_stage(dir: BorrowedFd<'_>, name: &CStr) -> bool {
+    #[cfg(test)]
+    if matches!(tests::REFUSED.get(), tests::Refused::Probe | tests::Refused::ProbeAndSource | tests::Refused::ProbeAndIdentity) {
+        return false;
+    }
+    node_at(dir, name, false).is_ok()
+}
+
+fn source_remains(dir: BorrowedFd<'_>, name: &CStr, node: &Node) -> bool {
+    #[cfg(test)]
+    if tests::REFUSED.get() == tests::Refused::ProbeAndSource {
+        return true;
+    }
+    match node.kind() {
+        libc::S_IFREG => open_at(dir, name, OFlags::RDONLY | OFlags::NONBLOCK, 0).is_ok(),
+        _ => node_at(dir, name, false).is_ok(),
+    }
+}
+
+fn is_object(dir: BorrowedFd<'_>, name: &CStr, object: &Node) -> bool {
+    #[cfg(test)]
+    if tests::REFUSED.get() == tests::Refused::ProbeAndIdentity {
+        return false;
+    }
+    node_at(dir, name, false).is_ok_and(|now| (now.dev, now.ino) == (object.dev, object.ino))
+}
+
+fn same_folder(source: BorrowedFd<'_>, target: &Parent, mode: Mode) -> bool {
+    let (Ok(from), Ok(to)) = (node_at(source, c".", false), target.identity()) else { return true };
+    if from.ino != 0 && from.dev == to.0 {
+        return from.ino == to.1;
+    }
+    mode == Mode::Across
+        && reserve_stage(target.as_fd()).is_ok_and(|(name, _)| {
+            let shared = sees_stage(source, &name);
+            let _ = unlink_at(target.as_fd(), &name, true);
+            shared
+        })
 }
 
 fn exists_at(dir: BorrowedFd<'_>, name: &[u8]) -> bool {
@@ -784,7 +836,7 @@ impl<'a> Engine<'a> {
         Ok(())
     }
 
-    fn replace_file(&self, source: (BorrowedFd<'_>, &CStr), target: (BorrowedFd<'_>, &CStr, &FsPath), node: &Node, mode: Mode) -> io::Result<()> {
+    fn replace_file(&self, source: (BorrowedFd<'_>, &CStr), target: (BorrowedFd<'_>, &CStr, &FsPath), node: &Node, mode: Mode) -> Result<(), Refusal> {
         let (sdir, sname) = source;
         let (ddir, dname, dst) = target;
         let (name, stage) = reserve_stage(ddir)?;
@@ -796,12 +848,15 @@ impl<'a> Engine<'a> {
         let dir = stage.as_fd();
         let new = c"new";
         let state = pending_state();
-        let result = (|| {
+        let result = (|| -> Result<(), Refusal> {
+            if sname == dname && sees_stage(sdir, &name) {
+                return Err(Refusal::SameItem);
+            }
             if mode != Mode::Move {
                 self.create(sdir, sname, node, dir, new, mode, dst)?;
             }
             if self.job.cancelled() {
-                return Err(errno(libc::ECANCELED));
+                return Err(errno(libc::ECANCELED).into());
             }
             let recycled = self.trash.and_then(|trash| {
                 let path = host(dst)?;
@@ -812,51 +867,64 @@ impl<'a> Engine<'a> {
                 Some((trash, fs_path(&moved.ok()?)?))
             });
             let displaced = if recycled.is_none() {
-                let state = state.as_deref().ok_or(io::ErrorKind::NotFound)?;
+                let state = state.as_deref().ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
                 let (stamp, _) = undo_stamp(dst)?;
                 match flit_platform::pending::stage_delete(state, dst, stamp, false, |_, to| rename_exact(ddir, dname, ddir, &cstring(to.file_name())?)) {
                     Ok((path, record)) => Some((cstring(path.file_name())?, record)),
                     Err(e) if lacks_exclusive_rename(&e) => None,
-                    Err(e) => return Err(e),
+                    Err(e) => return Err(e.into()),
                 }
             } else {
                 None
             };
             let overwrite = recycled.is_none() && displaced.is_none();
-            let restore = |displaced: Option<(CString, flit_platform::pending::Record)>, cause: io::Error| {
+            let left_aside = |saved: &FsPath, cause: &io::Error| {
+                self.job.replaced(dst.clone(), recycled.as_ref().map(|(_, backup)| backup.clone()));
+                Refusal::LeftAside(self.saved_file(dst, saved, cause))
+            };
+            let restore = |displaced: Option<(CString, flit_platform::pending::Record)>, new_is_away: bool, cause: Refusal| {
+                let vanished = errno(libc::ENOENT);
                 let (saved, restored) = if let Some((trash, backup)) = &recycled {
-                    let restored = host(backup).ok_or_else(|| errno(libc::EINVAL)).and_then(|p| trash.entry(p)).and_then(|(info, _)| {
-                        let from = top(backup)?;
-                        rename_exact(from.dir.as_fd(), &from.name, ddir, dname)?;
-                        let _ = std::fs::remove_file(info);
-                        Ok(())
-                    });
+                    let restored = new_is_away
+                        && host(backup).ok_or_else(|| errno(libc::EINVAL)).and_then(|p| trash.entry(p)).is_ok_and(|(info, _)| {
+                            let restored = top(backup).and_then(|from| rename_exact(from.dir.as_fd(), &from.name, ddir, dname)).is_ok();
+                            if restored {
+                                let _ = std::fs::remove_file(info);
+                            }
+                            restored
+                        });
                     (backup.clone(), restored)
                 } else if let Some((old, record)) = displaced {
-                    let restored = rename_exact(ddir, &old, ddir, dname);
-                    if restored.is_ok() {
+                    let restored = new_is_away && rename_exact(ddir, &old, ddir, dname).is_ok();
+                    if restored {
                         record.finish();
                     }
                     (sibling(dst, old.to_bytes()), restored)
                 } else {
                     return cause;
                 };
-                match restored {
-                    Ok(()) => cause,
-                    Err(_) => io::Error::new(cause.kind(), self.saved_file(dst, &saved, &cause)),
+                match &cause {
+                    _ if restored => cause,
+                    Refusal::Failed(error) => left_aside(&saved, error),
+                    _ => left_aside(&saved, &vanished),
                 }
             };
+            if mode == Mode::Across && !overwrite && !source_remains(sdir, sname, node) {
+                return Err(restore(displaced, true, Refusal::SameItem));
+            }
             let (from, file) = if mode == Mode::Move { (sdir, sname) } else { (dir, new) };
             let placed_node = (mode == Mode::Across).then(|| node_at(from, file, false).ok()).flatten();
             let placed = if overwrite { fs::renameat(from, file, ddir, dname).map_err(io::Error::from) } else { rename_free(from, file, ddir, dname) };
             if let Err(error) = placed {
-                return Err(restore(displaced, error));
+                return Err(restore(displaced, true, error.into()));
             }
             if mode == Mode::Across {
-                if let Err(error) = unlink_at(sdir, sname, false) {
+                let source_is_new = placed_node.is_some_and(|new| is_object(sdir, sname, &new));
+                let removed = if source_is_new { Err(Refusal::SameItem) } else { unlink_at(sdir, sname, false).map_err(Refusal::from) };
+                if let Err(refusal) = removed {
                     let ours = !overwrite && placed_node.is_some_and(|n| node_at(ddir, dname, false).is_ok_and(|now| (now.dev, now.ino) == (n.dev, n.ino)));
-                    let removed = ours && rename_free(ddir, dname, dir, new).is_ok();
-                    return Err(if removed { restore(displaced, error) } else { error });
+                    let new_is_away = ours && rename_free(ddir, dname, dir, new).is_ok();
+                    return Err(restore(displaced, new_is_away, refusal));
                 }
             }
             if mode == Mode::Move {
@@ -977,8 +1045,18 @@ impl<'a> Engine<'a> {
             if replace {
                 match self.replace_file((sdir, sname), (ddir, &dname, &dst), node, mode) {
                     Ok(()) => return Res::Whole(dst),
-                    Err(e) if mode == Mode::Move && e.raw_os_error() == Some(libc::EXDEV) => return self.transfer(sdir, sname, src, parent, dst, node, Mode::Across),
-                    Err(e) if self.trouble(src, &e) => continue,
+                    Err(Refusal::Failed(e)) if mode == Mode::Move && e.raw_os_error() == Some(libc::EXDEV) => return self.transfer(sdir, sname, src, parent, dst, node, Mode::Across),
+                    Err(Refusal::Failed(e)) if self.trouble(src, &e) => continue,
+                    Err(Refusal::SameItem) => {
+                        self.note(flit_core::tr_en!(S::ErrorsEngineSameItem, path = src.display()));
+                        return Res::Nothing;
+                    }
+                    Err(Refusal::LeftAside(message)) => {
+                        self.first = Some(message);
+                        self.failed += 1;
+                        self.fatal = true;
+                        return Res::Nothing;
+                    }
                     Err(_) => return Res::Nothing,
                 }
             }
@@ -1059,6 +1137,11 @@ impl<'a> Engine<'a> {
                 }
             }
         };
+        if !fresh && same_folder(sfd.as_fd(), &dfd, mode) {
+            self.note(flit_core::tr_en!(S::ErrorsEngineSameItem, path = src.display()));
+            out.skip();
+            return out;
+        }
         let list = loop {
             match names(sfd.as_fd()) {
                 Ok(l) => break l,
