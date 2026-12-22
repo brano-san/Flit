@@ -132,3 +132,20 @@ fn picker_filters_a_directory_by_file_type_and_keeps_unclassified_files_visible(
     let visible: Vec<_> = view.rows().iter().map(|&i| view.listing().name(i)).collect();
     assert_eq!(visible, [b"README".as_slice(), b"unknown"]);
 }
+
+#[test]
+fn enter_on_a_folder_in_a_save_dialog_opens_it_and_saves_nothing() {
+    let mut app = app(&["Reports"]);
+    let t = app.tab_mut();
+    let v = t.view.as_mut().unwrap();
+    Arc::make_mut(&mut v.snap).listing.entries[0].attrs |= crate::listing::attr::DIR;
+    app.start_picker(Request::from_cli(vec![b"--save".to_vec(), b"file.png".to_vec()]).unwrap());
+    let v = app.tab_mut().view.as_mut().unwrap();
+    v.set_selected(0, true);
+    v.focus = Some(0);
+    app.dialogs.picker.as_mut().unwrap().focused = None;
+    app.on_event(&Event::Key { key: Key::Enter, pressed: true, mods: Default::default() }, Instant::now());
+    assert!(!app.drain_effects().any(|e| matches!(e, Effect::Picked { .. })));
+    assert!(app.dialogs.picker.is_some());
+    assert_eq!(app.current_location().file_name(), b"Reports");
+}

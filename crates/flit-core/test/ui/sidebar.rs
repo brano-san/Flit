@@ -1248,3 +1248,20 @@ fn a_mouse_drag_in_the_sidebar_does_not_scroll_it_and_the_wheel_keeps_its_step()
     let step = 3.0 * (ROW_H + ROW_GAP).round();
     assert_eq!(app.nav.sidebar.scroll.target, step, "the wheel still moves three rows after a touch pan");
 }
+
+#[test]
+fn files_held_at_the_sidebar_edges_scroll_it_towards_that_edge() {
+    use crate::ui::ops::{drop_effect, DragEvent};
+    let (mut app, t0) = tall_sidebar();
+    let list = app.nav.sidebar.list;
+    let x = list.x + list.w / 2.0;
+    let allowed = drop_effect::COPY | drop_effect::MOVE;
+    app.drag(&DragEvent::Enter { paths: vec![FsPath::parse(r"D:\in\f.txt").unwrap()], x, y: list.bottom() - 3.0, mods: Default::default(), allowed, right: false }, t0);
+    app.frame(&mut Gfx::new(Mono, 1024), t0);
+    app.frame(&mut Gfx::new(Mono, 1024), t0 + Duration::from_millis(100));
+    let down = app.nav.sidebar.scroll.target;
+    assert!(down > 0.0);
+    app.drag(&DragEvent::Over { x, y: list.y + 3.0, mods: Default::default(), allowed }, t0 + Duration::from_millis(110));
+    app.frame(&mut Gfx::new(Mono, 1024), t0 + Duration::from_millis(200));
+    assert!(app.nav.sidebar.scroll.target < down);
+}

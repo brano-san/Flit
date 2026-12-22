@@ -346,6 +346,10 @@ impl App {
         let fixes = std::mem::take(&mut self.tag_fixes);
         let (mut open, mut found) = (vec![false; fixes.len()], vec![false; fixes.len()]);
         for t in self.tabs.all_mut() {
+            let expected: Vec<bool> = match &t.view_loc {
+                Location::Local(dir) => fixes.iter().map(|(path, ..)| key_under(dir, path).is_some_and(|key| key.is_nested() && t.expects_folder(&key.scope))).collect(),
+                _ => continue,
+            };
             let (Location::Local(dir), Some(v)) = (&t.view_loc, t.view.as_mut()) else { continue };
             let mut changes = Vec::new();
             let (mut nested, mut keys) = (Vec::new(), Vec::new());
@@ -357,13 +361,13 @@ impl App {
                         changes.push((i, *mask));
                         found[k] = true;
                     }
-                } else if v.listing().nested > 0 {
+                } else if expected[k] {
                     open[k] = true;
                     nested.push(k);
                     keys.push(key);
                 }
             }
-            for (k, i) in nested.into_iter().zip(v.locate(&keys)) {
+            for (k, i) in nested.into_iter().zip(v.locate_live(&keys)) {
                 if let Some(i) = i {
                     changes.push((i, fixes[k].1));
                     found[k] = true;

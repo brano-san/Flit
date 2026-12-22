@@ -188,10 +188,15 @@ pub fn gone(p: &FsPath) -> bool {
 fn missing(p: &FsPath, exists: impl Fn(&FsPath) -> bool) -> bool {
     let anchor = match p.kind() {
         PathKind::Drive | PathKind::Unc => FsPath::parse(&String::from_utf8_lossy(p.root_bytes())),
-        PathKind::Unix => p.parent(),
+        PathKind::Unix => p.parent().filter(|parent| !holds_mounts(parent.as_bytes())),
         _ => return false,
     };
     !exists(p) && anchor.is_some_and(|a| exists(&a))
+}
+
+fn holds_mounts(folder: &[u8]) -> bool {
+    let user = |base: &[u8]| folder.strip_prefix(base).is_some_and(|name| !name.is_empty() && !name.contains(&b'/'));
+    matches!(folder, b"/mnt" | b"/media" | b"/run/media") || user(b"/media/") || user(b"/run/media/")
 }
 
 fn shown(k: KnownFolder, l: &Location) -> bool {

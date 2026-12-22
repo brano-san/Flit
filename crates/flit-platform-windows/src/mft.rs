@@ -49,18 +49,24 @@ pub(crate) struct Hidden {
     dirs: HashSet<u64>,
 }
 
+fn metafile(frn: u64) -> bool {
+    frn & FRN_MASK < FIRST_USER_RECORD
+}
+
 impl Hidden {
     pub fn new(root: u64) -> Self {
         Self { root, dirs: HashSet::new() }
+    }
+
+    fn hides(&self, parent: u64) -> bool {
+        (parent != self.root && metafile(parent)) || self.dirs.contains(&parent)
     }
 
     pub fn admit(&mut self, frn: u64, parent: u64, dir: bool) -> bool {
         if frn == self.root {
             return false;
         }
-        let metafile = frn & FRN_MASK < FIRST_USER_RECORD;
-        let under_metafile = parent != self.root && parent & FRN_MASK < FIRST_USER_RECORD;
-        let hidden = metafile || under_metafile || self.dirs.contains(&parent);
+        let hidden = metafile(frn) || self.hides(parent);
         if hidden && dir {
             self.dirs.insert(frn);
         }
@@ -71,6 +77,7 @@ impl Hidden {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Change {
     Remove(u64),
+    Hide(u64),
     Upsert { frn: u64, parent: u64, name: Vec<u8>, attrs: u32, time: i64, relinked: bool },
 }
 
@@ -88,7 +95,9 @@ impl Coalesce {
         }
         let admitted = hidden.admit(r.frn, r.parent, r.is_dir());
         let renaming_away = r.reason & USN_REASON_RENAME_OLD_NAME != 0 && r.reason & USN_REASON_RENAME_NEW_NAME == 0;
-        let change = if !admitted || r.reason & USN_REASON_FILE_DELETE != 0 {
+        let change = if !admitted && !r.is_dir() && !metafile(r.frn) && r.reason & USN_REASON_FILE_DELETE == 0 {
+            Some(Change::Hide(r.frn))
+        } else if !admitted || r.reason & USN_REASON_FILE_DELETE != 0 {
             Some(Change::Remove(r.frn))
         } else if renaming_away {
             None
@@ -277,9 +286,13 @@ fn stat(root: &OwnedHandle, frn: u64, relinked: bool) -> Option<Stat> {
     Some(Stat { size, modified, attrs: map_attrs(info.dwFileAttributes, tag.ReparseTag), links: if relinked { links(&h) } else { None } })
 }
 
-fn surviving(links: Option<Vec<(u64, Vec<u8>)>>, parent: u64, name: Vec<u8>) -> (u64, Vec<u8>) {
+fn visible_link(links: Vec<(u64, Vec<u8>)>, hidden: &Hidden) -> Option<(u64, Vec<u8>)> {
+    links.into_iter().find(|(parent, _)| !hidden.hides(*parent))
+}
+
+fn surviving(links: Option<Vec<(u64, Vec<u8>)>>, parent: u64, name: Vec<u8>, hidden: &Hidden) -> (u64, Vec<u8>) {
     match links {
-        Some(links) if !links.contains(&(parent, name.clone())) => links.into_iter().next().unwrap_or((parent, name)),
+        Some(links) if !links.contains(&(parent, name.clone())) => visible_link(links, hidden).unwrap_or((parent, name)),
         _ => (parent, name),
     }
 }
@@ -403,9 +416,16 @@ impl Ntfs {
         for change in pending.finish() {
             match change {
                 Change::Remove(frn) => sink.remove(frn),
+                Change::Hide(frn) => {
+                    let found = stat(&self.root, frn, true).and_then(|mut file| Some((visible_link(file.links.take()?, &self.hidden)?, file)));
+                    match found {
+                        Some(((parent, name), Stat { size, modified, attrs, .. })) => sink.upsert(&IndexRecord { id: frn, parent, name: &name, size, modified, attrs }),
+                        None => sink.remove(frn),
+                    }
+                }
                 Change::Upsert { frn, parent, name, attrs, time, relinked } => {
                     let Stat { size, modified, attrs, links } = stat(&self.root, frn, relinked).unwrap_or(Stat { size: 0, modified: time, attrs: map_attrs(attrs, 0), links: None });
-                    let (parent, name) = surviving(links, parent, name);
+                    let (parent, name) = surviving(links, parent, name, &self.hidden);
                     sink.upsert(&IndexRecord { id: frn, parent, name: &name, size, modified, attrs });
                 }
             }

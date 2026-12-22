@@ -124,7 +124,7 @@ fn coalescing_keeps_the_final_state_of_each_file() {
             Change::Upsert { frn: 100, parent: ROOT, name: b"a.txt".to_vec(), attrs: 0, time: 1234, relinked: false },
             Change::Upsert { frn: 101, parent: 0x50, name: b"new".to_vec(), attrs: 0, time: 1234, relinked: false },
             Change::Remove(103),
-            Change::Remove(104),
+            Change::Hide(104),
             Change::Remove(3)
         ]
     );
@@ -374,7 +374,7 @@ fn files_deleted_while_open_leave_the_index_when_they_move_to_the_hidden_folder(
         usn_records(&batch).for_each(|r| c.push(&r.unwrap(), &mut hidden));
         c.finish().collect::<Vec<_>>()
     });
-    assert_eq!(changes, [vec![Change::Remove(file)], vec![Change::Remove(file)], Vec::new()]);
+    assert_eq!(changes, [vec![Change::Hide(file)], vec![Change::Remove(file)], Vec::new()]);
 }
 
 #[test]
@@ -399,7 +399,7 @@ fn a_removed_hard_link_gives_way_to_a_name_that_still_exists() {
     let named = |relinked| {
         let found = stat(&root, file, relinked).unwrap();
         assert_eq!(found.size, 5);
-        surviving(found.links, d1, b"orig.txt".to_vec())
+        surviving(found.links, d1, b"orig.txt".to_vec(), &Hidden::new(ROOT))
     };
     assert_eq!(named(true), (d1, b"orig.txt".to_vec()));
     std::fs::remove_file(&first).unwrap();
@@ -417,4 +417,33 @@ fn hard_link_changes_ask_for_the_names_that_exist() {
     };
     assert!(relinked(USN_REASON_HARD_LINK_CHANGE | USN_REASON_CLOSE));
     assert!(!relinked(USN_REASON_FILE_CREATE | USN_REASON_CLOSE));
+}
+
+#[test]
+fn a_link_deleted_while_the_file_is_open_leaves_its_other_name() {
+    use std::os::windows::io::AsRawHandle;
+    let base = std::env::temp_dir().join(format!("flit-open-link-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    std::fs::write(base.join("a.txt"), b"12345").unwrap();
+    std::fs::hard_link(base.join("a.txt"), base.join("b.txt")).unwrap();
+    let folder = FsPath::parse(base.to_str().unwrap()).unwrap();
+    let parent = file_id(&folder).unwrap();
+    let root = open_dir(&folder, FILE_READ_ATTRIBUTES.0, false).unwrap();
+    let open = std::fs::File::open(base.join("a.txt")).unwrap();
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    unsafe { GetFileInformationByHandle(HANDLE(open.as_raw_handle()), &mut info) }.unwrap();
+    let file = ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64;
+    std::fs::remove_file(base.join("a.txt")).unwrap();
+    let mut hidden = Hidden::new(ROOT);
+    let links = stat(&root, file, true).unwrap().links.unwrap();
+    links.iter().filter(|(at, _)| *at != parent).for_each(|(at, _)| {
+        hidden.dirs.insert(*at);
+    });
+    let expected = (parent, b"b.txt".to_vec());
+    assert_eq!(visible_link(links.clone(), &hidden), Some(expected.clone()));
+    assert_eq!(surviving(Some(links), parent, b"a.txt".to_vec(), &hidden), expected);
+    drop(open);
+    std::fs::remove_file(base.join("b.txt")).unwrap();
+    std::fs::remove_dir_all(&base).unwrap();
 }

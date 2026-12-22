@@ -1198,6 +1198,23 @@ fn the_operations_panel_works_from_the_keyboard() {
 }
 
 #[test]
+fn the_operations_panel_takes_keys_only_while_the_list_has_the_focus() {
+    let mut app = app_at(r"C:\x");
+    let (_, ctl) = paste(&mut app);
+    app.toggle_jobs();
+    app.focus = super::super::Focus::Nav;
+    key(&mut app, Key::Space);
+    key(&mut app, Key::Delete);
+    assert!(!ctl.is_paused() && !ctl.is_cancelled());
+    app.focus = super::super::Focus::List;
+    app.drain_effects().for_each(drop);
+    key(&mut app, Key::Enter);
+    assert!(app.jobs_open() && !app.drain_effects().any(|e| matches!(e, Effect::Provider { .. })), "Enter opens nothing behind the panel");
+    key(&mut app, Key::Space);
+    assert!(ctl.is_paused());
+}
+
+#[test]
 fn the_operations_panel_publishes_rows_with_state_and_buttons_that_never_hit_another_job() {
     use crate::a11y::Role;
     let mut app = app_at(r"C:\x");

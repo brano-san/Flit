@@ -232,3 +232,11 @@ fn built_roots_match_parsed_roots() {
     assert_eq!(p(r"D:\Games\x").root_path(), FsPath::parse_exact(br"D:\").unwrap());
     assert_eq!(p("/home/user").root_path(), FsPath::unix_root());
 }
+
+#[test]
+fn outermost_paths_leave_out_everything_inside_another_one() {
+    let paths = |list: &[&str]| list.iter().map(|p| FsPath::parse(p).unwrap()).collect::<Vec<_>>();
+    assert_eq!(outermost(paths(&[r"C:\x\a\b\c.txt", r"C:\x\a", r"C:\x\a\b", r"C:\x\ab", r"C:\y\a"])), paths(&[r"C:\x\a", r"C:\x\ab", r"C:\y\a"]));
+    assert_eq!(outermost(paths(&["/x/a/b", "/x/a", "/x/a b"])), paths(&["/x/a", "/x/a b"]));
+    assert_eq!(outermost(paths(&["/x/a", "/x/b"])), paths(&["/x/a", "/x/b"]));
+}

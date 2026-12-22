@@ -2,6 +2,7 @@ use flit_proto::listing::EntryBatch;
 use serde::{Deserialize, Serialize};
 
 pub const VERSION: u32 = 6;
+pub const WITHOUT_CLOSE: u32 = 5;
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SortKey {

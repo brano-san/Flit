@@ -268,6 +268,9 @@ fn changes_from_the_store_retag_open_folders_and_wait_for_new_entries() {
     assert_eq!(order, ["a.txt", "c.txt", "b.txt"]);
     app.apply_tag_fixes(now + FIX_WINDOW + Duration::from_secs(1));
     assert!(app.tag_fixes.is_empty(), "fixes expire");
+    let nested = vec![(path(r"C:\x\closed\f.txt"), 0b010)];
+    app.on_tags(TagEvent::Changed { tags: fresh, files: nested, dropped: None }, now);
+    assert!(app.tag_fixes.is_empty(), "a folder that is not listed has nothing to wait for");
     app.on_tags(TagEvent::Changed { tags: tags_with(&["Important", "Old"], &[]), files: Vec::new(), dropped: Some(1) }, now);
     let mut got = masks(&app);
     got.sort();

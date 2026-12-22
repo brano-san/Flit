@@ -924,15 +924,16 @@ impl App {
     }
 
     fn panel_has_keys(&self) -> bool {
-        self.ops.jobs.open && !self.search.active && !self.settings_open() && !self.is_renaming() && self.nav.palette.is_none() && self.text_field_hit().is_none()
+        self.ops.jobs.open && self.focus == super::Focus::List && !self.search.active && !self.settings_open() && !self.is_renaming() && self.nav.palette.is_none() && self.text_field_hit().is_none()
     }
 
     fn panel_key(&mut self, key: Key, m: Mods) -> bool {
-        let Some(row) = self.ops.jobs.cursor_row() else { return key == Key::Delete };
+        let Some(row) = self.ops.jobs.cursor_row() else { return key == Key::Delete || (key == Key::Enter && m == Mods::default()) };
         match key {
             Key::Up | Key::Down if m == Mods::default() => self.point_job(if key == Key::Up { row.saturating_sub(1) } else { row + 1 }),
             Key::Space if m == Mods::default() => self.pause_job(row),
             Key::Delete if m == Mods::default() => self.cancel_job(row),
+            Key::Enter if m == Mods::default() => {}
             Key::Delete => {}
             _ => return false,
         }

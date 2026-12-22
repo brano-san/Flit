@@ -386,6 +386,41 @@ mod service {
     }
 
     #[test]
+    fn a_service_from_before_the_close_message_still_answers_and_never_gets_it() {
+        let dir = Dir::new("previous");
+        let listener = sock::bind_at(&dir.socket(), sock::uid()).unwrap();
+        let (seen, messages) = unbounded();
+        std::thread::spawn(move || {
+            let serve = move |mut conn: UnixConn| {
+                let hello = Hello::new(Protocol::Index, WITHOUT_CLOSE);
+                let greeted = read_hello(&mut conn, &hello).is_ok();
+                if write_frame(&mut conn, &hello).is_err() || !greeted {
+                    return;
+                }
+                let mut buf = Vec::new();
+                while let Ok(message) = read_frame::<_, Message>(&mut conn, &mut buf) {
+                    if let Message::Query { gen, .. } = message {
+                        let _ = write_frame(&mut conn, &Message::QueryDone { gen, total: 42, version: 0 });
+                    }
+                    let _ = seen.send(message);
+                }
+            };
+            sock::serve_on(listener, sock::uid(), 4, Arc::new(serve))
+        });
+        let (mut w, events) = worker(&dir);
+        let latest = window_search(1);
+        for gen in [1, 2] {
+            query_gen(&mut w, &latest, gen);
+            let answered = std::iter::from_fn(|| events.recv_timeout(Duration::from_secs(5)).ok()).any(|(_, e)| matches!(e, SearchEvent::Done { gen: done, total: 42, .. } if done == gen));
+            assert!(answered, "generation {gen}");
+            w.request(1, latest.clone(), SearchRequest::Close);
+            assert!(!w.links.contains_key(&1));
+        }
+        assert!(w.remote_failed.is_none());
+        assert!(messages.try_iter().all(|m| matches!(m, Message::Query { .. })));
+    }
+
+    #[test]
     fn a_service_that_never_greets_is_given_up_after_the_hello_timeout() {
         let dir = Dir::new("mute");
         let _listener = sock::bind_at(&dir.socket(), sock::uid()).unwrap();

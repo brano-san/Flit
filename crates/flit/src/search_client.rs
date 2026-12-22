@@ -11,7 +11,7 @@ use flit_proto::transport::{handshake, read_frame_limited, write_frame_buffered,
 use flit_proto::ProtoError;
 use flit_search::engine::MAX_ROWS;
 use flit_search::index::lowercase;
-use flit_search::proto::{Message, Sort, SortKey, VolumeInfo, VolumeState, VERSION};
+use flit_search::proto::{Message, Sort, SortKey, VolumeInfo, VolumeState, VERSION, WITHOUT_CLOSE};
 use flit_search::query::{self, Clock, Query};
 use flit_search::session::{Session, SharedIndex, FIRST_PAGE};
 use std::collections::HashMap;
@@ -250,7 +250,7 @@ fn follow_links(scope: &mut SearchScope) {
 }
 
 enum Link<C> {
-    Remote { conn: C, frame: Vec<u8>, alive: Arc<AtomicBool> },
+    Remote { conn: C, frame: Vec<u8>, alive: Arc<AtomicBool>, version: u32 },
     Local { session: Session, latest: Arc<WindowSearch> },
 }
 
@@ -284,13 +284,14 @@ struct Worker<P: SearchPlatform> {
     fallback: Fallback<P>,
 }
 
-fn greet<C: Duplex>(conn: Result<C, PlatformError>) -> Result<C, String> {
-    let mut conn = conn.map_err(|e| format!("flit-indexd is not reachable: {}", e.message.trim()))?;
+fn greet<C: Duplex>(connect: &dyn Fn() -> Result<C, PlatformError>, version: u32) -> Result<(C, u32), String> {
+    let mut conn = connect().map_err(|e| format!("flit-indexd is not reachable: {}", e.message.trim()))?;
     conn.set_read_timeout(Some(HELLO_TIMEOUT));
-    match handshake(&mut conn, &Hello::new(Protocol::Index, VERSION)) {
-        Ok(_) => Ok(conn),
+    match handshake(&mut conn, &Hello::new(Protocol::Index, version)) {
+        Ok(_) => Ok((conn, version)),
+        Err(ProtoError::VersionMismatch { theirs: WITHOUT_CLOSE, .. }) if version != WITHOUT_CLOSE => greet(connect, WITHOUT_CLOSE),
         Err(e @ ProtoError::VersionMismatch { .. }) => {
-            tracing::warn!("flit-indexd is from another Flit version ({e}); restart it with systemctl --user restart flit-indexd.service or update Flit and the service together");
+            tracing::warn!("flit-indexd is from another Flit version ({e}); update Flit and the service together and restart the service");
             Err(format!("flit-indexd: {e}"))
         }
         Err(e) => Err(format!("flit-indexd: {e}")),
@@ -488,8 +489,8 @@ impl<P: SearchPlatform + FilePlatform + ProfilePlatform + 'static> Worker<P> {
     }
 
     fn try_service(&mut self, window: WindowId) -> bool {
-        match greet((self.connect)()) {
-            Ok(conn) => {
+        match greet(&*self.connect, VERSION) {
+            Ok((conn, version)) => {
                 let alive = Arc::new(AtomicBool::new(true));
                 if let Ok(read_half) = conn.try_clone() {
                     let (a, out, wake, me) = (alive.clone(), self.out.clone(), self.wake.clone(), self.me.clone());
@@ -499,7 +500,7 @@ impl<P: SearchPlatform + FilePlatform + ProfilePlatform + 'static> Worker<P> {
                             tracing::info!("flit-indexd is reachable again; search uses the service");
                         }
                         self.failed_at = None;
-                        self.links.insert(window, Link::Remote { conn, frame: Vec::new(), alive });
+                        self.links.insert(window, Link::Remote { conn, frame: Vec::new(), alive, version });
                         self.retire_local();
                         self.send(window, SearchEvent::Status { backend: SearchBackend::Service, volumes: Vec::new(), note: None });
                         return true;
@@ -537,6 +538,9 @@ impl<P: SearchPlatform + FilePlatform + ProfilePlatform + 'static> Worker<P> {
         if req == SearchRequest::Close {
             self.last_query.remove(&window);
             self.retire_local();
+            if matches!(self.links.get(&window), Some(Link::Remote { version: WITHOUT_CLOSE, .. })) {
+                self.links.remove(&window);
+            }
             if !self.links.contains_key(&window) {
                 return;
             }

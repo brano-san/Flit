@@ -196,15 +196,15 @@ fn children(dir: &Path) -> usize {
 pub fn last_commits(dir: &Path) -> Commits {
     let mut commits = Commits::default();
     let want = children(dir);
-    let Ok(mut child) = automatic(dir).args(["-c", "core.quotePath=false", "log", LogParser::FORMAT, "--no-show-signature", "--abbrev=7", "--name-only", "-z", "--relative", "--", "."]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else {
+    let Ok(mut child) = automatic(dir).args(["-c", "core.quotePath=false", "log", LogParser::FORMAT, "--no-show-signature", "--abbrev=7", "--name-only", "--no-renames", "-z", "--relative", "--", "."]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else {
         return commits;
     };
-    let started = Instant::now();
+    let mut started = None;
     if let Some(out) = child.stdout.take() {
         let mut parser = LogParser::new();
         for field in BufReader::new(out).split(0).map_while(Result::ok) {
             parser.feed(&field, &mut commits);
-            if commits.len() >= want || started.elapsed() > LOG_BUDGET {
+            if commits.len() >= want || started.get_or_insert_with(Instant::now).elapsed() > LOG_BUDGET {
                 break;
             }
         }
@@ -319,7 +319,7 @@ pub fn status(dir: &Path, commits: bool, cache: &mut Cache) -> Option<GitInfo> {
     let status = git::parse_status(scoped.as_deref().unwrap_or(&porcelain), &prefix);
     let commits = if commits { cache.commits(dir, &gitdir) } else { Commits::default() };
     let (upstream, ahead, behind) = git::parse_tracking(&porcelain);
-    let (insertions, deletions) = if git::status_entries(&porcelain).any(|(x, _, _)| !matches!(x, b'?' | b'!')) {
+    let (insertions, deletions) = if reader.filters.is_empty() && git::status_entries(&porcelain).any(|(x, _, _)| !matches!(x, b'?' | b'!')) {
         let mut args = vec!["diff", "--shortstat", "--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty"];
         if !porcelain.starts_with(b"## No commits yet on ") && !porcelain.starts_with(b"## Initial commit on ") {
             args.extend(["HEAD", "--"]);
