@@ -123,8 +123,13 @@ fn ext_of(name: &[u8]) -> &[u8] {
     name.iter().rposition(|&c| c == b'.').map_or(&[], |i| &name[i + 1..])
 }
 
-fn is_tar_gz(name: &[u8]) -> bool {
-    name.len() > 7 && name[name.len() - 7..].eq_ignore_ascii_case(b".tar.gz")
+const TAR_SUFFIXES: [(&[u8], Format); 4] = [(b".tar.gz", Format::TarGz), (b".tar.zst", Format::TarZst), (b".tar.xz", Format::TarXz), (b".tar.bz2", Format::TarBz2)];
+
+fn compressed_tar(name: &[u8]) -> Option<(usize, Format)> {
+    TAR_SUFFIXES.iter().find_map(|&(suffix, format)| {
+        let stem = name.len().checked_sub(suffix.len()).filter(|&stem| stem > 0)?;
+        name[stem..].eq_ignore_ascii_case(suffix).then_some((stem, format))
+    })
 }
 
 pub const TEMP_KEEP: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
@@ -140,18 +145,8 @@ pub fn sweep_temp(root: &std::path::Path, keep: std::time::Duration, now: std::t
 }
 
 pub fn browsable(name: &[u8]) -> Option<Format> {
-    if is_tar_gz(name) {
-        return Some(Format::TarGz);
-    }
-    let ends = |suffix: &[u8]| name.len() > suffix.len() && name[name.len() - suffix.len()..].eq_ignore_ascii_case(suffix);
-    if ends(b".tar.zst") {
-        return Some(Format::TarZst);
-    }
-    if ends(b".tar.xz") {
-        return Some(Format::TarXz);
-    }
-    if ends(b".tar.bz2") {
-        return Some(Format::TarBz2);
+    if let Some((_, format)) = compressed_tar(name) {
+        return Some(format);
     }
     let ext = ext_of(name);
     BROWSABLE.iter().find(|(e, _)| ext.eq_ignore_ascii_case(e.as_bytes())).map(|&(_, f)| f)
@@ -163,7 +158,7 @@ pub fn format_of(name: &[u8]) -> Option<Format> {
 }
 
 pub fn stem(name: &[u8]) -> &[u8] {
-    let cut = if is_tar_gz(name) { name.len() - 7 } else { name.iter().rposition(|&c| c == b'.').unwrap_or(name.len()) };
+    let cut = compressed_tar(name).map_or_else(|| name.iter().rposition(|&c| c == b'.').unwrap_or(name.len()), |(stem, _)| stem);
     if cut == 0 {
         name
     } else {
