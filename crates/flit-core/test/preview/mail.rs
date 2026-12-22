@@ -57,7 +57,7 @@ fn broken_messages_still_give_a_document() {
 
 #[test]
 fn html_messages_keep_the_text_after_tags_that_only_resemble_head() {
-    let message = |body: &str| doc(format!("Content-Type: text/html; charset=utf-8\n\n{body}").as_bytes(), false, || true).unwrap().text;
+    let message = |body: &str| doc(format!("Content-Type: text/html; charset=utf-8\n\n{body}").as_bytes(), false, false, || true).unwrap().text;
     let text = message("<p>before</p><header>Banner</header><p>IMPORTANT TEXT</p>");
     assert!(text.contains("before") && text.contains("Banner") && text.contains("IMPORTANT TEXT"), "{text}");
     let text = message("<html><head><meta name=x><p>OPEN HEAD</p>");

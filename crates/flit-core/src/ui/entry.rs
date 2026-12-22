@@ -83,7 +83,7 @@ pub(super) fn key_under(root: &FsPath, path: &FsPath) -> Option<EntryKey> {
     }
     let (rest, name) = (&path.as_bytes()[root.as_bytes().len()..], path.file_name());
     let rest = rest.strip_prefix(&[root.sep()]).unwrap_or(rest);
-    let scope = &rest[..rest.len().checked_sub(name.len() + 1).unwrap_or_default()];
+    let scope = &rest[..rest.len().saturating_sub(name.len() + 1)];
     Some(EntryKey { scope: scope.to_vec(), name: name.to_vec() })
 }
 
