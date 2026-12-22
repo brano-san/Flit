@@ -16,6 +16,7 @@ use crate::path::FsPath;
 use crate::provider::GenToken;
 use crate::render::Rect;
 use crate::ui::Bitmap;
+use encoding_rs::Encoding;
 use std::ops::Range;
 use std::sync::{Arc, Mutex, MutexGuard};
 use syntax::{Syntax, SYNTAXES};
@@ -570,6 +571,7 @@ pub fn encoding_of(b: &[u8]) -> &'static str {
         [0xFF, 0xFE, ..] => "UTF-16 LE",
         [0xFE, 0xFF, ..] => "UTF-16 BE",
         [0xEF, 0xBB, 0xBF, ..] => "UTF-8 BOM",
+        _ if std::str::from_utf8(b).is_err_and(|e| e.error_len().is_some()) => "",
         _ => "UTF-8",
     }
 }
@@ -594,12 +596,17 @@ impl Doc {
     }
 }
 
-fn cp1252(c: u8) -> char {
-    const HIGH: [u16; 32] =
-        [0x20AC, 0x81, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x8D, 0x017D, 0x8F, 0x90, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x9D, 0x017E, 0x0178];
-    match c {
-        0x80..=0x9F => char::from_u32(HIGH[(c - 0x80) as usize] as u32).unwrap_or('\u{FFFD}'),
-        _ => c as char,
+fn code_page(number: i64) -> &'static Encoding {
+    match number {
+        866 => encoding_rs::IBM866,
+        932 => encoding_rs::SHIFT_JIS,
+        936 => encoding_rs::GBK,
+        949 => encoding_rs::EUC_KR,
+        950 => encoding_rs::BIG5,
+        10000 => encoding_rs::MACINTOSH,
+        20866 => encoding_rs::KOI8_R,
+        65001 => encoding_rs::UTF_8,
+        n => Encoding::for_label(format!("windows-{n}").as_bytes()).unwrap_or(encoding_rs::WINDOWS_1252),
     }
 }
 
@@ -636,11 +643,15 @@ const RTF_SKIP: &[&str] = &[
     "tc",
 ];
 
+const MAX_CHAR_BYTES: usize = 4;
+
 struct Rtf {
     out: String,
     chars: usize,
     skip_fallback: u32,
     high: Option<u16>,
+    encoding: &'static Encoding,
+    bytes: Vec<u8>,
 }
 
 impl Rtf {
@@ -648,8 +659,26 @@ impl Rtf {
         if self.skip_fallback > 0 {
             self.skip_fallback -= 1;
         } else if !hidden {
+            self.flush();
             self.out.push(c);
             self.chars += 1;
+        }
+    }
+
+    fn byte(&mut self, c: u8, hidden: bool) {
+        if self.skip_fallback > 0 {
+            self.skip_fallback -= 1;
+        } else if !hidden {
+            self.bytes.push(c);
+        }
+    }
+
+    fn flush(&mut self) {
+        if !self.bytes.is_empty() {
+            let text = self.encoding.decode_without_bom_handling(&self.bytes).0;
+            self.chars += text.chars().count();
+            self.out.push_str(&text);
+            self.bytes.clear();
         }
     }
 
@@ -663,10 +692,10 @@ impl Rtf {
 }
 
 pub fn rtf_text(b: &[u8]) -> String {
-    let mut r = Rtf { out: String::new(), chars: 0, skip_fallback: 0, high: None };
+    let mut r = Rtf { out: String::new(), chars: 0, skip_fallback: 0, high: None, encoding: encoding_rs::WINDOWS_1252, bytes: Vec::new() };
     let (mut hidden, mut uc, mut stack) = (false, 1u32, Vec::new());
     let mut i = 0;
-    while i < b.len() && r.chars < TEXT_CHARS {
+    while i < b.len() && r.chars + r.bytes.len() / MAX_CHAR_BYTES < TEXT_CHARS {
         match b[i] {
             b'{' => {
                 stack.push((hidden, uc));
@@ -687,7 +716,7 @@ pub fn rtf_text(b: &[u8]) -> String {
                             let v = b.get(i..i + 2).and_then(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok());
                             i += 2;
                             if let Some(v) = v {
-                                r.put(cp1252(v), hidden);
+                                r.byte(v, hidden);
                             }
                         }
                         b'*' => hidden = true,
@@ -695,7 +724,7 @@ pub fn rtf_text(b: &[u8]) -> String {
                         b'_' => r.put('-', hidden),
                         b'\r' | b'\n' => r.put('\n', hidden),
                         b'-' => {}
-                        other => r.put(other as char, hidden),
+                        other => r.byte(other, hidden),
                     }
                     continue;
                 }
@@ -725,6 +754,10 @@ pub fn rtf_text(b: &[u8]) -> String {
                     "rquote" => r.put('\u{2019}', hidden),
                     "ldblquote" => r.put('\u{201C}', hidden),
                     "rdblquote" => r.put('\u{201D}', hidden),
+                    "ansicpg" => {
+                        r.flush();
+                        r.encoding = code_page(param.unwrap_or(0));
+                    }
                     "uc" => uc = param.unwrap_or(1).clamp(0, 8) as u32,
                     "u" => {
                         r.unit(param.unwrap_or(0) as i16 as u16, hidden);
@@ -736,11 +769,12 @@ pub fn rtf_text(b: &[u8]) -> String {
                 }
             }
             c => {
-                r.put(cp1252(c), hidden);
+                r.byte(c, hidden);
                 i += 1;
             }
         }
     }
+    r.flush();
     r.out
 }
 

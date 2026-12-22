@@ -367,14 +367,23 @@ pub fn parse(bytes: &[u8]) -> Mail {
     mail
 }
 
+fn tag_from(lower: &str, from: usize, open: &str) -> Option<usize> {
+    lower[from..].match_indices(open).map(|(i, _)| from + i).find(|&i| lower.as_bytes().get(i + open.len()).is_none_or(|&c| matches!(c, b'>' | b'/') || c.is_ascii_whitespace()))
+}
+
 fn without(html: &str, tag: &str) -> String {
     let lower = html.to_ascii_lowercase();
-    let (open, close) = (format!("<{tag}"), format!("</{tag}>"));
+    let (open, close) = (format!("<{tag}"), format!("</{tag}"));
+    let after = |start: usize| lower[start..].find('>').map_or(html.len(), |i| start + i + 1);
     let mut out = String::with_capacity(html.len());
     let mut at = 0;
-    while let Some(start) = lower[at..].find(&open).map(|i| at + i) {
+    while let Some(start) = tag_from(&lower, at, &open) {
         out.push_str(&html[at..start]);
-        at = lower[start..].find(&close).map_or(html.len(), |i| start + i + close.len());
+        at = match tag_from(&lower, start, &close) {
+            Some(end) => after(end),
+            None if tag == "head" => after(start),
+            None => html.len(),
+        };
     }
     out.push_str(&html[at..]);
     out
