@@ -3066,3 +3066,14 @@ fn optimistic_removal_matches_the_first_name_with_the_directories_case_rules() {
     assert!(!selected_directory(&p("/x"), &listing, &[p("/x/Foo"), p("/X/foo")]));
     assert!(!selected_directory(&p(r"C:\x"), &listing, &[p(r"C:\x\foo")]));
 }
+
+#[test]
+fn typed_names_and_batch_names_follow_the_same_windows_rules() {
+    for name in ["COM0", "COM1", "com¹.txt", "LPT³", "CON", "nul.log", "CONSOLE", "a<b", "tab\tx", "report.txt", "COM¼"] {
+        let batch = crate::limits::bad_name(name.as_bytes()).is_none();
+        assert_eq!(validate_name(name, true).is_ok(), batch, "{name:?}");
+    }
+    assert!(crate::limits::bad_name("COM¹".as_bytes()).is_some());
+    let share = drive_fs("/mnt/nas", "smb2");
+    assert!(windows_names(&p("/mnt/nas/x"), &[share]));
+}

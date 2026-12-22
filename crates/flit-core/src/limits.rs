@@ -26,20 +26,29 @@ pub fn windows_names(file_system: &str) -> bool {
     max_file_size(file_system).is_some() || matches!(file_system.to_ascii_uppercase().as_str(), "EXFAT" | "NTFS" | "NTFS3" | "CIFS" | "SMB" | "SMB2" | "SMB3" | "SMBFS" | "FUSEBLK")
 }
 
+pub fn forbidden(b: u8) -> bool {
+    b < 0x20 || FAT_FORBIDDEN.contains(&b)
+}
+
+pub fn reserved(name: &[u8]) -> bool {
+    let stem = name.split(|&b| b == b'.').next().unwrap_or_default().trim_ascii_end();
+    let port = |n: &[u8]| matches!(n, [b'1'..=b'9']) || ["¹", "²", "³"].iter().any(|d| d.as_bytes() == n);
+    let numbered = stem.split_at_checked(3).is_some_and(|(kind, n)| (kind.eq_ignore_ascii_case(b"COM") || kind.eq_ignore_ascii_case(b"LPT")) && port(n));
+    numbered || DEVICES.iter().any(|d| stem.eq_ignore_ascii_case(d))
+}
+
 pub fn bad_name(name: &[u8]) -> Option<BadName> {
-    if let Some(&b) = name.iter().find(|&&b| b < 0x20 || FAT_FORBIDDEN.contains(&b)) {
+    if let Some(&b) = name.iter().find(|&&b| forbidden(b)) {
         return Some(BadName::Char(b));
     }
     if name.ends_with(b".") || name.ends_with(b" ") {
         return Some(BadName::End);
     }
-    let stem = name.split(|&b| b == b'.').next().unwrap_or_default().trim_ascii_end();
-    let numbered = |port: &[u8]| stem.len() == 4 && stem[..3].eq_ignore_ascii_case(port) && (b'1'..=b'9').contains(&stem[3]);
-    (DEVICES.iter().any(|d| stem.eq_ignore_ascii_case(d)) || numbered(b"COM") || numbered(b"LPT")).then_some(BadName::Reserved)
+    reserved(name).then_some(BadName::Reserved)
 }
 
 pub fn fat_safe(name: &[u8]) -> Vec<u8> {
-    let mut out: Vec<u8> = name.iter().map(|&b| if b < 0x20 || FAT_FORBIDDEN.contains(&b) { b'_' } else { b }).collect();
+    let mut out: Vec<u8> = name.iter().map(|&b| if forbidden(b) { b'_' } else { b }).collect();
     while out.last().is_some_and(|&b| b == b'.' || b == b' ') {
         out.pop();
     }

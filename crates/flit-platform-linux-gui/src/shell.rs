@@ -816,8 +816,8 @@ impl Shell for LinuxShell {
         session_bus() && host(path).is_some_and(|p| sushi_calls(p).iter().any(|args| ask_session(args)))
     }
 
-    fn properties(&mut self, path: &FsPath) -> Vec<flit_core::preview::PropGroup> {
-        host(path).map(crate::props::properties).unwrap_or_default()
+    fn properties(&mut self, path: &FsPath, style: &flit_core::fmt::Style) -> Vec<flit_core::preview::PropGroup> {
+        host(path).map(|p| crate::props::properties(p, style)).unwrap_or_default()
     }
 
     fn access(&mut self, items: &[FsPath]) -> Option<(Vec<Option<flit_core::provider::Access>>, flit_core::provider::Accounts)> {

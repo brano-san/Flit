@@ -236,7 +236,7 @@ impl App {
         if props != 0 {
             let cancel = GenToken::default();
             cancel.set(props);
-            let req = PreviewRequest { gen: props, cancel, path: paths[0].clone(), kind: preview::Kind::Other, size: 0, details: true, px: 0 };
+            let req = PreviewRequest { gen: props, cancel, path: paths[0].clone(), kind: preview::Kind::Other, size: 0, details: true, px: 0, style: self.style.clone() };
             self.effects.push(Effect::Preview(req));
         }
         let probe = if self.caps.unix_paths && !packed && paths.iter().all(|p| p.kind() == crate::path::PathKind::Unix) {

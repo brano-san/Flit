@@ -145,8 +145,26 @@ pub enum PrettyError {
 pub const IMAGES: &[&str] = &["jpg", "jpeg", "jpe", "jfif", "png", "gif", "bmp", "dib", "tif", "tiff", "ico", "webp", "heic", "heif", "avif", "jxr", "wdp", "dds", "jxl"];
 const RAW: &[&[u8]] = &[b"dng", b"cr2", b"nef", b"nrw", b"arw", b"sr2", b"pef", b"rw2", b"orf"];
 
+pub const BOOKS: &[&str] = &["epub", "kepub", "fb2", "fbz", "fb3", "xps", "oxps", "cbz", "cbr", "cb7", "cbt", "mobi", "azw", "azw3", "azw4", "prc", "pdb", "kfx", "lrf", "lit", "chm", "djvu", "djv"];
+
+fn listed(list: &[&str], ext: &[u8]) -> bool {
+    list.iter().any(|s| ext.eq_ignore_ascii_case(s.as_bytes()))
+}
+
 pub fn is_raw(ext: &[u8]) -> bool {
     RAW.iter().any(|s| ext.eq_ignore_ascii_case(s))
+}
+
+pub fn is_picture(ext: &[u8]) -> bool {
+    listed(IMAGES, ext) || is_raw(ext) || is_svg(ext) || ext.eq_ignore_ascii_case(b"cr3")
+}
+
+pub fn is_video(ext: &[u8]) -> bool {
+    listed(VIDEO, ext)
+}
+
+pub fn is_book(ext: &[u8]) -> bool {
+    listed(BOOKS, ext)
 }
 
 pub fn is_svg(ext: &[u8]) -> bool {
@@ -851,6 +869,7 @@ pub struct PreviewRequest {
     pub size: u64,
     pub details: bool,
     pub px: u32,
+    pub style: crate::fmt::Style,
 }
 
 #[derive(Clone, Debug, PartialEq)]

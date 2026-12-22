@@ -135,7 +135,7 @@ impl App {
         controls.push(Control::paragraph(crate::trn!(P::DiskChangesCount, report.changes.len(), shown = i18n::num(shown as u64))));
         controls.extend(report.changes.iter().take(SHOWN).map(|c| {
             let mut line = String::new();
-            crate::fmt::datetime(&mut line, c.at, self.utc_offset_min);
+            crate::fmt::datetime_in(&mut line, c.at, self.utc_offset_min, &self.style);
             let _ = write!(line, "   {}   {}", c.kind.key().t(), c.name);
             Control::line(&line)
         }));

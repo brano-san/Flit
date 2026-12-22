@@ -98,7 +98,7 @@ impl App {
             return;
         }
         p.pretty = Pretty::Loading;
-        self.effects.push(Effect::PrettyPreview(PreviewRequest { gen: p.gen, cancel: p.cancel.clone(), path, kind: s.kind, size: entry.size, details: false, px: 0 }));
+        self.effects.push(Effect::PrettyPreview(PreviewRequest { gen: p.gen, cancel: p.cancel.clone(), path, kind: s.kind, size: entry.size, details: false, px: 0, style: self.style.clone() }));
     }
 
     pub fn on_pretty(&mut self, gen: u64, result: Result<Doc, preview::PrettyError>) {
@@ -145,7 +145,7 @@ impl App {
                 p.props_loading = true;
                 let cancel = GenToken::default();
                 cancel.set(gen);
-                let req = PreviewRequest { gen, cancel, path, kind: s.kind, size: 0, details: true, px: 0 };
+                let req = PreviewRequest { gen, cancel, path, kind: s.kind, size: 0, details: true, px: 0, style: self.style.clone() };
                 self.effects.push(Effect::Preview(req));
             }
         }
@@ -266,7 +266,7 @@ impl App {
         p.content = Content::Loading;
         p.requested = Some(now);
         let kind = if source { Kind::Source } else { s.kind };
-        let req = PreviewRequest { gen, cancel: p.cancel.clone(), path, kind, size: s.entry.map_or(0, |e| e.size), details: false, px };
+        let req = PreviewRequest { gen, cancel: p.cancel.clone(), path, kind, size: s.entry.map_or(0, |e| e.size), details: false, px, style: self.style.clone() };
         self.effects.push(Effect::Preview(req));
     }
 
@@ -347,7 +347,7 @@ impl App {
         let Some(s) = p.subject.as_ref().filter(|s| s.many.is_none() && s.drive.is_none()) else { return };
         let (Some(path), Some(entry)) = (s.path.clone(), s.entry.filter(|e| !e.is_dir())) else { return };
         p.facts_gen = p.gen;
-        let req = PreviewRequest { gen: p.gen, cancel: p.cancel.clone(), path, kind: s.kind, size: entry.size, details: false, px: p.image_px.min(FACTS_PX) };
+        let req = PreviewRequest { gen: p.gen, cancel: p.cancel.clone(), path, kind: s.kind, size: entry.size, details: false, px: p.image_px.min(FACTS_PX), style: self.style.clone() };
         self.effects.push(Effect::PreviewFacts(req));
     }
 

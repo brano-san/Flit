@@ -59,11 +59,15 @@ impl Drop for QuickTip {
 }
 
 pub(super) fn compact_count(n: u64) -> String {
-    match n {
-        0..1000 => n.to_string(),
-        1000..1_000_000 => format!("{:.1}K", n as f64 / 1e3),
-        _ => format!("{:.1}M", n as f64 / 1e6),
-    }
+    let (unit, sign) = match n {
+        0..1000 => return n.to_string(),
+        1000..1_000_000 => (1e3, 'K'),
+        _ => (1e6, 'M'),
+    };
+    let mut out = String::new();
+    crate::i18n::decimal(&mut out, n as f64 / unit, 1);
+    out.push(sign);
+    out
 }
 
 impl App {
@@ -127,7 +131,7 @@ impl App {
         if props != 0 {
             let cancel = GenToken::default();
             cancel.set(props);
-            self.effects.push(Effect::Preview(PreviewRequest { gen: props, cancel, path: loc.path().clone(), kind: preview::Kind::Other, size: 0, details: true, px: 0 }));
+            self.effects.push(Effect::Preview(PreviewRequest { gen: props, cancel, path: loc.path().clone(), kind: preview::Kind::Other, size: 0, details: true, px: 0, style: self.style.clone() }));
         }
         if let Some(q) = self.quick.as_mut() {
             (q.shown, q.probe, q.measure, q.props) = (Some(now), probe, measure, props);

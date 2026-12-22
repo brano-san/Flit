@@ -503,7 +503,7 @@ impl Shell for ShellCom {
         crate::preview::column_props(path)
     }
 
-    fn properties(&mut self, path: &FsPath) -> Vec<PropGroup> {
+    fn properties(&mut self, path: &FsPath, _style: &flit_core::fmt::Style) -> Vec<PropGroup> {
         crate::preview::properties(path)
     }
 

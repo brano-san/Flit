@@ -239,7 +239,7 @@ impl App {
             cancel.set(gen);
             pdf.pending.insert((i, tile), (gen, cancel.clone()));
             let px = tile.map_or(PAGE_PX, |t| t.width.max(t.height));
-            let req = PreviewRequest { gen, cancel, path, kind: Kind::Other, size: 0, details: false, px };
+            let req = PreviewRequest { gen, cancel, path, kind: Kind::Other, size: 0, details: false, px, style: self.style.clone() };
             self.effects.push(Effect::PreviewPdfPage { req, page: i as u32 + 1, tile });
         }
         area.h

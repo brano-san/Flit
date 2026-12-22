@@ -1,3 +1,4 @@
+use flit_core::fmt::Style;
 use flit_core::i18n::S;
 use flit_core::preview::PropGroup;
 use flit_core::provider::{Access, Accounts};
@@ -132,22 +133,22 @@ pub fn extended_rows(path: &Path) -> Vec<(String, String)> {
     rows
 }
 
-fn date(t: SystemTime, offset: i32) -> Option<String> {
+fn date(t: SystemTime, offset: i32, style: &Style) -> Option<String> {
     let d = t.duration_since(UNIX_EPOCH).ok()?;
     let ticks = d.as_secs() as i64 * 10_000_000 + (d.subsec_nanos() / 100) as i64 + 116_444_736_000_000_000;
     let mut s = String::new();
-    flit_core::fmt::datetime(&mut s, ticks, offset);
+    flit_core::fmt::datetime_in(&mut s, ticks, offset, style);
     Some(s)
 }
 
-pub fn properties(path: &Path) -> Vec<PropGroup> {
+pub fn properties(path: &Path, style: &Style) -> Vec<PropGroup> {
     let Ok(m) = std::fs::symlink_metadata(path) else { return Vec::new() };
     let access =
         PropGroup { title: S::PropertiesAccess.t().to_owned(), rows: vec![(S::PropertiesPermissions.t().to_owned(), mode_text(m.mode())), (S::PropertiesOwner.t().to_owned(), name_of(m.uid(), true)), (S::PropertiesGroup.t().to_owned(), name_of(m.gid(), false))] };
     let offset = crate::Linux::utc_offset_minutes();
     let changed = UNIX_EPOCH + std::time::Duration::new(m.ctime().max(0) as u64, m.ctime_nsec().clamp(0, 999_999_999) as u32);
     let dates = [(S::PropertiesCreated, m.created().ok()), (S::PropertiesAccessed, m.accessed().ok()), (S::PropertiesChanged, Some(changed))];
-    let rows = dates.into_iter().filter_map(|(label, t)| Some((label.t().to_owned(), date(t?, offset)?))).collect();
+    let rows = dates.into_iter().filter_map(|(label, t)| Some((label.t().to_owned(), date(t?, offset, style)?))).collect();
     let mut groups = Vec::new();
     if let Some(row) = m.file_type().is_symlink().then(|| link_row(path)).flatten() {
         groups.push(PropGroup { title: S::PropertiesLink.t().to_owned(), rows: vec![row] });

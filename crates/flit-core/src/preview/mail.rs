@@ -387,7 +387,7 @@ fn body_of(html: &str) -> &str {
     &html[start..end]
 }
 
-pub fn doc(bytes: &[u8], truncated: bool, current: impl Fn() -> bool) -> Option<Doc> {
+pub fn doc(bytes: &[u8], truncated: bool, decimal: bool, current: impl Fn() -> bool) -> Option<Doc> {
     let mail = parse(bytes);
     let mut out = String::from(HEAD);
     for (field, value) in &mail.fields {
@@ -405,7 +405,7 @@ pub fn doc(bytes: &[u8], truncated: bool, current: impl Fn() -> bool) -> Option<
             out.push_str("<li>");
             escape(&mut out, name);
             let mut amount = String::new();
-            crate::fmt::size(&mut amount, *size);
+            crate::fmt::size_in(&mut amount, *size, decimal);
             out.push_str(" (");
             escape(&mut out, &amount);
             out.push_str(")</li>");

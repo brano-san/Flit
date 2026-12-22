@@ -41,9 +41,6 @@ const REVEAL_FOR: Duration = Duration::from_secs(10);
 const SECTION_SPRING_DELAY: Duration = Duration::from_millis(500);
 const DRAG_START: f32 = 4.0;
 const MAX_NAME_UNITS: usize = 255;
-const RESERVED: [&str; 4] = ["CON", "PRN", "AUX", "NUL"];
-const BAD_CHARS: &str = r#"<>:"/\|?*"#;
-const WINDOWS_FS: [&str; 9] = ["vfat", "msdos", "exfat", "ntfs", "ntfs3", "fuseblk", "cifs", "smb3", "smbfs"];
 const WINDOWS_PROGRAMS: [&[u8]; 5] = [b"exe", b"com", b"bat", b"cmd", b"ps1"];
 const G_WARNING: &str = "\u{E7BA}";
 const HINT_GAP: f32 = 4.0;
@@ -326,9 +323,7 @@ pub fn validate_name(text: &str, windows: bool) -> Result<String, &'static str> 
         if name.chars().any(|c| bad_name_char(c, true)) {
             return Err(S::UiOpsNameBadChars.t());
         }
-        let stem = name.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
-        let port = |n: &str| (n.len() == 1 && n.as_bytes()[0].is_ascii_digit()) || matches!(n, "¹" | "²" | "³");
-        if RESERVED.contains(&stem.as_str()) || ["COM", "LPT"].iter().any(|p| stem.strip_prefix(p).is_some_and(port)) {
+        if crate::limits::reserved(name.as_bytes()) {
             return Err(S::UiOpsNameReserved.t());
         }
     } else if name.contains(['/', '\0']) {
@@ -342,7 +337,7 @@ pub fn validate_name(text: &str, windows: bool) -> Result<String, &'static str> 
 
 pub fn bad_name_char(c: char, windows: bool) -> bool {
     if windows {
-        c.is_control() || BAD_CHARS.contains(c)
+        c.is_control() || u8::try_from(c).is_ok_and(crate::limits::forbidden)
     } else {
         c == '/' || c == '\0'
     }
@@ -353,7 +348,7 @@ pub fn windows_names(dir: &FsPath, drives: &[super::Drive]) -> bool {
         return true;
     }
     let mount = drives.iter().filter(|d| !d.unmounted && d.path.kind() == PathKind::Unix && (dir.same(&d.path) || dir.is_inside(&d.path))).max_by_key(|d| d.path.as_bytes().len());
-    mount.is_some_and(|d| WINDOWS_FS.iter().any(|f| d.file_system.eq_ignore_ascii_case(f)) || d.remote.as_deref().is_some_and(|r| r.starts_with("smb-share:")))
+    mount.is_some_and(|d| crate::limits::windows_names(&d.file_system) || d.remote.as_deref().is_some_and(|r| r.starts_with("smb-share:")))
 }
 
 fn selected_paths(l: &crate::listing::Listing, dir: &FsPath, items: &[u32], focus: Option<u32>) -> (Vec<FsPath>, Option<FsPath>) {

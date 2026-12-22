@@ -85,7 +85,9 @@ impl Report {
         }
     }
     fn share(&self, k: u16) -> String {
-        format!("{:.1}%", self.kinds[k as usize].bytes as f64 * 100.0 / self.item(0).bytes.max(1) as f64)
+        let mut out = String::new();
+        crate::i18n::decimal(&mut out, self.kinds[k as usize].bytes as f64 * 100.0 / self.item(0).bytes.max(1) as f64, 1);
+        out + "%"
     }
     fn detail(&self, target: Target, decimal: bool) -> String {
         match target {
