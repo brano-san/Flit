@@ -73,7 +73,7 @@ fn a_library_lists_its_folders_and_saves_into_the_default_location() {
 fn entries_belong_to_their_own_folder() {
     let mut app = library_app();
     let t = app.tab();
-    assert_eq!(t.entry_dir(t.view.as_ref().unwrap().rows()[0]), Location::Local(p(r"D:\Docs")));
+    assert_eq!(t.entry_dir(t.view.as_ref().unwrap().rows()[0]), Some(Location::Local(p(r"D:\Docs"))));
     app.set_places(places(Library { save: None, ..documents(r"C:\x") }));
     assert_eq!(app.shell_dir(), Ok(p(r"C:\Users\u\Documents")), "without a default the first folder takes new files");
     app.set_places(places(Library { save: None, folders: Vec::new(), ..documents(r"C:\x") }));

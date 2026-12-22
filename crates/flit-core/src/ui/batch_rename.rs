@@ -1,4 +1,5 @@
 use super::archive::Kind;
+use super::entry::Entries;
 use super::form::{Control, Form};
 use super::App;
 use crate::hash::FxHashSet;
@@ -232,9 +233,11 @@ impl App {
         if picked.is_empty() || matches!(kind, crate::path::PathKind::Computer | crate::path::PathKind::RecycleBin) || self.archive_view().is_some() {
             return;
         }
-        let windows = picked.first().is_some_and(|&i| !matches!(t.entry_dir(i), Location::Wsl { .. }) && !self.caps.unix_paths);
-        let items: Vec<Item> = picked.iter().map(|&i| Item { dir: t.entry_dir(i), name: l.name(i).to_vec(), folder: l.entries[i as usize].is_dir() }).collect();
-        let taken = (0..l.len() as u32).filter(|&i| live(i) && !v.is_selected(i)).map(|i| (t.entry_dir(i).display().into_owned(), fold(l.name(i), windows))).collect();
+        let mut entries = Entries::new(l, &t.view_loc);
+        let items: Option<Vec<Item>> = picked.iter().map(|&i| Some(Item { dir: entries.dir(i)?.clone(), name: l.name(i).to_vec(), folder: l.entries[i as usize].is_dir() })).collect();
+        let Some(items) = items else { return self.status(S::UiOpsNamesNotShell.t()) };
+        let windows = items.first().is_some_and(|item| !matches!(item.dir, Location::Wsl { .. }) && !self.caps.unix_paths);
+        let taken = (0..l.len() as u32).filter(|&i| live(i) && !v.is_selected(i)).filter_map(|i| Some((entries.dir(i)?.display().into_owned(), fold(l.name(i), windows)))).collect();
         let batch = Batch { items, taken, windows };
         let numbering = vec![S::BatchRenameNumberNone.t().to_owned(), S::BatchRenameNumberAfter.t().to_owned(), S::BatchRenameNumberBefore.t().to_owned()];
         let mut controls = vec![

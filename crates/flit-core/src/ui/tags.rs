@@ -1,3 +1,4 @@
+use super::entry::key_under;
 use super::layouts::Parts;
 use super::palette::{Palette, Pick};
 use super::{App, Effect, Route, MAX_OPEN};
@@ -347,13 +348,25 @@ impl App {
         for t in &mut self.tabs.items {
             let (Location::Local(dir), Some(v)) = (&t.view_loc, t.view.as_mut()) else { continue };
             let mut changes = Vec::new();
+            let (mut nested, mut keys) = (Vec::new(), Vec::new());
             for (k, (path, mask, _)) in fixes.iter().enumerate() {
-                if path.parent().is_some_and(|p| p.same(dir)) {
+                let Some(key) = key_under(dir, path) else { continue };
+                if !key.is_nested() {
                     open[k] = true;
-                    if let Some(i) = v.find(path.file_name()) {
+                    if let Some(i) = v.find(&key.name) {
                         changes.push((i, *mask));
                         found[k] = true;
                     }
+                } else if v.listing().nested > 0 {
+                    open[k] = true;
+                    nested.push(k);
+                    keys.push(key);
+                }
+            }
+            for (k, i) in nested.into_iter().zip(v.locate(&keys)) {
+                if let Some(i) = i {
+                    changes.push((i, fixes[k].1));
+                    found[k] = true;
                 }
             }
             self.dirty |= !changes.is_empty();

@@ -5,6 +5,8 @@ use super::focus::ORDER;
 use crate::a11y::{Role, Tree};
 use crate::hash;
 use crate::i18n::S;
+use crate::listing::Listing;
+use crate::provider::TabId;
 use crate::render::Rect;
 use crate::view::Line;
 use bumpalo::Bump;
@@ -20,6 +22,10 @@ const PREVIEW: u64 = 9;
 const DIALOG: u64 = 10;
 const RENAME_EDIT: u64 = 17;
 pub(super) const LEAF: u64 = 1 << 63;
+
+fn row_id(tab: TabId, l: &Listing, i: u32) -> u64 {
+    hash::hash(&("row", tab, l.scope(i), l.name(i))) | LEAF
+}
 
 const NAV_IDS: [&str; 7] = ["nav.back", "nav.forward", "nav.up", "", "folder.cycle_view", "folder.bookmark", ""];
 
@@ -182,7 +188,7 @@ impl App {
                     let Some(Line::Row(row)) = v.line(line) else { continue };
                     let i = v.rows()[row];
                     let body = self.item_parts(self.line_rect(&f, line)).body;
-                    let id = hash::hash(&("row", tab.id, listing.name(i))) | LEAF;
+                    let id = row_id(tab.id, listing, i);
                     targets.push((id, Hit::Row(row)));
                     let k = t.add(files, id, if details { Role::DataItem } else { Role::ListItem }, self.shown_name(listing, i), body);
                     t.nodes[k].selected = v.is_selected(i);
@@ -308,7 +314,11 @@ impl App {
             matches!(hit, Hit::Settings(_))
         } else {
             match hit {
-                Hit::Row(_) | Hit::Header(_) => !self.search.active,
+                Hit::Row(row) => {
+                    let t = self.tab();
+                    !self.search.active && t.view.as_ref().is_some_and(|v| v.rows().get(row).is_some_and(|&i| row_id(t.id, v.listing(), i) == id))
+                }
+                Hit::Header(_) => !self.search.active,
                 Hit::SearchRow(row) => self.accessible_search_id(row) == Some(id),
                 Hit::SearchField => self.search.active,
                 Hit::DialogButton(_) | Hit::Form(_) | Hit::FormFlag(..) | Hit::FormInfo(_) | Hit::FormTile(..) => false,

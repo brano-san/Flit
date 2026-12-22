@@ -62,9 +62,9 @@ fn history_limits_selected_names_without_losing_focus_beyond_the_limit() {
     let saved = app.tab().capture().unwrap();
     assert_eq!(saved.select.len(), limit);
     assert!(saved.select.capacity() < 2 * limit);
-    assert_eq!(saved.select.first().unwrap(), names[1].as_bytes());
-    assert_eq!(saved.select.last().unwrap(), names[limit].as_bytes());
-    assert_eq!(saved.focus.as_deref(), Some(names.last().unwrap().as_bytes()));
+    assert_eq!(saved.select.first().unwrap().name, names[1].as_bytes());
+    assert_eq!(saved.select.last().unwrap().name, names[limit].as_bytes());
+    assert_eq!(saved.focus.map(|key| key.name).as_deref(), Some(names.last().unwrap().as_bytes()));
 }
 
 fn listing_error(app: &mut App, error: FsError) {

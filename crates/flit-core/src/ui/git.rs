@@ -117,7 +117,7 @@ impl App {
         self.close_filter();
         let t = self.tab_mut();
         if let (Some(g), Some(v)) = (&t.git, &mut t.view) {
-            let conflicts: Vec<_> = v.rows().iter().copied().filter(|i| g.status.get(v.listing().name(*i)) == Some(&GitStatus::Conflict)).collect();
+            let conflicts: Vec<_> = v.rows().iter().copied().filter(|&i| v.listing().is_root(i) && g.status.get(v.listing().name(i)) == Some(&GitStatus::Conflict)).collect();
             v.clear_selection();
             for &i in &conflicts {
                 v.set_selected(i, true);
@@ -243,7 +243,8 @@ impl App {
         }
         let g = t.git.as_ref().filter(|g| g.root.is_some())?;
         let v = t.view.as_ref().filter(|v| v.selected_count() == 1)?;
-        let name = v.listing().name(v.selected().next()?);
+        let i = v.selected().next().filter(|&i| v.listing().is_root(i))?;
+        let name = v.listing().name(i);
         g.commits.get(name).map(|c| c.hash.as_str()).filter(|s| !s.is_empty())
     }
 

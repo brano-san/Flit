@@ -113,7 +113,7 @@ impl App {
             }
         }
         let Some(p) = self.ops.press.take().filter(|p| (p.deferred || p.open || p.toggle) && button == MouseButton::Left) else { return };
-        if self.hit(x, y) != Hit::Row(p.row) {
+        if self.hit(x, y) != Hit::Row(p.row) || p.entry != self.entry_in_row(p.row) {
             return;
         }
         if p.toggle {
@@ -179,15 +179,22 @@ impl App {
         }
     }
 
+    fn entry_in_row(&self, row: usize) -> Option<(u64, u32)> {
+        let v = self.tab().view.as_ref()?;
+        Some((v.snap().gen, *v.rows().get(row)?))
+    }
+
     pub(in crate::ui) fn open_on_release(&mut self, row: usize) -> bool {
-        let Some(p) = self.ops.press.as_mut().filter(|p| p.row == row) else { return false };
+        let entry = self.entry_in_row(row);
+        let Some(p) = self.ops.press.as_mut().filter(|p| p.row == row && p.entry == entry) else { return false };
         p.open = true;
         true
     }
 
     pub(in crate::ui) fn press_row(&mut self, row: usize, button: MouseButton, clicks: u8, x: f32, y: f32, now: Instant) -> bool {
+        let entry = self.entry_in_row(row);
         if button == MouseButton::Right {
-            self.ops.press = Some(Press { row, x, y, deferred: false, slow: false, open: false, toggle: false, right: true });
+            self.ops.press = Some(Press { row, entry, x, y, deferred: false, slow: false, open: false, toggle: false, right: true });
             return false;
         }
         if button != MouseButton::Left || clicks >= 2 {
@@ -205,7 +212,7 @@ impl App {
             v.anchor = Some(i);
         }
         let slow = deferred && settled && on_name && v.selected_count() == 1;
-        self.ops.press = Some(Press { row, x, y, deferred, slow, open: false, toggle, right: false });
+        self.ops.press = Some(Press { row, entry, x, y, deferred, slow, open: false, toggle, right: false });
         deferred || toggle
     }
 

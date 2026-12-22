@@ -589,6 +589,7 @@ impl App {
         }
         self.change_view(|t| (t.mode, t.look, t.zoom) = (mode, look, zoom));
         self.shape_view();
+        self.reopen_tree(self.tabs.cur);
         if shared {
             self.status(S::LayoutsAdaptiveShared.t());
         }
@@ -607,6 +608,7 @@ impl App {
         t.reveal_pending = true;
         self.change_view(|t| (t.mode, t.look, t.zoom) = (mode, mode, zoom));
         self.shape_view();
+        self.reopen_tree(self.tabs.cur);
     }
 
     pub(super) fn resize_items(&mut self, d: i32) {
@@ -670,6 +672,8 @@ impl Tab {
             v.clear_selection();
             v.set_selected(i, true);
             v.anchor = Some(i);
+        } else {
+            v.carry_intent(v.intent() + 1);
         }
         v.focus = Some(i);
     }

@@ -3066,3 +3066,87 @@ fn optimistic_removal_matches_the_first_name_with_the_directories_case_rules() {
     assert!(!selected_directory(&p("/x"), &listing, &[p("/x/Foo"), p("/X/foo")]));
     assert!(!selected_directory(&p(r"C:\x"), &listing, &[p(r"C:\x\foo")]));
 }
+
+fn draw(app: &mut App) {
+    app.frame(&mut Gfx::new(Mono, 1024), t0());
+}
+
+const TRIO: [(&str, bool); 3] = [("a.txt", false), ("b.txt", false), ("c.txt", false)];
+
+#[test]
+fn a_late_result_does_not_take_the_selection_from_a_newer_choice() {
+    let mut app = app_at(r"C:\x");
+    deliver(&mut app, &TRIO);
+    select(&mut app, &["a.txt"]);
+    key(&mut app, Key::F(2), NO);
+    typed(&mut app, "q");
+    key(&mut app, Key::Enter, NO);
+    let (id, op) = ops(&mut app).remove(0);
+    draw(&mut app);
+    select(&mut app, &["c.txt"]);
+    done(&mut app, id, op, &[(r"C:\x\a.txt", r"C:\x\q.txt")]);
+    change(&mut app, ChangeKind::Removed, "a.txt", false);
+    change(&mut app, ChangeKind::Added, "q.txt", false);
+    assert_eq!(selected(&app), ["c.txt"]);
+}
+
+#[test]
+fn a_finished_rename_leaves_the_editor_of_the_next_item_alone() {
+    let mut app = app_at(r"C:\x");
+    deliver(&mut app, &TRIO);
+    select(&mut app, &["a.txt"]);
+    key(&mut app, Key::F(2), NO);
+    typed(&mut app, "q");
+    key(&mut app, Key::Tab, NO);
+    let (id, op) = ops(&mut app).remove(0);
+    draw(&mut app);
+    done(&mut app, id, op, &[(r"C:\x\a.txt", r"C:\x\q.txt")]);
+    change(&mut app, ChangeKind::Removed, "a.txt", false);
+    change(&mut app, ChangeKind::Added, "q.txt", false);
+    assert_eq!(app.rename_text(), Some("b.txt"));
+    assert_eq!(selected(&app), ["b.txt"]);
+}
+
+#[test]
+fn a_folder_created_while_another_item_is_renamed_does_not_replace_the_typed_text() {
+    let mut app = app_at(r"C:\x");
+    deliver(&mut app, &TRIO[..2]);
+    app.new_folder();
+    let (id, op) = ops(&mut app).remove(0);
+    select(&mut app, &["b.txt"]);
+    key(&mut app, Key::F(2), NO);
+    typed(&mut app, "typed");
+    let text = app.rename_text().map(str::to_owned);
+    done(&mut app, id, op, &[(r"C:\x\New folder", r"C:\x\New folder")]);
+    change(&mut app, ChangeKind::Added, "New folder", true);
+    assert_eq!(app.rename_text().map(str::to_owned), text);
+    assert_eq!(selected(&app), ["b.txt"]);
+}
+
+#[test]
+fn a_band_selection_ends_when_the_listing_is_replaced() {
+    let mut app = app_at(r"C:\x");
+    deliver(&mut app, &TRIO);
+    draw(&mut app);
+    select(&mut app, &["c.txt"]);
+    let l = app.layout.list;
+    press(&mut app, (l.x + l.w - 40.0, l.bottom() - 20.0), MouseButton::Left, CTRL);
+    app.on_event(&Event::MouseMove { x: l.x + l.w - 60.0, y: l.bottom() - 60.0 }, t0());
+    app.reload(0, t0());
+    deliver(&mut app, &[("c.txt", false), ("b.txt", false), ("a.txt", false)]);
+    app.on_event(&Event::MouseMove { x: l.x + l.w - 70.0, y: l.bottom() - 70.0 }, t0());
+    assert_eq!(selected(&app), ["c.txt"]);
+}
+
+#[test]
+fn a_release_over_another_file_that_took_the_row_does_nothing() {
+    let mut app = app_at(r"C:\x");
+    deliver(&mut app, &TRIO);
+    draw(&mut app);
+    select(&mut app, &["a.txt", "b.txt"]);
+    let at = row_xy(&app, 0);
+    press(&mut app, at, MouseButton::Left, NO);
+    change(&mut app, ChangeKind::Added, "0.txt", false);
+    release(&mut app, at, MouseButton::Left);
+    assert_eq!(selected(&app), ["a.txt", "b.txt"]);
+}

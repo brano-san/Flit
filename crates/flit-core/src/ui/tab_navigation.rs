@@ -1,4 +1,5 @@
 use super::*;
+use crate::listing::EntryKey;
 
 impl App {
     pub fn open(&mut self, cmd: &Open, shell_folder: &dyn Fn(&str) -> Option<Location>, now: Instant) {
@@ -230,7 +231,7 @@ impl App {
         if t.history.jump(n, keep) {
             let restore = t.history.take_here();
             let named = restore.as_ref().is_some_and(crate::nav::Restore::has_names);
-            let select = (!named && previous && from.parent().as_ref() == Some(t.location())).then(|| from.file_name().to_vec());
+            let select = (!named && previous && from.parent().as_ref() == Some(t.location())).then(|| EntryKey::root(from.file_name().to_vec()));
             self.load_tab_restored(k, select, restore, now);
             self.after_tab_change();
         }
@@ -245,8 +246,11 @@ impl App {
         if let Some(dir) = self.tabs.items[k].view_loc.to_windows() {
             self.shell_overlays.forget_dir(dir.as_bytes());
         }
-        let keep = self.tabs.items[k].capture();
-        self.load_tab_restored(k, None, keep, now);
+        let kept = self.tabs.items[k].keep_place();
+        self.load_tab_restored(k, kept.select, kept.restore, now);
+        if let Some(l) = &mut self.tabs.items[k].loading {
+            l.properties = kept.properties;
+        }
         self.dirty |= k == self.tabs.cur;
     }
 
