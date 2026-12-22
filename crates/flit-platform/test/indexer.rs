@@ -11,6 +11,7 @@ struct Script {
     plugged: Arc<Mutex<Option<Vec<&'static str>>>>,
     disk: Arc<Mutex<&'static str>>,
     listed: Arc<Mutex<u32>>,
+    refreshed: Arc<Mutex<u32>>,
 }
 
 struct Fake(Script);
@@ -28,6 +29,7 @@ impl IndexSource for Fake {
         format!("{volume}{}", self.0.disk.lock().unwrap())
     }
     fn refresh(&mut self) -> bool {
+        *self.0.refreshed.lock().unwrap() += 1;
         self.0.plugged.lock().unwrap().is_some()
     }
     fn scan<S: IndexSink>(&mut self, _: &str, sink: &mut S) -> Result<Checkpoint, PlatformError> {
@@ -62,6 +64,16 @@ impl IndexSource for Fake {
             }
         }
     }
+}
+
+fn start_fast(source: Fake, shared: &Arc<SharedIndex>, snapshots: Option<&Path>) -> std::thread::JoinHandle<()> {
+    let (shared, snapshots) = (shared.clone(), snapshots.map(Path::to_path_buf));
+    std::thread::spawn(move || run(source, shared, snapshots, Pace { poll: Duration::from_millis(20), volumes: Duration::from_millis(100) }))
+}
+
+fn wait_for_refreshes(script: &Script, more: u32) {
+    let seen = *script.refreshed.lock().unwrap();
+    wait_until("the next look at the volumes", || *script.refreshed.lock().unwrap() >= seen + more);
 }
 
 fn wait_until(what: &str, mut f: impl FnMut() -> bool) {
@@ -104,30 +116,30 @@ fn snapshots_let_a_restart_resume_without_scanning() {
     let file = dir.join(snapshot::file_name("T:"));
     let first = Script::default();
     let shared = SharedIndex::new();
-    start_indexer(Fake(first.clone()), shared.clone(), Some(dir.clone())).unwrap();
+    let indexer = start_fast(Fake(first.clone()), &shared, Some(&dir));
     wait_until("the snapshot after the first scan", || file.exists());
     let (_, cp) = snapshot::load(&std::fs::read(&file).unwrap()).unwrap();
     assert_eq!(cp, Checkpoint { journal: 1, next: 0 });
     drop(shared);
-    std::thread::sleep(POLL * 3);
+    indexer.join().unwrap();
     let second = Script::default();
     second.changes.lock().unwrap().push(Ok(Some(vec![(500, "after-restart.txt")])));
     let shared = SharedIndex::new();
-    start_indexer(Fake(second.clone()), shared.clone(), Some(dir.clone())).unwrap();
+    let indexer = start_fast(Fake(second.clone()), &shared, Some(&dir));
     wait_until("the resumed change", || names(&shared).contains(&"after-restart.txt".to_string()));
     assert_eq!(*second.scans.lock().unwrap(), 0, "the snapshot replaces the scan");
     assert!(names(&shared).contains(&"scan1-9.txt".to_string()));
     assert_eq!(shared.status().1[0].state, VolumeState::Ready);
     wait_until("the caught-up snapshot", || std::fs::read(&file).ok().and_then(|b| snapshot::load(&b).ok()).is_some_and(|(v, _)| (0..v.len() as u32).any(|i| v.name(i) == b"after-restart.txt")));
     drop(shared);
-    std::thread::sleep(POLL * 3);
+    indexer.join().unwrap();
     std::fs::write(&file, b"garbage").unwrap();
     let third = Script::default();
     let shared = SharedIndex::new();
-    start_indexer(Fake(third.clone()), shared.clone(), Some(dir.clone())).unwrap();
+    let indexer = start_fast(Fake(third.clone()), &shared, Some(&dir));
     wait_until("a scan instead of the damaged snapshot", || *third.scans.lock().unwrap() == 1 && shared.status().1[0].state == VolumeState::Ready);
     drop(shared);
-    std::thread::sleep(POLL * 3);
+    indexer.join().unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -246,27 +258,19 @@ fn ready(shared: &SharedIndex, id: &str) -> bool {
     shared.status().1.iter().any(|v| v.id == id && v.state == VolumeState::Ready && v.files == 10)
 }
 
-fn wait_long(what: &str, mut f: impl FnMut() -> bool) {
-    let deadline = Instant::now() + VOLUMES_EVERY * 4;
-    while !f() {
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        std::thread::sleep(Duration::from_millis(20));
-    }
-}
-
 #[test]
 fn a_drive_attached_later_is_indexed_and_a_detached_one_leaves_the_results() {
     let script = Script::default();
     let shared = SharedIndex::new();
-    start_indexer(Fake(script.clone()), shared.clone(), None).unwrap();
+    start_fast(Fake(script.clone()), &shared, None);
     wait_until("the first drive", || ready(&shared, "T:"));
     *script.plugged.lock().unwrap() = Some(vec!["T:", "U:"]);
-    wait_long("the attached drive", || ready(&shared, "U:"));
+    wait_until("the attached drive", || ready(&shared, "U:"));
     assert_eq!(ids(&shared), (vec!["T:".to_owned(), "U:".to_owned()], vec!["T:".to_owned(), "U:".to_owned()]));
     assert_eq!(*script.scans.lock().unwrap(), 2, "the drive that stayed is not scanned again");
     let version = shared.read().version;
     *script.plugged.lock().unwrap() = Some(vec!["U:"]);
-    wait_long("the detached drive to leave", || ids(&shared) == (vec!["U:".to_owned()], vec!["U:".to_owned()]));
+    wait_until("the detached drive to leave", || ids(&shared) == (vec!["U:".to_owned()], vec!["U:".to_owned()]));
     assert!(shared.read().version > version, "open searches run again without the detached drive");
     assert!(ready(&shared, "U:"));
     assert_eq!(*script.scans.lock().unwrap(), 2);
@@ -277,12 +281,12 @@ fn another_disk_under_the_same_name_replaces_the_old_one_s_files() {
     let script = Script::default();
     script.plugged.lock().unwrap().replace(vec!["T:"]);
     let shared = SharedIndex::new();
-    start_indexer(Fake(script.clone()), shared.clone(), None).unwrap();
+    start_fast(Fake(script.clone()), &shared, None);
     wait_until("the first disk", || ready(&shared, "T:"));
-    std::thread::sleep(VOLUMES_EVERY + POLL * 2);
+    wait_for_refreshes(&script, 2);
     assert_eq!(*script.scans.lock().unwrap(), 1, "an unchanged list rescans nothing");
     *script.disk.lock().unwrap() = "-other";
-    wait_long("the other disk", || *script.scans.lock().unwrap() == 2 && ready(&shared, "T:"));
+    wait_until("the other disk", || *script.scans.lock().unwrap() == 2 && ready(&shared, "T:"));
     assert!(names(&shared).iter().all(|n| n.starts_with("scan2")), "{:?}", names(&shared));
     assert_eq!(ids(&shared), (vec!["T:".to_owned()], vec!["T:".to_owned()]));
 }
@@ -291,9 +295,9 @@ fn another_disk_under_the_same_name_replaces_the_old_one_s_files() {
 fn a_source_with_fixed_volumes_is_never_asked_again() {
     let script = Script::default();
     let shared = SharedIndex::new();
-    start_indexer(Fake(script.clone()), shared.clone(), None).unwrap();
+    start_fast(Fake(script.clone()), &shared, None);
     wait_until("the drive", || ready(&shared, "T:"));
-    std::thread::sleep(VOLUMES_EVERY + POLL * 2);
+    wait_for_refreshes(&script, 2);
     assert_eq!(*script.listed.lock().unwrap(), 1);
     assert_eq!(ids(&shared), (vec!["T:".to_owned()], vec!["T:".to_owned()]));
 }

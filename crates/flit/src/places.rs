@@ -182,7 +182,10 @@ impl PlacesWorker {
 }
 
 pub fn gone(p: &FsPath) -> bool {
-    let exists = |p: &FsPath| std::fs::symlink_metadata(flit_platform::std_path(p)).is_ok();
+    missing(p, |p| std::fs::symlink_metadata(flit_platform::std_path(p)).is_ok())
+}
+
+fn missing(p: &FsPath, exists: impl Fn(&FsPath) -> bool) -> bool {
     let anchor = match p.kind() {
         PathKind::Drive | PathKind::Unc => FsPath::parse(&String::from_utf8_lossy(p.root_bytes())),
         PathKind::Unix => p.parent(),
