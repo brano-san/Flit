@@ -76,7 +76,7 @@ test ! -e "$PREFIX/share/systemd/user/flit-indexd.socket"
 grep -Fx -e "--user disable --now flit-indexd.socket flit-indexd.service" "$test_root/systemctl.log"
 test -f "$PREFIX/share/doc/other.txt"
 mkdir -p "$PREFIX/bin"
-cp -p "$stage/bin/flit" "$PREFIX/bin/flit"
+install -m 755 "$stage/bin/flit" "$PREFIX/bin/flit"
 test "$(wc -l < "$UNREGISTER_LOG")" -eq 1
 RESTORE_STATUS=1 UNREGISTER_STATUS=1 sh "$stage/install.sh" --uninstall
 test "$(wc -l < "$UNREGISTER_LOG")" -eq 2
