@@ -5,6 +5,7 @@ mod member;
 mod names;
 mod pzip;
 mod security;
+mod tarball;
 pub mod zstd;
 pub mod zone;
 
