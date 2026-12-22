@@ -93,7 +93,7 @@ fn touched(app: &mut App) -> Vec<String> {
             Effect::SetClipboardFiles { paths, .. } | Effect::StartDrag(paths) | Effect::Share(paths) | Effect::Properties(paths) => paths.iter().for_each(&mut add),
             Effect::QuickView(p) => add(&p),
             Effect::ShellMenu(m) => m.items.iter().for_each(&mut add),
-            Effect::SetClipboard(text) => text.lines().for_each(|line| add(&FsPath::parse(line.trim_matches('"')).unwrap())),
+            Effect::SetClipboard(text) => text.lines().for_each(|line| add(&Location::parse(line.trim_matches('"')).unwrap().to_windows().unwrap())),
             Effect::NewWindow(routes) => routes.iter().for_each(|r| add(r.folder.path())),
             Effect::Tags(TagRequest::Set { items, .. }) => items.iter().for_each(&mut add),
             Effect::Provider { req, .. } => match req {

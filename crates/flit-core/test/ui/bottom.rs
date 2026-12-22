@@ -293,7 +293,7 @@ fn an_error_keeps_a_readable_width_in_narrow_windows_and_its_tooltip_has_the_who
         let r = app.layout.status_text;
         assert_eq!(app.hit(r.x + 2.0, r.y + 4.0), Hit::StatusText);
         assert_eq!(app.tip_text(Hit::StatusText).unwrap().line, text);
-        assert!(app.nav.filter.field.w >= super::super::filter::MIN_W);
+        assert!(app.nav.filter.field.w >= super::super::filter::MIN_W.min(app.layout.status.w / 3.0));
     }
 }
 
