@@ -863,7 +863,7 @@ fn a_branch_that_answers_after_the_moved_file_is_shown_does_not_join_the_selecti
     let id = {
         app.drain_effects().for_each(drop);
         let tab = app.tab().id;
-        app.start_op_for(tab, op.clone(), super::super::ops::Origin::Fresh, super::super::ops::Then::Select);
+        app.start_op_for(tab, op.clone(), crate::undo::Origin::Fresh, super::super::ops::Then::Select);
         app.drain_effects().find_map(|e| if let Effect::Provider { req: ProviderRequest::Op { id, .. }, .. } = e { Some(id) } else { None }).unwrap()
     };
     finish(&mut app, id, op, &[(r"C:\Work\beta\old.txt", r"C:\Work\alpha\old.txt")]);
