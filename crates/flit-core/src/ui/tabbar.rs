@@ -408,6 +408,7 @@ impl App {
         let mut t = *moved.0;
         t.id = self.tabs.next_tab;
         self.tabs.next_tab += 1;
+        self.next_gen = self.next_gen.max(t.gen);
         self.tabs.items.push(t);
         self.tabs.cur = self.tabs.items.len() - 1;
         if let Some((x, _)) = at {

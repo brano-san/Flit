@@ -1400,3 +1400,21 @@ fn scrolling_an_overflowing_strip_slides_the_tabs_and_brings_the_next_one_in_fro
     assert_eq!(drawn(&app, 1), app.layout.tabs[1].0);
     assert_eq!(drawn(&app, 0).w, 0.0);
 }
+
+#[test]
+fn a_tab_moved_to_another_window_filters_the_listing_made_there() {
+    let mut app = app_with(&[r"C:\a", r"C:\b"]);
+    app.select_tab(1);
+    deliver(&mut app, &[("match.txt", false), ("other.txt", false)]);
+    app.open_filter();
+    "match".chars().for_each(|c| ev(&mut app, Event::Char(c)));
+    let tab = app.tabs.items.remove(1);
+    app.tabs.cur = 0;
+    let mut target = App::new(Persisted::default(), Vec::new(), 0, false, 1.0, (2000, 600), Instant::now());
+    target.next_gen = tab.gen - 1;
+    target.adopt_tab(MovedTab(Box::new(tab)), Instant::now());
+    deliver(&mut target, &[("other.txt", false), ("match.txt", false), ("rematch.txt", false)]);
+    let v = target.tab().view.as_ref().unwrap();
+    let rows: Vec<_> = v.rows().iter().map(|&i| String::from_utf8_lossy(v.listing().name(i))).collect();
+    assert_eq!(rows, ["match.txt", "rematch.txt"]);
+}
