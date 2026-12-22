@@ -54,3 +54,14 @@ fn broken_messages_still_give_a_document() {
     assert_eq!(words("=?bogus?X?abc?= plain"), "=?bogus?X?abc?= plain");
     assert!(doc(PLAIN, false, || false).is_none());
 }
+
+#[test]
+fn html_messages_keep_the_text_after_tags_that_only_resemble_head() {
+    let message = |body: &str| doc(format!("Content-Type: text/html; charset=utf-8\n\n{body}").as_bytes(), false, || true).unwrap().text;
+    let text = message("<p>before</p><header>Banner</header><p>IMPORTANT TEXT</p>");
+    assert!(text.contains("before") && text.contains("Banner") && text.contains("IMPORTANT TEXT"), "{text}");
+    let text = message("<html><head><meta name=x><p>OPEN HEAD</p>");
+    assert!(text.contains("OPEN HEAD"), "{text}");
+    let text = message("<HEAD lang=en><title>hidden</title></HEAD ><p>shown</p><style>p{color:red}</style ><p>end</p>");
+    assert!(text.contains("shown") && text.contains("end") && !text.contains("hidden") && !text.contains("color"), "{text}");
+}

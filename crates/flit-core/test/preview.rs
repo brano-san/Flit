@@ -305,3 +305,20 @@ fn hex_rows_keep_offsets_padding_tones_and_ascii_columns() {
     assert_eq!(doc.runs[2].tone, Tone::String);
     assert!(hex_doc(&[0; HEX_BYTES + 1], HEX_BYTES as u64 + 1).truncated);
 }
+
+#[test]
+fn rtf_text_uses_the_declared_code_page() {
+    assert_eq!(rtf_text(br"{\rtf1\ansi\ansicpg1251\deff0 \'cf\'f0\'e8\'e2\'e5\'f2, {\b \'ec\'e8\'f0}\par}"), "Привет, мир\n");
+    assert_eq!(rtf_text(br"{\rtf1\ansi\ansicpg932 \'83e\'83\'58\'83g\par\u12486?\'83e}"), "テスト\nテテ");
+    assert_eq!(rtf_text(br"{\rtf1\ansi\ansicpg1251{\info \'cf}\uc2\u1087\'ef\'ef\'ee}"), "по");
+    assert_eq!(rtf_text(br"{\rtf1\ansi\ansicpg99999 \'e9\'93}"), "é“");
+}
+
+#[test]
+fn invalid_utf8_is_not_labelled_utf8() {
+    let label = |bytes: &[u8]| build(Kind::Text, bytes).encoding;
+    assert_eq!(label(b"\xcf\xf0\xe8\xe2\xe5\xf2, world"), "");
+    let text = "привет".as_bytes();
+    assert_eq!(label(text), "UTF-8");
+    assert_eq!(label(&text[..text.len() - 1]), "UTF-8", "a character cut by the read limit is still UTF-8");
+}

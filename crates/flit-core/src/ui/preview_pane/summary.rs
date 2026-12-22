@@ -52,6 +52,10 @@ pub(super) struct Summary {
     scale: f32,
 }
 
+fn encoding_label(encoding: &str) -> String {
+    if encoding.is_empty() { DASH } else { encoding }.to_owned()
+}
+
 fn size(bytes: u64, decimal: bool) -> String {
     let mut value = String::new();
     format::size_in(&mut value, bytes, decimal);
@@ -84,7 +88,7 @@ impl Summary {
                 value
             }
         };
-        let encoding = (S::PreviewSummaryEncoding, doc.encoding.to_owned());
+        let encoding = (S::PreviewSummaryEncoding, encoding_label(doc.encoding));
         if let Some(h) = &doc.html {
             let subtitle = ["HTML", &h.title, &h.lang].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
             let metrics = vec![encoding, (S::PreviewHtmlLinks, count(h.links)), (S::PreviewHtmlImages, count(h.images)), (S::PreviewHtmlScripts, count(h.scripts)), (S::PreviewHtmlTables, count(h.tables)), (S::PreviewHtmlForms, count(h.forms))];
@@ -125,8 +129,7 @@ impl Summary {
                 _ => return None,
             };
             let tail = usize::from(doc.paras.last().is_some_and(|p| p.runs.is_empty()));
-            let encoding = if doc.encoding.is_empty() { DASH } else { doc.encoding };
-            (icon, label, [bytes, (S::PreviewSummaryLines, count(doc.paras.len() - tail)), (S::PreviewSummaryEncoding, encoding.to_owned())])
+            (icon, label, [bytes, (S::PreviewSummaryLines, count(doc.paras.len() - tail)), encoding])
         };
         Some(Self::arrange(g, Self { icon, subtitle, metrics: keyed(metrics), packed, stacked: false, multiline: 0, scale, short }, width))
     }
@@ -147,7 +150,7 @@ impl Summary {
             subtitle = format!("JSON · {}", label.t());
             metrics.push((count, crate::ui::thousands(data.nodes[0].count as u64)));
         }
-        metrics.extend([(S::PreviewJsonNodes, crate::ui::thousands(data.nodes.len() as u64)), (S::PreviewJsonDepth, data.depth.to_string()), (S::DetailsColumnSize, size(bytes, decimal)), (S::PreviewSummaryEncoding, data.encoding.to_owned())]);
+        metrics.extend([(S::PreviewJsonNodes, crate::ui::thousands(data.nodes.len() as u64)), (S::PreviewJsonDepth, data.depth.to_string()), (S::DetailsColumnSize, size(bytes, decimal)), (S::PreviewSummaryEncoding, encoding_label(data.encoding))]);
         Self::structured(g, subtitle, metrics, width, scale)
     }
 

@@ -1,5 +1,6 @@
 use crate::index::{self, lzh_error, rar_error, sevenz_error, Index, Item};
 use crate::names::fold;
+use crate::tarball::{Entries, Tarball};
 use crate::{corrupt, io_error, password_error, std_path, Env};
 use flit_core::archive::{self, Format, Place, Secret};
 use flit_core::listing::{attr, Meta};
@@ -323,7 +324,9 @@ fn stream(plan: &Plan<'_>, out: &mut Out<'_>, password: Option<&Secret>) -> Resu
     match plan.index.format {
         Format::Zip => {
             let mut zip = zip::ZipArchive::new(crate::member::ArchiveReader::new(open()?)).map_err(|e| zip_error(e, false))?;
-            let aligned = zip.len() == plan.index.entries;
+            if zip.len() != plan.index.entries {
+                return Err(corrupt("The ZIP central directory is damaged"));
+            }
             let pw = password.map(|p| p.0.as_bytes());
             for (i, rel) in &plan.steps {
                 let item = &plan.index.items[*i];
@@ -331,9 +334,7 @@ fn stream(plan: &Plan<'_>, out: &mut Out<'_>, password: Option<&Secret>) -> Resu
                     out.dir(rel)?;
                     continue;
                 }
-                let k = if aligned { Some(item.ordinal) } else { zip.index_for_name_raw(&item.stored_name) };
-                let Some(k) = k else { continue };
-                let mut f = zip.by_index_with_options(k, zip::ZipReadOptions::new().password(pw)).map_err(|e| zip_error(e, pw.is_some()))?;
+                let mut f = zip.by_index_with_options(item.ordinal, zip::ZipReadOptions::new().password(pw)).map_err(|e| zip_error(e, pw.is_some()))?;
                 let read_failure: fn(io::Error) -> PlatformError = if f.encrypted() { |_| password_error(true) } else { read_error };
                 out.file(item, rel, true, &mut f, read_failure)?;
             }
@@ -384,9 +385,9 @@ fn stream(plan: &Plan<'_>, out: &mut Out<'_>, password: Option<&Secret>) -> Resu
             };
             match plan.index.format {
                 Format::Tar => extract_tar(crate::member::seekable_tar(&path)?.entries_with_seek(), last, &mut visit)?,
-                Format::TarZst => extract_tar(tar::Archive::new(crate::zstd::reader(open()?)).entries(), last, &mut visit)?,
-                Format::TarXz | Format::TarBz2 => extract_tar(tar::Archive::new(crate::index::stream(plan.index.format, open()?)).entries(), last, &mut visit)?,
-                _ => extract_tar(tar::Archive::new(flate2::read::MultiGzDecoder::new(open()?)).entries(), last, &mut visit)?,
+                Format::TarZst => extract_tar(Tarball::new(crate::zstd::reader(open()?)).entries(), last, &mut visit)?,
+                Format::TarXz | Format::TarBz2 => extract_tar(Tarball::new(crate::index::stream(plan.index.format, open()?)).entries(), last, &mut visit)?,
+                _ => extract_tar(Tarball::new(flate2::read::MultiGzDecoder::new(open()?)).entries(), last, &mut visit)?,
             }
         }
         Format::Gz => {
@@ -423,7 +424,7 @@ fn stream(plan: &Plan<'_>, out: &mut Out<'_>, password: Option<&Secret>) -> Resu
     Ok(())
 }
 
-fn extract_tar<R: Read>(entries: io::Result<tar::Entries<'_, R>>, last: usize, mut visit: impl FnMut(usize, &mut dyn Read) -> Result<(), PlatformError>) -> Result<(), PlatformError> {
+fn extract_tar<R: Read>(entries: io::Result<Entries<'_, R>>, last: usize, mut visit: impl FnMut(usize, &mut dyn Read) -> Result<(), PlatformError>) -> Result<(), PlatformError> {
     for (ordinal, entry) in entries.map_err(io_error)?.enumerate() {
         visit(ordinal, &mut entry.map_err(read_error)?)?;
         if ordinal == last {
@@ -517,7 +518,7 @@ fn check(plan: &Plan<'_>, env: &Env<'_>) -> Result<(u64, u64), PlatformError> {
 
 type Created = Vec<(String, String)>;
 
-fn run(plan: &Plan<'_>, job: &Job, env: &Env<'_>, own: bool, made_target: &mut bool) -> Result<Created, (Created, PlatformError)> {
+fn run(plan: &Plan<'_>, job: &Job, env: &Env<'_>, own: bool, made_target: &mut bool) -> Result<(Created, Option<PlatformError>), (Created, PlatformError)> {
     let (cap, free) = check(plan, env).map_err(|e| (Vec::new(), e))?;
     let target = std_path(&plan.target);
     if own && !directory_exists(&target).map_err(|e| (Vec::new(), io_error(e)))? {
@@ -533,8 +534,10 @@ fn run(plan: &Plan<'_>, job: &Job, env: &Env<'_>, own: bool, made_target: &mut b
     let created = out.created;
     match result {
         Err(e) => Err((created, e)),
-        Ok(()) if !out.skipped.is_empty() => Err((created, PlatformError::new(-1, format!("Skipped {} items: {}", out.skipped.len(), out.skipped.join(", "))))),
-        Ok(()) => Ok(created),
+        Ok(()) => {
+            let skipped = (!out.skipped.is_empty()).then(|| PlatformError::new(-1, format!("Skipped {} items: {}", out.skipped.len(), out.skipped.join(", "))));
+            Ok((created, skipped))
+        }
     }
 }
 
@@ -543,6 +546,10 @@ fn named(a: &FsPath, e: PlatformError) -> PlatformError {
         return e;
     }
     PlatformError::new(e.code, format!("{}: {}", flit_core::name::display(a.file_name()), e.message)).with_kind(e.kind)
+}
+
+fn first_names(names: &[String]) -> String {
+    names.iter().take(5).map(String::as_str).collect::<Vec<_>>().join(", ")
 }
 
 fn roots_of(index: &Index) -> usize {
@@ -576,27 +583,36 @@ pub fn archives(list: &[FsPath], dest: Option<&FsPath>, place: Place, job: &Job,
         p.total_bytes = work.iter().flat_map(|(_, i, ..)| &i.items).fold(0u64, |total, item| total.saturating_add(item.size));
     });
     let mut done = Vec::new();
+    let mut notes = Vec::new();
     for (a, index, target, own) in &work {
         let mut made_target = false;
         let plan = Plan { archive: a, index, steps: index.items.iter().enumerate().map(|(i, it)| (i, it.path.clone())).collect(), target: target.clone() };
         let result = run(&plan, job, env, *own, &mut made_target);
-        let created = match &result {
-            Ok(c) | Err((c, _)) => c.clone(),
+        let (created, outcome) = match result {
+            Ok((created, skipped)) => (created, Ok(skipped)),
+            Err((created, e)) => (created, Err(e)),
         };
         if made_target {
             done.push(((*a).clone(), target.clone()));
         } else {
             done.extend(created.into_iter().map(|(_, new)| ((*a).clone(), target.join(new.as_bytes()))));
         }
-        if let Err((_, e)) = result {
-            return Err((done, named(a, e)));
+        match outcome {
+            Err(e) => return Err((done, named(a, e))),
+            Ok(skipped) => notes.extend(skipped.map(|e| named(a, e).message)),
         }
         if !index.rejected.is_empty() {
-            let names = index.rejected.iter().take(5).cloned().collect::<Vec<_>>().join(", ");
-            return Err((done, named(a, PlatformError::new(-1, format!("Skipped {} entries with unsafe names: {names}", index.rejected.len())))));
+            notes.push(named(a, PlatformError::new(-1, format!("Skipped {} entries with unsafe names: {}", index.rejected.len(), first_names(&index.rejected)))).message);
+        }
+        if !index.links.is_empty() {
+            notes.push(flit_core::tr_en!(flit_core::i18n::S::ErrorsArchiveLinksSkipped, path = flit_core::name::display(a.file_name()), names = first_names(&index.links)));
         }
     }
-    Ok(done)
+    if notes.is_empty() {
+        Ok(done)
+    } else {
+        Err((done, PlatformError::new(-1, notes.join("; "))))
+    }
 }
 
 struct Selection {
@@ -656,7 +672,8 @@ pub fn entries(archive: &FsPath, items: &[FsPath], dest: &FsPath, job: &Job, env
     });
     let pairs = |c: Vec<(String, String)>| c.into_iter().map(|(old, new)| (sources.get(&old).cloned().unwrap_or_else(|| archive.clone()), dest.join(new.as_bytes()))).collect::<Pairs>();
     match run(&plan, job, env, false, &mut false) {
-        Ok(c) => Ok(pairs(c)),
+        Ok((c, None)) => Ok(pairs(c)),
+        Ok((c, Some(skipped))) => Err((pairs(c), skipped)),
         Err((c, e)) => Err((pairs(c), e)),
     }
 }

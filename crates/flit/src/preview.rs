@@ -304,6 +304,11 @@ pub fn load<S: Shell>(shell: &mut S, req: &PreviewRequest) -> Option<PreviewData
     if !req.cancel.is_current(req.gen) {
         return None;
     }
+    let data = contents(shell, req);
+    req.cancel.is_current(req.gen).then(|| data.unwrap_or_else(cannot_open))
+}
+
+fn contents<S: Shell>(shell: &mut S, req: &PreviewRequest) -> Option<PreviewData> {
     if req.details {
         return Some(PreviewData::Props(shell.properties(&req.path)));
     }
@@ -321,8 +326,7 @@ pub fn load<S: Shell>(shell: &mut S, req: &PreviewRequest) -> Option<PreviewData
         return preview::mail::doc(&bytes[..bytes.len().min(limit)], bytes.len() > limit, current).map(PreviewData::Doc);
     }
     if matches!(req.kind, Kind::Source | Kind::Code(_)) && (preview::is_html(ext) || preview::is_json(preview::kind(ext))) {
-        let data = structured(req, ext);
-        return req.cancel.is_current(req.gen).then(|| data.unwrap_or_else(cannot_open));
+        return structured(req, ext);
     }
     let render_file = !matches!(req.kind, Kind::Folder | Kind::Source);
     if render_file && is_ours(ext) {
@@ -375,10 +379,7 @@ pub fn load<S: Shell>(shell: &mut S, req: &PreviewRequest) -> Option<PreviewData
         });
     }
     match req.kind {
-        Kind::Source => {
-            let data = source(&req.path, ext).unwrap_or_else(cannot_open);
-            req.cancel.is_current(req.gen).then_some(data)
-        }
+        Kind::Source => source(&req.path, ext),
         Kind::Folder => folder(req).map(PreviewData::Folder),
         Kind::Image if req.size > IMAGE_FILE_LIMIT => Some(basic(shell, req, Some(Note::TooLarge))),
         Kind::Image => {

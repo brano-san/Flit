@@ -5,3 +5,6 @@ no_add = "Les fichiers ne peuvent être ajoutés qu’aux archives ZIP, 7z, TAR 
 encrypted_add = "Un mot de passe est nécessaire. Flit ne peut pas ajouter de fichiers aux archives 7z chiffrées"
 hard_linked = "D’autres liens physiques pointent vers cette archive. Si vous ajoutez des fichiers, ces liens continueront de pointer vers l’ancienne version. Faites d’abord une copie distincte"
 password_kept = "Flit garde le mot de passe en mémoire jusqu’à sa fermeture"
+special_file = "Les tubes, sockets et périphériques ne peuvent pas être ajoutés à une archive"
+duplicate_names = "Cette archive ZIP contient plusieurs entrées du même nom. L’ajout de fichiers ferait perdre les plus anciennes. Extrayez-la et créez une nouvelle archive"
+links_skipped = "{path} : les liens et fichiers spéciaux ne sont pas extraits : {names}"

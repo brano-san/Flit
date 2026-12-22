@@ -687,13 +687,14 @@ fn crc16(data: &[u8]) -> u16 {
     })
 }
 
-fn lh0(name: &str, data: &[u8], crc: u16) -> Vec<u8> {
+fn lh0(name: impl AsRef<[u8]>, data: &[u8], crc: u16) -> Vec<u8> {
+    let name = name.as_ref();
     let mut h = b"-lh0-".to_vec();
     h.extend((data.len() as u32).to_le_bytes());
     h.extend((data.len() as u32).to_le_bytes());
     h.extend(0x5A21_6000u32.to_le_bytes());
     h.extend([0x20, 0, name.len() as u8]);
-    h.extend(name.as_bytes());
+    h.extend(name);
     h.extend(crc.to_le_bytes());
     let sum = h.iter().fold(0u8, |s, &b| s.wrapping_add(b));
     let mut out = vec![h.len() as u8, sum];
@@ -1151,11 +1152,230 @@ fn zip_unicode_names_links_and_rejections_preserve_raw_names_and_ordinals() {
     zip[at..at + 4].copy_from_slice(&size.to_le_bytes());
     t.write("names.zip", &zip);
     let index = index::open(&t.fs("names.zip"), 0).unwrap();
-    assert_eq!(index.links, ["link"]);
-    assert_eq!(index.rejected, ["../bad", "Link"]);
+    assert_eq!(index.links, ["Link"]);
+    assert_eq!(index.rejected, ["../bad"]);
     assert_eq!(index.entries, 4);
-    let items: Vec<_> = index.items.iter().map(|i| (i.ordinal, i.path.as_str(), i.stored_name.as_slice())).collect();
-    assert_eq!(items, [(2, "本.txt", raw.as_slice()), (3, "plain", b"plain".as_slice())]);
+    let items: Vec<_> = index.items.iter().map(|i| (i.ordinal, i.path.as_str())).collect();
+    assert_eq!(items, [(2, "本.txt"), (3, "plain")]);
+    assert!(extract(&t.fs("names.zip"), &t.fs("out"), Place::Here).error.is_some());
+    assert_eq!((t.read("out/本.txt"), t.read("out/plain")), (b"one".to_vec(), b"two".to_vec()));
+}
+
+fn dangling_folder_link(target: &Path, link: &Path) {
+    fs::create_dir_all(target).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    assert!(std::process::Command::new("cmd").arg("/c").arg("mklink").arg("/J").arg(link).arg(target).output().unwrap().status.success());
+    fs::remove_dir(target).unwrap();
+}
+
+fn compress_skipping_failures(items: Vec<FsPath>, archive: FsPath, format: Format) -> (OpOutcome, Vec<FsPath>) {
+    use flit_core::provider::{OpCtl, Recover};
+    let ctl = OpCtl::new(Some(Resolve::Replace));
+    let failed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = failed.clone();
+    let job = Job::asking(
+        ctl.clone(),
+        Box::new(|_| {}),
+        Box::new(|_| {}),
+        Box::new(move |f| {
+            seen.lock().unwrap().push(f.path);
+            ctl.answer_failure(Recover::Skip, false);
+        }),
+    );
+    let options = Compression { format, level: 1, ..Compression::default() };
+    let out = file_op(&FileOp::Archive(ArchiveOp::Compress { items, archive, options }), &job, &env()).unwrap();
+    let failed = failed.lock().unwrap().clone();
+    (out, failed)
+}
+
+#[test]
+fn skipping_an_unreadable_child_keeps_the_rest_of_its_folder_in_a_new_archive() {
+    for (format, ext) in [(Format::Zip, "zip"), (Format::SevenZ, "7z"), (Format::Tar, "tar")] {
+        let t = Temp::new("skip-child");
+        t.write("docs/a.txt", b"good");
+        t.write("docs/sub/z.txt", b"deep");
+        t.write("other.txt", b"other");
+        dangling_folder_link(&t.path("gone"), &t.path("docs").join("dead"));
+        let archive = t.fs(&format!("a.{ext}"));
+        let (out, failed) = compress_skipping_failures(vec![t.fs("docs"), t.fs("other.txt")], archive.clone(), format);
+        assert!(out.error.is_none(), "{ext}: {:?}", out.error);
+        assert_eq!(failed, [t.fs("docs/dead")], "{ext}");
+        assert_eq!(names(&archive.join(b"docs")).unwrap(), [("a.txt".to_owned(), 4, false), ("sub".to_owned(), 4, true)], "{ext}");
+        assert_eq!(names(&archive).unwrap().len(), 2, "{ext}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn named_pipes_are_reported_instead_of_blocking_compression() {
+    for (format, ext) in [(Format::Zip, "zip"), (Format::SevenZ, "7z"), (Format::Tar, "tar")] {
+        let t = Temp::new("fifo");
+        t.write("docs/a.txt", b"good");
+        let pipe = std::ffi::CString::new(t.path("docs/pipe").to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+        let (items, archive) = (vec![t.fs("docs")], t.fs(&format!("a.{ext}")));
+        let target = archive.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(compress_skipping_failures(items, target, format));
+        });
+        let (out, failed) = rx.recv_timeout(std::time::Duration::from_secs(20)).expect("compression must not wait for the pipe");
+        assert!(out.error.is_none(), "{ext}: {:?}", out.error);
+        assert_eq!(failed, [t.fs("docs/pipe")], "{ext}");
+        assert_eq!(names(&archive.join(b"docs")).unwrap(), [("a.txt".to_owned(), 4, false)], "{ext}");
+    }
+}
+
+fn tar_entry(writer: &mut tar::Builder<Vec<u8>>, kind: tar::EntryType, name: &str, data: &[u8]) {
+    let mut header = tar::Header::new_ustar();
+    header.set_entry_type(kind);
+    header.set_mode(0o644);
+    header.set_size(data.len() as u64);
+    writer.append_data(&mut header, name, data).unwrap();
+}
+
+#[test]
+fn skipped_entries_in_one_archive_do_not_stop_the_next_archives() {
+    let t = Temp::new("batch");
+    let mut writer = tar::Builder::new(Vec::new());
+    tar_entry(&mut writer, tar::EntryType::Regular, "one.txt", b"one");
+    let mut header = tar::Header::new_gnu();
+    header.set_entry_type(tar::EntryType::Symlink);
+    header.set_size(0);
+    writer.append_link(&mut header, "shortcut", "one.txt").unwrap();
+    t.write("first.tar", &writer.into_inner().unwrap());
+    t.write("second.zip", &raw_zip(&[(b"../evil", b"x", 0), (b"two.txt", b"two", 0)]));
+    t.write("third.zip", &raw_zip(&[(b"kept.txt", b"archived", 0), (b"three.txt", b"three", 0)]));
+    t.write("fourth.zip", &raw_zip(&[(b"four.txt", b"four", 0)]));
+    t.write("out/kept.txt", b"mine");
+    let archives = ["first.tar", "second.zip", "third.zip", "fourth.zip"].map(|n| t.fs(n)).to_vec();
+    let out = run(FileOp::Archive(ArchiveOp::Extract { archives, dest: Some(t.fs("out")), place: Place::Here }), Resolve::Skip);
+    for (name, data) in [("one.txt", &b"one"[..]), ("two.txt", b"two"), ("three.txt", b"three"), ("four.txt", b"four"), ("kept.txt", b"mine")] {
+        assert_eq!(t.read(&format!("out/{name}")), data, "{name}");
+    }
+    assert_eq!(out.items.len(), 4);
+    let message = out.error.expect("the skipped entries are still reported").message;
+    for part in ["first.tar: links and special files", "shortcut", "second.zip: Skipped 1 entries with unsafe names: ../evil", "third.zip: Skipped 1 items: kept.txt"] {
+        assert!(message.contains(part), "{part}: {message}");
+    }
+    assert!(!message.contains("fourth"), "{message}");
+}
+
+#[test]
+fn global_tar_headers_are_neither_listed_nor_reported_and_survive_additions() {
+    let t = Temp::new("pax-global");
+    let mut writer = tar::Builder::new(Vec::new());
+    tar_entry(&mut writer, tar::EntryType::XGlobalHeader, "pax_global_header", b"19 comment=1234567\n");
+    tar_entry(&mut writer, tar::EntryType::Regular, "repo/file.txt", b"source");
+    t.write("repo.tar", &writer.into_inner().unwrap());
+    let archive = t.fs("repo.tar");
+    assert_eq!(names(&archive).unwrap(), [("repo".to_owned(), 6, true)]);
+    let out = extract(&archive, &t.fs("out"), Place::Here);
+    assert!(out.error.is_none(), "{:?}", out.error);
+    assert_eq!(t.read("out/repo/file.txt"), b"source");
+    t.write("new.txt", b"new");
+    let out = run(FileOp::Copy { items: vec![t.fs("new.txt")], dest: archive.clone() }, Resolve::Replace);
+    assert!(out.error.is_none(), "{:?}", out.error);
+    let kinds: Vec<_> = tar::Archive::new(fs::File::open(t.path("repo.tar")).unwrap()).entries().unwrap().map(|e| e.unwrap().header().entry_type()).collect();
+    assert_eq!(kinds, [tar::EntryType::XGlobalHeader, tar::EntryType::Regular, tar::EntryType::Regular]);
+}
+
+#[test]
+fn the_last_of_several_zip_entries_with_one_name_is_extracted_and_additions_are_refused() {
+    let t = Temp::new("duplicates");
+    let zip = raw_zip(&[(b"a.txt", b"old", 0), (b"b.txt", b"other", 0), (b"a.txt", b"newer content", 0), (b"c.txt", b"last", 0)]);
+    t.write("dup.zip", &zip);
+    let archive = t.fs("dup.zip");
+    assert_eq!(names(&archive).unwrap(), [("a.txt".to_owned(), 13, false), ("b.txt".to_owned(), 5, false), ("c.txt".to_owned(), 4, false)]);
+    let out = extract(&archive, &t.fs("out"), Place::Here);
+    assert!(out.error.is_none(), "{:?}", out.error);
+    for (name, data) in [("a.txt", &b"newer content"[..]), ("b.txt", b"other"), ("c.txt", b"last")] {
+        assert_eq!(t.read(&format!("out/{name}")), data);
+        assert_eq!(read_member(&t.path("dup.zip"), name, 64).unwrap(), data);
+    }
+    for name in ["n.txt", "b.txt"] {
+        t.write(name, b"added");
+        let out = run(FileOp::Copy { items: vec![t.fs(name)], dest: archive.clone() }, Resolve::Replace);
+        assert!(out.error.is_some_and(|e| e.message.contains("same name")), "{name}");
+        assert_eq!(t.read("dup.zip"), zip, "{name}");
+    }
+}
+
+#[test]
+fn oversized_tar_metadata_is_refused_before_it_is_kept_in_memory() {
+    let t = Temp::new("tar-metadata");
+    let long_name = |size: usize| {
+        let mut writer = tar::Builder::new(Vec::new());
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::GNULongName);
+        header.set_size(size as u64);
+        header.set_path("././@LongLink").unwrap();
+        header.set_cksum();
+        writer.append(&header, io::repeat(b'n').take(size as u64)).unwrap();
+        tar_entry(&mut writer, tar::EntryType::Regular, "short.txt", b"body");
+        writer.into_inner().unwrap()
+    };
+    use std::io::{self, Write};
+    for (name, size, accepted) in [("fine", 200, true), ("huge", 9 << 20, false)] {
+        let tar = long_name(size);
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        gz.write_all(&tar).unwrap();
+        for (file, bytes) in [(format!("{name}.tar"), tar), (format!("{name}.tar.gz"), gz.finish().unwrap())] {
+            t.write(&file, &bytes);
+            let opened = index::open(&t.fs(&file), 0);
+            assert_eq!(opened.is_ok(), accepted, "{file}");
+            assert_eq!(members(&t.path(&file)).is_ok(), accepted, "{file}");
+        }
+    }
+}
+
+#[test]
+fn lzh_names_in_a_legacy_code_page_are_decoded_and_can_be_switched() {
+    let t = Temp::new("lzh-names");
+    let (folder, name) = (encoding_rs::SHIFT_JIS.encode("資料表").0, encoding_rs::SHIFT_JIS.encode("テストのファイル.txt").0);
+    assert_eq!(folder.last(), Some(&b'\\'), "the trail byte looks like a separator");
+    let data = b"stored in lha";
+    let mut lzh = lh0([folder.as_ref(), name.as_ref()].join(&b'\\'), data, crc16(data));
+    lzh.push(0);
+    t.write("a.lzh", &lzh);
+    let archive = t.fs("a.lzh");
+    let folder = archive.join("資料表".as_bytes());
+    assert_eq!(names(&folder).unwrap(), [("テストのファイル.txt".to_owned(), 13, false)]);
+    let out = extract(&archive, &t.fs("out"), Place::Here);
+    assert!(out.error.is_none(), "{:?}", out.error);
+    assert_eq!(t.read("out/資料表/テストのファイル.txt"), data);
+    flit_core::archive::choose_encoding(&archive, Some(Encoding::Cp1251));
+    assert!(names(&folder).is_err(), "another code page changes the names");
+}
+
+#[test]
+fn lzh_extended_headers_hold_the_folder_and_the_name() {
+    let mut header = delharc::LhaHeader { level: 1, filename: Box::new(*b"BASE.TXT"), ..Default::default() };
+    assert_eq!(index::lzh_name(&header), b"BASE.TXT");
+    header.first_header_len = 9;
+    header.extra_headers = Box::new(*b"\x01na\x83e.x\x0b\0\x02one\xfftwo\xff\0\0");
+    assert_eq!(index::lzh_name(&header), b"one/two/na\x83e.x");
+    header.first_header_len = 0;
+    header.filename = Box::new(*b"\\rooted\\note\0comment");
+    assert_eq!(index::lzh_name(&header), b"rooted\\note");
+}
+
+#[test]
+fn adding_to_a_zip_keeps_its_archive_comment() {
+    let t = Temp::new("comment");
+    let mut zip = raw_zip(&[(b"a.txt", b"a", 0)]);
+    let comment = b"KEEP ME \xcf\xf0\xe8";
+    let at = zip.len() - 2;
+    zip[at..].copy_from_slice(&(comment.len() as u16).to_le_bytes());
+    zip.extend_from_slice(comment);
+    t.write("a.zip", &zip);
+    t.write("n.txt", b"new");
+    let out = run(FileOp::Copy { items: vec![t.fs("n.txt")], dest: t.fs("a.zip") }, Resolve::Replace);
+    assert!(out.error.is_none(), "{:?}", out.error);
+    assert_eq!(names(&t.fs("a.zip")).unwrap().len(), 2);
+    assert!(t.read("a.zip").ends_with(comment));
 }
 
 #[cfg(target_os = "linux")]

@@ -616,3 +616,14 @@ fn mail_and_notebooks_are_rendered_and_their_source_stays_one_click_away() {
     let source = PreviewRequest { kind: Kind::Source, ..req(&dir, "letter.eml", false) };
     assert!(matches!(load(&mut Fake, &source), Some(PreviewData::Doc(d)) if d.text.starts_with("From: a@example.invalid")));
 }
+
+#[test]
+fn files_that_cannot_be_read_get_an_answer_unless_the_request_is_stale() {
+    let dir = temp();
+    for name in ["gone.txt", "gone.md", "gone.rs", "gone.rtf", "gone.eml", "gone.unknown", "gone.json", "gone.html"] {
+        let request = req(&dir, name, false);
+        assert!(matches!(load(&mut Fake, &request), Some(PreviewData::Basic { poster: None, note: Some(Note::Message(_)) })), "{name}");
+        request.cancel.set(8);
+        assert!(load(&mut Fake, &request).is_none(), "{name}");
+    }
+}
