@@ -62,7 +62,7 @@ impl App {
             }
             return false;
         }
-        let Ok(paths) = self.item_paths(&items) else { return false };
+        let Ok(paths) = self.item_roots(&items) else { return false };
         if paths.is_empty() {
             return false;
         }
@@ -626,7 +626,7 @@ impl App {
             let out = over(y, sb.list.y, sb.list.bottom());
             if out != 0.0 {
                 let before = sb.scroll.target;
-                sb.scroll.by(-out * DRAG_SCROLL_RATE * dt, sb.content_h - sb.list.h);
+                sb.scroll.by(out * DRAG_SCROLL_RATE * dt, sb.content_h - sb.list.h);
                 moved |= sb.scroll.target != before;
             }
         }

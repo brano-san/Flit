@@ -152,7 +152,7 @@ pub fn fold(name: &[u8], windows: bool) -> Vec<u8> {
     }
 }
 
-pub fn problem(old: &[Vec<u8>], new: &[Vec<u8>], windows: bool, taken: impl Fn(usize, &[u8]) -> bool) -> Option<Problem> {
+pub fn problem<'a>(old: &[Vec<u8>], new: &[Vec<u8>], windows: bool, folder: impl Fn(usize) -> &'a Location, taken: impl Fn(usize, &[u8]) -> bool) -> Option<Problem> {
     let mut seen = FxHashSet::default();
     for (k, n) in new.iter().enumerate() {
         if n.is_empty() || n.trim_ascii().is_empty() {
@@ -162,7 +162,7 @@ pub fn problem(old: &[Vec<u8>], new: &[Vec<u8>], windows: bool, taken: impl Fn(u
         if bad {
             return Some(Problem::Invalid(k));
         }
-        if !seen.insert(fold(n, windows)) {
+        if !seen.insert((folder(k), fold(n, windows))) {
             return Some(Problem::Twice(k));
         }
         if fold(n, windows) != fold(&old[k], windows) && taken(k, &fold(n, windows)) {
@@ -197,7 +197,7 @@ impl Batch {
         let names = new_names(&items, spec);
         let old: Vec<Vec<u8>> = self.items.iter().map(|i| i.name.clone()).collect();
         let taken = |k: usize, n: &[u8]| self.taken.contains(&(self.items[k].dir.display().into_owned(), n.to_vec()));
-        if let Some(p) = problem(&old, &names, self.windows, taken) {
+        if let Some(p) = problem(&old, &names, self.windows, |k| &self.items[k].dir, taken) {
             return (names, Err(p));
         }
         let folded_new: Vec<Vec<u8>> = names.iter().zip(&self.items).map(|(n, i)| [i.dir.display().as_bytes(), b"/", &fold(n, self.windows)].concat()).collect();

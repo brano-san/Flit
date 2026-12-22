@@ -827,3 +827,49 @@ fn a_probe_answered_after_a_recursive_listing_adds_no_second_rows() {
     frame(&mut app);
     assert_eq!(rows(&app), ["alpha", "child.txt", "z.txt"]);
 }
+
+#[test]
+fn a_folder_selected_with_its_own_children_is_one_item_for_file_operations() {
+    let mut app = expanded(&["a.txt", "b.txt"]);
+    app.run_action("select.all", Instant::now());
+    let all = [r"C:\Work\alpha", r"C:\Work\beta", r"C:\Work\z.txt"].map(|p| FsPath::parse(p).unwrap());
+    assert_eq!(app.selected_items().len(), 5);
+    assert_eq!(app.item_roots(&app.selected_items()).unwrap(), all);
+    app.drain_effects().for_each(drop);
+    app.run_action("file.copy", Instant::now());
+    assert!(app.drain_effects().any(|e| matches!(e, Effect::SetClipboardFiles { paths, .. } if paths == all)));
+    let items = vec![all[0].clone(), all[0].join(b"a.txt"), all[2].clone()];
+    app.start_confirmed(crate::location::ProviderId::Local, FileOp::Move { items, dest: FsPath::parse(r"C:\D").unwrap() });
+    let moved = app.drain_effects().find_map(|e| if let Effect::Provider { req: ProviderRequest::Op { op: FileOp::Move { items, .. }, .. }, .. } = e { Some(items) } else { None });
+    assert_eq!(moved.unwrap(), [all[0].clone(), all[2].clone()]);
+}
+
+fn answer_probe(app: &mut App, folder: &str, names: &[&str]) {
+    let view = app.tab().view_spec;
+    let p = app.tab().tree.probes.iter().find(|p| p.rel == folder.as_bytes()).unwrap();
+    p.slot.publish(Arc::new(snapshot(p.gen, &Location::parse(r"C:\Work").unwrap(), ViewSpec { tree: false, deep: false, ..view }, names, &[])));
+    app.poll();
+    frame(app);
+}
+
+#[test]
+fn a_branch_that_answers_after_the_moved_file_is_shown_does_not_join_the_selection() {
+    let mut app = tree_app();
+    app.run_action("select.all", Instant::now());
+    app.tree_open(false);
+    answer_probes(&mut app, &[("alpha", &["a.txt"]), ("beta", &["next.txt", "old.txt"])]);
+    pick_nested(&mut app, "beta", "old.txt");
+    let op = FileOp::Move { items: vec![FsPath::parse(r"C:\Work\beta\old.txt").unwrap()], dest: FsPath::parse(r"C:\Work\alpha").unwrap() };
+    let id = {
+        app.drain_effects().for_each(drop);
+        let tab = app.tab().id;
+        app.start_op_for(tab, op.clone(), crate::undo::Origin::Fresh, super::super::ops::Then::Select);
+        app.drain_effects().find_map(|e| if let Effect::Provider { req: ProviderRequest::Op { id, .. }, .. } = e { Some(id) } else { None }).unwrap()
+    };
+    finish(&mut app, id, op, &[(r"C:\Work\beta\old.txt", r"C:\Work\alpha\old.txt")]);
+    deliver(&mut app, &["alpha", "beta", "z.txt"], &[]);
+    answer_probe(&mut app, "alpha", &["a.txt", "old.txt"]);
+    assert_eq!(picked(&app), ["alpha/old.txt"]);
+    answer_probe(&mut app, "beta", &["next.txt"]);
+    assert_eq!(picked(&app), ["alpha/old.txt"]);
+}

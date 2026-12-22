@@ -497,6 +497,27 @@ fn trim(mut b: &[u8]) -> &[u8] {
     b
 }
 
+pub fn outermost(paths: Vec<FsPath>) -> Vec<FsPath> {
+    let folders: crate::hash::FxHashSet<&[u8]> = paths.iter().map(FsPath::as_bytes).collect();
+    let mut last: Option<(&[u8], bool)> = None;
+    let keep: Vec<bool> = paths
+        .iter()
+        .map(|path| {
+            let (s, sep) = (path.as_bytes(), path.sep());
+            let Some(parent) = s.iter().rposition(|&b| b == sep).map(|end| &s[..end]) else { return true };
+            if last.is_none_or(|(known, _)| known != parent) {
+                let covered = folders.contains(parent) || parent.iter().enumerate().any(|(end, &b)| b == sep && end > 0 && folders.contains(&parent[..end]));
+                last = Some((parent, covered));
+            }
+            last.is_some_and(|(_, covered)| !covered)
+        })
+        .collect();
+    if keep.iter().all(|&k| k) {
+        return paths;
+    }
+    paths.into_iter().zip(keep).filter_map(|(path, keep)| keep.then_some(path)).collect()
+}
+
 #[cfg(test)]
 #[path = "../test/path.rs"]
 mod tests;

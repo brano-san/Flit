@@ -189,22 +189,23 @@ fn prefix(root: &Path, dir: &Path) -> Vec<u8> {
     p
 }
 
-fn children(dir: &Path) -> usize {
-    std::fs::read_dir(dir).map_or(0, |r| r.filter_map(Result::ok).filter(|e| e.file_name() != ".git").count())
+fn children(dir: &Path) -> Vec<Vec<u8>> {
+    let names = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.file_name());
+    names.filter(|name| name != ".git").map(|name| name.to_string_lossy().into_owned().into_bytes()).collect()
 }
 
 pub fn last_commits(dir: &Path) -> Commits {
     let mut commits = Commits::default();
     let want = children(dir);
-    let Ok(mut child) = automatic(dir).args(["-c", "core.quotePath=false", "log", LogParser::FORMAT, "--no-show-signature", "--abbrev=7", "--name-only", "-z", "--relative", "--", "."]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else {
+    let Ok(mut child) = automatic(dir).args(["-c", "core.quotePath=false", "log", LogParser::FORMAT, "--no-show-signature", "--abbrev=7", "--name-only", "--no-renames", "-z", "--relative", "--", "."]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else {
         return commits;
     };
-    let started = Instant::now();
+    let mut started = None;
     if let Some(out) = child.stdout.take() {
         let mut parser = LogParser::new();
         for field in BufReader::new(out).split(0).map_while(Result::ok) {
             parser.feed(&field, &mut commits);
-            if commits.len() >= want || started.elapsed() > LOG_BUDGET {
+            if (commits.len() >= want.len() && want.iter().all(|name| commits.contains_key(&name[..]))) || started.get_or_insert_with(Instant::now).elapsed() > LOG_BUDGET {
                 break;
             }
         }

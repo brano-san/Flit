@@ -496,6 +496,18 @@ fn in_distro(op: &FileOp) -> Option<(String, FileOp)> {
     Some((distro.into_inner()?, linux))
 }
 
+fn whole_items(op: FileOp) -> FileOp {
+    use crate::path::outermost;
+    match op {
+        FileOp::Copy { items, dest } => FileOp::Copy { items: outermost(items), dest },
+        FileOp::Move { items, dest } => FileOp::Move { items: outermost(items), dest },
+        FileOp::Trash(items) => FileOp::Trash(outermost(items)),
+        FileOp::Delete(items) => FileOp::Delete(outermost(items)),
+        FileOp::Flatten(items) => FileOp::Flatten(outermost(items)),
+        op => op,
+    }
+}
+
 pub fn route(provider: ProviderId, op: FileOp, unix_local: bool) -> Option<(ProviderId, FileOp)> {
     let unix = |p: &FsPath| p.kind() == PathKind::Unix;
     if let (ProviderId::Wsl(distro), false) = (&provider, unix_local) {
@@ -616,6 +628,10 @@ impl App {
         items.iter().map(|&i| entries.windows(i)).collect::<Option<Vec<_>>>().ok_or(S::UiOpsNamesNotShell.t())
     }
 
+    pub(super) fn item_roots(&self, items: &[u32]) -> Result<Vec<FsPath>, &'static str> {
+        self.item_paths(items).map(crate::path::outermost)
+    }
+
     pub fn selection_key(&self) -> (TabId, u64, u64, Option<u32>) {
         let t = self.tab();
         let v = t.view.as_ref();
@@ -643,7 +659,8 @@ impl App {
     pub(super) fn selected_items(&self) -> Vec<u32> {
         let t = self.tab();
         match &t.view {
-            Some(v) if t.view_loc.path().kind() != PathKind::Computer => v.selected().collect(),
+            Some(v) if t.view_loc.path().kind() == PathKind::Computer => v.selected().filter(|&i| !v.listing().is_root(i)).collect(),
+            Some(v) => v.selected().collect(),
             _ => Vec::new(),
         }
     }
@@ -664,7 +681,7 @@ impl App {
         if let Some(t) = self.tabs.items.iter_mut().find(|t| t.id == tab) {
             t.undo = None;
         }
-        let routed = if ctl.replay().is_some() { Some((provider, op)) } else { route(self.admin_route(provider, tab), op, self.caps.unix_paths) };
+        let routed = if ctl.replay().is_some() { Some((provider, op)) } else { route(self.admin_route(provider, tab), whole_items(op), self.caps.unix_paths) };
         let Some((provider, op)) = routed else { return self.status_error(MIXED_PATHS.t()) };
         let id = self.allocate_op_id();
         if self.settings.hide_companions
@@ -765,7 +782,8 @@ impl App {
         let paths = match &t.view_loc {
             Location::Wsl { .. } | Location::Admin(_) => items.iter().map(|&i| t.entry_location(i).map(|item| item.path().clone())).collect::<Option<Vec<_>>>().map(|paths| (t.view_loc.provider(), paths)).ok_or(S::UiOpsNamesNotShell.t()),
             _ => self.item_paths(&items).map(|p| (ProviderId::Local, p)),
-        };
+        }
+        .map(|(provider, paths)| (provider, crate::path::outermost(paths)));
         let permanent = permanent || t.view_loc.is_admin();
         match paths {
             Ok((provider, paths)) if permanent => self.delete_or_ask(provider, FileOp::Delete(paths)),
@@ -790,7 +808,7 @@ impl App {
         if items.is_empty() {
             return self.status(S::UiOpsSelectFlatten.t());
         }
-        match self.item_paths(&items) {
+        match self.item_roots(&items) {
             Ok(dirs) => self.start_op(FileOp::Flatten(dirs), Origin::Fresh, Then::Nothing),
             Err(e) => self.status(e),
         }
@@ -888,7 +906,7 @@ impl App {
             return self.status(crate::i18n::S::ErrorsArchiveInside.t());
         }
         if self.archive_view().is_some() {
-            return match (self.item_paths(&items), unpacked_copies()) {
+            return match (self.item_roots(&items), unpacked_copies()) {
                 (Ok(items), Some(dest)) => self.start_op(FileOp::Copy { items, dest }, Origin::Fresh, Then::Clipboard),
                 (Err(e), _) => self.status(e),
                 (_, None) => self.status(S::ErrorsArchiveInside.t()),
@@ -896,7 +914,7 @@ impl App {
         }
         let paths = match cut && self.shell_bin() {
             true => Ok(self.recycled_paths(&items)),
-            false => self.item_paths(&items),
+            false => self.item_roots(&items),
         };
         match paths {
             Ok(paths) => {
@@ -1053,7 +1071,7 @@ impl App {
         if items.is_empty() {
             return;
         }
-        match (self.item_paths(&items), self.shell_dir()) {
+        match (self.item_roots(&items), self.shell_dir()) {
             (Ok(items), Ok(dest)) => self.start_op(FileOp::Copy { items, dest }, Origin::Fresh, Then::Select),
             (Err(e), _) | (_, Err(e)) => self.status(e),
         }
@@ -1069,7 +1087,7 @@ impl App {
         let at = order.iter().position(|&id| id == self.tabs.panels.active).unwrap_or(0);
         let target = order[if back { (at + n - 1) % n } else { (at + 1) % n }];
         let dest = self.visit(target, |a| a.shell_dir());
-        match (self.item_paths(&items), dest) {
+        match (self.item_roots(&items), dest) {
             (Ok(items), Ok(dest)) => {
                 let op = if moving { FileOp::Move { items, dest } } else { FileOp::Copy { items, dest } };
                 self.start_op(op, Origin::Fresh, Then::Nothing);
@@ -1088,7 +1106,7 @@ impl App {
         if items.is_empty() {
             return self.status(S::UiOpsSelectNewFolder.t());
         }
-        let (paths, dir) = match (self.item_paths(&items), self.shell_dir()) {
+        let (paths, dir) = match (self.item_roots(&items), self.shell_dir()) {
             (Ok(p), Ok(d)) => (p, d),
             (Err(e), _) | (_, Err(e)) => return self.status(e),
         };
@@ -1563,7 +1581,7 @@ impl App {
             let Some(v) = t.view.as_ref().filter(|v| v.listing().nested > 0 && v.snap().done && t.view_loc.provider() == *provider) else { return };
             let root = t.view_loc.path();
             if library::is_library(root) || root.kind() == PathKind::Computer {
-                if t.loading.is_none() && !report.items.is_empty() {
+                if t.loading.is_none() && t.branch_touched(&report.items) {
                     a.reload(k, now);
                 }
                 return;
@@ -1654,6 +1672,7 @@ impl App {
         let Some(&first) = found.first() else { return };
         if !r.started {
             v.unmark();
+            t.tree.awaited = None;
             r.started = true;
         }
         for &i in &found {

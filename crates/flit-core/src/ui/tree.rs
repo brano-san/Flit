@@ -4,6 +4,7 @@ use super::{App, Effect, Focus, LayoutMode, Tab};
 use crate::hash::{hash, FxHashMap, FxHashSet};
 use crate::input::{Key, Mods};
 use crate::listing::EntryKey;
+use crate::path::FsPath;
 use crate::provider::{GenToken, ProviderRequest, SnapshotSlot};
 use crate::render::Rect;
 use crate::view::{rel_path, within, Line};
@@ -122,6 +123,22 @@ impl Tab {
 
     pub(super) fn holds_folder(&self, rel: &[u8]) -> bool {
         self.deep_loaded() || self.tree.loaded.contains(rel)
+    }
+
+    pub(super) fn expects_folder(&self, rel: &[u8]) -> bool {
+        self.holds_folder(rel) || self.tree.probes.iter().any(|p| p.rel == rel)
+    }
+
+    pub(super) fn branch_touched(&self, items: &[(FsPath, FsPath)]) -> bool {
+        if self.deep_loaded() {
+            return !items.is_empty();
+        }
+        let Some(v) = &self.view else { return false };
+        let probed = self.tree.probes.iter().map(|p| &p.rel);
+        self.tree.loaded.iter().chain(probed).filter_map(|rel| branch(v.listing(), &self.view_loc, rel)).any(|folder| {
+            let folder = folder.path();
+            items.iter().flat_map(|(from, to)| [from, to]).any(|path| path.is_inside(folder) || folder == path || folder.is_inside(path))
+        })
     }
 
     fn settle_awaited(&mut self) {

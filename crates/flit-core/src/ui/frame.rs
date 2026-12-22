@@ -1,3 +1,4 @@
+use super::entry::Entries;
 use super::*;
 
 impl App {
@@ -618,6 +619,7 @@ impl App {
                 app: self,
                 tab,
                 listing: v.listing(),
+                entries: Entries::new(v.listing(), &tab.view_loc),
                 shell_dir: tab.view_loc.to_windows(),
                 want_types: tab.view_loc.path().kind() != PathKind::Computer && (mode == LayoutMode::Cards || l.columns.contains(&Column::Type) || v.snap().view.group.field == GroupField::Type),
                 in_library: crate::library::is_library(tab.view_loc.path()),
@@ -780,6 +782,7 @@ struct ListImages<'a> {
     app: &'a App,
     tab: &'a Tab,
     listing: &'a crate::listing::Listing,
+    entries: Entries<'a>,
     shell_dir: Option<FsPath>,
     want_types: bool,
     in_library: bool,
@@ -800,7 +803,7 @@ impl ListImages<'_> {
         let icon_px = app.layout.icon;
         let name = listing.name(i);
         let e = listing.entries[i as usize];
-        let row_dir = if self.in_library || !listing.is_root(i) { self.tab.entry_dir(i).and_then(|d| d.to_windows()) } else { None };
+        let row_dir = if self.in_library || !listing.is_root(i) { self.entries.dir(i).and_then(|d| d.to_windows()) } else { None };
         let dir = row_dir.as_ref().or(self.shell_dir.as_ref());
         let dir_key = if self.in_bin { recycle::origin(listing, i) } else { dir.map_or(&b""[..], |d| d.as_bytes()) };
         let (key, kind) = icon_key(name, listing.ext(i), &e, icon_px as u32, dir_key, app.icon_epoch);

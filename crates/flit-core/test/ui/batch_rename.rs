@@ -52,15 +52,16 @@ fn numbers_are_padded_to_the_widest_and_go_after_or_before_the_name() {
 fn bad_duplicate_or_taken_names_are_refused() {
     let old = bytes(&["a.txt", "b.txt"]);
     let free = |_: usize, _: &[u8]| false;
-    assert_eq!(problem(&old, &bytes(&["c.txt", "c.txt"]), false, free), Some(Problem::Twice(1)));
-    assert_eq!(problem(&old, &bytes(&["c.txt", "C.TXT"]), true, free), Some(Problem::Twice(1)), "Windows names ignore case");
-    assert_eq!(problem(&old, &bytes(&["c.txt", "C.TXT"]), false, free), None, "Linux names do not");
-    assert_eq!(problem(&old, &bytes(&["", "b.txt"]), false, free), Some(Problem::Empty(0)));
-    assert_eq!(problem(&old, &bytes(&["a/b", "b.txt"]), false, free), Some(Problem::Invalid(0)));
-    assert_eq!(problem(&old, &bytes(&["a:b", "b.txt"]), true, free), Some(Problem::Invalid(0)));
-    assert_eq!(problem(&old, &bytes(&["a:b", "b.txt"]), false, free), None);
-    assert_eq!(problem(&old, &bytes(&["d.txt", "b.txt"]), false, |_, n| n == b"d.txt"), Some(Problem::Taken(0)));
-    assert_eq!(problem(&old, &bytes(&["A.txt", "b.txt"]), true, |_, n| n == b"a.txt"), None, "changing only the case is no clash");
+    let here = Location::parse(r"C:\x").unwrap();
+    assert_eq!(problem(&old, &bytes(&["c.txt", "c.txt"]), false, |_| &here, free), Some(Problem::Twice(1)));
+    assert_eq!(problem(&old, &bytes(&["c.txt", "C.TXT"]), true, |_| &here, free), Some(Problem::Twice(1)), "Windows names ignore case");
+    assert_eq!(problem(&old, &bytes(&["c.txt", "C.TXT"]), false, |_| &here, free), None, "Linux names do not");
+    assert_eq!(problem(&old, &bytes(&["", "b.txt"]), false, |_| &here, free), Some(Problem::Empty(0)));
+    assert_eq!(problem(&old, &bytes(&["a/b", "b.txt"]), false, |_| &here, free), Some(Problem::Invalid(0)));
+    assert_eq!(problem(&old, &bytes(&["a:b", "b.txt"]), true, |_| &here, free), Some(Problem::Invalid(0)));
+    assert_eq!(problem(&old, &bytes(&["a:b", "b.txt"]), false, |_| &here, free), None);
+    assert_eq!(problem(&old, &bytes(&["d.txt", "b.txt"]), false, |_| &here, |_, n| n == b"d.txt"), Some(Problem::Taken(0)));
+    assert_eq!(problem(&old, &bytes(&["A.txt", "b.txt"]), true, |_| &here, |_, n| n == b"a.txt"), None, "changing only the case is no clash");
 }
 
 #[test]
@@ -140,4 +141,11 @@ fn a_clash_keeps_the_dialog_open_and_renames_nothing() {
     assert!(renamed(&mut app).is_none());
     app.on_event(&Event::Key { key: Key::Escape, mods: Mods::default(), pressed: true }, Instant::now());
     assert!(app.dialogs.form.is_none() && renamed(&mut app).is_none());
+}
+
+#[test]
+fn equal_names_in_different_folders_are_no_clash() {
+    let old = bytes(&["x.txt", "x.txt"]);
+    let folders = [r"C:\x\a", r"C:\x\b"].map(|p| Location::parse(p).unwrap());
+    assert_eq!(problem(&old, &bytes(&["y.txt", "Y.txt"]), true, |k| &folders[k], |_, _| false), None);
 }

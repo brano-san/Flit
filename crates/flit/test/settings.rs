@@ -123,7 +123,8 @@ fn the_file_is_written_only_when_it_is_missing_broken_incomplete_or_wrong() {
         s.finish();
         let now = std::fs::read_to_string(&file).ok();
         assert_eq!(now.as_deref() == Some(full.as_str()) && now != text, written, "{text:?}");
-        assert_eq!(d.0.join("settings.broken.json").exists(), doc.broken);
+        let kept = std::fs::read_to_string(d.0.join("settings.broken.json")).ok();
+        assert_eq!(kept, text.filter(|_| doc.broken || !doc.bad.is_empty()), "a file with values that cannot be read is kept");
     }
 }
 

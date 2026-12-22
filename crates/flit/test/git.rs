@@ -914,3 +914,28 @@ fn a_status_that_cannot_be_read_is_not_a_clean_repository() {
     fs::write(&index, good).unwrap();
     assert!(!status(repo, true, &mut cache).unwrap().unavailable);
 }
+
+#[test]
+fn the_last_commits_are_complete_when_an_old_blob_was_never_fetched() {
+    if !have_git() {
+        return;
+    }
+    let t = temp("partial log");
+    let r = &t.0;
+    sh(r, &["init", "-q"]);
+    fs::write(r.join("old.txt"), "one\ntwo\nthree\n").unwrap();
+    sh(r, &["add", "."]);
+    sh(r, &["commit", "-qm", "first"]);
+    let blob = String::from_utf8(output(r, &["rev-parse", "HEAD:old.txt"]).unwrap().stdout).unwrap().trim().to_owned();
+    fs::write(r.join("kept.txt"), "kept").unwrap();
+    sh(r, &["add", "."]);
+    sh(r, &["commit", "-qm", "second"]);
+    fs::remove_file(r.join("old.txt")).unwrap();
+    fs::write(r.join("new.txt"), "one\ntwo\nthree\nfour\n").unwrap();
+    sh(r, &["add", "-A"]);
+    sh(r, &["commit", "-qm", "third"]);
+    fs::remove_file(r.join(".git/objects").join(&blob[..2]).join(&blob[2..])).unwrap();
+    let commits = last_commits(r);
+    assert_eq!(commits[&b"new.txt"[..]].message, "third");
+    assert_eq!(commits[&b"kept.txt"[..]].message, "second");
+}

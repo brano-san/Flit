@@ -415,7 +415,7 @@ impl Settings {
         }
         self.set_values(values);
         self.read_only = doc.newer();
-        if doc.broken {
+        if doc.broken || !(doc.bad.is_empty() || doc.newer()) {
             self.send(Job::Backup);
         }
         if doc.broken || !doc.bad.is_empty() || doc.values.len() < SETTINGS.len() {
