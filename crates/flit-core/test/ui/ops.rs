@@ -3150,3 +3150,14 @@ fn a_release_over_another_file_that_took_the_row_does_nothing() {
     release(&mut app, at, MouseButton::Left);
     assert_eq!(selected(&app), ["a.txt", "b.txt"]);
 }
+
+#[test]
+fn typed_names_and_batch_names_follow_the_same_windows_rules() {
+    for name in ["COM0", "COM1", "com¹.txt", "LPT³", "CON", "nul.log", "CONSOLE", "a<b", "tab\tx", "report.txt", "COM¼"] {
+        let batch = crate::limits::bad_name(name.as_bytes()).is_none();
+        assert_eq!(validate_name(name, true).is_ok(), batch, "{name:?}");
+    }
+    assert!(crate::limits::bad_name("COM¹".as_bytes()).is_some());
+    let share = drive_fs("/mnt/nas", "smb2");
+    assert!(windows_names(&p("/mnt/nas/x"), &[share]));
+}

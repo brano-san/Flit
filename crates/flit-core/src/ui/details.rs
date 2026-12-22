@@ -946,9 +946,11 @@ impl App {
     pub(super) fn toggle_streams(&mut self, now: Instant) {
         self.toggle_pref(|p| &mut p.show_streams);
         if self.prefs.show_streams {
-            for k in 0..self.tabs.items.len() {
-                self.reload(k, now);
-            }
+            self.each_pane(|a, k| {
+                if a.tabs.items[k].gen != 0 {
+                    a.reload(k, now);
+                }
+            });
         }
     }
 

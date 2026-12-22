@@ -64,7 +64,7 @@ impl App {
             }
         };
         if let Some(parent) = path.parent() {
-            for tab in self.tabs.items.iter_mut().filter(|t| t.view_loc.to_windows().is_some_and(|dir| dir.same(&parent))) {
+            for tab in self.tabs.all_mut().filter(|t| t.view_loc.to_windows().is_some_and(|dir| dir.same(&parent))) {
                 tab.props.forget(path.file_name(), None);
             }
         }
@@ -142,7 +142,7 @@ impl App {
         }
         self.settings.metadata_ads = on;
         self.invalidate_search();
-        for tab in &mut self.tabs.items {
+        for tab in self.tabs.all_mut() {
             tab.props.invalidate();
         }
         self.dirty = true;

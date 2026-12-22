@@ -399,7 +399,7 @@ pub trait Shell: Sized {
     fn column_props(&mut self, _path: &FsPath) -> flit_core::listing::ColumnValues {
         flit_core::listing::ColumnValues::default()
     }
-    fn properties(&mut self, _path: &FsPath) -> Vec<PropGroup> {
+    fn properties(&mut self, _path: &FsPath, _style: &flit_core::fmt::Style) -> Vec<PropGroup> {
         Vec::new()
     }
     fn inspector_values(&mut self, _path: &FsPath, _keys: &[(&str, flit_core::i18n::S)]) -> Vec<(String, String)> {

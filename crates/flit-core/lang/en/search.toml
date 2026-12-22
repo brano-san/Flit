@@ -2,7 +2,6 @@ placeholder = "Search: words, *.ext, ext:, size:, dm:, path:, regex:, tag:, or $
 placeholder_unix = "Search: words, *.ext, ext:, size:, dm:, path:, regex:, tag:, or $ for text inside files"
 title = "Search — Flit"
 title_in = "Search in {name} — Flit"
-invalid = "The query is not valid."
 no_match = "No files match."
 searching = "Searching…"
 walking = ["Searching… {n} result", "Searching… {n} results"]

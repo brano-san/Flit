@@ -6,6 +6,7 @@ sidebar = "Seitenleiste"
 files = "Dateien"
 columns = "Spalten"
 preview = "Vorschau"
+search = "Suche"
 
 [button]
 main_menu = "Hauptmenü"

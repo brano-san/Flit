@@ -2,7 +2,6 @@ placeholder = "Buscar: palabras, *.ext, ext:, size:, dm:, path:, regex:, tag:, o
 placeholder_unix = "Buscar: palabras, *.ext, ext:, size:, dm:, path:, regex:, tag:, o $ para texto dentro de los archivos"
 title = "Búsqueda — Flit"
 title_in = "Búsqueda en {name} — Flit"
-invalid = "La consulta no es válida."
 no_match = "Ningún archivo coincide."
 searching = "Buscando…"
 walking = ["Buscando… {n} resultado", "Buscando… {n} resultados", "Buscando… {n} resultados"]

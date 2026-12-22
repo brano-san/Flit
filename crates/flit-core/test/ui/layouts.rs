@@ -769,3 +769,20 @@ fn a_finger_drag_scrolls_the_tree_like_the_list() {
     assert!(app.marquee.is_none());
     app.touch_flick(end, |a| a.tab().scroll);
 }
+
+#[test]
+fn everything_the_inspector_shows_as_a_picture_video_or_book_gets_a_thumbnail() {
+    for ext in crate::preview::IMAGES.iter().copied().chain(["dng", "orf", "cr3", "svg", "asf", "vob", "divx", "epub", "cbz", "fb2"]) {
+        assert!(has_thumbnail(ext.as_bytes()), "{ext}");
+    }
+    assert!(!has_thumbnail(b"pdb") && !has_thumbnail(b"ts"), "debug symbols and TypeScript are not books or videos");
+}
+
+#[test]
+fn a_folder_of_typescript_is_details_and_one_of_camera_video_is_a_grid() {
+    for (ext, expected) in [("ts", LayoutMode::Details), ("m2ts", LayoutMode::Grid)] {
+        let names: Vec<String> = (0..10).map(|k| format!("f{k}.{ext}")).collect();
+        let app = crate::ui::harness::app(&names.iter().map(String::as_str).collect::<Vec<_>>());
+        assert_eq!(adaptive_layout(FolderKind::Unknown, app.tab().view.as_ref().unwrap()), expected, "{ext}");
+    }
+}

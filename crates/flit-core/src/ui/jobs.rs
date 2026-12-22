@@ -30,6 +30,7 @@ const DIALOG_W: f32 = 480.0;
 const BUTTON_W: f32 = 104.0;
 const BUTTON_H: f32 = 32.0;
 const POLICY_W: f32 = 200.0;
+const NAME_SHARE: f32 = 0.6;
 const SAMPLES: usize = 60;
 const SAMPLE_EVERY: Duration = Duration::from_millis(250);
 const NOTIFY_AFTER: Duration = Duration::from_secs(10);
@@ -318,6 +319,7 @@ pub(super) struct Jobs {
     list: Vec<Job>,
     pub open: bool,
     menu: Option<usize>,
+    cursor: Option<OpId>,
     first: usize,
     unseen_failure: bool,
     r: Rects,
@@ -352,6 +354,11 @@ impl Jobs {
 
     fn at(&self, row: usize) -> Option<&Job> {
         self.index(row).map(|i| &self.list[i])
+    }
+
+    fn cursor_row(&self) -> Option<usize> {
+        let at = self.cursor.and_then(|id| self.list.iter().rposition(|j| j.id == id)).or_else(|| self.list.len().checked_sub(1))?;
+        Some(self.list.len() - 1 - at)
     }
 
     fn index(&self, row: usize) -> Option<usize> {
@@ -414,17 +421,17 @@ fn quoted(p: &FsPath) -> String {
     crate::tr!(S::UiQuoted, name = crate::redact::passwords(&name::display(p.file_name())))
 }
 
-fn confirm_text(op: &FileOp) -> (&'static str, String) {
-    let names = |v: Vec<&FsPath>| match v.as_slice() {
-        [one] => crate::tr!(S::UiConfirmDeleteOne, name = quoted(one)),
+fn confirm_text(op: &FileOp, name: &mut dyn FnMut(&FsPath) -> String) -> (&'static str, String) {
+    let mut names = |v: Vec<&FsPath>| match v.as_slice() {
+        [one] => crate::tr!(S::UiConfirmDeleteOne, name = name(one)),
         many => crate::trn!(P::UiConfirmDeleteMany, many.len()),
     };
     match op {
-        FileOp::Trash(items) if items.len() == 1 => (S::UiConfirmTrash.t(), crate::tr!(S::UiConfirmTrashOne, name = quoted(&items[0]))),
+        FileOp::Trash(items) if items.len() == 1 => (S::UiConfirmTrash.t(), crate::tr!(S::UiConfirmTrashOne, name = name(&items[0]))),
         FileOp::Trash(items) => (S::UiConfirmTrash.t(), crate::trn!(P::UiConfirmTrashMany, items.len())),
         FileOp::Delete(items) => (S::UiConfirmDelete.t(), names(items.iter().collect())),
         FileOp::Purge(pairs) => (S::UiConfirmDelete.t(), names(pairs.iter().map(|(_, original)| original).collect())),
-        FileOp::Restore(pairs) if pairs.len() == 1 => (S::UiConfirmRestore.t(), crate::tr!(S::UiConfirmRestoreOne, name = quoted(&pairs[0].1))),
+        FileOp::Restore(pairs) if pairs.len() == 1 => (S::UiConfirmRestore.t(), crate::tr!(S::UiConfirmRestoreOne, name = name(&pairs[0].1))),
         FileOp::Restore(pairs) => (S::UiConfirmRestore.t(), crate::trn!(P::UiConfirmRestoreMany, pairs.len())),
         _ => (S::UiConfirmEmpty.t(), S::UiConfirmEmptyText.t().into()),
     }
@@ -446,6 +453,27 @@ fn meta_line(label: S, m: &crate::listing::Meta, offset: i32, style: &format::St
     }
 }
 
+fn fit_middle<B: TextBackend>(g: &mut Gfx<B>, text: String, font: FontStyle, width: f32) -> String {
+    if g.measure(&text, font) <= width {
+        return text;
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let cut = |keep: usize| {
+        let tail = keep / 2;
+        chars[..keep - tail].iter().chain(['\u{2026}'].iter()).chain(&chars[chars.len() - tail..]).collect::<String>()
+    };
+    let (mut fits, mut over) = (0, chars.len());
+    while over - fits > 1 {
+        let keep = (fits + over) / 2;
+        if g.measure(&cut(keep), font) <= width {
+            fits = keep;
+        } else {
+            over = keep;
+        }
+    }
+    cut(fits)
+}
+
 fn two_rows<'a, B: TextBackend>(g: &mut Gfx<B>, text: &'a str, font: FontStyle, width: f32) -> Vec<&'a str> {
     let rows = super::settings_page::wrap(g, text, font, width);
     match rows.get(1) {
@@ -456,6 +484,15 @@ fn two_rows<'a, B: TextBackend>(g: &mut Gfx<B>, text: &'a str, font: FontStyle, 
 
 fn can_delete_instead(ask: &Ask) -> bool {
     matches!(ask, Ask::Confirm(FileOp::Trash(_), _))
+}
+
+fn check_label(ask: &Ask) -> Option<S> {
+    match ask {
+        Ask::Conflict { .. } if ask.too_large() => None,
+        Ask::Conflict { .. } if ask.unreadable() => Some(S::UiConflictSkipAll),
+        Ask::Conflict { .. } => Some(S::UiConflictApplyAll),
+        _ => can_delete_instead(ask).then_some(S::UiConfirmDeleteInstead),
+    }
 }
 
 impl App {
@@ -880,9 +917,91 @@ impl App {
         if self.ops.jobs.open {
             self.ops.jobs.unseen_failure = false;
             self.ops.jobs.first = 0;
+            self.ops.jobs.cursor = None;
         }
         self.layout();
         self.dirty = true;
+    }
+
+    fn panel_has_keys(&self) -> bool {
+        self.ops.jobs.open && !self.search.active && !self.settings_open() && !self.is_renaming() && self.nav.palette.is_none() && self.text_field_hit().is_none()
+    }
+
+    fn panel_key(&mut self, key: Key, m: Mods) -> bool {
+        let Some(row) = self.ops.jobs.cursor_row() else { return key == Key::Delete };
+        match key {
+            Key::Up | Key::Down if m == Mods::default() => self.point_job(if key == Key::Up { row.saturating_sub(1) } else { row + 1 }),
+            Key::Space if m == Mods::default() => self.pause_job(row),
+            Key::Delete if m == Mods::default() => self.cancel_job(row),
+            Key::Delete => {}
+            _ => return false,
+        }
+        true
+    }
+
+    pub(super) fn point_job(&mut self, row: usize) {
+        let jobs = &mut self.ops.jobs;
+        let row = row.min(jobs.list.len().saturating_sub(1));
+        jobs.cursor = jobs.at(row).map(|j| j.id);
+        jobs.first = jobs.first.clamp((row + 1).saturating_sub(MAX_ROWS), row);
+        jobs.menu = None;
+        self.layout();
+        self.dirty = true;
+    }
+
+    pub(super) fn job_a11y_id(&self, h: Hit) -> Option<u64> {
+        let (part, row) = match h {
+            Hit::OpsRow(row) => (0, row),
+            Hit::OpsPause(row) => (1, row),
+            Hit::OpsCancel(row) => (2, row),
+            _ => return None,
+        };
+        let job = self.ops.jobs.at(row).filter(|_| self.ops.jobs.open)?;
+        Some(crate::hash::hash(&("job", self.tab().id, job.id, part)) | super::a11y::LEAF)
+    }
+
+    pub(super) fn jobs_accessibility(&self, tree: &mut crate::a11y::Tree, targets: &mut Vec<(u64, Hit)>) -> Option<usize> {
+        use crate::a11y::Role;
+        const PANEL: u64 = 26;
+        let r = &self.ops.jobs.r;
+        if !self.ops.jobs.open || self.search.active || r.panel.w <= 0.0 {
+            return None;
+        }
+        let s = |v: f32| (v * self.scale).round();
+        let list = tree.add(0, PANEL, Role::List, S::UiJobOperations.t(), r.panel);
+        let mut focus = list;
+        if self.ops.jobs.list.is_empty() {
+            tree.nodes[list].value = S::UiJobNone.t().into();
+        }
+        for (k, &rect) in r.rows.iter().enumerate() {
+            let row = self.ops.jobs.first + k;
+            let Some(job) = self.ops.jobs.at(row) else { continue };
+            let running = job.state == JobState::Running;
+            let pause = if job.ctl.is_paused() { S::UiJobResume } else { S::UiJobPause };
+            let mut parent = list;
+            for (hit, role, name, bounds, shown) in [
+                (Hit::OpsRow(row), Role::ListItem, job.title(), rect, true),
+                (Hit::OpsPause(row), Role::Button, pause.t().into(), Jobs::pause_rect(rect, s), job.can_pause()),
+                (Hit::OpsCancel(row), Role::Button, S::UiButtonCancel.t().into(), Jobs::cancel_rect(rect, s), running),
+            ] {
+                let Some(id) = self.job_a11y_id(hit).filter(|_| shown) else { continue };
+                let node = tree.add(parent, id, role, name, bounds);
+                targets.push((id, hit));
+                if role == Role::ListItem {
+                    parent = node;
+                    tree.nodes[node].value = job.status();
+                    tree.nodes[node].help = job.detail(self.style.decimal);
+                    if self.ops.jobs.cursor_row() == Some(row) {
+                        tree.nodes[node].selected = true;
+                        focus = node;
+                    }
+                }
+            }
+        }
+        if self.ops.jobs.list.iter().any(|j| j.state != JobState::Running) {
+            super::a11y::put(tree, targets, list, Hit::OpsClear, Role::Button, S::UiJobClearCompleted.t(), r.clear);
+        }
+        self.panel_has_keys().then_some(focus)
     }
 
     fn invalidate_job_rows(&mut self) {
@@ -1062,6 +1181,26 @@ impl App {
         keys
     }
 
+    pub(super) fn dialog_check(&self) -> Option<(&'static str, Rect)> {
+        self.dialogs.asks.front().and_then(check_label).map(|label| (label.t(), self.ops.jobs.r.check))
+    }
+
+    pub(super) fn dialog_check_focused(&self) -> bool {
+        self.dialog_check().is_some() && self.dialogs.sel == self.dialog_keys().len()
+    }
+
+    pub(super) fn focus_dialog_check(&mut self) {
+        self.dialogs.sel = self.dialog_keys().len();
+    }
+
+    fn dialog_default(&self) -> usize {
+        if self.dialog_check_focused() {
+            self.dialogs.asks.front().map_or(0, Ask::first_button)
+        } else {
+            self.dialogs.sel
+        }
+    }
+
     pub(super) fn dialog_buttons(&self) -> Vec<&'static str> {
         self.dialog_keys().into_iter().map(S::t).collect()
     }
@@ -1091,10 +1230,12 @@ impl App {
 
     pub(super) fn jobs_key(&mut self, key: Key, m: Mods) -> bool {
         if !self.dialogs.asks.is_empty() {
-            let n = self.dialog_buttons().len();
+            let buttons = self.dialog_buttons().len();
+            let n = buttons + usize::from(self.dialog_check().is_some());
             match key {
-                Key::Escape => self.answer(n - 1),
-                Key::Enter | Key::Space => self.answer(self.dialogs.sel),
+                Key::Escape => self.answer(buttons - 1),
+                Key::Space if self.dialog_check_focused() => self.dialogs.all = !self.dialogs.all,
+                Key::Enter | Key::Space => self.answer(self.dialog_default()),
                 Key::Left => self.dialogs.sel = (self.dialogs.sel + n - 1) % n,
                 Key::Right | Key::Tab if !m.shift => self.dialogs.sel = (self.dialogs.sel + 1) % n,
                 Key::Tab => self.dialogs.sel = (self.dialogs.sel + n - 1) % n,
@@ -1112,7 +1253,7 @@ impl App {
             self.dirty = true;
             return true;
         }
-        false
+        self.panel_has_keys() && self.panel_key(key, m)
     }
 
     pub(super) fn jobs_wheel(&mut self, dy: f32, now: Instant) -> bool {
@@ -1164,7 +1305,7 @@ impl App {
         }
         if let Some(ask) = self.dialogs.asks.front() {
             let elevating = matches!(ask, Ask::Failure { failure, .. } if failure.error.kind == PlatformErrorKind::SymlinkPrivilege);
-            let checked = (matches!(ask, Ask::Conflict { .. }) && !ask.too_large()) || can_delete_instead(ask);
+            let checked = check_label(ask).is_some();
             let policies = policy.iter().filter(|&&p| p).count();
             let buttons = policy.len() - policies - usize::from(elevating);
             let row_h = if elevating {
@@ -1177,7 +1318,7 @@ impl App {
             let dh = row_h
                 + match ask {
                     Ask::Conflict { .. } if ask.too_large() => s(168.0),
-                    Ask::Conflict { .. } => s(236.0),
+                    Ask::Conflict { .. } => s(254.0),
                     Ask::Failure { .. } => s(190.0),
                     _ if checked => s(208.0),
                     Ask::Confirm(..) | Ask::Untrashable(_) | Ask::Restore { .. } | Ask::ReplaceExport { .. } | Ask::ExtensionChange(_) => s(168.0),
@@ -1405,6 +1546,9 @@ impl App {
             if k > 0 {
                 g.dl.rect(Rect::new(row.x + s12, row.y, row.w - 2.0 * s12, 1.0), t.separator);
             }
+            if self.ops.jobs.cursor_row() == Some(i) && self.active && self.panel_has_keys() {
+                g.dl.outline(row.inset(s(1.0), s(1.0)), t.focus_ring, s4, s(1.0).max(1.0));
+            }
             let running = j.state == JobState::Running;
             let (more, cancel, pause) = (Jobs::more_rect(row, s), Jobs::cancel_rect(row, s), Jobs::pause_rect(row, s));
             let status = j.status();
@@ -1487,29 +1631,33 @@ impl App {
     }
 
     pub(super) fn dialog_text(&self) -> Option<(String, Vec<String>)> {
+        self.dialog_text_with(&mut quoted)
+    }
+
+    fn dialog_text_with(&self, name: &mut dyn FnMut(&FsPath) -> String) -> Option<(String, Vec<String>)> {
         let offset = self.utc_offset_min;
         Some(match self.dialogs.asks.front() {
             Some(Ask::Conflict { conflict: c, .. }) if limits::too_large(c) => {
                 let size = |b: u64| {
                     let mut out = String::new();
-                    format::size(&mut out, b);
+                    format::size_in(&mut out, b, self.style.decimal);
                     out
                 };
                 let lines = if limits::is_short_of_space(c) {
-                    vec![crate::tr!(S::OpsExtraNoRoom, need = size(c.from.size), folder = quoted(&c.target), free = size(c.to.size)), S::OpsExtraNoRoomHint.t().into()]
+                    vec![crate::tr!(S::OpsExtraNoRoom, need = size(c.from.size), folder = name(&c.target), free = size(c.to.size)), S::OpsExtraNoRoomHint.t().into()]
                 } else {
-                    vec![crate::tr!(S::OpsExtraOverLimit, name = quoted(&c.source), size = size(c.from.size), limit = size(c.to.size)), S::OpsExtraOverLimitHint.t().into()]
+                    vec![crate::tr!(S::OpsExtraOverLimit, name = name(&c.source), size = size(c.from.size), limit = size(c.to.size)), S::OpsExtraOverLimitHint.t().into()]
                 };
                 (S::OpsExtraTooLargeTitle.t().into(), lines)
             }
             Some(Ask::Conflict { conflict: c, .. }) if archive::is_unreadable(c) => {
-                let lines = vec![crate::tr!(S::UiConflictUnreadable, name = quoted(&c.source)), S::UiConflictUnreadableHint.t().into()];
+                let lines = vec![crate::tr!(S::UiConflictUnreadable, name = name(&c.source)), S::UiConflictUnreadableHint.t().into()];
                 (S::UiConflictUnreadableTitle.t().into(), lines)
             }
             Some(Ask::Conflict { conflict: c, .. }) => {
-                let folder = c.target.parent().map(|p| quoted(&p)).unwrap_or_default();
+                let folder = c.target.parent().map(|p| name(&p)).unwrap_or_default();
                 let both_dirs = c.from.attrs & c.to.attrs & crate::listing::attr::DIR != 0;
-                let mut lines = vec![crate::tr!(S::UiConflictExists, name = quoted(&c.target), folder = folder), meta_line(S::UiConflictNew, &c.from, offset, &self.style), meta_line(S::UiConflictExisting, &c.to, offset, &self.style)];
+                let mut lines = vec![crate::tr!(S::UiConflictExists, name = name(&c.target), folder = folder), meta_line(S::UiConflictNew, &c.from, offset, &self.style), meta_line(S::UiConflictExisting, &c.to, offset, &self.style)];
                 if both_dirs {
                     lines.push(S::UiConflictMerge.t().into());
                 } else if c.identical() {
@@ -1524,11 +1672,11 @@ impl App {
                 });
                 let folder = f.path.parent().map(|p| p.display().into_owned()).unwrap_or_default();
                 let hint = if f.fatal { S::UiFailureFullHint.t().to_owned() } else { crate::tr!(S::UiFailureWhere, folder = folder) };
-                let title = if f.fatal { S::UiFailureFullTitle.t().to_owned() } else { crate::tr!(key, name = quoted(&f.path)) };
+                let title = if f.fatal { S::UiFailureFullTitle.t().to_owned() } else { crate::tr!(key, name = name(&f.path)) };
                 (title, vec![crate::redact::passwords(&crate::i18n::localize(&f.error.message)).into_owned(), hint])
             }
             Some(Ask::Confirm(op, provider)) => {
-                let (title, text) = confirm_text(op);
+                let (title, text) = confirm_text(op, name);
                 let note = match op {
                     FileOp::Trash(_) if *provider != ProviderId::Local => S::UiConfirmNoteLinuxTrash,
                     FileOp::Trash(_) => S::UiConfirmNoteBin,
@@ -1540,18 +1688,18 @@ impl App {
             }
             Some(Ask::Untrashable(items)) => {
                 let text = match items.as_slice() {
-                    [one] => crate::tr!(S::UiConfirmUntrashableOne, name = quoted(one)),
+                    [one] => crate::tr!(S::UiConfirmUntrashableOne, name = name(one)),
                     many => crate::trn!(P::UiConfirmUntrashableMany, many.len()),
                 };
                 (S::UiConfirmDelete.t().into(), vec![text, S::UiConfirmNoteUndo.t().into()])
             }
             Some(Ask::ReplaceExport { path, existing, .. }) => {
-                (crate::tr!(S::UiExportReplaceTitle, name = quoted(path)), vec![crate::tr!(S::UiExportReplace, folder = path.parent().map(|p| quoted(&p)).unwrap_or_default()), meta_line(S::UiConflictExisting, existing, offset, &self.style)])
+                (crate::tr!(S::UiExportReplaceTitle, name = name(path)), vec![crate::tr!(S::UiExportReplace, folder = path.parent().map(|p| name(&p)).unwrap_or_default()), meta_line(S::UiConflictExisting, existing, offset, &self.style)])
             }
             Some(Ask::ExtensionChange(name)) => (S::UiOpsExtensionTitle.t().into(), vec![crate::tr!(S::UiOpsExtensionWarning, name = name)]),
             Some(Ask::Restore { session, dump }) => {
                 let title = if *session { S::UiSessionRestoreTitle } else { S::UiSessionCrashTitle };
-                let first = dump.as_ref().map_or_else(|| S::UiSessionCrashed.t().into(), |d| crate::tr!(S::UiSessionCrashReport, name = quoted(d)));
+                let first = dump.as_ref().map_or_else(|| S::UiSessionCrashed.t().into(), |d| crate::tr!(S::UiSessionCrashReport, name = name(d)));
                 (title.t().into(), std::iter::once(first).chain(session.then(|| S::UiSessionRestore.t().into())).collect())
             }
             None => return None,
@@ -1569,21 +1717,22 @@ impl App {
         let d = self.ops.jobs.r.dialog;
         g.dl.round_rect(d, t.bg, s8);
         g.dl.outline(d, t.popup_border, s8, 1.0);
-        let Some((title, lines)) = self.dialog_text() else { return };
+        let room = d.w - 2.0 * s20;
+        let Some((title, lines)) = self.dialog_text_with(&mut |p| fit_middle(g, quoted(p), font, room * NAME_SHARE)) else { return };
         let mb = g.metrics(bold);
         let mut y = d.y + s20 + mb.ascent;
         g.text(d.x + s20, y.round(), &title, bold, t.text, d.w - 2.0 * s20);
         y += s(12.0);
         let mf = g.metrics(font);
-        let wraps = matches!(self.dialogs.asks.front(), Some(Ask::Failure { .. } | Ask::ExtensionChange(_)));
+        let tall = matches!(self.dialogs.asks.front(), Some(Ask::Failure { .. } | Ask::ExtensionChange(_)));
         for (k, line) in lines.iter().enumerate() {
             y += s(22.0);
-            let (style, color, wrapped) = if k == 0 { (font, t.text, wraps) } else { (small, t.text_dim, false) };
-            let rows = if wrapped { two_rows(g, line, font, d.w - 2.0 * s20) } else { vec![line.as_str()] };
+            let (style, color) = if k == 0 { (font, t.text) } else { (small, t.text_dim) };
+            let rows = if k == 0 { two_rows(g, line, font, room) } else { vec![line.as_str()] };
             for (r, row) in rows.iter().enumerate() {
-                g.text(d.x + s20, (y + r as f32 * s(18.0)).round() - mf.descent, row, style, color, d.w - 2.0 * s20);
+                g.text(d.x + s20, (y + r as f32 * s(18.0)).round() - mf.descent, row, style, color, room);
             }
-            if wrapped {
+            if k == 0 && (tall || rows.len() > 1) {
                 y += s(18.0);
             }
         }
@@ -1597,18 +1746,18 @@ impl App {
                 g.dl.outline(bx, if self.hover == Hit::DialogCheck { t.accent } else { t.text_dim }, s4, s(1.0).max(1.0));
             }
             let baseline = (check.y + (check.h + mf.ascent - mf.descent) / 2.0).round();
-            let label = match self.dialogs.asks.front() {
-                Some(a) if a.unreadable() => S::UiConflictSkipAll,
-                Some(Ask::Confirm(..)) => S::UiConfirmDeleteInstead,
-                _ => S::UiConflictApplyAll,
+            let label = self.dialogs.asks.front().and_then(check_label).map_or("", S::t);
+            let w = g.text(bx.right() + s8, baseline, label, font, t.text, check.w - bx.w - s8);
+            if self.dialog_check_focused() {
+                let ring = Rect::new(bx.x - s4, check.y, bx.w + s8 + w + 2.0 * s4, check.h);
+                g.dl.outline(ring, t.focus_ring, s4, s(2.0).max(2.0));
             }
-            .t();
-            g.text(bx.right() + s8, baseline, label, font, t.text, check.w - bx.w - s8);
         }
         let labels = self.dialog_buttons();
         let buttons = self.ops.jobs.r.buttons.clone();
+        let default = self.dialog_default();
         for (k, (b, label)) in buttons.iter().zip(labels).enumerate() {
-            let primary = k == self.dialogs.sel;
+            let primary = k == default;
             let hot = self.hover == Hit::DialogButton(k);
             if primary {
                 g.dl.round_rect(*b, if hot { t.accent.alpha(0xD0) } else { t.accent }, s4);

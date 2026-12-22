@@ -113,3 +113,15 @@ fn the_windows_accent_palette_gives_the_shades_windows_uses_in_light_and_dark_mo
     assert!(contrast(pale.base.accent, pale.base.chrome) >= MIN_ACCENT_CONTRAST, "a pale accent is darkened to stay readable");
     assert_eq!(Palette::new(true, Tint::Default, [Tint::Default; 5]).with_accent(None).base, DARK);
 }
+
+#[test]
+fn placeholders_and_the_focused_search_row_are_readable_in_the_default_themes() {
+    for t in [LIGHT, DARK] {
+        for surface in [t.input_bg, t.chrome] {
+            assert!(contrast(t.text_dim, surface) >= MIN_TEXT_CONTRAST);
+        }
+        let alpha = (t.selection.0 >> 24) as f32 / 255.0;
+        let row = mix(t.bg, Color(t.selection.0 | 0xFF00_0000), alpha);
+        assert!(contrast(t.selection_text, row) >= MIN_TEXT_CONTRAST);
+    }
+}

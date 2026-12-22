@@ -268,9 +268,7 @@ impl App {
     }
 
     pub fn activate_network_tabs(&mut self) {
-        for k in 0..self.tabs.items.len() {
-            self.begin_network(k);
-        }
+        self.each_pane(Self::begin_network);
     }
 
     pub(super) fn begin_network(&mut self, k: usize) {

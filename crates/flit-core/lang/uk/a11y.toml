@@ -6,6 +6,7 @@ sidebar = "Бічна панель"
 files = "Файли"
 columns = "Стовпці"
 preview = "Попередній перегляд"
+search = "Пошук"
 
 [button]
 main_menu = "Головне меню"

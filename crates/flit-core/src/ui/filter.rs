@@ -298,7 +298,7 @@ impl App {
             None => {
                 let m = g.metrics(font);
                 let y = (inner.y + (inner.h + m.ascent - m.descent) / 2.0).round();
-                g.text(inner.x, y, placeholder, font, t.text_dim.alpha(0xA0), inner.w);
+                g.text(inner.x, y, placeholder, font, t.text_dim, inner.w);
             }
         }
     }

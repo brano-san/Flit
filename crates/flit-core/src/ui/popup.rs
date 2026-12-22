@@ -55,6 +55,27 @@ impl Node {
     }
 }
 
+pub(super) struct Entry<'a> {
+    pub key: usize,
+    pub name: &'a str,
+    pub keys: &'a str,
+    pub rect: Rect,
+    pub depth: usize,
+    pub checked: bool,
+    pub disabled: bool,
+    pub hot: bool,
+    pub expanded: Option<bool>,
+}
+
+pub(super) const fn submenu_key(at: usize) -> usize {
+    usize::MAX - at
+}
+
+pub(super) fn clip_row(r: Rect, clip: Rect) -> Option<Rect> {
+    let (y, bottom) = (r.y.max(clip.y), r.bottom().min(clip.bottom()));
+    (bottom > y).then(|| Rect::new(r.x, y, r.w, bottom - y))
+}
+
 struct List {
     nodes: Vec<Node>,
     width: f32,
@@ -175,23 +196,47 @@ impl MenuView {
         self.reveal(0);
     }
 
-    pub(super) fn dropdown_items(&self) -> impl Iterator<Item = (usize, &str, Rect, bool, bool)> + '_ {
-        let p = &self.panels[0];
-        let clip = p.rect.inset(0.0, PAD * self.scale);
-        self.rows(p).filter_map(move |(row, mut r)| {
-            let Node::Command { id, label, checked, .. } = &self.lists[0].nodes[row] else { return None };
-            let bottom = r.bottom().min(clip.bottom());
-            r.y = r.y.max(clip.y);
-            r.h = bottom - r.y;
-            (r.h > 0.0).then_some((*id, label.as_str(), r, *checked, p.hot == Some(row)))
+    pub(super) fn entries(&self) -> impl Iterator<Item = Entry<'_>> + '_ {
+        self.panels.iter().enumerate().flat_map(move |(depth, p)| {
+            let clip = p.rect.inset(0.0, PAD * self.scale);
+            self.rows(p).filter_map(move |(row, r)| {
+                let hot = p.hot == Some(row) && self.panels.get(depth + 1).is_none_or(|child| child.hot.is_none());
+                let rect = clip_row(r, clip)?;
+                match &self.lists[p.list].nodes[row] {
+                    Node::Command { id, label, keys, checked, disabled, .. } => Some(Entry { key: *id, name: label, keys, rect, depth, checked: *checked, disabled: *disabled, hot, expanded: None }),
+                    Node::Submenu { label, list } => {
+                        let open = self.panels.get(depth + 1).is_some_and(|child| child.list == *list);
+                        Some(Entry { key: submenu_key(*list), name: label, keys: "", rect, depth, checked: false, disabled: false, hot, expanded: Some(open) })
+                    }
+                    Node::Header(_) | Node::Separator => None,
+                }
+            })
         })
     }
 
-    pub(super) fn focus_dropdown_item(&mut self, id: usize) -> bool {
-        let Some(row) = self.lists[0].nodes.iter().position(|node| matches!(node, Node::Command { id: at, .. } if *at == id)) else { return false };
-        self.focus(0, Some(row));
-        self.reveal(0);
-        true
+    pub(super) fn point(&mut self, key: usize, invoke: bool) -> Option<MenuOutcome> {
+        let (k, row) = (0..self.panels.len()).find_map(|k| {
+            let row = self.lists[self.panels[k].list].nodes.iter().position(|node| match node {
+                Node::Command { id, .. } => *id == key,
+                Node::Submenu { list, .. } => submenu_key(*list) == key,
+                Node::Header(_) | Node::Separator => false,
+            })?;
+            Some((k, row))
+        })?;
+        let was_open = self.panels.len() > k + 1 && self.panels[k].hot == Some(row);
+        if matches!(self.lists[self.panels[k].list].nodes[row], Node::Submenu { .. }) {
+            if invoke && !was_open {
+                self.focus(k, Some(row));
+            } else {
+                self.panels.truncate(k + 1);
+                self.panels[k].hot = Some(row);
+            }
+            self.reveal(k);
+            return Some(MenuOutcome::Open);
+        }
+        self.focus(k, Some(row));
+        self.reveal(k);
+        Some(if invoke { self.pick(k, row).unwrap_or(MenuOutcome::Open) } else { MenuOutcome::Open })
     }
 
     pub fn panels(&self) -> impl Iterator<Item = Rect> + '_ {

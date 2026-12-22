@@ -96,8 +96,13 @@ impl App {
         let sl = self.search_layout();
         const FIELD: u64 = 22;
         const RESULTS: u64 = 23;
-        let edit = tree.add(0, FIELD, Role::Edit, self.search_title(), sl.field);
+        const NOTICE: u64 = 24;
+        let edit = tree.add(0, FIELD, Role::Edit, S::A11yRegionSearch.t(), sl.field);
         tree.nodes[edit].value = self.search_text().to_owned();
+        tree.nodes[edit].help = self.search_scope_label();
+        if let Some(notice) = s.notice() {
+            tree.add(0, NOTICE, Role::Status, notice, sl.list);
+        }
         targets.push((FIELD, Hit::SearchField));
         let list = tree.add(0, RESULTS, Role::List, trn!(P::SearchResults, s.total), sl.list);
         let mut focus = edit;
@@ -458,10 +463,12 @@ impl App {
         self.draw_result_folders(g, t, &sl);
         g.dl.set_clip(Some(sl.list));
         let headers = s.grouped();
-        if s.phase.finished() && s.total == 0 {
-            let msg = if s.phase.error().is_some() { S::SearchInvalid.t() } else { S::SearchNoMatch.t() };
-            let w = g.measure(msg, font);
-            g.text(sl.list.x + (sl.list.w - w) / 2.0, sl.list.y + self.s(40.0), msg, font, t.text_dim, f32::INFINITY);
+        if let Some(msg) = s.notice() {
+            let room = (sl.list.w - 2.0 * self.s(16.0)).max(0.0);
+            for (k, row) in crate::ui::settings_page::wrap(g, &msg, font, room).into_iter().enumerate() {
+                let w = g.measure(row, font).min(room);
+                g.text((sl.list.x + (sl.list.w - w) / 2.0).round(), sl.list.y + self.s(40.0) + k as f32 * self.s(20.0), row, font, t.text_dim, room);
+            }
         }
         for line in first..last {
             let cell = sl.cell(line, s.scroll);
@@ -503,7 +510,14 @@ impl App {
             }
             self.draw_shell_overlay(g, kind, &entry, &r.dir, &r.name, ir, 255);
             self.draw_file_emblems(g, entry.attrs, ir, 255, &mut requests.icons);
-            let color = if r.meta.attrs & attr::HIDDEN != 0 { t.text_dim } else { t.text };
+            let picked = focused && s.focus == Some(row);
+            let dim = if picked { t.selection_text } else { t.text_dim };
+            let color = match (picked, r.meta.attrs & attr::HIDDEN != 0) {
+                (true, true) => t.selection_text.alpha(0x99),
+                (true, false) => t.selection_text,
+                (false, true) => t.text_dim,
+                (false, false) => t.text,
+            };
             if sl.grid {
                 let shown = name::display(&r.name);
                 let room = (cell.w - pad * 2.0).max(0.0);
@@ -523,7 +537,7 @@ impl App {
             g.text(name_x, ty, &shown, font, color, room);
             let run_start = row == 0 || s.row(row - 1).is_none_or(|p| p.dir != r.dir);
             if !headers && (!s.group_folder || run_start) {
-                let folder_color = if s.group_folder { t.text } else { t.text_dim };
+                let folder_color = if s.group_folder && !picked { t.text } else { dim };
                 g.text(sl.cols[1].x + pad, ty, &name::display(&r.dir), font, folder_color, sl.cols[1].w - 2.0 * pad);
             }
             if !headers && s.group_folder && run_start && line > first {
@@ -533,11 +547,11 @@ impl App {
                 let mut sz = bumpalo::collections::String::new_in(arena);
                 format::size_in(&mut sz, r.meta.size, self.style.decimal);
                 let w = g.measure(&sz, font);
-                g.text((sl.cols[2].right() - pad - w).max(sl.cols[2].x + pad), ty, &sz, font, t.text_dim, sl.cols[2].w - 2.0 * pad);
+                g.text((sl.cols[2].right() - pad - w).max(sl.cols[2].x + pad), ty, &sz, font, dim, sl.cols[2].w - 2.0 * pad);
             }
             let mut d = bumpalo::collections::String::new_in(arena);
             format::datetime_in(&mut d, r.meta.modified, self.utc_offset_min, &self.style);
-            g.text(sl.cols[3].x + pad, ty, &d, font, t.text_dim, sl.cols[3].w - 2.0 * pad);
+            g.text(sl.cols[3].x + pad, ty, &d, font, dim, sl.cols[3].w - 2.0 * pad);
         }
         g.dl.set_clip(None);
         self.search.elided = elided;
@@ -697,6 +711,14 @@ impl App {
         self.draw_recent(g, t);
     }
 
+    fn search_scope_label(&self) -> String {
+        match &self.search.within {
+            Some(w) => tr!(S::SearchIn, name = w.name()),
+            None if self.search.home.is_some() => S::SearchAllDrives.t().to_owned(),
+            None => String::new(),
+        }
+    }
+
     fn draw_search_field<B: TextBackend>(&mut self, g: &mut Gfx<B>, t: &Theme) {
         let r = self.search_layout().field;
         let radius = self.s(4.0);
@@ -708,11 +730,7 @@ impl App {
         let small = self.ui_font(12.0);
         let m = g.metrics(font);
         let baseline = (r.y + (r.h + m.ascent - m.descent) / 2.0).round();
-        let label = match &self.search.within {
-            Some(w) => tr!(S::SearchIn, name = w.name()),
-            None if self.search.home.is_some() => S::SearchAllDrives.t().to_owned(),
-            None => String::new(),
-        };
+        let label = self.search_scope_label();
         let mut x = icon.right() + self.s(4.0);
         self.search.chip = Rect::default();
         if !label.is_empty() {
@@ -752,7 +770,7 @@ impl App {
                 }
                 .t(),
                 font,
-                t.text_dim.alpha(0xA0),
+                t.text_dim,
                 inner.w,
             );
             g.dl.rect(Rect::new(inner.x, look.line_y, look.stroke, caret_h), t.text);

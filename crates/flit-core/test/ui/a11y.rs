@@ -274,3 +274,16 @@ fn a_modal_question_blocks_background_invocation_even_before_the_next_frame() {
     a.on_event(&Event::Invoke(tree.nodes[dialog.children[1]].id), Instant::now());
     assert!(a.asking().is_none());
 }
+
+#[test]
+fn the_folder_filter_is_an_edit_with_its_text_and_an_empty_result_is_announced() {
+    let mut a = app(&["a.txt", "b.txt"]);
+    let t = a.accessibility();
+    let id = t.by_name(S::ActionsViewFilter.t()).unwrap().id;
+    a.on_event(&Event::A11yFocus(id), Instant::now());
+    type_text(&mut a, "zzz");
+    let t = a.accessibility();
+    let field = &t.nodes[t.focus.unwrap()];
+    assert_eq!((field.id, field.role, field.value.as_str()), (id, Role::Edit, "zzz"));
+    assert_eq!(t.announcement(None).map(|n| n.name.as_str()), Some(S::UiEmptyFiltered.t()));
+}

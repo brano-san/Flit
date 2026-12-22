@@ -135,3 +135,12 @@ fn network_folders_are_counted_when_allowed_and_local_folders_keep_their_counts(
     local.settings.opts.sizes_network = false;
     assert!(measured_after_hover(&mut local), "a local folder is still counted");
 }
+
+#[test]
+fn short_counts_use_the_decimal_separator_of_the_language() {
+    let before = crate::i18n::lang();
+    crate::i18n::set_lang(crate::i18n::Lang::De);
+    let shown = [compact_count(1234), compact_count(2_500_000)];
+    crate::i18n::set_lang(before);
+    assert_eq!(shown, ["1,2K", "2,5M"]);
+}

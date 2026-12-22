@@ -310,7 +310,7 @@ pub fn load<S: Shell>(shell: &mut S, req: &PreviewRequest) -> Option<PreviewData
 
 fn contents<S: Shell>(shell: &mut S, req: &PreviewRequest) -> Option<PreviewData> {
     if req.details {
-        return Some(PreviewData::Props(shell.properties(&req.path)));
+        return Some(PreviewData::Props(shell.properties(&req.path, &req.style)));
     }
     let ext = extension(&req.path);
     let current = || req.cancel.is_current(req.gen);
@@ -323,7 +323,7 @@ fn contents<S: Shell>(shell: &mut S, req: &PreviewRequest) -> Option<PreviewData
     if req.kind != Kind::Source && ext.eq_ignore_ascii_case(b"eml") {
         let limit = preview::mail::MAIL_BYTES;
         let bytes = head(&req.path, limit + 1)?;
-        return preview::mail::doc(&bytes[..bytes.len().min(limit)], bytes.len() > limit, current).map(PreviewData::Doc);
+        return preview::mail::doc(&bytes[..bytes.len().min(limit)], bytes.len() > limit, req.style.decimal, current).map(PreviewData::Doc);
     }
     if matches!(req.kind, Kind::Source | Kind::Code(_)) && (preview::is_html(ext) || preview::is_json(preview::kind(ext))) {
         return structured(req, ext);

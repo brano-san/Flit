@@ -2,7 +2,6 @@ placeholder = "Suche: Wörter, *.ext, ext:, size:, dm:, path:, regex:, tag: oder
 placeholder_unix = "Suche: Wörter, *.ext, ext:, size:, dm:, path:, regex:, tag: oder $ für Text in Dateien"
 title = "Suche — Flit"
 title_in = "Suche in {name} — Flit"
-invalid = "Die Abfrage ist ungültig."
 no_match = "Keine Dateien gefunden."
 searching = "Suche läuft…"
 walking = ["Suche läuft… {n} Ergebnis", "Suche läuft… {n} Ergebnisse"]

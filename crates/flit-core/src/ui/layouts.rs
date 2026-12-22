@@ -36,8 +36,6 @@ const CARD_LINE: f32 = 18.0;
 const MEDIA_SHARE: (usize, usize) = (3, 5);
 const ADAPTIVE_CAP: usize = 4096;
 
-const IMAGES: [&[u8]; 21] = [b"jpg", b"jpeg", b"jpe", b"jfif", b"png", b"gif", b"bmp", b"webp", b"heic", b"heif", b"avif", b"jxl", b"tif", b"tiff", b"ico", b"dng", b"cr2", b"cr3", b"nef", b"arw", b"svg"];
-const VIDEOS: [&[u8]; 14] = [b"mp4", b"m4v", b"mkv", b"avi", b"mov", b"wmv", b"webm", b"mpg", b"mpeg", b"3gp", b"flv", b"ts", b"m2ts", b"mts"];
 const DOCUMENTS: [&[u8]; 5] = [b"pdf", b"docx", b"xlsx", b"pptx", b"psd"];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -170,20 +168,13 @@ impl Sizes {
     }
 }
 
-fn ext_in(ext: &[u8], set: &[&[u8]]) -> bool {
-    set.iter().any(|e| e.eq_ignore_ascii_case(ext))
-}
-
 pub fn is_media(ext: &[u8]) -> bool {
-    is_picture(ext) || ext_in(ext, &VIDEOS)
-}
-
-pub(super) fn is_picture(ext: &[u8]) -> bool {
-    ext_in(ext, &IMAGES) || crate::preview::is_raw(ext) || crate::preview::is_svg(ext)
+    crate::preview::is_picture(ext) || crate::preview::is_video(ext)
 }
 
 pub fn has_thumbnail(ext: &[u8]) -> bool {
-    is_media(ext) || ext_in(ext, &DOCUMENTS)
+    let cover = crate::preview::is_book(ext) && !ext.eq_ignore_ascii_case(b"pdb");
+    is_media(ext) || cover || DOCUMENTS.iter().any(|e| e.eq_ignore_ascii_case(ext))
 }
 
 pub fn adaptive_layout(kind: FolderKind, v: &DirView) -> LayoutMode {

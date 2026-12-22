@@ -6,6 +6,7 @@ sidebar = "Barre latérale"
 files = "Fichiers"
 columns = "Colonnes"
 preview = "Aperçu"
+search = "Recherche"
 
 [button]
 main_menu = "Menu principal"

@@ -1,6 +1,7 @@
-files = ["Filter {n} file...", "Filter {n} files..."]
+files = ["Filter {n} item...", "Filter {n} items..."]
 seconds = "{n} sec"
 toggle_all = "Toggle all"
 untoggle_all = "Untoggle all"
 no_saved = "No saved filters"
 completions = "Tab · {choices}"
+idle = "Filter..."

@@ -91,6 +91,7 @@ impl App {
         let handled = match self.focus {
             Focus::Filter => self.filter_key(key, m),
             Focus::Sidebar => self.sidebar_key(key, m, now),
+            Focus::List => self.home_key(key, m, now),
             _ => false,
         };
         handled || self.run_bound(key, m, now)
@@ -215,7 +216,7 @@ impl App {
         }
     }
 
-    fn text_field_hit(&self) -> Option<Hit> {
+    pub(super) fn text_field_hit(&self) -> Option<Hit> {
         if let Some(k) = self.form_text_focus() {
             return Some(Hit::Form(k));
         }

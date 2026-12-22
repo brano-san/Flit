@@ -25,7 +25,7 @@ fn a_plain_message_shows_its_headers_and_paragraphs() {
     let mail = parse(PLAIN);
     assert_eq!(mail.fields, vec![(Field::From, "sender@example.invalid".to_owned()), (Field::To, "recipient@example.invalid".to_owned()), (Field::Subject, "Sample EML".to_owned())]);
     assert_eq!(mail.text.as_deref(), Some("This is a sample email file.\r\nSecond line.\r\n\r\nNext paragraph.\r\n"));
-    let doc = doc(PLAIN, false, || true).unwrap();
+    let doc = doc(PLAIN, false, false, || true).unwrap();
     assert!(doc.text.contains("sender@example.invalid") && doc.text.contains("Sample EML"), "{}", doc.text);
     assert!(doc.text.contains("This is a sample email file.\nSecond line.") && doc.text.contains("Next paragraph."), "{}", doc.text);
     assert!(doc.wrap && doc.html.is_none() && !doc.truncated);
@@ -40,7 +40,7 @@ fn multipart_messages_prefer_html_and_list_attachments() {
     assert_eq!(mail.text.as_deref(), Some("Привет plain text"));
     assert!(mail.html.as_deref().is_some_and(|h| h.contains("Hello <b>world</b>")));
     assert_eq!(mail.attachments, vec![("отчёт.pdf".to_owned(), 10), ("notes.txt".to_owned(), 10)]);
-    let doc = doc(&rich(), false, || true).unwrap();
+    let doc = doc(&rich(), false, false, || true).unwrap();
     assert!(doc.text.contains("Hello world") && !doc.text.contains("color") && !doc.text.contains("plain text"), "{}", doc.text);
     assert!(doc.text.contains("отчёт.pdf") && doc.text.contains("notes.txt"), "{}", doc.text);
 }
@@ -48,11 +48,11 @@ fn multipart_messages_prefer_html_and_list_attachments() {
 #[test]
 fn broken_messages_still_give_a_document() {
     for bytes in [&b""[..], b"no headers at all", b"Content-Type: multipart/mixed; boundary=x\n\n--x\nContent-Type: text/plain\n\nunterminated", b"Subject: =?bogus?X?abc?= =?utf-8?B?***?=\n\nbody"] {
-        assert!(doc(bytes, true, || true).is_some_and(|d| d.truncated));
+        assert!(doc(bytes, true, false, || true).is_some_and(|d| d.truncated));
     }
     assert_eq!(parse(b"Content-Type: multipart/mixed; boundary=x\n\n--x\nContent-Type: text/plain\n\nunterminated").text.as_deref(), Some("unterminated"));
     assert_eq!(words("=?bogus?X?abc?= plain"), "=?bogus?X?abc?= plain");
-    assert!(doc(PLAIN, false, || false).is_none());
+    assert!(doc(PLAIN, false, false, || false).is_none());
 }
 
 #[test]

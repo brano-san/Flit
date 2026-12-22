@@ -106,15 +106,17 @@ impl Attribute {
                 "file" => !e.is_dir(),
                 "folder" => e.is_dir(),
                 k if !e.is_dir() => {
+                    let picture = crate::preview::is_picture(listing.ext(i));
                     let kind = match crate::preview::kind_of(listing.name(i)) {
                         Kind::Image => "image",
                         Kind::Audio => "audio",
                         Kind::Video => "video",
                         Kind::Text | Kind::Markdown | Kind::Rtf => "text",
                         Kind::Code(_) => "code",
+                        _ if picture => "image",
                         _ => "other",
                     };
-                    k == kind
+                    k == kind || k == "image" && picture
                 }
                 _ => false,
             },

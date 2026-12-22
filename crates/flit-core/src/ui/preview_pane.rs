@@ -1047,7 +1047,7 @@ impl App {
         let cancel = GenToken::default();
         cancel.set(gen);
         self.preview.copy_gen = gen;
-        self.effects.push(Effect::Preview(PreviewRequest { gen, cancel, path, kind: Kind::Image, size, details: false, px: COPY_PX }));
+        self.effects.push(Effect::Preview(PreviewRequest { gen, cancel, path, kind: Kind::Image, size, details: false, px: COPY_PX, style: self.style.clone() }));
         true
     }
 
