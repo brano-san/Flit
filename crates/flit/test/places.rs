@@ -122,7 +122,7 @@ fn deleted_places_count_as_gone_but_places_on_an_offline_root_stay() {
     for stick in ["/run/media/u/STICK", "/media/u/STICK", "/media/STICK", "/mnt/disk"] {
         let stick = FsPath::parse(stick).unwrap();
         assert!(!missing(&stick, |p| *p != stick), "a bookmark on an unmounted drive is kept");
-        let inside = stick.join(b"deleted");
+        let inside = stick.join(b"folder").join(b"deleted");
         assert!(missing(&inside, |p| *p != inside), "one deleted from a mounted drive is gone");
     }
 }
