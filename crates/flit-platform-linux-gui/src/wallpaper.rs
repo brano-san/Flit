@@ -13,7 +13,7 @@ fn gsettings(schema: &str, key: &str, value: &str) -> Vec<String> {
 
 pub(crate) fn attempts(path: &Path, desktop: &str) -> Vec<Attempt> {
     let shown = path.to_string_lossy().into_owned();
-    let uri = format!("file://{}", flit_platform_linux::percent_encode(path.as_os_str().as_bytes()));
+    let uri = crate::uri::file_uri(path.as_os_str().as_bytes());
     let portal = vec![[
         "gdbus",
         "call",

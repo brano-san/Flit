@@ -43,7 +43,7 @@ pub fn supported(path: &Path) -> bool {
 pub fn freedesktop_name(path: &Path) -> String {
     use std::fmt::Write;
 
-    let uri = format!("file://{}", flit_platform_linux::percent_encode(path.as_os_str().as_bytes()));
+    let uri = crate::uri::file_uri(path.as_os_str().as_bytes());
     let mut name = String::with_capacity(36);
     for b in Md5::digest(uri.as_bytes()) {
         let _ = write!(name, "{b:02x}");

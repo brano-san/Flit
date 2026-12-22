@@ -12,3 +12,4 @@ undo_stamp = "Flit n’a pas pu lire l’identité du fichier nécessaire pour a
 undo_failed = "Flit n’a pas pu annuler ou rétablir entièrement l’opération"
 report_too_large = "Le rapport de l’opération est trop volumineux pour être transmis."
 delete_inventory_limit = "Ce dossier contient trop d’éléments pour une suppression définitive avec récupération après incident. La limite est de {count} éléments et l’inventaire doit faire moins de {mib} Mio."
+no_exclusive_rename = "Ce système de fichiers ne peut pas renommer sans risquer d’écraser un autre élément. Flit a donc laissé l’élément à sa place"

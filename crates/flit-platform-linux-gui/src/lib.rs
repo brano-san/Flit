@@ -42,6 +42,7 @@ mod tiling;
 mod turbo;
 mod udisks;
 mod update;
+mod uri;
 mod window;
 pub mod file_chooser;
 mod wallpaper;

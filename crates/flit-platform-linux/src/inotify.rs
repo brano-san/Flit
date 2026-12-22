@@ -80,7 +80,9 @@ impl<K: Clone + Eq + Hash + Send + 'static> Notify<K> {
         let c = CString::new(dir.as_os_str().as_bytes()).map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?;
         let mut w = lock(&self.watches);
         let wd = inotify::add_watch(&*self.fd, &c, WatchFlags::from_bits_retain(MASK))?;
-        w.dirs.entry(wd).or_insert_with(|| (dir.to_path_buf(), Vec::new())).1.push(key.clone());
+        let (path, keys) = w.dirs.entry(wd).or_default();
+        *path = dir.to_path_buf();
+        keys.push(key.clone());
         w.keys.insert(key, wd);
         Ok(())
     }

@@ -12,3 +12,4 @@ undo_stamp = "Flit could not read the file identity needed to undo or redo this 
 undo_failed = "Flit could not finish undoing or redoing the operation"
 report_too_large = "The operation’s report is too large to transfer."
 delete_inventory_limit = "This folder contains too many items for Flit to record before permanent deletion. Recovery requires at most {count} items and an inventory smaller than {mib} MiB."
+no_exclusive_rename = "This file system cannot rename without the risk of overwriting another item, so Flit left the item in place"

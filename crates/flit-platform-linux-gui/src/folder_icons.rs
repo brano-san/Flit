@@ -151,14 +151,9 @@ pub fn directory_icon(text: &[u8]) -> Option<Source> {
     source(&unescape(found?)?)
 }
 
-fn file_uri(uri: &[u8]) -> Option<Vec<u8>> {
-    let rest = uri.strip_prefix(b"file://")?;
-    let rest = rest.strip_prefix(b"localhost").unwrap_or(rest);
-    if !rest.starts_with(b"/") || rest.iter().any(|&b| b == b'?' || b == b'#' || b.is_ascii_whitespace()) {
-        return None;
-    }
-    let path = flit_platform_linux::percent_decode(rest);
-    (!path.contains(&0)).then_some(path)
+fn plain_file(uri: &[u8]) -> Option<Vec<u8>> {
+    let extra = uri.iter().any(|&b| b == b'?' || b == b'#' || b.is_ascii_whitespace());
+    (!extra).then(|| crate::uri::path_of_uri(uri)).flatten()
 }
 
 fn unescape_gio(value: &[u8]) -> Option<Vec<u8>> {
@@ -183,7 +178,7 @@ fn unescape_gio(value: &[u8]) -> Option<Vec<u8>> {
 pub fn custom_icon(value: &[u8]) -> Option<Source> {
     let value = unescape_gio(value.trim_ascii())?;
     if value.starts_with(b"file:") {
-        return file_uri(&value).map(|p| Source::Image(PathBuf::from(OsStr::from_bytes(&p))));
+        return plain_file(&value).map(|p| Source::Image(PathBuf::from(OsStr::from_bytes(&p))));
     }
     if value.windows(3).any(|w| w == b"://") {
         return None;
@@ -197,7 +192,7 @@ pub fn parse_gio(out: &[u8], asked: &[PathBuf]) -> Vec<Option<Source>> {
     let mut current = None;
     for line in out.split(|&b| b == b'\n') {
         if let Some(uri) = line.strip_prefix(b"uri: ") {
-            current = file_uri(uri).and_then(|p| asked.iter().position(|a| a.as_os_str().as_bytes() == p.as_slice()));
+            current = plain_file(uri).and_then(|p| asked.iter().position(|a| a.as_os_str().as_bytes() == p.as_slice()));
             if let Some(i) = current {
                 seen[i] = seen[i].saturating_add(1);
             }

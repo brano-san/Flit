@@ -131,20 +131,20 @@ impl Engine<'_> {
         self.preparing();
         let tops = self.tops(items);
         let mut total = Tally::default();
-        for t in tops.iter().flatten() {
-            match edit.enclosed {
-                Some(_) => self.tally(t.dir.as_fd(), &t.name, &t.node, false, &mut total),
-                None => total.entries += 1,
-            }
+        match edit.enclosed {
+            Some(_) => self.tally_items(items, &tops, false, &mut total),
+            None => total.entries = tops.iter().flatten().count() as u64,
         }
         self.running(Tally { entries: total.entries, bytes: 0 });
         let mut out = Vec::new();
+        let mut last = None;
         for (item, t) in items.iter().zip(&tops) {
             if self.stopped() {
                 break;
             }
             let Some(t) = t else { continue };
-            self.edit_at(t.dir.as_fd(), &t.name, item, &t.node, edit.mode, edit, &mut out);
+            let Ok(dir) = self.reopen(item, &t.place, &mut last) else { continue };
+            self.edit_at(dir.as_fd(), &t.name, item, &t.node, edit.mode, edit, &mut out);
         }
         self.performed_access(out);
     }

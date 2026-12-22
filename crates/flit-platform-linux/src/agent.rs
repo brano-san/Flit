@@ -8,7 +8,7 @@ use flit_core::listing::DirStats;
 use flit_core::provider::{FileOp, OpCtl};
 use flit_core::undo::Step;
 use flit_core::{FsError, FsErrorKind, FsPath};
-use flit_platform::{replay, FileOps, Job, OpOutcome, PlatformError};
+use flit_platform::{replay, FileOps, Job, OpOutcome, PlatformError, OPS_GRACE};
 use flit_proto::listing::{check_name, EntryBatch};
 use flit_proto::provider::{check_replay, Event, ReqId, Request, Undo, VERSION};
 use flit_proto::transport::{encode, encode_limited, read_frame, read_hello, Hello, ProtoError, Protocol, MAX_FRAME};
@@ -202,7 +202,7 @@ impl FileOps for AgentOps<'_> {
     }
 
     fn can_restore(&self, backup: &FsPath, original: &FsPath) -> bool {
-        self.trash.zip(host(backup)).zip(host(original)).is_some_and(|((trash, backup), original)| trash.entry(backup).is_ok_and(|(_, stored)| stored == original))
+        self.trash.zip(host(backup)).zip(host(original)).is_some_and(|((trash, backup), original)| trash.entry(backup).is_ok_and(|(_, stored)| crate::trash::same_origin(&stored, original)))
     }
 
     fn clipboard_files(&mut self) -> Result<(Vec<FsPath>, bool), PlatformError> {
@@ -421,9 +421,12 @@ pub fn serve_with_companions(mut input: impl Read, output: impl Write + Send + '
     for (_, cancelled) in ctx.reads.lock().unwrap_or_else(|e| e.into_inner()).drain() {
         cancelled.store(true, Ordering::Relaxed);
     }
-    let operations = std::mem::take(&mut *ctx.ops());
-    for ctl in operations.into_values() {
+    for ctl in ctx.ops().values() {
         ctl.cancel();
+    }
+    let end = Instant::now() + OPS_GRACE;
+    while !ctx.ops().is_empty() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(10));
     }
     result
 }
