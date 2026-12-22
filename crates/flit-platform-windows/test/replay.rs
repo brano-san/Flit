@@ -850,3 +850,252 @@ proptest::proptest! {
         prop_assert_eq!(workspace_snapshot(&t.dir), after);
     }
 }
+
+fn alias(t: &TransferFixture, name: &str, target: &str) -> FsPath {
+    let link = t.path(name);
+    crate::links::create(LinkKind::Junction, &t.path(target), &link).unwrap();
+    link
+}
+
+fn transfer_across(engine: &mut Engine<'_>, from: &FsPath, to: &FsPath) -> Res {
+    let meta = stat(from).unwrap();
+    engine.transfer(from, to.clone(), meta, Mode::Across, true)
+}
+
+#[test]
+fn a_file_moved_onto_itself_through_another_name_survives() {
+    for can_recycle in [false, true] {
+        let mut t = TransferFixture::new();
+        t.can_recycle = can_recycle;
+        let to = t.write(r"destination\item", b"only copy");
+        let from = alias(&t, "alias", "destination").join(b"item");
+        let before = workspace_snapshot(&t.dir);
+        let job = Job::detached(Resolve::Replace);
+        let mut engine = Engine { recycle: &t, pending_state: Some(t.dir.join("state")), ..Engine::new(&job) };
+        let result = transfer_across(&mut engine, &from, &to);
+        assert!(matches!(result, Res::Nothing));
+        assert!(engine.error().unwrap().message.contains("same item"));
+        drop(engine);
+        std::fs::remove_dir_all(t.dir.join("state")).unwrap();
+        assert_eq!(workspace_snapshot(&t.dir), before);
+        assert!(job.take_replaced().is_empty());
+    }
+}
+
+#[test]
+fn a_replacement_whose_source_vanishes_with_the_target_puts_the_target_back() {
+    for can_recycle in [false, true] {
+        let mut t = TransferFixture::new();
+        t.can_recycle = can_recycle;
+        let to = t.write(r"destination\item", b"only copy");
+        let from = alias(&t, "alias", "destination").join(b"item");
+        let job = Job::detached(Resolve::Replace);
+        let mut engine = Engine { recycle: &t, pending_state: Some(t.dir.join("state")), ..Engine::new(&job) };
+        assert!(engine.replace_file(&from, &to, 9, Mode::Across).is_err());
+        drop(engine);
+        assert_eq!(t.read(r"destination\item"), b"only copy");
+        assert_eq!(std::fs::read_dir(t.dir.join("destination")).unwrap().count(), 1);
+        assert_eq!(std::fs::read_dir(t.dir.join(r"state\pending-deletes")).unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn a_folder_merged_onto_itself_through_another_name_keeps_files_and_empty_folders() {
+    for (from, to) in [(r"alias\tree", r"destination\tree"), (r"destination\tree", r"direct")] {
+        let t = TransferFixture::new();
+        std::fs::create_dir_all(t.dir.join(r"destination\tree\empty")).unwrap();
+        for name in 0..10 {
+            t.write(&format!(r"destination\tree\{name}"), b"only copy");
+        }
+        alias(&t, "alias", "destination");
+        alias(&t, "direct", r"destination\tree");
+        let before = workspace_snapshot(&t.dir);
+        let job = Job::detached(Resolve::Replace);
+        let mut engine = Engine { recycle: &t, pending_state: Some(t.dir.join("state")), ..Engine::new(&job) };
+        assert!(matches!(transfer_across(&mut engine, &t.path(from), &t.path(to)), Res::Nothing));
+        assert!(engine.error().is_some());
+        drop(engine);
+        let _ = std::fs::remove_dir_all(t.dir.join("state"));
+        assert_eq!(workspace_snapshot(&t.dir), before);
+    }
+}
+
+#[test]
+fn moving_through_a_share_that_names_the_same_folder_keeps_everything() {
+    let mut t = TransferFixture::new();
+    t.can_recycle = false;
+    t.write(r"destination\item", b"only copy");
+    std::fs::create_dir_all(t.dir.join(r"destination\tree\empty")).unwrap();
+    t.write(r"destination\tree\inner", b"only inner copy");
+    let local = t.dir.join("destination").to_str().unwrap().to_owned();
+    let shared = PathBuf::from(format!(r"\\localhost\{}$\{}", &local[..1], &local[3..]));
+    if !shared.is_dir() {
+        eprintln!("skipped: the administrative share is not available");
+        return;
+    }
+    let dest = FsPath::parse(shared.to_str().unwrap()).unwrap();
+    let before = workspace_snapshot(&t.dir);
+    let items = vec![t.path(r"destination\item"), t.path(r"destination\tree")];
+    for op in [FileOp::Move { items: items.clone(), dest: dest.clone() }, FileOp::Copy { items, dest }] {
+        let job = Job::detached(Resolve::Replace);
+        let out = t.file_op(&op, &job);
+        assert!(out.error.is_some() && out.items.is_empty(), "{:?}", out.items);
+        assert_eq!(workspace_snapshot(&t.dir), before);
+    }
+}
+
+#[test]
+fn replacing_one_hard_link_with_another_keeps_the_shared_content() {
+    for can_recycle in [false, true] {
+        for mode in [Mode::Copy, Mode::Move, Mode::Across] {
+            for target in [r"destination\item", r"source\other"] {
+                let mut t = TransferFixture::new();
+                t.can_recycle = can_recycle;
+                let from = t.write(r"source\item", b"shared");
+                let to = t.path(target);
+                std::fs::hard_link(t.dir.join(r"source\item"), t.dir.join(target)).unwrap();
+                let job = Job::detached(Resolve::Replace);
+                let mut engine = Engine { recycle: &t, pending_state: Some(t.dir.join("state")), ..Engine::new(&job) };
+                let result = engine.transfer(&from, to.clone(), stat(&from).unwrap(), mode, true);
+                assert!(matches!(result, Res::Whole(_)), "{mode:?} {target}: {:?}", engine.error());
+                assert!(engine.error().is_none());
+                assert_eq!(t.read(target), b"shared");
+                assert_eq!(exists(&from), mode == Mode::Copy, "{mode:?} {target}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_folder_is_not_copied_into_itself_through_a_junction() {
+    for inner in ["", r"\deep"] {
+        for existing in [false, true] {
+            let t = TransferFixture::new();
+            std::fs::create_dir_all(t.dir.join(r"source\docs\deep")).unwrap();
+            t.write(r"source\docs\file", b"text");
+            if existing {
+                std::fs::create_dir(t.dir.join(format!(r"source\docs{inner}\docs"))).unwrap();
+            }
+            let dest = alias(&t, "alias", &format!(r"source\docs{inner}"));
+            let before = workspace_snapshot(&t.dir.join("source"));
+            let job = Job::detached(Resolve::Replace);
+            let out = run_with_recycler(&FileOp::Copy { items: vec![t.path(r"source\docs")], dest }, &job, &t);
+            assert!(out.error.unwrap().message.contains("inside the source folder"));
+            assert!(out.items.is_empty());
+            assert_eq!(workspace_snapshot(&t.dir.join("source")), before);
+        }
+    }
+}
+
+#[test]
+fn a_junction_moved_onto_a_folder_keeps_both_and_leaves_its_target_alone() {
+    let t = TransferFixture::new();
+    std::fs::create_dir(t.dir.join("target")).unwrap();
+    t.write(r"target\precious", b"stay");
+    let link = alias(&t, r"source\j", "target");
+    std::fs::create_dir(t.dir.join(r"destination\j")).unwrap();
+    let job = Job::detached(Resolve::Replace);
+    let out = run_with_recycler(&FileOp::Move { items: vec![link.clone()], dest: t.path("destination") }, &job, &t);
+    assert!(out.error.is_none());
+    assert_eq!(out.items, [(link.clone(), t.path(r"destination\j (2)"))]);
+    assert!(!exists(&link));
+    assert_eq!(t.read(r"target\precious"), b"stay");
+    assert_eq!(std::fs::read_dir(t.dir.join(r"destination\j")).unwrap().count(), 0);
+}
+
+#[test]
+fn a_chained_batch_rename_undoes_and_redoes() {
+    let mut t = TransferFixture::new();
+    for name in ["1", "2", "3"] {
+        t.write(&format!(r"source\{name}"), name.as_bytes());
+    }
+    let path = |name: &str| t.path(&format!(r"source\{name}"));
+    let pairs = vec![(path("3"), path("4")), (path("2"), path("3")), (path("1"), path("2"))];
+    let report = t.apply(FileOp::MoveTo(pairs));
+    assert_eq!([t.read(r"source\2"), t.read(r"source\3"), t.read(r"source\4")], [b"1", b"2", b"3"]);
+    let (undone, redo) = t.execute(flit_core::undo::inverse(&report).unwrap());
+    assert!(undone.error.is_none(), "{:?}", undone.error);
+    assert_eq!([t.read(r"source\1"), t.read(r"source\2"), t.read(r"source\3")], [b"1", b"2", b"3"]);
+    let (redone, _) = t.execute(redo.unwrap());
+    assert!(redone.error.is_none(), "{:?}", redone.error);
+    assert_eq!([t.read(r"source\2"), t.read(r"source\3"), t.read(r"source\4")], [b"1", b"2", b"3"]);
+}
+
+#[test]
+fn an_unfinished_record_is_kept_while_its_drive_is_not_connected() {
+    let t = TransferFixture::new();
+    let state = t.dir.join("state");
+    let Some(drive) = (b'D'..=b'Z').rev().map(|letter| format!(r"{}:\", letter as char)).find(|root| !std::path::Path::new(root).exists()) else { return };
+    let stamp = undo_stamp(&t.path("source")).unwrap().0;
+    let records = || std::fs::read_dir(state.join("pending-deletes")).unwrap().count();
+    let away = FsPath::parse(&format!("{drive}folder\\item")).unwrap();
+    flit_platform::pending::stage_delete(&state, &away, stamp, false, |_, _| Ok(())).unwrap();
+    recover_pending(&state, |_| false);
+    assert_eq!(records(), 1);
+    flit_platform::pending::stage_delete(&state, &t.path(r"gone\item"), stamp, false, |_, _| Ok(())).unwrap();
+    recover_pending(&state, |_| false);
+    assert_eq!(records(), 1);
+}
+
+fn without_ids() -> replay::FileSystem {
+    replay::FileSystem { stamp: |_| Err(std::io::ErrorKind::Unsupported.into()), children: undo_children }
+}
+
+fn renumbered_by_name() -> replay::FileSystem {
+    let stamp = |path: &FsPath| {
+        let (stamp, directory) = undo_stamp(path)?;
+        let file = if flit_platform::pending::is_delete_name(path.file_name()) { stamp.file ^ 1 } else { stamp.file };
+        Ok((flit_core::undo::Stamp { file, ..stamp }, directory))
+    };
+    replay::FileSystem { stamp, children: undo_children }
+}
+
+#[test]
+fn volumes_without_stable_file_ids_still_delete_files_and_folders() {
+    for files in [without_ids(), renumbered_by_name()] {
+        let t = TransferFixture::new();
+        let state = t.dir.join("state");
+        std::fs::create_dir_all(t.dir.join(r"source\tree\inner")).unwrap();
+        t.write(r"source\tree\inner\leaf", b"x");
+        let items = [t.path(r"source\tree"), t.write(r"source\file", b"y")];
+        let job = Job::detached(Resolve::Skip);
+        let mut engine = Engine { files, ..Engine::new(&job) };
+        assert!(engine.delete(&items, Some(&state)).is_none());
+        assert!(engine.error().is_none(), "{:?}", engine.error());
+        assert_eq!(engine.done.len(), 2);
+        assert_eq!(std::fs::read_dir(t.dir.join("source")).unwrap().count(), 0);
+        assert!(std::fs::read_dir(state.join("pending-deletes")).map_or(0, |entries| entries.count()) == 0);
+    }
+}
+
+#[test]
+fn a_volume_without_file_ids_still_replaces_files_and_never_loses_an_aliased_one() {
+    for mode in [Mode::Copy, Mode::Move, Mode::Across] {
+        let mut t = TransferFixture::new();
+        t.can_recycle = false;
+        let from = t.write(r"source\item", b"new");
+        let to = t.write(r"destination\item", b"old");
+        let job = Job::detached(Resolve::Replace);
+        let mut engine = Engine { files: without_ids(), recycle: &t, pending_state: Some(t.dir.join("state")), ..Engine::new(&job) };
+        assert!(matches!(engine.transfer(&from, to, stat(&from).unwrap(), mode, true), Res::Whole(_)));
+        assert!(engine.error().is_none());
+        drop(engine);
+        assert_eq!(t.read(r"destination\item"), b"new");
+        assert_eq!(exists(&from), mode == Mode::Copy);
+        assert_eq!(std::fs::read_dir(t.dir.join("destination")).unwrap().count(), 1);
+    }
+    let mut t = TransferFixture::new();
+    t.can_recycle = false;
+    std::fs::create_dir_all(t.dir.join(r"destination\tree\empty")).unwrap();
+    t.write(r"destination\tree\item", b"only copy");
+    let source = alias(&t, "alias", "destination");
+    let before = workspace_snapshot(&t.dir);
+    let job = Job::detached(Resolve::Replace);
+    let mut engine = Engine { files: without_ids(), recycle: &t, pending_state: Some(t.dir.join("state")), ..Engine::new(&job) };
+    assert!(matches!(transfer_across(&mut engine, &source.join(b"tree"), &t.path(r"destination\tree")), Res::Nothing));
+    assert!(matches!(transfer_across(&mut engine, &source.join(b"tree").join(b"item"), &t.path(r"destination\tree\item")), Res::Nothing));
+    assert!(engine.replace_file(&source.join(b"tree").join(b"item"), &t.path(r"destination\tree\item"), 9, Mode::Across).is_err());
+    drop(engine);
+    let _ = std::fs::remove_dir_all(t.dir.join("state"));
+    assert_eq!(workspace_snapshot(&t.dir), before);
+}

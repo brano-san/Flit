@@ -45,3 +45,4 @@ admin_unsafe = "Los permisos de administrador solo están disponibles si Flit se
 admin_tool = "{tool} no es un programa del sistema que pertenezca a root, así que Flit no lo ejecuta como administrador"
 admin_not_started = "El agente de administrador no pudo iniciarse: {why}"
 admin_unavailable = "Este comando no está disponible en una pestaña de administrador"
+same_item = "{path}: el origen y el destino son el mismo elemento"

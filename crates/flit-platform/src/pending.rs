@@ -388,6 +388,13 @@ pub fn stage_delete(state: &Path, original: &FsPath, stamp: Stamp, hidden: bool,
     }
 }
 
+pub fn set_aside(original: &FsPath, rename: impl Fn(&FsPath, &FsPath) -> io::Result<()>) -> io::Result<FsPath> {
+    let parent = original.parent().ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+    let aside = parent.join(&[DELETE_PREFIX, id().as_bytes()].concat());
+    rename(original, &aside)?;
+    Ok(aside)
+}
+
 pub fn partial(state: &Path, staged: &FsPath, stamp: Stamp) -> io::Result<Record> {
     if !staged.file_name().ends_with(b".flit-partial") {
         return Err(io::Error::from(io::ErrorKind::InvalidInput));
@@ -488,7 +495,12 @@ pub fn recover(state: &Path, live: impl Fn(u32) -> bool, fs: FileSystem, remove:
                     None => remove(&path),
                 }
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                if !volume_present(&path, identity.0, fs) {
+                    continue;
+                }
+                Ok(())
+            }
             Err(error) => Err(error),
         };
         match result {
@@ -506,6 +518,17 @@ pub fn recover(state: &Path, live: impl Fn(u32) -> bool, fs: FileSystem, remove:
             }
         }
     }
+}
+
+fn volume_present(path: &FsPath, device: u64, fs: FileSystem) -> bool {
+    for folder in std::iter::successors(path.parent(), |folder| folder.parent().filter(|_| !folder.is_root())) {
+        match (fs.stamp)(&folder) {
+            Ok((stamp, _)) => return stamp.device == device,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return error.kind() == io::ErrorKind::Unsupported,
+        }
+    }
+    false
 }
 
 fn remove_tree(mut before: Objects, path: &FsPath, fs: FileSystem, remove: &impl Fn(&FsPath) -> io::Result<()>) -> io::Result<()> {
