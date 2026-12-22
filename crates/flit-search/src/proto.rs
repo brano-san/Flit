@@ -1,7 +1,7 @@
 use flit_proto::listing::EntryBatch;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 6;
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SortKey {
@@ -47,6 +47,7 @@ pub enum Message {
     Folders { gen: u64, counts: flit_core::query_attrs::FolderCounts },
     GetFacets { gen: u64, open: bool },
     Facets { gen: u64, counts: flit_core::query_attrs::Facets },
+    Close,
 }
 
 #[cfg(test)]

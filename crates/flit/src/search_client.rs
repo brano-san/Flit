@@ -1,10 +1,11 @@
 use crate::find::{self, Found, Hit};
 use crossbeam_channel::{unbounded, Receiver, RecvTimeoutError, Sender};
 use flit_core::i18n::S;
+use flit_core::path::PathKind;
 use flit_core::tags::TagCell;
 use flit_core::tr;
 use flit_core::ui::{IndexState, IndexVolume, SearchBackend, SearchEvent, SearchKey, SearchRequest, SearchRow, SearchScope, SearchSort, SearchSource};
-use flit_core::FsPath;
+use flit_core::{FsPath, Location};
 use flit_platform::{start_indexer, Duplex, FilePlatform, IndexSource, PlatformError, ProfilePlatform, SearchPlatform, Service, Wake, WindowId};
 use flit_proto::transport::{handshake, read_frame_limited, write_frame_buffered, Hello, Protocol, MAX_FRAME};
 use flit_proto::ProtoError;
@@ -57,10 +58,10 @@ pub struct SearchClient {
 }
 
 impl SearchClient {
-    pub fn start<P: SearchPlatform + FilePlatform + ProfilePlatform + 'static>(wake: Wake, utc_offset_min: i32, tags: TagCell) -> Result<Self, PlatformError> {
+    pub fn start<P: SearchPlatform + FilePlatform + ProfilePlatform + 'static>(wake: Wake, utc_offset: fn() -> i32, tags: TagCell) -> Result<Self, PlatformError> {
         let (tx, rx) = unbounded();
         let (out, events) = unbounded();
-        let mut worker = Worker::<P>::new(rx, tx.clone(), out, wake, utc_offset_min, tags);
+        let mut worker = Worker::<P>::new(rx, tx.clone(), out, wake, utc_offset, tags);
         std::thread::Builder::new().name("flit-search".into()).spawn(move || worker.run()).map_err(|e| PlatformError::new(-1, format!("cannot start flit-search: {e}")))?;
         Ok(Self { tx, latest: HashMap::new(), events, portable: false, tags_enabled: true })
     }
@@ -87,6 +88,10 @@ impl SearchClient {
         let latest = self.latest.entry(window).or_default().clone();
         if let SearchRequest::Query { gen, .. } = &req {
             latest.generation.store(*gen, Ordering::Release);
+        }
+        if req == SearchRequest::Close {
+            latest.generation.store(0, Ordering::Release);
+            latest.facets.store(0, Ordering::Release);
         }
         if let SearchRequest::Facets { gen, open } = &req {
             latest.facets.store(if *open { *gen } else { 0 }, Ordering::Release);
@@ -130,7 +135,8 @@ pub fn to_message(req: &SearchRequest) -> Option<Message> {
         SearchRequest::Rows { gen, from, to } => Message::GetRows { gen: *gen, from: *from, to: *to },
         SearchRequest::Folders { gen } => Message::GetFolders { gen: *gen },
         SearchRequest::Facets { gen, open } => Message::GetFacets { gen: *gen, open: *open },
-        SearchRequest::Close | SearchRequest::Indexing(_) => return None,
+        SearchRequest::Close => Message::Close,
+        SearchRequest::Indexing(_) => return None,
     })
 }
 
@@ -162,7 +168,7 @@ pub fn to_event(msg: Message, backend: SearchBackend, note: &Option<String>) -> 
         }
         Message::IndexStatus { volumes } => SearchEvent::Status { backend, volumes: volumes.into_iter().map(volume).collect(), note: note.clone() },
         Message::Error { gen, message } => SearchEvent::QueryError { gen, message },
-        Message::Query { .. } | Message::GetRows { .. } | Message::GetFolders { .. } | Message::GetFacets { .. } => return None,
+        Message::Query { .. } | Message::GetRows { .. } | Message::GetFolders { .. } | Message::GetFacets { .. } | Message::Close => return None,
     })
 }
 
@@ -228,6 +234,21 @@ impl Hits {
     }
 }
 
+fn final_folder(folder: &FsPath) -> Option<FsPath> {
+    let real = std::fs::canonicalize(flit_platform::std_path(folder)).ok()?;
+    let real = FsPath::parse(real.to_str()?.strip_prefix(r"\\?\")?)?;
+    (real.kind() == PathKind::Drive && real.as_bytes()[0].eq_ignore_ascii_case(&folder.as_bytes()[0])).then_some(real)
+}
+
+fn follow_links(scope: &mut SearchScope) {
+    if let SearchScope::Indexed(folder) = scope {
+        *scope = match folder.to_windows().and_then(|path| final_folder(&path)) {
+            Some(real) => SearchScope::Indexed(Location::Local(real)),
+            None => SearchScope::Walk(folder.clone()),
+        };
+    }
+}
+
 enum Link<C> {
     Remote { conn: C, frame: Vec<u8>, alive: Arc<AtomicBool> },
     Local { session: Session, latest: Arc<WindowSearch> },
@@ -246,7 +267,7 @@ struct Worker<P: SearchPlatform> {
     me: Sender<Cmd>,
     out: Out,
     wake: Wake,
-    utc_offset_min: i32,
+    utc_offset: fn() -> i32,
     remote_failed: Option<String>,
     failed_at: Option<Instant>,
     retry: Duration,
@@ -308,13 +329,13 @@ fn reader<C: Duplex>(mut conn: C, window: WindowId, alive: Arc<AtomicBool>, out:
 }
 
 impl<P: SearchPlatform + FilePlatform + ProfilePlatform + 'static> Worker<P> {
-    fn new(rx: Receiver<Cmd>, me: Sender<Cmd>, out: Out, wake: Wake, utc_offset_min: i32, tags: TagCell) -> Self {
+    fn new(rx: Receiver<Cmd>, me: Sender<Cmd>, out: Out, wake: Wake, utc_offset: fn() -> i32, tags: TagCell) -> Self {
         Self {
             rx,
             me,
             out,
             wake,
-            utc_offset_min,
+            utc_offset,
             remote_failed: None,
             failed_at: None,
             retry: SERVICE_RETRY,
@@ -362,6 +383,7 @@ impl<P: SearchPlatform + FilePlatform + ProfilePlatform + 'static> Worker<P> {
                     self.hits.remove(&window);
                     self.last_query.remove(&window);
                     self.latests.remove(&window);
+                    self.retire_local();
                 }
                 Err(RecvTimeoutError::Timeout) => {}
                 Ok(Cmd::Shutdown) | Err(RecvTimeoutError::Disconnected) => return,
@@ -400,7 +422,18 @@ impl<P: SearchPlatform + FilePlatform + ProfilePlatform + 'static> Worker<P> {
                 shared
             }
         };
-        Ok(Link::Local { session: Session::new(shared, self.utc_offset_min).with_facets(latest.facets.clone()), latest })
+        Ok(Link::Local { session: Session::new(shared, self.utc_offset).with_facets(latest.facets.clone()), latest })
+    }
+
+    fn retire_local(&mut self) {
+        if self.remote_failed.is_some() {
+            return;
+        }
+        let open = &self.last_query;
+        self.links.retain(|window, link| !matches!(link, Link::Local { .. }) || open.contains_key(window));
+        if !self.links.values().any(|link| matches!(link, Link::Local { .. })) {
+            self.local = None;
+        }
     }
 
     fn set_indexing(&mut self, on: bool) {
@@ -467,6 +500,7 @@ impl<P: SearchPlatform + FilePlatform + ProfilePlatform + 'static> Worker<P> {
                         }
                         self.failed_at = None;
                         self.links.insert(window, Link::Remote { conn, frame: Vec::new(), alive });
+                        self.retire_local();
                         self.send(window, SearchEvent::Status { backend: SearchBackend::Service, volumes: Vec::new(), note: None });
                         return true;
                     }
@@ -481,13 +515,16 @@ impl<P: SearchPlatform + FilePlatform + ProfilePlatform + 'static> Worker<P> {
         false
     }
 
-    fn request(&mut self, window: WindowId, latest: Arc<WindowSearch>, req: SearchRequest) {
+    fn request(&mut self, window: WindowId, latest: Arc<WindowSearch>, mut req: SearchRequest) {
         if let SearchRequest::Query { gen, .. } | SearchRequest::Rows { gen, .. } | SearchRequest::Folders { gen } | SearchRequest::Facets { gen, open: true } = &req {
             if latest.generation.load(Ordering::Acquire) != *gen {
                 return;
             }
         }
         self.latests.insert(window, latest.clone());
+        if let SearchRequest::Query { scope, .. } = &mut req {
+            follow_links(scope);
+        }
         if let SearchRequest::Indexing(on) = req {
             return self.set_indexing(on);
         }
@@ -499,14 +536,13 @@ impl<P: SearchPlatform + FilePlatform + ProfilePlatform + 'static> Worker<P> {
         }
         if req == SearchRequest::Close {
             self.last_query.remove(&window);
-            if let Some(Link::Local { session, .. }) = self.links.get_mut(&window) {
-                *session = Session::new(self.local.clone().unwrap_or_default(), self.utc_offset_min).with_facets(latest.facets.clone());
+            self.retire_local();
+            if !self.links.contains_key(&window) {
+                return;
             }
-            return;
-        }
-        if !self.links.contains_key(&window) {
+        } else if !self.links.contains_key(&window) {
             self.open(window, latest, if let SearchRequest::Query { gen, .. } = &req { Some(*gen) } else { None });
-        } else if self.indexing && matches!(req, SearchRequest::Query { .. }) && matches!(self.links.get(&window), Some(Link::Local { .. })) && self.remote_failed.is_some() && self.service_due() {
+        } else if self.indexing && matches!(req, SearchRequest::Query { .. }) && matches!(self.links.get(&window), Some(Link::Local { .. })) && self.service_due() {
             self.try_service(window);
         }
         if let (false, SearchRequest::Query { gen, .. }) = (self.indexing, &req) {
@@ -547,7 +583,7 @@ impl<P: SearchPlatform + FilePlatform + ProfilePlatform + 'static> Worker<P> {
                     self.start_live(window, latest, *gen, *sort, SearchSource::Shell, move |keep_going, found| run_shell::<P>(folder.as_ref(), &aqs, &paths, keep_going, found));
                     return true;
                 }
-                match query::parse_with_conditions(text, conditions, Clock::system(self.utc_offset_min)).map(|mut q| {
+                match query::parse_with_conditions(text, conditions, Clock::system((self.utc_offset)())).map(|mut q| {
                     q.paths = paths.clone();
                     q
                 }) {
@@ -610,7 +646,7 @@ impl<P: SearchPlatform + FilePlatform + ProfilePlatform + 'static> Worker<P> {
                     if i.is_multiple_of(4096) && !current() {
                         return true;
                     }
-                    facets.add(&hit.row.name, hit.row.meta, self.utc_offset_min);
+                    facets.add(&hit.row.name, hit.row.meta, (self.utc_offset)());
                 }
                 if current() {
                     self.send(window, SearchEvent::Facets { gen: *gen, counts: facets.finish() });
@@ -673,7 +709,7 @@ impl<P: SearchPlatform + FilePlatform + ProfilePlatform + 'static> Worker<P> {
 
     fn send_tag_facets(&self, window: WindowId, gen: u64, current: &dyn Fn() -> bool) {
         let Some(SearchRequest::Query { text, conditions, scope, paths, .. }) = self.last_query.get(&window) else { return };
-        let Ok(mut query) = query::parse_with_conditions(text, conditions, Clock::system(self.utc_offset_min)) else { return };
+        let Ok(mut query) = query::parse_with_conditions(text, conditions, Clock::system((self.utc_offset)())) else { return };
         query.paths = paths.clone();
         let tags = self.tags.get();
         let folder = scope.folder().and_then(|f| f.to_windows());

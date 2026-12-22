@@ -385,3 +385,72 @@ fn full_budget_sync_keeps_live_watches_and_reuses_released_slots() {
     w.sync("v");
     assert_eq!(w.live.as_ref().unwrap().watched["v"], HashSet::from([ino(""), ino("b")]));
 }
+
+fn walked(t: &Temp) -> (Tree, VolumeIndex) {
+    let mut tree = Tree::default();
+    let mut v = VolumeIndex::new("v", t.path().as_os_str().as_bytes(), b'/');
+    walk(t.path(), &mut v, &mut tree).unwrap();
+    v.commit();
+    (tree, v)
+}
+
+fn reread(t: &Temp, tree: &mut Tree, v: &mut VolumeIndex, dirty: &[&str]) {
+    let jobs = dirty
+        .iter()
+        .map(|name| {
+            let dir = t.path().join(name);
+            let id = std::fs::metadata(&dir).unwrap().ino();
+            job_at(id, &dir, true).unwrap()
+        })
+        .collect();
+    tree.reread(jobs, v);
+    v.commit();
+}
+
+fn on_disk(t: &Temp) -> Vec<String> {
+    paths(&index_of(t.path()))
+}
+
+#[test]
+fn files_deleted_before_their_folder_is_renamed_leave_the_index() {
+    let t = Temp::new("delete-rename");
+    for name in ["a/gone.txt", "a/kept.txt", "a/sub/deep.txt", "other/z.txt"] {
+        put(&t, name, 1);
+    }
+    let (mut tree, mut v) = walked(&t);
+    std::fs::remove_file(t.path().join("a/gone.txt")).unwrap();
+    std::fs::remove_file(t.path().join("a/sub/deep.txt")).unwrap();
+    std::fs::rename(t.path().join("a"), t.path().join("b")).unwrap();
+    reread(&t, &mut tree, &mut v, &["."]);
+    assert_eq!(paths(&v), on_disk(&t));
+}
+
+#[test]
+fn a_folder_that_reuses_a_deleted_folders_inode_does_not_inherit_its_files() {
+    let t = Temp::new("inode-reuse");
+    put(&t, "a/old1.txt", 1);
+    put(&t, "a/old2.txt", 1);
+    let (mut tree, mut v) = walked(&t);
+    let id = tree.dirs.iter().find(|(_, d)| d.path.ends_with("a")).map(|(&id, _)| id).unwrap();
+    std::fs::rename(t.path().join("a"), t.path().join("b")).unwrap();
+    std::fs::remove_file(t.path().join("b/old1.txt")).unwrap();
+    std::fs::remove_file(t.path().join("b/old2.txt")).unwrap();
+    t.file("b/new.txt", 1);
+    assert_eq!(std::fs::metadata(t.path().join("b")).unwrap().ino(), id);
+    reread(&t, &mut tree, &mut v, &["."]);
+    assert_eq!(paths(&v), on_disk(&t));
+}
+
+#[test]
+fn entries_moved_out_of_a_deleted_folder_stay_in_the_index() {
+    let t = Temp::new("move-out");
+    put(&t, "a/sub/file.txt", 1);
+    put(&t, "a/sub/dir/deep.txt", 1);
+    put(&t, "b/z.txt", 1);
+    let (mut tree, mut v) = walked(&t);
+    std::fs::rename(t.path().join("a/sub/file.txt"), t.path().join("b/file.txt")).unwrap();
+    std::fs::rename(t.path().join("a/sub/dir"), t.path().join("b/dir")).unwrap();
+    std::fs::remove_dir(t.path().join("a/sub")).unwrap();
+    reread(&t, &mut tree, &mut v, &["a", "b"]);
+    assert_eq!(paths(&v), on_disk(&t));
+}

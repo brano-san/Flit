@@ -77,11 +77,10 @@ fn body<P: IndexPlatform>() -> Result<(), PlatformError> {
         let _ = std::thread::Builder::new().name("flit-indexd-report".into()).spawn(move || report(s));
         println!("flit-indexd: serving {} (protocol v{})", P::Service::endpoint(), flit_search::proto::VERSION);
     }
-    let utc = P::utc_offset_minutes();
     P::Service::listen(
         serve::MAX_CLIENTS,
         Arc::new(move |conn| {
-            if let Err(e) = serve::serve(conn, shared.clone(), utc) {
+            if let Err(e) = serve::serve(conn, shared.clone(), P::utc_offset_minutes) {
                 if CONFIG.get().is_some_and(|c| c.console) {
                     eprintln!("flit-indexd: client dropped: {e}");
                 }

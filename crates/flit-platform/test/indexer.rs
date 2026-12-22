@@ -327,3 +327,25 @@ fn replay_only_changes_the_version_and_snapshot_when_a_record_changes() {
     assert_eq!(shared.read().version, version + 1);
     assert!(!replay(true));
 }
+
+#[test]
+fn files_created_and_deleted_for_a_long_time_do_not_grow_the_index() {
+    let script = Script::default();
+    let mut source = Fake(script.clone());
+    let shared = SharedIndex::new();
+    let mut slot = adopt(&source, &shared, None, source.volumes().unwrap()).remove(0);
+    slot.step(&mut source, &shared, None);
+    for round in 0..60u64 {
+        let ids = 1000 + round * 20..1020 + round * 20;
+        let created = ids.clone().map(|id| (id, "temporary.txt")).collect();
+        let deleted = ids.map(|id| (id, "")).collect();
+        script.changes.lock().unwrap().extend([Ok(Some(deleted)), Ok(Some(created))]);
+        slot.step(&mut source, &shared, None);
+        slot.step(&mut source, &shared, None);
+        let e = shared.read();
+        let v = &e.volumes[0];
+        assert_eq!(v.live(), 10);
+        assert!(v.len() <= v.live() + 1 + DEAD_FLOOR + 20, "{} slots after round {round}", v.len());
+        assert!((100..110).all(|id| v.lookup(id).is_some()));
+    }
+}

@@ -118,7 +118,16 @@ fn coalescing_keeps_the_final_state_of_each_file() {
         c.push(&r, &mut hidden);
     }
     let got: Vec<Change> = c.finish().collect();
-    assert_eq!(got, [Change::Upsert { frn: 100, parent: ROOT, name: b"a.txt".to_vec(), attrs: 0, time: 1234 }, Change::Upsert { frn: 101, parent: 0x50, name: b"new".to_vec(), attrs: 0, time: 1234 }, Change::Remove(103),]);
+    assert_eq!(
+        got,
+        [
+            Change::Upsert { frn: 100, parent: ROOT, name: b"a.txt".to_vec(), attrs: 0, time: 1234, relinked: false },
+            Change::Upsert { frn: 101, parent: 0x50, name: b"new".to_vec(), attrs: 0, time: 1234, relinked: false },
+            Change::Remove(103),
+            Change::Remove(104),
+            Change::Remove(3)
+        ]
+    );
 }
 
 const CHECK: [u8; 2] = [0x07, 0x00];
@@ -348,4 +357,64 @@ fn split_mft_records_match_whole_records_at_every_boundary() {
         }
     }
     assert_eq!(got, expected[..2]);
+}
+
+#[test]
+fn files_deleted_while_open_leave_the_index_when_they_move_to_the_hidden_folder() {
+    let (deleted, dir, file) = (0x0001_0000_0000_001D, 0x0001_0000_0000_0050, 0x0001_0000_0000_0064);
+    let batches = [
+        [v2(file, dir, USN_REASON_RENAME_OLD_NAME, 0, "open.txt"), v2(file, deleted, USN_REASON_RENAME_NEW_NAME, 0, "0001000000000064")].concat(),
+        v2(file, deleted, USN_REASON_RENAME_NEW_NAME | USN_REASON_FILE_DELETE | USN_REASON_CLOSE, 0, "0001000000000064"),
+        v2(ROOT, ROOT, USN_REASON_SECURITY_CHANGE | USN_REASON_CLOSE, FILE_ATTRIBUTE_DIRECTORY.0, "."),
+    ];
+    let mut hidden = Hidden::new(ROOT);
+    assert!(!hidden.admit(deleted, 0x0001_0000_0000_000B, true));
+    let changes = batches.map(|batch| {
+        let mut c = Coalesce::default();
+        usn_records(&batch).for_each(|r| c.push(&r.unwrap(), &mut hidden));
+        c.finish().collect::<Vec<_>>()
+    });
+    assert_eq!(changes, [vec![Change::Remove(file)], vec![Change::Remove(file)], Vec::new()]);
+}
+
+#[test]
+fn a_removed_hard_link_gives_way_to_a_name_that_still_exists() {
+    let base = std::env::temp_dir().join(format!("flit-links-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let folders = [base.join("d1"), base.join("d2")];
+    folders.iter().for_each(|d| std::fs::create_dir_all(d).unwrap());
+    let (first, second) = (folders[0].join("orig.txt"), folders[1].join("второй.txt"));
+    std::fs::write(&first, b"12345").unwrap();
+    std::fs::hard_link(&first, &second).unwrap();
+    let id = |p: &std::path::Path| file_id(&FsPath::parse(p.to_str().unwrap()).unwrap()).unwrap();
+    let (d1, d2) = (id(&folders[0]), id(&folders[1]));
+    let root = open_dir(&FsPath::parse(base.to_str().unwrap()).unwrap(), FILE_READ_ATTRIBUTES.0, false).unwrap();
+    let file = {
+        use std::os::windows::io::AsRawHandle;
+        let h = std::fs::File::open(&first).unwrap();
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        unsafe { GetFileInformationByHandle(HANDLE(h.as_raw_handle()), &mut info) }.unwrap();
+        ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64
+    };
+    let named = |relinked| {
+        let found = stat(&root, file, relinked).unwrap();
+        assert_eq!(found.size, 5);
+        surviving(found.links, d1, b"orig.txt".to_vec())
+    };
+    assert_eq!(named(true), (d1, b"orig.txt".to_vec()));
+    std::fs::remove_file(&first).unwrap();
+    assert_eq!(named(false), (d1, b"orig.txt".to_vec()));
+    assert_eq!(named(true), (d2, "второй.txt".as_bytes().to_vec()));
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+#[test]
+fn hard_link_changes_ask_for_the_names_that_exist() {
+    let relinked = |reason| {
+        let mut c = Coalesce::default();
+        usn_records(&v2(100, ROOT, reason, 0, "a.txt")).for_each(|r| c.push(&r.unwrap(), &mut Hidden::new(ROOT)));
+        matches!(c.finish().next(), Some(Change::Upsert { relinked: true, .. }))
+    };
+    assert!(relinked(USN_REASON_HARD_LINK_CHANGE | USN_REASON_CLOSE));
+    assert!(!relinked(USN_REASON_FILE_CREATE | USN_REASON_CLOSE));
 }

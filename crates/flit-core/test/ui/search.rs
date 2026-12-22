@@ -538,7 +538,7 @@ fn header_clicks_switch_the_order_and_escape_closes() {
     assert!(!app.search_active());
     assert!(app.drain_effects().any(|e| matches!(e, Effect::Title(t) if t.ends_with("— Flit") && !t.starts_with("Search"))));
     key(&mut app, Key::Char('F'), CTRL_ALT);
-    assert!(requests(&mut app).is_empty(), "reopening keeps the previous query and results");
+    assert!(matches!(&requests(&mut app)[..], [SearchRequest::Query { sort: SearchSort { key: SearchKey::Size, descending: true }, .. }]), "reopening asks the previous query again");
     key(&mut app, Key::Char('T'), CTRL);
     assert!(!app.search_active());
     assert_eq!(app.tabs().len(), 2);
@@ -1001,4 +1001,38 @@ fn configuration_replaces_active_and_closed_queries() {
     assert!(gen_of(&a) > gen);
     a.on_search_event(SearchEvent::QueryError { gen: gen_of(&a), message: "failed".into() }, t0());
     assert_eq!(a.search_finished(), Some(0));
+}
+
+#[test]
+fn closing_cancels_the_query_and_reopening_asks_again_from_the_same_place() {
+    let mut a = app();
+    a.open_search();
+    a.on_event(&Event::Char('f'), t0());
+    let total = 50 * PAGE;
+    let gen = gen_of(&a);
+    a.on_search_event(SearchEvent::Done { gen, total, version: 1 }, t0());
+    a.on_search_event(SearchEvent::Rows { gen, from: 0, rows: page(0, PAGE) }, t0());
+    frame(&mut a);
+    a.search.scroll = 900.0;
+    a.search.focus = Some(30);
+    requests(&mut a);
+    a.close_search();
+    assert_eq!(requests(&mut a), [SearchRequest::Close]);
+    a.close_search();
+    assert!(requests(&mut a).is_empty());
+    a.open_search();
+    assert!(matches!(requests(&mut a)[..], [SearchRequest::Query { gen: next, .. }] if next == gen + 1));
+    frame(&mut a);
+    assert!(requests(&mut a).is_empty(), "pages wait for the new result");
+    assert!(a.search.row(3).is_some());
+    a.on_search_event(SearchEvent::Done { gen, total: 1, version: 1 }, t0());
+    a.on_search_event(SearchEvent::Done { gen: gen + 1, total, version: 1 }, t0());
+    frame(&mut a);
+    assert_eq!((a.search.scroll, a.search.focus), (900.0, Some(30)));
+    assert!(requests(&mut a).iter().all(|r| matches!(r, SearchRequest::Rows { gen: asked, .. } if *asked == gen + 1)));
+    a.close_search();
+    a.search_for("other");
+    let queries = requests(&mut a);
+    assert!(matches!(&queries[..], [SearchRequest::Close, SearchRequest::Query { text, .. }] if text == "other"), "{queries:?}");
+    assert_eq!((a.search.scroll, a.search.focus, a.search.total), (0.0, None, 0));
 }

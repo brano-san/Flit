@@ -15,7 +15,7 @@ pub const READ_TIMEOUT: Duration = Duration::from_secs(2);
 const TICK: Duration = Duration::from_millis(250);
 pub const MAX_QUEUED: usize = 8;
 
-pub fn serve<C: Duplex>(mut conn: C, shared: Arc<SharedIndex>, utc_offset_min: i32) -> Result<(), ProtoError> {
+pub fn serve<C: Duplex>(mut conn: C, shared: Arc<SharedIndex>, utc_offset: fn() -> i32) -> Result<(), ProtoError> {
     conn.set_read_timeout(Some(READ_TIMEOUT));
     let ours = Hello::new(Protocol::Index, VERSION);
     let theirs = read_hello(&mut conn, &ours);
@@ -29,7 +29,7 @@ pub fn serve<C: Duplex>(mut conn: C, shared: Arc<SharedIndex>, utc_offset_min: i
     let facets_open = Arc::new(AtomicU64::new(0));
     let worker_facets = facets_open.clone();
     let worker = std::thread::Builder::new().name("flit-indexd-session".into()).spawn(move || {
-        let mut session = Session::new(shared, utc_offset_min).with_access(access).with_facets(worker_facets);
+        let mut session = Session::new(shared, utc_offset).with_access(access).with_facets(worker_facets);
         let mut frame = Vec::new();
         loop {
             let mut result = Ok(());
@@ -68,6 +68,10 @@ pub fn serve<C: Duplex>(mut conn: C, shared: Arc<SharedIndex>, utc_offset_min: i
             Message::Query { gen, .. } => latest.store(*gen, Ordering::Release),
             Message::GetRows { .. } | Message::GetFolders { .. } => {}
             Message::GetFacets { gen, open } => facets_open.store(if *open { *gen } else { 0 }, Ordering::Release),
+            Message::Close => {
+                latest.store(0, Ordering::Release);
+                facets_open.store(0, Ordering::Release);
+            }
             _ => break Err(ProtoError::Invalid("invalid search client request")),
         }
         if tx.send(msg).is_err() {
