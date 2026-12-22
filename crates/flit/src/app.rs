@@ -36,7 +36,6 @@ use std::time::{Duration, Instant};
 
 const TAB_STRIDE: TabId = 1 << 32;
 const ATLAS: u32 = 2048;
-const OPS_GRACE: Duration = Duration::from_secs(2);
 const ADMIN_PASSWORD_WAIT: Duration = Duration::from_secs(300);
 const ADMIN_IDLE: Duration = Duration::from_secs(10);
 
@@ -229,7 +228,11 @@ impl<P: Platform> Handler<P> {
         }
         let snapshot = self.quit_session.take().or(self.closed_session.take());
         self.final_session(snapshot);
+        let end = Instant::now() + OPS_GRACE;
+        let agents = || self.wsl.values().chain(&self.admin);
+        agents().for_each(WslProvider::quit);
         self.local.wait_idle(OPS_GRACE);
+        agents().for_each(|agent| agent.wait_idle(end));
         true
     }
 

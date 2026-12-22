@@ -21,7 +21,7 @@ pub use indexer::{root_of, start_indexer};
 pub use local::{measure, read_deep, via_unc, LocalProvider, CANCELLED};
 pub use platform::{DevicePlatform, FilePlatform, NetworkPlatform, Platform, ProfilePlatform, SearchPlatform, ShellPlatform, SystemPlatform, WindowPlatform};
 pub use window::{Window, WindowControls, WindowFrame, WindowShell, WindowTransfer};
-pub use wsl::{AgentImage, AgentImages, AgentLauncher, AgentProcess, Clipboard, Timing, WslProvider, UNMAPPABLE};
+pub use wsl::{AgentImage, AgentImages, AgentLauncher, AgentProcess, Clipboard, Timing, WslProvider, OPS_GRACE, UNMAPPABLE};
 
 use crossbeam_channel::Sender;
 use flit_core::atlas::Slot;

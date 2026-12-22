@@ -532,3 +532,22 @@ fn oversized_question_cancels_the_waiter_and_suppresses_late_success() {
     assert_eq!(read_frame::<_, Event>(&mut input, &mut Vec::new()).unwrap(), Event::OpDone { id: 8, error: Some(S::ErrorsOpsReportTooLarge.in_lang(Lang::Ru).into()), items: Vec::new() });
     assert!(input.is_empty());
 }
+
+#[test]
+fn shutting_down_during_a_copy_removes_the_partial_file() {
+    let t = Temp::new("agent-shutdown-copy");
+    let source = t.file("big", 64 << 20);
+    let into = t.path().join("into");
+    std::fs::create_dir(&into).unwrap();
+    let mut c = Client::start(None);
+    c.send(Request::Op { id: 1, op: FileOp::Copy { items: vec![fs_path(&source)], dest: fs_path(&into) }, policy: None });
+    c.send(Request::CopyLimit { id: 1, megabytes_per_second: 8 });
+    let end = Instant::now() + Duration::from_secs(5);
+    while !into.join("big").metadata().is_ok_and(|m| m.len() > 0) {
+        assert!(Instant::now() < end, "the copy never started");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    c.send(Request::Shutdown);
+    c.agent.join().unwrap().unwrap();
+    assert_eq!(std::fs::read_dir(&into).unwrap().count(), 0);
+}

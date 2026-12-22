@@ -12,10 +12,12 @@ use flit_proto::provider::{agent_runs, check_conflict, check_conflicts, check_fa
 use flit_proto::transport::{read_frame, read_hello, write_frame, write_frame_buffered, Hello, ProtoError, Protocol};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const CANCEL_POLL: Duration = Duration::from_millis(50);
+pub const OPS_GRACE: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy)]
 pub struct AgentImage {
@@ -195,10 +197,12 @@ struct Ctl {
     watches: HashMap<TabId, (u64, ReqId)>,
     crashes: VecDeque<Instant>,
     busy_at: Instant,
+    working: Arc<AtomicBool>,
 }
 
 pub struct WslProvider {
     tx: Sender<Msg>,
+    working: Arc<AtomicBool>,
 }
 
 impl WslProvider {
@@ -214,6 +218,7 @@ impl WslProvider {
     #[allow(clippy::too_many_arguments)]
     fn spawn(name: String, distro: String, admin: bool, launcher: Option<Box<dyn AgentLauncher>>, local: Arc<dyn Provider>, events: Sender<ProviderEvent>, wake: Wake, timing: Timing, clipboard: Clipboard) -> Result<Self, PlatformError> {
         let (tx, rx) = unbounded();
+        let working = Arc::new(AtomicBool::new(false));
         let present = launcher.is_some() || admin;
         let ctl = Ctl {
             distro,
@@ -234,9 +239,20 @@ impl WslProvider {
             watches: HashMap::new(),
             crashes: VecDeque::new(),
             busy_at: Instant::now(),
+            working: working.clone(),
         };
         std::thread::Builder::new().name(name.clone()).spawn(move || ctl.run(rx)).map_err(|e| PlatformError::new(-1, format!("cannot start {name}: {e}")))?;
-        Ok(Self { tx })
+        Ok(Self { tx, working })
+    }
+
+    pub fn quit(&self) {
+        let _ = self.tx.send(Msg::Quit);
+    }
+
+    pub fn wait_idle(&self, end: Instant) {
+        while self.working.load(Ordering::Acquire) && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 }
 
@@ -248,7 +264,7 @@ impl Provider for WslProvider {
 
 impl Drop for WslProvider {
     fn drop(&mut self) {
-        let _ = self.tx.send(Msg::Quit);
+        self.quit();
     }
 }
 
@@ -319,6 +335,7 @@ impl Ctl {
     fn run(mut self, rx: Receiver<Msg>) {
         let mut next_poll = Instant::now();
         loop {
+            self.working.store(self.operating(), Ordering::Release);
             if matches!(&self.state, State::Starting { deadline, .. } if Instant::now() >= *deadline) {
                 self.timer();
             }
@@ -365,15 +382,21 @@ impl Ctl {
         }
     }
 
+    fn operating(&self) -> bool {
+        self.pending.values().any(|pending| matches!(pending, Pending::Op(_)))
+    }
+
     fn quit(self) {
         for pending in self.pending.values() {
             if let Pending::Op(op) = pending {
                 op.ctl.cancel();
             }
         }
+        let grace = if self.operating() { OPS_GRACE } else { Duration::ZERO };
         if let State::Starting { conn, .. } | State::Ready(conn) = self.state {
-            conn.end(Duration::ZERO);
+            conn.end(grace);
         }
+        self.working.store(false, Ordering::Release);
     }
 
     fn idle(&self) -> bool {

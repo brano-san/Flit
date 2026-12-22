@@ -18,6 +18,7 @@ struct Fake {
     launches: Arc<AtomicUsize>,
     deliveries: Arc<AtomicUsize>,
     stops: Arc<AtomicUsize>,
+    graces: Arc<Mutex<Vec<Duration>>>,
     seen: Arc<Mutex<Vec<Request>>>,
     handler: Arc<Handler>,
 }
@@ -44,7 +45,18 @@ fn agent(build: String, mut input: std::io::PipeReader, mut output: std::io::Pip
 
 impl Fake {
     fn new(handler: impl Fn(&Request) -> Option<Vec<Event>> + Send + Sync + 'static) -> Self {
-        Self { build: "test-1".into(), installed: Arc::new(Mutex::new(Some("test-1".into()))), deliver_as: None, hang: false, launches: Arc::default(), deliveries: Arc::default(), stops: Arc::default(), seen: Arc::default(), handler: Arc::new(handler) }
+        Self {
+            build: "test-1".into(),
+            installed: Arc::new(Mutex::new(Some("test-1".into()))),
+            deliver_as: None,
+            hang: false,
+            launches: Arc::default(),
+            deliveries: Arc::default(),
+            stops: Arc::default(),
+            graces: Arc::default(),
+            seen: Arc::default(),
+            handler: Arc::new(handler),
+        }
     }
 
     fn seen(&self) -> Vec<Request> {
@@ -71,11 +83,12 @@ impl AgentLauncher for Fake {
             Some(build) => agent(build, req_r, ev_w, seen, handler),
             None => drop((req_r, ev_w)),
         });
-        let stops = self.stops.clone();
+        let (stops, graces) = (self.stops.clone(), self.graces.clone());
         Ok(AgentProcess {
             input: Box::new(req_w),
             output: Box::new(ev_r),
-            stop: Box::new(move |_| {
+            stop: Box::new(move |grace| {
+                graces.lock().unwrap().push(grace);
                 stops.fetch_add(1, Ordering::SeqCst);
             }),
         })
@@ -272,6 +285,7 @@ fn queued_messages_do_not_postpone_an_expired_agent_greeting() {
         watches: HashMap::new(),
         crashes: VecDeque::new(),
         busy_at: Instant::now(),
+        working: Arc::default(),
     };
     for _ in 0..64 {
         tx.send(Msg::Answer(0, None, None)).unwrap();
@@ -906,4 +920,22 @@ fn silent_agent_reads_are_cancelled_without_waiting_for_a_first_result() {
     cancelled.sort_unstable();
     assert_eq!(cancelled, [1, 2, 3]);
     assert!(listing.slot.take().is_none());
+}
+
+#[test]
+fn quitting_gives_a_running_operation_time_to_clean_up_and_does_not_wait_otherwise() {
+    let s = setup(Fake::new(lister), Timing::default());
+    finished(&list(&s.wsl, 1, 1, "/"));
+    let far = Instant::now() + Duration::from_secs(5);
+    s.wsl.wait_idle(far);
+    s.wsl.quit();
+    until("stop", || s.fake.stops.load(Ordering::SeqCst) == 1);
+    assert_eq!(*s.fake.graces.lock().unwrap(), [Duration::ZERO]);
+
+    let s = setup(Fake::new(|_| Some(Vec::new())), Timing::default());
+    s.wsl.submit(ProviderRequest::Op { tab: 1, id: 5, op: copy(), ctl: OpCtl::default() });
+    until("operation", || s.fake.seen().iter().any(|r| matches!(r, Request::Op { .. })) && s.wsl.working.load(Ordering::SeqCst));
+    s.wsl.quit();
+    s.wsl.wait_idle(Instant::now() + Duration::from_secs(5));
+    assert_eq!(*s.fake.graces.lock().unwrap(), [OPS_GRACE]);
 }
