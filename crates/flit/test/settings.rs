@@ -338,3 +338,26 @@ fn repeated_backups_never_replace_previous_settings() {
     assert_eq!(std::fs::read_to_string(backup_path(&path)).unwrap(), "{ first");
     assert_eq!(std::fs::read_to_string(crate::schema::aside(&backup_path(&path), "2")).unwrap(), "{ second");
 }
+
+#[test]
+fn window_state_is_on_disk_after_a_flush_and_only_the_newest_is_written() {
+    let d = temp("state-flush");
+    std::fs::create_dir_all(&d.0).unwrap();
+    let state = d.0.join("state.bin");
+    let skipped = d.0.join("skipped.bin");
+    let (jobs, pending) = unbounded();
+    let (reply, replies) = unbounded();
+    let saved = |path: &str| {
+        let location = flit_core::Location::parse(path).unwrap();
+        Box::new(crate::state::Saved::new(flit_core::ui::Persisted::default(), None).with_nav(flit_core::ui::NavState { pinned: vec![location], ..Default::default() }))
+    };
+    jobs.send(Job::SaveState(skipped.clone(), saved("/first"))).unwrap();
+    jobs.send(Job::SaveState(state.clone(), saved("/second"))).unwrap();
+    let worker = std::thread::spawn(move || work::<crate::P>(None, None, None, String::new(), pending, reply, Arc::new(|| {})));
+    let mut settings = Settings { values: Vec::new(), unknown: Map::new(), replies, read_only: false, jobs: Some(jobs), thread: Some(worker) };
+    settings.flush(Duration::from_secs(20));
+    let read = crate::state::load_file(Some(state), || panic!("the state was not written")).saved;
+    assert_eq!(read.nav.pinned, [flit_core::Location::parse("/second").unwrap()]);
+    assert!(!skipped.exists());
+    settings.finish();
+}

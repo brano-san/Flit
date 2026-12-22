@@ -790,3 +790,36 @@ fn hiding_and_moving_business_onedrive_folders_survives_restarting_the_window() 
     let accounts: Vec<_> = tree.nodes.iter().filter(|n| paths.iter().any(|path| n.help == *path)).map(|n| n.help.as_str()).collect();
     assert_eq!(accounts, [moved.display(), personal.display()]);
 }
+
+#[test]
+fn a_saved_column_order_is_merged_by_content_when_columns_are_added() {
+    let known: Vec<u8> = Columns::default().order.to_vec();
+    let mut saved = known.clone();
+    saved.swap(1, 4);
+    saved.rotate_right(3);
+    assert_eq!(merged_order(&saved, &known), saved);
+    let mut next = known.clone();
+    next.insert(3, 200);
+    let merged = merged_order(&saved, &next);
+    assert_eq!(merged.iter().copied().filter(|id| *id != 200).collect::<Vec<_>>(), saved, "a new column does not reset the saved order");
+    let at = merged.iter().position(|id| *id == 200).unwrap();
+    assert_eq!(merged[at - 1], next[2], "a new column follows its default neighbour");
+    let mut noisy = saved.clone();
+    noisy.insert(2, 250);
+    noisy.push(saved[0]);
+    assert_eq!(merged_order(&noisy, &known), saved, "unknown and repeated columns are dropped");
+    assert_eq!(merged_order(&[], &known), known);
+}
+
+#[test]
+fn an_unreadable_state_file_is_reported_and_never_written() {
+    let dir = std::env::temp_dir().join(format!("flit-state-unreadable-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let fresh = || Saved::new(Persisted::default(), None);
+    let blocked = load_file(Some(dir.clone()), fresh);
+    assert!(blocked.path.is_none() && blocked.error.is_some());
+    let missing = dir.join("state.bin");
+    let loaded = load_file(Some(missing.clone()), fresh);
+    assert_eq!((loaded.path, loaded.error), (Some(missing), None));
+    std::fs::remove_dir_all(dir).unwrap();
+}

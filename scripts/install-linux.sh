@@ -28,6 +28,9 @@ if [ "$uninstall" = yes ]; then
     if [ -x "$prefix/bin/flit" ] && { [ -f "$portal" ] || [ -f "$portal_service" ]; }; then
         "$prefix/bin/flit" --restore-file-chooser
     fi
+    if [ -x "$prefix/bin/flit" ] && ! "$prefix/bin/flit" --unregister; then
+        echo "Some desktop settings changed by Flit could not be restored." >&2
+    fi
     if grep -qsF flit-indexd "$units/flit-indexd.service"; then
         echo "Stopping and removing Flit's search index service..."
         if command -v systemctl >/dev/null; then

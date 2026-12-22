@@ -11,8 +11,9 @@ use flit_search::query::{Filter, Plain, Query};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::{fs, io};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const FILE_VERSION: u32 = 1;
 const MIGRATIONS: [crate::schema::Step; 0] = [];
@@ -389,6 +390,7 @@ pub struct TagWorker {
     tx: Sender<(Option<WindowId>, TagRequest)>,
     pub events: Receiver<(Option<WindowId>, TagEvent)>,
     cell: TagCell,
+    unsaved: Arc<AtomicUsize>,
 }
 
 impl TagWorker {
@@ -410,11 +412,16 @@ impl TagWorker {
     }
 
     pub fn start<P: FilePlatform + ProfilePlatform>(cell: TagCell, wake: Wake) -> Result<Self, PlatformError> {
-        let mut book = Book::persistent::<P>();
+        Self::with_book(Book::persistent::<P>(), cell, wake)
+    }
+
+    fn with_book(mut book: Book, cell: TagCell, wake: Wake) -> Result<Self, PlatformError> {
         cell.set(book.publish());
         let (tx, rx) = unbounded::<(Option<WindowId>, TagRequest)>();
         let (out, events) = unbounded();
         let shared = cell.clone();
+        let unsaved = Arc::new(AtomicUsize::new(0));
+        let left = unsaved.clone();
         let run = move || {
             let publish = |book: &mut Book, files: Vec<(FsPath, u32)>, dropped: Option<usize>| {
                 let tags = book.publish();
@@ -425,7 +432,11 @@ impl TagWorker {
             let mut request = None;
             loop {
                 let (window, o) = match request {
-                    Some((window, req)) => (window, book.apply(req)),
+                    Some((window, req)) => {
+                        let outcome = book.apply(req);
+                        left.fetch_sub(1, Ordering::Release);
+                        (window, outcome)
+                    }
                     None => (None, Self::recheck(&mut book, &mut last_error)),
                 };
                 let notify = o.changed || o.status.is_some();
@@ -448,11 +459,21 @@ impl TagWorker {
             }
         };
         std::thread::Builder::new().name("flit-tags".into()).spawn(run).map_err(|e| PlatformError::new(-1, format!("cannot start flit-tags: {e}")))?;
-        Ok(Self { tx, events, cell })
+        Ok(Self { tx, events, cell, unsaved })
     }
 
     pub fn submit(&self, window: Option<WindowId>, req: TagRequest) {
-        let _ = self.tx.send((window, req));
+        self.unsaved.fetch_add(1, Ordering::Relaxed);
+        if self.tx.send((window, req)).is_err() {
+            self.unsaved.store(0, Ordering::Relaxed);
+        }
+    }
+
+    pub fn wait_saved(&self, limit: Duration) {
+        let end = Instant::now() + limit;
+        while self.unsaved.load(Ordering::Acquire) > 0 && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     pub fn current(&self) -> Arc<Tags> {

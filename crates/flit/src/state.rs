@@ -1,6 +1,6 @@
 use flit_core::archive::Defaults;
 use flit_core::sort::{GroupField, GroupSpec, SortField, SortSpec};
-use flit_core::ui::{Column, FolderView, FolderViews, LayoutMode, NavPrefs, NavState, PaneState, Persisted, QuickPrefs, SavedServer, Sizes, ViewPrefs, EXTRA, MAX_HISTORY, ORDERED};
+use flit_core::ui::{Column, Columns, FolderView, FolderViews, LayoutMode, NavPrefs, NavState, PaneState, Persisted, QuickPrefs, SavedServer, Sizes, ViewPrefs, EXTRA, MAX_HISTORY};
 use flit_core::Location;
 use flit_platform::{Placement, ProfilePlatform, ShellPlatform};
 use serde::{Deserialize, Serialize};
@@ -197,19 +197,30 @@ fn shelled(v: &FolderView) -> (u32, &[f32], &[u8], u8, u8) {
     (c.extra, &c.extra_widths, &c.order, sort, group)
 }
 
+fn merged_order(saved: &[u8], known: &[u8]) -> Vec<u8> {
+    let mut order = Vec::with_capacity(known.len());
+    for id in saved {
+        if known.contains(id) && !order.contains(id) {
+            order.push(*id);
+        }
+    }
+    for (k, id) in known.iter().enumerate() {
+        if !order.contains(id) {
+            let after = k.checked_sub(1).and_then(|before| order.iter().position(|o| *o == known[before]));
+            order.insert(after.map_or(0, |at| at + 1), *id);
+        }
+    }
+    order
+}
+
 fn with_shell(mut v: FolderView, (extra, widths, order, sort, group): Shelled) -> FolderView {
     let c = &mut v.columns;
     c.extra = extra & ((1 << EXTRA) - 1);
     for (slot, w) in c.extra_widths.iter_mut().zip(widths) {
         *slot = w;
     }
-    if order.len() == ORDERED {
-        c.order.copy_from_slice(&order);
-    } else if order.len() == Column::GitStatus as usize || order.len() == ORDERED - 1 {
-        for (slot, id) in c.order.iter_mut().filter(|id| **id != Column::GitStatus as u8).zip(order) {
-            *slot = id;
-        }
-    }
+    let known = Columns::default().order;
+    c.order.copy_from_slice(&merged_order(&order, &known));
     if let Some(&f) = SortField::ALL.get(usize::from(sort)) {
         v.sort.field = f;
     }
@@ -557,23 +568,31 @@ fn load_from(f: &std::path::Path) -> crate::schema::Loaded<Saved> {
     crate::schema::load(f, VERSION, &MIGRATIONS, Saved::decode).map(|s| s.map(Saved::sanitized))
 }
 
-pub fn load<P: ProfilePlatform + ShellPlatform>() -> (Saved, Option<PathBuf>) {
-    let mut path = file::<P>();
+pub struct Loaded {
+    pub saved: Saved,
+    pub path: Option<PathBuf>,
+    pub error: Option<String>,
+}
+
+pub fn load<P: ProfilePlatform + ShellPlatform>() -> Loaded {
+    load_file(file::<P>(), || {
+        let pinned = if flit_platform::isolated_gui_test() { Vec::new() } else { P::bookmarks() };
+        Saved::new(Persisted { path: Location::from_local(P::home()), ..Default::default() }, None).with_nav(NavState { pinned, ..NavState::default() })
+    })
+}
+
+pub(crate) fn load_file(mut path: Option<PathBuf>, fresh: impl FnOnce() -> Saved) -> Loaded {
+    let mut error = None;
     let saved = match path.as_deref().map(load_from).transpose() {
         Ok(saved) => saved.flatten(),
         Err(e) => {
             tracing::warn!("cannot load window state: {e}");
             path = None;
+            error = Some(e.to_string());
             None
         }
     };
-    (
-        saved.unwrap_or_else(|| {
-            let pinned = if flit_platform::isolated_gui_test() { Vec::new() } else { P::bookmarks() };
-            Saved::new(Persisted { path: Location::from_local(P::home()), ..Default::default() }, None).with_nav(NavState { pinned, ..NavState::default() })
-        }),
-        path,
-    )
+    Loaded { saved: saved.unwrap_or_else(fresh), path, error }
 }
 
 pub fn save_to(f: &std::path::Path, s: &Saved) -> std::io::Result<()> {

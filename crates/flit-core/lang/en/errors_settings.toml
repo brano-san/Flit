@@ -4,3 +4,4 @@ value = "The value of {key} in the settings file is not valid, so the default is
 is_folder = "{path} is a folder"
 
 write_failed = "The settings could not be saved: {error}"
+session_unsaved = "Flit could not read its saved state, so changes made in this session will not be remembered: {error}"
