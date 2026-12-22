@@ -112,6 +112,10 @@ impl App {
             self.search.edit.select_all();
             return true;
         }
+        if crate::ui::field::is_menu_key(key, m) {
+            self.search_key_menu();
+            return true;
+        }
         match (key, m.ctrl, m.alt) {
             (Key::Tab, false, false) => {
                 self.toggle_scope();
@@ -133,6 +137,12 @@ impl App {
                 if let Some(p) = self.search.focus.and_then(|f| self.search_row_location(f)) {
                     let text = self.as_path_text(&p);
                     self.effects.push(Effect::SetClipboard(text));
+                }
+                return true;
+            }
+            (Key::Char('C'), true, false) if self.search.edit.selection().is_empty() => {
+                if let Some((location, folder)) = self.search_target() {
+                    self.search_command("copy", location, folder, now);
                 }
                 return true;
             }
@@ -162,6 +172,23 @@ impl App {
             EditAction::Submit | EditAction::Cancel | EditAction::None => {}
         }
         true
+    }
+
+    fn search_field_menu(&mut self, x: f32, y: f32) {
+        let menu = self.collect(|a, m| crate::ui::field::text_entries(m, &a.search.edit, false, a.text_on_clipboard()));
+        self.flit_menu(x, y, menu);
+    }
+
+    fn search_key_menu(&mut self) {
+        let Some(row) = self.search.focus else {
+            let field = self.search_layout().field;
+            return self.search_field_menu(field.x, field.bottom());
+        };
+        self.search_reveal(row);
+        let sl = self.search_layout();
+        let cell = sl.cell(self.search.line_of_row(row), self.search.scroll);
+        let menu = self.build_search_menu(true);
+        self.flit_menu(cell.x + self.s(48.0).min(cell.w / 2.0), cell.bottom().clamp(sl.list.y, sl.list.bottom()), menu);
     }
 
     fn search_move(&mut self, delta: i64) {
@@ -312,10 +339,7 @@ impl App {
                 self.search.drag = SDrag::ColSep { col, x, width: widths[col] };
                 self.set_cursor(CursorIcon::ResizeHorizontal);
             }
-            SHit::Field if button == MouseButton::Right => {
-                let menu = self.collect(|a, m| crate::ui::field::text_entries(m, &a.search.edit, false, a.text_on_clipboard()));
-                self.flit_menu(x, y, menu);
-            }
+            SHit::Field if button == MouseButton::Right => self.search_field_menu(x, y),
             SHit::Field => {
                 if self.search_layout().grid {
                     self.search.focus = None;

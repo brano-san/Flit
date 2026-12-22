@@ -2,7 +2,6 @@ placeholder = "Поиск: слова, *.ext, ext:, size:, dm:, path:, regex:, t
 placeholder_unix = "Поиск: слова, *.ext, ext:, size:, dm:, path:, regex:, tag: или $ для текста внутри файлов"
 title = "Поиск — Flit"
 title_in = "Поиск в «{name}» — Flit"
-invalid = "Недопустимый запрос."
 no_match = "Ничего не найдено."
 searching = "Поиск…"
 walking = ["Поиск… {n} результат", "Поиск… {n} результата", "Поиск… {n} результатов"]

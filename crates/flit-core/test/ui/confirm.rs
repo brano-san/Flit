@@ -1,6 +1,7 @@
 use super::*;
 use crate::input::Key;
-use crate::ui::{harness, Hit};
+use crate::provider::ProviderRequest;
+use crate::ui::{harness, Effect, Hit, WindowCmd};
 
 fn pinned() -> (App, Location) {
     let mut a = harness::app(&["a.txt"]);
@@ -85,4 +86,63 @@ fn accessibility_confirmations_are_modal_and_reject_stale_buttons() {
     let yes = a.accessibility().by_name("Yes").unwrap().id;
     a.on_event(&Event::Invoke(yes), now);
     assert!(!is_pinned(&a, &loc));
+}
+
+fn press(a: &mut App, key: Key) {
+    a.on_event(&Event::Key { key, mods: Default::default(), pressed: true }, Instant::now());
+}
+
+fn focused(a: &mut App) -> String {
+    let t = a.accessibility();
+    t.nodes[t.focus.unwrap()].name.clone()
+}
+
+fn closing(cmd: WindowCmd) -> (App, crate::provider::OpCtl) {
+    let mut a = harness::app(&["a.txt"]);
+    a.paste();
+    let ctl = a.drain_effects().find_map(|e| if let Effect::Provider { req: ProviderRequest::Op { ctl, .. }, .. } = e { Some(ctl) } else { None }).unwrap();
+    match cmd {
+        WindowCmd::Quit => a.quit_app(Instant::now()),
+        _ => a.close_window(Instant::now()),
+    }
+    (a, ctl)
+}
+
+#[test]
+fn closing_with_running_operations_starts_on_keeping_the_window_and_enter_keeps_it() {
+    for cmd in [WindowCmd::Close, WindowCmd::Quit] {
+        let (mut a, ctl) = closing(cmd);
+        assert_eq!(focused(&mut a), S::UiCloseKeep.t());
+        press(&mut a, Key::Enter);
+        assert!(a.dialogs.confirm.is_none() && !ctl.is_cancelled());
+        assert!(a.drain_effects().any(|e| matches!(e, Effect::Window(WindowCmd::KeepOpen))));
+    }
+}
+
+#[test]
+fn keys_reach_both_buttons_of_a_confirmation_and_run_the_selected_one() {
+    for (moves, key) in [(vec![Key::Tab], Key::Enter), (vec![Key::Left], Key::Space), (vec![Key::Right, Key::Left, Key::Tab], Key::Enter)] {
+        let (mut a, ctl) = closing(WindowCmd::Close);
+        moves.into_iter().for_each(|k| press(&mut a, k));
+        assert_eq!(focused(&mut a), S::UiCloseCancel.t());
+        press(&mut a, key);
+        assert!(ctl.is_cancelled());
+        assert!(a.drain_effects().any(|e| matches!(e, Effect::Window(WindowCmd::Close))));
+    }
+}
+
+#[test]
+fn enter_runs_the_button_that_accessibility_or_the_pointer_selected() {
+    let (mut a, loc) = pinned();
+    ask(&mut a, &loc);
+    let cancel = a.accessibility().by_name(S::WidgetsCancel.t()).unwrap().id;
+    a.on_event(&Event::A11yFocus(cancel), Instant::now());
+    press(&mut a, Key::Enter);
+    assert!(a.dialogs.confirm.is_none() && is_pinned(&a, &loc));
+    let c = ask(&mut a, &loc);
+    a.on_event(&Event::MouseMove { x: c.buttons[1].x + 2.0, y: c.buttons[1].y + 2.0 }, Instant::now());
+    a.on_event(&Event::MouseMove { x: 900.0, y: 500.0 }, Instant::now());
+    assert_eq!(focused(&mut a), S::WidgetsCancel.t(), "the choice stays when the pointer leaves");
+    press(&mut a, Key::Enter);
+    assert!(is_pinned(&a, &loc));
 }

@@ -523,9 +523,21 @@ fn ukrainian_tab_search_keeps_the_count_before_the_noun() {
 fn single_results_and_items_use_the_english_singular() {
     set_lang(Lang::En);
     for (key, expected) in
-        [(P::MenusSearchTabs, "Search 1 tab..."), (P::FilterFiles, "Filter 1 file..."), (P::PreviewFilterFiles, "Filter 1 file..."), (P::PreviewFilterLines, "Filter 1 line..."), (P::UiJobItemsSpeed, "1 item/s"), (P::GitSequenceConflicts, "Conflict: 1")]
+        [(P::MenusSearchTabs, "Search 1 tab..."), (P::FilterFiles, "Filter 1 item..."), (P::PreviewFilterFiles, "Filter 1 file..."), (P::PreviewFilterLines, "Filter 1 line..."), (P::UiJobItemsSpeed, "1 item/s"), (P::GitSequenceConflicts, "Conflict: 1")]
     {
         assert_eq!(crate::trn!(key, 1), expected);
     }
     assert_eq!(crate::trn!(P::DiskChangesCount, 1, shown = 1), "Showing 1 of 1 loaded entry. CSV includes all loaded entries.");
+}
+
+#[test]
+fn the_russian_catalog_names_quick_access_in_russian_and_spells_yo() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("lang/ru");
+    for file in std::fs::read_dir(dir).unwrap() {
+        let path = file.unwrap().path();
+        let text = std::fs::read_to_string(&path).unwrap();
+        for wrong in ["Quick Access", "удается", "удаленны", "закрепленны", "Закрепленны", " еще ", "\"Еще ", "отключен "] {
+            assert!(!text.contains(wrong), "{wrong:?} in {}", path.display());
+        }
+    }
 }

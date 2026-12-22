@@ -1,6 +1,7 @@
-files = ["Filtrar {n} archivo…", "Filtrar {n} archivos…", "Filtrar {n} archivos…"]
+files = ["Filtrar {n} elemento…", "Filtrar {n} elementos…", "Filtrar {n} elementos…"]
 seconds = "{n} s"
 toggle_all = "Mostrar todos los tipos"
 untoggle_all = "Ocultar todos los tipos"
 no_saved = "No hay filtros guardados"
 completions = "Tab · {choices}"
+idle = "Filtrar…"

@@ -35,7 +35,7 @@ pub(super) struct Confirm {
     pub anchor: Rect,
     pub rect: Rect,
     pub buttons: [Rect; 2],
-    hot: Option<usize>,
+    sel: usize,
     pressed: Option<usize>,
     opened: Instant,
 }
@@ -50,7 +50,7 @@ impl Confirm {
         let dialog = tree.add(0, self.accessible_id(2), Role::Dialog, &self.question, self.rect);
         for (index, label) in [self.yes.as_str(), self.no].into_iter().enumerate() {
             let button = tree.add(dialog, self.accessible_id(index), Role::Button, label, self.buttons[index]);
-            if active && self.hot.unwrap_or(0) == index {
+            if active && self.sel == index {
                 tree.focus = Some(button);
             }
         }
@@ -61,7 +61,7 @@ impl App {
     pub(super) fn ask(&mut self, anchor: Rect, (question, yes): (&str, &str), destructive: bool, then: Confirmed, now: Instant) {
         let sc = self.scale;
         let s = |v: f32| (v * sc).round();
-        let (width, no) = if matches!(then, Confirmed::Close | Confirmed::Quit) { (WIDE, S::UiCloseKeep.t()) } else { (WIDTH, S::WidgetsCancel.t()) };
+        let (width, no, sel) = if matches!(then, Confirmed::Close | Confirmed::Quit) { (WIDE, S::UiCloseKeep.t(), 1) } else { (WIDTH, S::WidgetsCancel.t(), 0) };
         let (w, h) = (s(width).min(self.size.0 - 2.0 * s(GAP)), 2.0 * s(PAD) + s(LINE) + s(GAP) + s(BUTTON_H));
         let below = anchor.bottom() + s(4.0);
         let y = if below + h <= self.size.1 - s(GAP) { below } else { (anchor.y - s(4.0) - h).max(s(GAP)) };
@@ -73,7 +73,7 @@ impl App {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(0);
         self.a11y_targets.clear();
-        self.dialogs.confirm = Some(Confirm { instance: NEXT.fetch_add(1, Ordering::Relaxed), question: question.to_owned(), yes: yes.to_owned(), no, destructive, then, anchor, rect, buttons, hot: None, pressed: None, opened: now });
+        self.dialogs.confirm = Some(Confirm { instance: NEXT.fetch_add(1, Ordering::Relaxed), question: question.to_owned(), yes: yes.to_owned(), no, destructive, then, anchor, rect, buttons, sel, pressed: None, opened: now });
         self.tip_hide();
         self.dirty = true;
     }
@@ -86,15 +86,14 @@ impl App {
                     if matches!(ev, Event::Invoke(_)) {
                         self.finish_confirm(k == 0, now);
                     } else {
-                        c.hot = Some(k);
+                        c.sel = k;
                         self.dirty = true;
                     }
                 }
             }
             Event::MouseMove { x, y } => {
-                let hot = c.buttons.iter().position(|b| b.contains(x, y));
-                if hot != c.hot {
-                    c.hot = hot;
+                if let Some(k) = c.buttons.iter().position(|b| b.contains(x, y)).filter(|&k| k != c.sel) {
+                    c.sel = k;
                     self.dirty = true;
                 }
             }
@@ -111,7 +110,14 @@ impl App {
                 }
             }
             Event::Key { key: Key::Escape, pressed: true, .. } => self.finish_confirm(false, now),
-            Event::Key { key: Key::Enter, pressed: true, .. } => self.finish_confirm(true, now),
+            Event::Key { key: Key::Enter | Key::Space, pressed: true, .. } => {
+                let yes = c.sel == 0;
+                self.finish_confirm(yes, now);
+            }
+            Event::Key { key: Key::Tab | Key::Left | Key::Right, pressed: true, .. } => {
+                c.sel = 1 - c.sel;
+                self.dirty = true;
+            }
             Event::MouseUp { .. } | Event::Key { .. } | Event::Char(_) | Event::Wheel { .. } | Event::Pinch(_) | Event::MouseLeave => {}
             Event::Focus(false) | Event::Resized { .. } | Event::ScaleChanged(_) => {
                 self.finish_confirm(false, now);
@@ -162,8 +168,8 @@ impl App {
         let y = baseline(p.g, line, font);
         p.g.text((line.x + (line.w - w) / 2.0).round(), y, &c.question, font, t.text, line.w);
         let yes_fill = if c.destructive { t.destructive } else { t.teal };
-        p.button(c.buttons[0], &c.yes, font, (c.hot == Some(0)).then_some(yes_fill));
-        p.button(c.buttons[1], c.no, font, (c.hot == Some(1)).then_some(t.teal));
+        p.button(c.buttons[0], &c.yes, font, (c.sel == 0).then_some(yes_fill));
+        p.button(c.buttons[1], c.no, font, (c.sel == 1).then_some(t.teal));
         let (opened, r) = (c.opened, c.rect);
         self.keep_ghost(g, Ghost::Confirm, from, (r.x + r.w / 2.0, r.y));
         self.pop(g, from, opened, (r.x + r.w / 2.0, r.y));

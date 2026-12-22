@@ -1,12 +1,14 @@
 use super::sidebar::{location_icon, recent_icon, KnownFolder, PlaceCmd, G_HOME, G_NET_OFFLINE, PLACE_ICON};
 use super::tags::G_TAG;
 use super::widgets::faded;
-use super::{centered, App, Effect, Hit, IconRequest, Route, G_FILE, G_FOLDER};
+use super::{centered, App, Effect, Focus, Hit, IconRequest, Route, G_FILE, G_FOLDER};
 use crate::fmt as format;
 use crate::i18n::S;
+use crate::input::{Key, Mods};
 use crate::location::Location;
 use crate::open::OpenTarget;
 use crate::path::FsPath;
+use crate::provider::TabId;
 use crate::render::{Color, Rect};
 use crate::text::{FontFamily, FontStyle, Gfx, TextBackend};
 use crate::theme::Theme;
@@ -76,6 +78,7 @@ pub(super) struct Home {
     pub area: Rect,
     pub(super) scroll: super::Glide,
     content_h: f32,
+    cursor: Option<(TabId, Card)>,
 }
 
 impl App {
@@ -222,6 +225,95 @@ impl App {
             return None;
         }
         Some(h.cards.iter().position(|(r, _)| r.contains(x, y)).map_or(Hit::HomeEmpty, Hit::HomeItem))
+    }
+
+    pub(super) fn home_cursor(&self) -> Option<usize> {
+        let (tab, card) = self.nav.home.cursor.as_ref().filter(|_| self.on_home() && self.focus == Focus::List)?;
+        self.nav.home.cards.iter().position(|(_, c)| c == card).filter(|_| *tab == self.tab().id)
+    }
+
+    pub(super) fn point_home(&mut self, i: usize) {
+        let tab = self.tab().id;
+        let margin = self.s(TITLE_H);
+        let h = &mut self.nav.home;
+        let Some((r, card)) = h.cards.get(i) else { return };
+        let top = r.y + h.scroll.pos.round() - h.area.y;
+        let bottom = top + r.h;
+        h.cursor = Some((tab, card.clone()));
+        let to = h.scroll.target.min(top - margin).max(bottom + margin - h.area.h);
+        h.scroll.by(to - h.scroll.target, h.content_h - h.area.h);
+        self.focus = Focus::List;
+        self.layout();
+        self.dirty = true;
+    }
+
+    fn home_step(&self, from: usize, down: bool) -> usize {
+        let cards = &self.nav.home.cards;
+        let at = cards[from].0;
+        let beyond = |r: &Rect| if down { r.y - at.y } else { at.y - r.y };
+        let nearest = cards.iter().enumerate().filter(|(_, (r, _))| beyond(r) > 0.0);
+        nearest.min_by(|(_, (a, _)), (_, (b, _))| beyond(a).total_cmp(&beyond(b)).then((a.x - at.x).abs().total_cmp(&(b.x - at.x).abs()))).map_or(from, |(i, _)| i)
+    }
+
+    pub(super) fn home_key(&mut self, key: Key, m: Mods, now: Instant) -> bool {
+        let n = self.nav.home.cards.len();
+        if !self.on_home() || n == 0 {
+            return false;
+        }
+        let at = self.home_cursor();
+        if key == Key::Enter && (m == Mods::default() || m == Mods { ctrl: true, ..Mods::default() }) {
+            let Some(i) = at else { return false };
+            self.open_home_item(i, m.ctrl, now);
+            return true;
+        }
+        if m != Mods::default() {
+            return false;
+        }
+        let to = match (key, at) {
+            (Key::End, _) => n - 1,
+            (Key::Home, _) | (Key::Up | Key::Down | Key::Left | Key::Right, None) => 0,
+            (Key::Left, Some(i)) => i.saturating_sub(1),
+            (Key::Right, Some(i)) => (i + 1).min(n - 1),
+            (Key::Up | Key::Down, Some(i)) => self.home_step(i, key == Key::Down),
+            _ => return false,
+        };
+        self.point_home(to);
+        true
+    }
+
+    fn card_name(&self, i: usize) -> Option<String> {
+        let p = &self.nav.sidebar.places;
+        Some(match &self.nav.home.cards.get(i)?.1 {
+            Card::Folder { label, .. } => label.clone(),
+            Card::Drive(d) => p.drives.get(*d)?.title(),
+            Card::Tag(k) => self.nav.sidebar.tags.defs.get(*k)?.name.clone(),
+            Card::Recent(r) => p.recent_label(p.recent.get(*r)?).to_string(),
+        })
+    }
+
+    pub(super) fn home_a11y_id(&self, i: usize) -> Option<u64> {
+        let place = self.card_location(i).map(|l| l.display().into_owned());
+        Some(crate::hash::hash(&("home", self.tab().id, self.card_name(i)?, place)) | super::a11y::LEAF)
+    }
+
+    pub(super) fn home_accessibility(&self, tree: &mut crate::a11y::Tree, targets: &mut Vec<(u64, Hit)>) -> usize {
+        use crate::a11y::Role;
+        const CARDS: u64 = 27;
+        let h = &self.nav.home;
+        let list = tree.add(0, CARDS, Role::List, self.tab().title(), h.area);
+        let mut focus = list;
+        for (i, (r, _)) in h.cards.iter().enumerate() {
+            let Some(rect) = super::popup::clip_row(*r, h.area) else { continue };
+            let (Some(id), Some(name)) = (self.home_a11y_id(i), self.card_name(i)) else { continue };
+            let node = tree.add(list, id, Role::ListItem, name, rect);
+            targets.push((id, Hit::HomeItem(i)));
+            tree.nodes[node].help = self.card_location(i).map(|l| l.display().into_owned()).unwrap_or_default();
+            if self.home_cursor() == Some(i) {
+                tree.nodes[node].selected = true;
+                focus = node;
+            }
+        }
+        focus
     }
 
     pub(super) fn home_wheel(&mut self, dy: f32) {
@@ -414,6 +506,10 @@ impl App {
                     g.text(x + nw + s12, mid(*r, ms), &folder, small, t.text_dim, avail - nw - s12);
                 }
             }
+        }
+        if let Some((r, _)) = self.home_cursor().filter(|_| self.active).and_then(|i| h.cards.get(i)) {
+            let w = self.s(2.0).max(2.0);
+            g.dl.outline(r.inset(w / 2.0, w / 2.0), t.focus_ring, s6, w);
         }
         g.dl.set_clip(None);
         self.request_icons(requests);

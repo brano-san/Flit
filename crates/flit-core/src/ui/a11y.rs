@@ -161,7 +161,12 @@ impl App {
 
         if self.search.active {
             focus = Some(self.search_accessibility(&mut t, &mut targets));
-        } else if !self.on_home() && l.list.w > 0.0 {
+        } else if self.on_home() {
+            let node = self.home_accessibility(&mut t, &mut targets);
+            if self.focus == Focus::List {
+                focus = Some(node);
+            }
+        } else if l.list.w > 0.0 {
             let details = l.mode == LayoutMode::Details;
             let files = t.add(0, FILES, if details { Role::DataGrid } else { Role::List }, S::A11yRegionFiles.t(), union([l.header, l.list]));
             if self.focus == Focus::List {
@@ -202,6 +207,16 @@ impl App {
             }
         }
 
+        let field = self.nav.filter.field;
+        if field.w > 0.0 && !self.search.active {
+            let k = put(&mut t, &mut targets, 0, Hit::FilterField, Role::Edit, S::ActionsViewFilter.t(), field);
+            t.nodes[k].value = self.tab().filter.as_ref().map(|f| f.text().to_owned()).unwrap_or_default();
+            t.nodes[k].help = description("view.filter").into();
+            if self.focus == Focus::Filter {
+                focus = Some(k);
+            }
+        }
+
         if let Some((text, rect)) = self.rename_text().zip(self.rename_ime_area()).filter(|(_, r)| !self.search.active && r.w > 0.0 && r.h > 0.0) {
             let k = t.add(0, RENAME_EDIT, Role::Edit, S::ActionsFileRename.t(), rect);
             t.nodes[k].value = text.to_owned();
@@ -235,6 +250,8 @@ impl App {
             focus = Some(k);
         }
 
+        focus = self.jobs_accessibility(&mut t, &mut targets).or(focus);
+
         if let Some((title, lines)) = self.dialog_text() {
             let (rect, buttons) = self.dialog_rects();
             let buttons = buttons.to_vec();
@@ -247,11 +264,23 @@ impl App {
                     focus = Some(b);
                 }
             }
+            if let Some((label, r)) = self.dialog_check() {
+                let k = put(&mut t, &mut targets, d, Hit::DialogCheck, Role::CheckBox, label, r);
+                t.nodes[k].selected = self.dialogs.all;
+                if self.dialog_check_focused() {
+                    focus = Some(k);
+                }
+            }
         }
 
         if let Some(message) = &self.tab().status {
             let id = hash::hash(&("status", self.tab().id, message.issued)) | LEAF;
             t.add(0, id, if message.error { Role::Alert } else { Role::Status }, &message.text, l.bar_pieces[1]);
+        }
+
+        if let Some(notice) = self.list_notice().filter(|_| !self.search.active && !self.on_home()) {
+            let tab = self.tab();
+            t.add(0, hash::hash(&("notice", tab.id, tab.gen)) | LEAF, Role::Status, notice.t(), l.list);
         }
 
         if self.tab().undo.is_some() {
@@ -285,7 +314,7 @@ impl App {
         }
 
         self.picker_accessibility(&mut t, &mut focus);
-        focus = self.dropdown_a11y(&mut t, &mut targets).or(focus);
+        focus = self.menu_a11y(&mut t, &mut targets).or(focus);
         t.focus = if self.active { focus } else { None };
         self.a11y_targets = targets;
         t
@@ -297,11 +326,11 @@ impl App {
             return None;
         }
         let allowed = if self.own_menu.is_some() {
-            matches!(hit, Hit::DropdownItem(_))
+            matches!(hit, Hit::MenuEntry(key) if self.menu_offers(key, id))
         } else if self.dialogs.form.is_some() {
             matches!(hit, Hit::Form(_) | Hit::FormFlag(..) | Hit::FormInfo(_) | Hit::FormTile(..))
         } else if !self.dialogs.asks.is_empty() {
-            matches!(hit, Hit::DialogButton(_))
+            matches!(hit, Hit::DialogButton(_) | Hit::DialogCheck)
         } else if self.nav.palette.is_some() {
             matches!(hit, Hit::PaletteRow(_) | Hit::PaletteClose | Hit::PaletteDescribe)
         } else if self.settings_open() {
@@ -311,7 +340,9 @@ impl App {
                 Hit::Row(_) | Hit::Header(_) => !self.search.active,
                 Hit::SearchRow(row) => self.accessible_search_id(row) == Some(id),
                 Hit::SearchField => self.search.active,
-                Hit::DialogButton(_) | Hit::Form(_) | Hit::FormFlag(..) | Hit::FormInfo(_) | Hit::FormTile(..) => false,
+                Hit::HomeItem(i) => !self.search.active && self.on_home() && self.home_a11y_id(i) == Some(id),
+                Hit::OpsRow(_) | Hit::OpsPause(_) | Hit::OpsCancel(_) => self.job_a11y_id(hit) == Some(id),
+                Hit::DialogButton(_) | Hit::DialogCheck | Hit::Form(_) | Hit::FormFlag(..) | Hit::FormInfo(_) | Hit::FormTile(..) => false,
                 _ => true,
             }
         };
@@ -331,9 +362,12 @@ impl App {
                 self.open_search_row(row, now);
             }
             Some(Hit::SearchField) => self.focus_search_result(None),
+            Some(Hit::FilterField) => self.open_focused_filter(),
             Some(Hit::Preview(hit)) => self.preview_click(hit),
             Some(Hit::OpsButton) => self.toggle_jobs(),
-            Some(Hit::DropdownItem(k)) => self.dropdown_a11y_item(k, true, now),
+            Some(Hit::OpsRow(row)) => self.point_job(row),
+            Some(Hit::HomeItem(i)) => self.open_home_item(i, false, now),
+            Some(Hit::MenuEntry(k)) => self.menu_a11y_entry(k, true, now),
             Some(Hit::Form(k)) => self.form_a11y_invoke(k),
             Some(Hit::FormFlag(k, j)) => self.form_a11y_flag(k, j, true),
             Some(Hit::FormInfo(k)) => self.toggle_form_info(k, now),
@@ -348,13 +382,17 @@ impl App {
         self.dirty = true;
         match h {
             Hit::Preview(super::preview_pane::PaneHit::JsonAction(gen, id)) => self.json_action(gen, id, false),
-            Hit::DropdownItem(k) => self.dropdown_a11y_item(k, false, self.clock()),
+            Hit::MenuEntry(k) => self.menu_a11y_entry(k, false, self.clock()),
             Hit::Settings(sh) => self.settings_a11y_focus(sh),
             Hit::Form(k) => self.form_a11y_focus(k),
             Hit::FormFlag(k, j) => self.form_a11y_flag(k, j, false),
             Hit::FormInfo(k) => self.form_a11y_focus(k),
             Hit::FormTile(k, i) => self.form_tile(k, i, false),
             Hit::DialogButton(k) => self.dialogs.sel = k,
+            Hit::DialogCheck => self.focus_dialog_check(),
+            Hit::OpsRow(row) => self.point_job(row),
+            Hit::HomeItem(i) => self.point_home(i),
+            Hit::FilterField => self.open_focused_filter(),
             Hit::SearchRow(row) => self.focus_search_result(Some(row)),
             Hit::SearchField => self.focus_search_result(None),
             Hit::PaletteRow(row) => {
@@ -390,7 +428,7 @@ impl App {
                 self.tabs.items[self.tabs.cur].focus_row(row, crate::input::Mods::default());
                 self.dirty = true;
             }
-            Some(Hit::SearchRow(_) | Hit::SearchField | Hit::PaletteRow(_) | Hit::Preview(super::preview_pane::PaneHit::JsonAction(..))) => self.a11y_focus(id),
+            Some(Hit::HomeItem(_) | Hit::FilterField | Hit::SearchRow(_) | Hit::SearchField | Hit::PaletteRow(_) | Hit::Preview(super::preview_pane::PaneHit::JsonAction(..))) => self.a11y_focus(id),
             Some(Hit::FormTile(k, i)) => self.form_tile(k, i, false),
             Some(_) => self.a11y_invoke(id, now),
             None => {}

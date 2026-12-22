@@ -753,3 +753,69 @@ fn primary_reply_in_menu_search_keeps_the_click_and_skips_a_replaced_menu() {
     a.on_event(&Event::PrimaryPasted(stale, "late".into()), Instant::now());
     assert!(a.context_menu_open().unwrap().query.text().is_empty());
 }
+
+fn check(label: &str, checked: bool) -> MenuItem {
+    let mut item = cmd(label);
+    if let MenuItem::Command { stay, checked: c, .. } = &mut item {
+        (*stay, *c) = (true, checked);
+    }
+    item
+}
+
+fn off(label: &str) -> MenuItem {
+    let mut item = cmd(label);
+    if let MenuItem::Command { disabled, .. } = &mut item {
+        *disabled = true;
+    }
+    item
+}
+
+fn spoken(app: &mut App) -> crate::a11y::Node {
+    let t = app.accessibility();
+    t.nodes[t.focus.unwrap()].clone()
+}
+
+#[test]
+fn menus_publish_their_items_states_and_the_item_under_the_keyboard() {
+    use crate::a11y::Role;
+    for kind in [crate::ui::MenuKind::None, crate::ui::MenuKind::File] {
+        let mut app = app();
+        let items = vec![cmd("Open"), MenuItem::Submenu { label: "More".into(), items: vec![cmd("Inner")] }, off("Paste"), check("Hidden files", true)];
+        open_menu(&mut app, items, Vec::new(), (20.0, 20.0), kind, Instant::now());
+        drawn(&mut app, &mut Gfx::new(Mono, 1024), Instant::now());
+        let t = app.accessibility();
+        let item = |name: &str| t.by_name(name).unwrap_or_else(|| panic!("{name} is published in {kind:?}"));
+        assert_eq!((item("Open").role, item("Open").level), (Role::TreeItem, Some(1)));
+        assert!(!item("Paste").enabled && item("Hidden files").selected);
+        assert_eq!(item("More").expanded, Some(false));
+        assert!(t.by_name("Inner").is_none());
+        let (more, paste) = (item("More").id, item("Paste").id);
+        key(&mut app, Key::Down);
+        assert_eq!(spoken(&mut app).name, "Open");
+        app.on_event(&Event::Invoke(paste), Instant::now());
+        assert!(app.own_menu.is_some(), "a disabled item does nothing");
+        app.on_event(&Event::Invoke(more), Instant::now());
+        drawn(&mut app, &mut Gfx::new(Mono, 1024), Instant::now());
+        let t = app.accessibility();
+        assert_eq!((t.by_name("More").unwrap().expanded, t.by_name("Inner").unwrap().level), (Some(true), Some(2)));
+        app.on_event(&Event::Invoke(more), Instant::now());
+        assert!(app.accessibility().by_name("Inner").is_none());
+    }
+}
+
+#[test]
+fn a_context_menu_publishes_its_search_field_and_says_when_nothing_matches() {
+    use crate::a11y::Role;
+    let mut app = app();
+    open_menu(&mut app, vec![cmd("Open"), cmd("Copy")], Vec::new(), (20.0, 20.0), crate::ui::MenuKind::File, Instant::now());
+    drawn(&mut app, &mut Gfx::new(Mono, 1024), Instant::now());
+    let field = spoken(&mut app);
+    assert_eq!((field.role, field.name.as_str()), (Role::Edit, S::MenusSearchCommand.t()));
+    app.on_event(&Event::Char('c'), Instant::now());
+    assert_eq!(spoken(&mut app).name, "Copy");
+    for c in "zzz".chars() {
+        app.on_event(&Event::Char(c), Instant::now());
+    }
+    let field = spoken(&mut app);
+    assert_eq!((field.value.as_str(), field.help.as_str()), ("czzz", S::MenusNoMatch.t()));
+}

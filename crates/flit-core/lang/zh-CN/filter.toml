@@ -1,6 +1,7 @@
-files = ["筛选 {n} 个文件..."]
+files = ["筛选 {n} 个项目..."]
 seconds = "{n} 秒"
 toggle_all = "显示所有类型"
 untoggle_all = "隐藏所有类型"
 no_saved = "没有保存的筛选条件"
 completions = "Tab · {choices}"
+idle = "筛选..."

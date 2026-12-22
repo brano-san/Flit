@@ -535,14 +535,24 @@ impl App {
         self.draw_column_move(g, t);
     }
 
-    fn draw_list_notice<B: TextBackend>(&self, g: &mut Gfx<B>, t: &Theme, tab: &Tab, v: &crate::view::DirView, font: FontStyle) {
+    fn empty_notice(&self, tab: &Tab) -> Option<S> {
+        let v = tab.view.as_ref()?;
+        let empty = v.rows().is_empty() && v.groups().is_empty() && v.snap().done && v.snap().gen == tab.gen;
+        empty.then(|| self.empty_text(&tab.view_loc, v.is_filtered()))
+    }
+
+    pub(super) fn list_notice(&self) -> Option<S> {
+        let tab = self.tab();
+        self.empty_notice(tab).filter(|_| self.discovery_warning().is_none() && tab.listing_error().is_none())
+    }
+
+    fn draw_list_notice<B: TextBackend>(&self, g: &mut Gfx<B>, t: &Theme, tab: &Tab, font: FontStyle) {
         let list = self.layout.list;
         if let Some(warning) = self.discovery_warning() {
             self.draw_discovery_warning(g, t, list, warning);
         } else if let Some(e) = tab.listing_error() {
             self.draw_unavailable(g, t, list, e);
-        } else if v.rows().is_empty() && v.groups().is_empty() && v.snap().done && v.snap().gen == tab.gen {
-            let msg = self.empty_text(&tab.view_loc, v.is_filtered());
+        } else if let Some(msg) = self.empty_notice(tab) {
             let y = list.y + self.cs(40.0);
             if matches!(msg, S::UiEmptyNetwork | S::UiEmptyNetworkConnect) {
                 self.draw_network_notice(g, Rect { y, ..list }, msg.t(), font, t.text_dim);
@@ -603,7 +613,7 @@ impl App {
         elided.clear();
         let want_thumbs = self.prefs.thumbnails && icon_px >= self.cs(THUMB_MIN_ICON) && !in_bin && (self.settings.opts.thumbs != options::Thumbs::Local || !self.network_place(&tab.view_loc));
         if let Some(v) = &tab.view {
-            self.draw_list_notice(g, t, tab, v, font);
+            self.draw_list_notice(g, t, tab, font);
             let mut images = ListImages {
                 app: self,
                 tab,

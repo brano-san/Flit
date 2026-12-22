@@ -14,7 +14,7 @@ use crate::i18n::S;
 use crate::input::{Key, Mods};
 use crate::path::FsPath;
 use crate::render::Rect;
-use crate::text::{Gfx, TextBackend};
+use crate::text::{FontStyle, Gfx, TextBackend};
 use crate::theme::{ink_on, Theme};
 use std::cmp::Reverse;
 use std::ops::Range;
@@ -27,6 +27,7 @@ const FIELD_H: f32 = 32.0;
 const TOP_GAP: f32 = 8.0;
 const EDGE: f32 = 12.0;
 const HINT_H: f32 = 36.0;
+const TITLE_SHARE: f32 = 0.7;
 const SCROLL_W: f32 = 14.0;
 const CRUMB_W: f32 = 320.0;
 const TABS_W: f32 = 380.0;
@@ -1047,11 +1048,13 @@ impl App {
                         (false, true) => (t.text, t.text_dim, t.accent),
                         (false, false) => (gray, gray, t.accent.alpha(0x90)),
                     };
-                    let caps_w = w.keycaps_w(&c.caps[*n], small);
                     let rebind = ACTIONS[p.ids[*n]].rebindable();
                     let chip = keys_chip(row, sc);
                     let caps_right = if rebind { chip.x - s6 } else { row.right() - s12 };
-                    let room = caps_right - caps_w - s12 - row.x - s12;
+                    let across = caps_right - row.x - 2.0 * s12;
+                    let caps = caps_beside(&mut w, &c.caps[*n], &p.titles[*n], across, (font, small));
+                    let caps_w = w.keycaps_w(caps, small);
+                    let room = across - caps_w;
                     let line = if c.descriptions { Rect::new(row.x, row.y + s3, row.w, row.h / 2.0 - s3) } else { row };
                     let y = baseline(w.g, line, font);
                     w.marked((row.x + s12, y), &p.titles[*n], title_marks, font, (ink, mark), room);
@@ -1060,7 +1063,7 @@ impl App {
                         let y = baseline(w.g, below, small);
                         w.marked((row.x + s12, y), c.shown[*n], desc_marks, small, (dim, mark), room);
                     }
-                    w.keycaps_lit(caps_right - caps_w, row.y + row.h / 2.0, &c.caps[*n], small, live);
+                    w.keycaps_lit(caps_right - caps_w, row.y + row.h / 2.0, caps, small, live);
                     if rebind && (selected || hover == Hit::PaletteRow(i) || hover == Hit::PaletteKeys(i)) {
                         w.icon_button(chip, G_SHORTCUTS, icons, Button::of(hover == Hit::PaletteKeys(i), false, true), if selected { ink } else { t.text_dim });
                     }
@@ -1149,6 +1152,12 @@ impl App {
         self.keep_ghost(g, Ghost::Palette, from, (r.x + r.w / 2.0, r.y));
         self.pop(g, from, opened, (r.x + r.w / 2.0, r.y));
     }
+}
+
+fn caps_beside<'a, B: TextBackend>(w: &mut Paint<B>, caps: &'a [String], title: &str, across: f32, (font, small): (FontStyle, FontStyle)) -> &'a [String] {
+    let title_w = w.g.measure(title, font).min(across * TITLE_SHARE);
+    let shown = (1..=caps.len()).rev().find(|&k| across - w.keycaps_w(&caps[..k], small) >= title_w).unwrap_or(0);
+    &caps[..shown]
 }
 
 #[cfg(test)]

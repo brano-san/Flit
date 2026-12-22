@@ -20,6 +20,7 @@ use crate::render::Rect;
 use crate::text::{FontFamily, FontStyle, Gfx, TextBackend};
 use crate::theme::Theme;
 use bumpalo::Bump;
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
@@ -332,6 +333,10 @@ impl SearchView {
         self.requested.clear();
         self.started = None;
         self.phase = SearchPhase::Failed(message);
+    }
+
+    fn notice(&self) -> Option<Cow<'_, str>> {
+        (self.phase.finished() && self.total == 0).then(|| self.phase.error().map_or(Cow::Borrowed(S::SearchNoMatch.t()), i18n::localize))
     }
 
     fn grouped(&self) -> bool {

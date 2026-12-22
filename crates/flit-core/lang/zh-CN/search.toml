@@ -2,7 +2,6 @@ placeholder = "搜索：词语、*.ext、ext:、size:、dm:、path:、regex:、t
 placeholder_unix = "搜索：关键词、*.ext、ext:、size:、dm:、path:、regex:、tag:，或用 $ 搜索文件内容"
 title = "搜索 — Flit"
 title_in = "在 {name} 中搜索 — Flit"
-invalid = "查询无效。"
 no_match = "没有匹配的文件。"
 searching = "正在搜索…"
 walking = ["正在搜索… {n} 个结果"]

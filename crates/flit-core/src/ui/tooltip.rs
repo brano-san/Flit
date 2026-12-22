@@ -164,6 +164,7 @@ impl App {
             Hit::FilterClose => self.nav.filter.close,
             Hit::FilterField => self.nav.filter.field,
             Hit::Bottom(b) => l.bar.iter().find(|x| x.0 == b)?.1,
+            Hit::StatusText => l.status_text,
             Hit::PaletteClose | Hit::PaletteDescribe | Hit::PaletteScroll(_) | Hit::PaletteKeys(_) => self.palette_button(h)?,
             Hit::Preview(ph) => self.preview_rect(ph)?,
             Hit::Settings(SHit::Context) => self.settings.screen.as_ref()?.context,
@@ -263,6 +264,7 @@ impl App {
             Hit::FilterClose => text(S::TooltipRevertFilter, ""),
             Hit::FilterField => text(S::TooltipFilterBox, "view.filter"),
             Hit::Bottom(b) => text(self.bottom_tip(b), b.command()),
+            Hit::StatusText => (self.tab().status.as_ref()?.text.clone(), None),
             Hit::Header(c) => match self.layout.columns.get(c)? {
                 Column::Type if self.tab().hidden_types.is_empty() => text(S::TooltipTypes, "folder.types"),
                 Column::Type => text(S::TooltipTypesActive, "folder.types"),
@@ -342,7 +344,7 @@ impl App {
         let max_w = s(MAX_W).min(w - 2.0 * s(GAP));
         let room = (max_w - 2.0 * s(PAD_X)).max(1.0);
         let mut rows = Vec::new();
-        if matches!(tip.hit, Hit::Preview(PaneHit::JsonRow(_) | PaneHit::HtmlLink(_) | PaneHit::Subtitle)) {
+        if tip.hit == Hit::StatusText || matches!(tip.hit, Hit::Preview(PaneHit::JsonRow(_) | PaneHit::HtmlLink(_) | PaneHit::Subtitle)) {
             let limit = ((h - 2.0 * s(GAP + PAD_Y)) / (line_h + s(2.0))).max(1.0) as usize;
             let mut rest = text.line.as_str();
             while !rest.is_empty() {
