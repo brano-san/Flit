@@ -24,6 +24,11 @@ fn apply_preferences(saved: &mut Saved, doc: &flit_core::ui::settings::Doc) {
     }
 }
 
+fn load_error(settings: Option<String>, state: Option<String>) -> Option<String> {
+    let settings = settings.map(|error| flit_core::tr!(S::ErrorsSettingsWriteFailed, error = error));
+    settings.or_else(|| state.map(|error| flit_core::tr!(S::ErrorsSettingsSessionUnsaved, error = error)))
+}
+
 fn startup_opens(open: Open, unix: bool) -> (Open, Vec<Open>) {
     let (servers, plain): (Vec<_>, Vec<_>) = open.paths.into_iter().partition(|p| unix && std::str::from_utf8(p).ok().and_then(flit_core::ui::server_uri).is_some());
     let mut queued: Vec<Open> = (!servers.is_empty()).then(|| Open { paths: servers, ..Default::default() }).into_iter().collect();
@@ -160,7 +165,7 @@ pub fn run<P: Platform>(open: Open, instance: Option<P::Instance>, metrics: Opti
     let waker = ws.waker();
     let wake: Wake = Arc::new(move || waker.wake());
     let graphics = if background { Graphics::default() } else { graphics::start::<P>(wake.clone())? };
-    let (mut saved, state_path) = state::load::<P>();
+    let state::Loaded { mut saved, path: state_path, error: state_error } = state::load::<P>();
     let picking = picker.is_some();
     let settings_file = settings::file::<P>();
     let mut settings_error = None;
@@ -203,10 +208,12 @@ pub fn run<P: Platform>(open: Open, instance: Option<P::Instance>, metrics: Opti
     let files = if integrate { Files::of::<P>() } else { None };
     let crashed = files.as_ref().is_some_and(Files::crashed);
     let dump = files.as_ref().filter(|_| crashed).and_then(Files::marked_at).zip(P::state_dir()).and_then(|(t, d)| crate::logs::crash_report(&d.join("logs"), t)).and_then(fs_path);
+    let mut session_error = None;
     let (files, previous) = match files.as_ref().map(|f| session::load(&f.session)).transpose() {
         Ok(previous) => (files, previous.flatten()),
         Err(e) => {
             tracing::warn!("cannot load session: {e}");
+            session_error = Some(e.to_string());
             (None, None)
         }
     };
@@ -214,6 +221,7 @@ pub fn run<P: Platform>(open: Open, instance: Option<P::Instance>, metrics: Opti
     if let Some(f) = files.as_ref().filter(|_| !background) {
         f.mark();
     }
+    let load_error = load_error(settings_error, state_error.or(session_error));
     let typed: Typed = Arc::new(Mutex::new(previous.as_ref().map(|s| s.typed.clone()).unwrap_or_default()));
     let restore_crash = session::restore_crash(&saved.persisted.startup, unix, settled);
     let crashed_session = previous.as_ref().filter(|_| crashed && !restore_crash).cloned();
@@ -265,6 +273,8 @@ pub fn run<P: Platform>(open: Open, instance: Option<P::Instance>, metrics: Opti
         updates: UpdateWorker::start::<P>(wake, headless)?,
         update_window: None,
         restarting: false,
+        restart_pending: false,
+        load_error,
         awake: KeepAwake::default(),
         quitting: Default::default(),
         quit_session: None,
@@ -284,9 +294,6 @@ pub fn run<P: Platform>(open: Open, instance: Option<P::Instance>, metrics: Opti
         h.startup_app(open, restore)
     };
     first.apply_doc(&doc);
-    if let Some(error) = settings_error {
-        first.status_error(flit_core::tr!(S::ErrorsSettingsWriteFailed, error = error));
-    }
     if let Some(request) = pick_request {
         first.start_picker(request);
     }

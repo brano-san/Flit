@@ -201,3 +201,13 @@ fn session_serializes_network_tabs_and_trails_compatibly_with_the_running_platfo
     assert_eq!(restored.trails, [network(&server), network(&root), local]);
     assert_eq!(restored.cur, 1);
 }
+
+#[test]
+fn a_session_that_cannot_be_written_keeps_the_crash_marker() {
+    let d = temp("finish-fails");
+    let files = Files { session: d.0.join("session.bin"), marker: d.0.join("running") };
+    files.mark();
+    std::fs::create_dir_all(files.session.join("occupied")).unwrap();
+    files.finish(Some(&Session::new(vec![(window(&["/tmp"], 0), None)], Vec::new())));
+    assert!(files.crashed());
+}

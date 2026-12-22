@@ -3,6 +3,10 @@ use super::workers::PreviewJob;
 use flit_core::ui::SettingsCmd;
 use flit_core::update::UpdateEvent;
 
+pub(super) fn restart_ready(mut running_jobs: impl Iterator<Item = usize>) -> bool {
+    running_jobs.all(|jobs| jobs == 0)
+}
+
 impl<P: Platform> Handler<P> {
     pub(super) fn settings_cmd(&mut self, id: WindowId, cmd: SettingsCmd) {
         match cmd {
@@ -52,10 +56,12 @@ impl<P: Platform> Handler<P> {
             let ev = match reply {
                 update::Reply::Ui(ev) => ev,
                 update::Reply::Restart => {
-                    let s = self.session();
-                    self.final_session(Some(s));
-                    self.ending = true;
-                    self.restarting = true;
+                    self.restart_pending = true;
+                    if !restart_ready(self.windows.values().map(|st| st.app.file_jobs_running())) {
+                        for st in self.windows.values_mut() {
+                            st.app.status(S::UpdateErrorOtherWindow.t());
+                        }
+                    }
                     continue;
                 }
             };
@@ -68,6 +74,15 @@ impl<P: Platform> Handler<P> {
                     }
                 }
             }
+        }
+        if self.restart_pending && restart_ready(self.windows.values().map(|st| st.app.file_jobs_running())) {
+            self.restart_pending = false;
+            if !self.windows.is_empty() {
+                let s = self.session();
+                self.final_session(Some(s));
+            }
+            self.ending = true;
+            self.restarting = true;
         }
     }
 
@@ -299,6 +314,9 @@ impl<P: Platform> Handler<P> {
         }
         if reply.disabled_portal {
             self.clear_system_settings(&[flit_core::ui::settings::PORTAL_PICKER]);
+        }
+        if reply.disabled_manager {
+            self.clear_system_settings(&[flit_core::ui::settings::DEFAULT_MANAGER]);
         }
         self.about.system_changes = Some(reply.changes);
         self.share_about();

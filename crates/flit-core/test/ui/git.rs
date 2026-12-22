@@ -444,6 +444,18 @@ fn git_branch_summary_fits_alongside_the_filter_at_narrow_widths() {
     let label = app.git_branch_label().unwrap();
     assert!(label.contains("↑3 ↓12  +40 −24"));
     assert!(label.contains(&crate::trn!(crate::i18n::P::GitStashCount, 1)));
+    assert!(!label.contains(S::GitStateUnavailable.t()));
+}
+
+#[test]
+fn a_repository_whose_status_cannot_be_read_says_so() {
+    let (mut app, _) = app_in(r"C:\x", &[]);
+    let mut status = repo(&app);
+    if let GitEvent::Status { info: Some(i), .. } = &mut status {
+        Arc::make_mut(i).unavailable = true;
+    }
+    app.on_git(status);
+    assert!(app.git_branch_label().unwrap().contains(S::GitStateUnavailable.t()));
 }
 
 #[test]

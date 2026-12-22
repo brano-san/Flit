@@ -213,6 +213,7 @@ impl<P: Platform> Handler<P> {
                 let windows = self.windows.iter_mut().filter(|(w, _)| **w != id).map(|(_, st)| &mut st.app);
                 apply_bookmark_effect(effect, &mut self.saved.nav, windows, &mut self.pending, |old, new| self.quick.pinned(old, new), P::bookmarks_changed);
                 self.sync_tray();
+                self.save_state();
                 if wake {
                     (self.wake)();
                 }
@@ -232,6 +233,7 @@ impl<P: Platform> Handler<P> {
                 for app in self.windows.iter_mut().filter(|(w, _)| **w != id).map(|(_, st)| &mut st.app).chain(self.pending.iter_mut()) {
                     app.apply_server_change(&change);
                 }
+                self.save_state();
                 (self.wake)();
             }
             Effect::PinFolders(paths) => self.places.pin(id, paths),

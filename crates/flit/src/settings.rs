@@ -7,11 +7,13 @@ use serde_json::{Map, Value as Json};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 pub enum Job {
     Layout(WindowId, flit_core::ui::LayoutCmd),
     Write(String),
     SaveState(PathBuf, Box<crate::state::Saved>),
+    Flush(Sender<()>),
     Backup,
     Check,
     #[cfg(target_os = "linux")]
@@ -182,6 +184,7 @@ fn work<P: ProfilePlatform>(path: Option<PathBuf>, cache: Option<Arc<Mutex<Thumb
         let mut batch = vec![job];
         batch.extend(jobs.try_iter());
         let newest_write = batch.iter().rposition(|j| matches!(j, Job::Write(_)));
+        let newest_state = batch.iter().rposition(|j| matches!(j, Job::SaveState(..)));
         for (k, job) in batch.into_iter().enumerate() {
             match job {
                 Job::Write(_) if Some(k) != newest_write => {}
@@ -202,8 +205,13 @@ fn work<P: ProfilePlatform>(path: Option<PathBuf>, cache: Option<Arc<Mutex<Thumb
                     let (name, result) = crate::layouts::apply(crate::layouts::dir(P::state_dir()), cmd);
                     reply(Reply::Layout(window, name, result));
                 }
+                Job::SaveState(..) if Some(k) != newest_state => {}
+                Job::Flush(done) => {
+                    let _ = done.send(());
+                }
                 Job::SaveState(path, saved) => {
                     if let Err(e) = crate::state::save_to(&path, &saved) {
+                        tracing::warn!("cannot save window state: {e}");
                         reply(Reply::SaveFailed(e.to_string()));
                     }
                 }
@@ -297,8 +305,8 @@ fn work<P: ProfilePlatform>(path: Option<PathBuf>, cache: Option<Arc<Mutex<Thumb
                 }
                 Job::ResolveLink(id, open) => reply(Reply::ResolvedLink(id, crate::system_link::resolve(&open))),
                 Job::SystemChanges(action) => {
-                    if integrate.is_some() {
-                        reply(Reply::SystemChanges(crate::system_changes::run::<P>(action)));
+                    if let Some(integrate) = integrate {
+                        reply(Reply::SystemChanges(crate::system_changes::run::<P>(action, integrate)));
                     } else {
                         use crate::system_changes::Action;
                         let notify = matches!(action, Action::Undo | Action::Autostart { startup: false, .. } | Action::Protocol { startup: false, .. } | Action::RegisterArchive { startup: false });
@@ -341,10 +349,10 @@ impl Settings {
             .spawn(move || {
                 let _ = tx.send(Reply::System { os: P::os_version(), dates: P::date_patterns(), missing: P::missing_tools() });
                 wake();
-                if integrate.is_some() {
+                if let Some(_integrate) = integrate {
                     P::tidy_integration();
                     #[cfg(windows)]
-                    let _ = tx.send(Reply::SystemChanges(crate::system_changes::run::<P>(crate::system_changes::Action::RegisterArchive { startup: true })));
+                    let _ = tx.send(Reply::SystemChanges(crate::system_changes::run::<P>(crate::system_changes::Action::RegisterArchive { startup: true }, _integrate)));
                     wake();
                 }
                 work::<P>(path, cache, integrate, first, rx, tx, wake)
@@ -413,6 +421,12 @@ impl Settings {
         if doc.broken || !doc.bad.is_empty() || doc.values.len() < SETTINGS.len() {
             self.save();
         }
+    }
+
+    pub fn flush(&self, limit: Duration) {
+        let (done, flushed) = crossbeam_channel::bounded(1);
+        self.send(Job::Flush(done));
+        let _ = flushed.recv_timeout(limit);
     }
 
     pub fn finish(&mut self) {

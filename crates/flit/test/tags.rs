@@ -445,3 +445,24 @@ fn failed_tag_publication_rolls_back_and_a_retry_persists() {
     assert!(b.apply(request).changed);
     assert_eq!(book(Some(f.0.clone())).store, b.store);
 }
+
+#[test]
+fn waiting_for_tags_returns_only_after_queued_changes_are_on_disk() {
+    fn slow_key(path: &FsPath) -> Option<FileKey> {
+        std::thread::sleep(Duration::from_millis(100));
+        Some(FileKey { volume: 3, id: path.display().bytes().last()?.into() })
+    }
+    fn offline(keys: &[(FileKey, &FsPath)]) -> Vec<Resolved> {
+        keys.iter().map(|_| Resolved::Unavailable).collect()
+    }
+    let f = TempFile::new("wait-saved");
+    let worker = TagWorker::with_book(Book::load(Some(f.0.clone()), slow_key, offline), TagCell::default(), Arc::new(|| {})).unwrap();
+    for name in ["a", "b", "c"] {
+        worker.submit(None, TagRequest::Command { name: "Important".into(), items: vec![path(&format!(r"c:\{name}"))] });
+    }
+    worker.wait_saved(Duration::from_secs(20));
+    assert_eq!(Book::load(Some(f.0.clone()), slow_key, offline).store.files.len(), 3);
+    let started = Instant::now();
+    worker.wait_saved(Duration::from_secs(20));
+    assert!(started.elapsed() < Duration::from_secs(10));
+}

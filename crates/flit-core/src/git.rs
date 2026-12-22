@@ -75,6 +75,7 @@ pub struct GitInfo {
     pub sequence: Option<Sequence>,
     pub conflicts: usize,
     pub stashes: Arc<[Stash]>,
+    pub unavailable: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -1,7 +1,9 @@
 use crate::system_journal::{Group, Journal, Native};
+use crate::settings::Integrate;
 use flit_core::i18n::S;
 use flit_platform::{ProfilePlatform, SystemPlatform};
 use std::io;
+use std::path::Path;
 
 pub enum Action {
     Refresh,
@@ -19,6 +21,7 @@ pub struct Reply {
     pub disabled_autostart: bool,
     pub disabled_protocol: bool,
     pub disabled_portal: bool,
+    pub disabled_manager: bool,
     pub offer_archives: bool,
     pub archive_registered: bool,
 }
@@ -28,17 +31,22 @@ pub fn journal<P: ProfilePlatform>() -> io::Result<Journal> {
     Ok(Journal::new(&dir))
 }
 
-pub fn run<P: ProfilePlatform>(action: Action) -> Reply {
+pub fn run<P: ProfilePlatform>(action: Action, integrate: Integrate) -> Reply {
     let undone = matches!(action, Action::Undo);
     let archive_registered = matches!(action, Action::RegisterArchive { startup: false });
     let mut offer_archives = false;
+    let mut disabled_manager = false;
     let journal = match journal::<P>() {
         Ok(journal) => journal,
-        Err(error) => return Reply { changes: Err(error.to_string()), result: Err(error.to_string()), undone, disabled_autostart: false, disabled_protocol: false, disabled_portal: false, offer_archives, archive_registered },
+        Err(error) => return Reply { changes: Err(error.to_string()), result: Err(error.to_string()), undone, disabled_autostart: false, disabled_protocol: false, disabled_portal: false, disabled_manager, offer_archives, archive_registered },
     };
     let result = match action {
         Action::Refresh => Ok(()),
-        Action::Undo => undo_all(&journal),
+        Action::Undo => {
+            let undone = undo_all(undo_journal(&journal), integrate);
+            disabled_manager = undone.manager_released;
+            undone.result
+        }
         Action::Autostart { on: false, .. } => journal.undo(&Native, Some(Group::Autostart)),
         Action::Autostart { on: true, startup, background } => apply_autostart(&journal, startup, background),
         Action::RegisterArchive { startup } => apply_archive(&journal, startup, &mut offer_archives),
@@ -72,10 +80,34 @@ pub fn run<P: ProfilePlatform>(action: Action) -> Reply {
             })
             .collect()
     });
-    Reply { changes: changes.map_err(|e| e.to_string()), result: result.map_err(|e| e.to_string()), undone, disabled_autostart, disabled_protocol, disabled_portal, offer_archives, archive_registered }
+    Reply { changes: changes.map_err(|e| e.to_string()), result: result.map_err(|e| e.to_string()), undone, disabled_autostart, disabled_protocol, disabled_portal, disabled_manager, offer_archives, archive_registered }
 }
 
-fn undo_all(journal: &Journal) -> io::Result<()> {
+struct Undone {
+    result: io::Result<()>,
+    manager_released: bool,
+}
+
+fn undo_all(journaled: io::Result<()>, integrate: Integrate) -> Undone {
+    let manager = integrate(false).map_err(|e| io::Error::other(e.message));
+    let manager_released = manager.is_ok();
+    Undone { result: journaled.and(manager), manager_released }
+}
+
+fn turn_off_default_manager(path: &Path) -> io::Result<()> {
+    use flit_core::ui::settings::{parse, DEFAULT_MANAGER};
+    use serde_json::{Map, Value};
+    let Some(text) = crate::settings::read(path)? else { return Ok(()) };
+    let doc = parse(&text);
+    if doc.newer() || doc.value(DEFAULT_MANAGER) != Some(&flit_core::ui::Value::Bool(true)) {
+        return Ok(());
+    }
+    let mut values: Map<String, Value> = serde_json::from_str(text.trim_start_matches('\u{FEFF}'))?;
+    values.insert(DEFAULT_MANAGER.into(), Value::Bool(false));
+    crate::settings::write_atomic(path, &serde_json::to_vec_pretty(&values)?)
+}
+
+fn undo_journal(journal: &Journal) -> io::Result<()> {
     journal.undo(&Native, None)?;
     #[cfg(target_os = "linux")]
     if let Ok(path) = crate::portal_config::path() {
@@ -245,7 +277,10 @@ pub fn unregister<P: ProfilePlatform + SystemPlatform>() -> i32 {
     let ui = std::env::var("FLIT_LANG").unwrap_or_else(|_| P::ui_language());
     let lang = flit_core::i18n::Lang::from_code(&ui).unwrap_or_default();
     flit_core::i18n::set_lang(lang);
-    let result = journal::<P>().and_then(|journal| undo_all(&journal));
+    let Undone { mut result, manager_released } = undo_all(journal::<P>().and_then(|journal| undo_journal(&journal)), P::integrate);
+    if let Some(path) = crate::settings::file::<P>().filter(|_| manager_released) {
+        result = result.and(turn_off_default_manager(&path));
+    }
     #[cfg(windows)]
     notify_associations();
     match result {

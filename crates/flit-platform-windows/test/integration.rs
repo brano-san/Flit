@@ -174,3 +174,36 @@ fn registry_read_failures_are_distinct_from_missing_and_large_values() {
     assert!(read_value(HKEY::default(), &key, "").is_err());
     assert!(key_exists(HKEY::default(), &key).is_err());
 }
+
+#[test]
+fn turning_the_default_manager_off_leaves_a_manager_that_took_over_later() {
+    let sb = Sandbox::new("later");
+    let previous = "\"C:\\Previous\\fp.exe\" \"%1\"";
+    for class in ["Directory", "Drive"] {
+        sb.put(&format!(r"{class}\shell\open\command"), "", REG_SZ.0, &sz(previous));
+    }
+    set(&sb.0, true, EXE).unwrap();
+    let later = "\"C:\\Later\\manager.exe\" \"%1\"";
+    sb.put(r"Directory\shell\open\command", "", REG_SZ.0, &sz(later));
+    set(&sb.0, false, EXE).unwrap();
+    let text = |k: &str, n: &str| sb.get(k, n).map(|(_, d)| strings(&d).join(""));
+    assert_eq!(text(r"Directory\shell\open\command", ""), Some(later.into()));
+    assert_eq!(text(r"Directory\shell\open\command", "DelegateExecute"), Some(String::new()));
+    assert_eq!(text(r"Directory\shell", ""), Some("open".into()));
+    assert_eq!(text(r"Drive\shell\open\command", ""), Some(previous.into()), "an entry that is still ours is given back");
+    assert_eq!(text(r"Drive\shell", ""), None);
+    assert!(!exists(sb.0.hive, &sb.0.class("Folder")));
+    assert!(!exists(sb.0.hive, &sb.0.backup));
+}
+
+#[test]
+fn turning_the_default_manager_off_recognises_a_moved_flit_and_keeps_edited_values() {
+    let sb = Sandbox::new("moved");
+    set(&sb.0, true, r"C:\Old place\flit.exe").unwrap();
+    sb.put(r"Drive\shell", "", REG_SZ.0, &sz("explore"));
+    set(&sb.0, false, EXE).unwrap();
+    assert!(!exists(sb.0.hive, &sb.0.class("Folder")));
+    assert!(!exists(sb.0.hive, &sb.0.class("Directory")));
+    assert_eq!(sb.get(r"Drive\shell", "").map(|(_, d)| strings(&d).join("")), Some("explore".into()));
+    assert!(!exists(sb.0.hive, &sb.0.class(r"Drive\shell\open")));
+}

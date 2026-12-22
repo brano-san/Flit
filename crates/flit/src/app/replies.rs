@@ -1,16 +1,50 @@
 use super::*;
 use super::workers::Done;
+use flit_core::git::GitEvent;
 use flit_core::listing::DirStats;
 use flit_core::ui::{IconRequest, IconResult};
 use crate::places::{worth_keeping, Reply};
 
 type SizeBatch = (TabId, u64, Vec<(u32, DirStats)>);
 
-fn operation_window(event: &ProviderEvent, owner: Option<WindowId>, active: Option<WindowId>) -> Option<WindowId> {
+fn recipient(event: &ProviderEvent, owner: impl Fn(TabId) -> Option<WindowId>, active: Option<WindowId>) -> Option<WindowId> {
     match event {
         ProviderEvent::OpDone { tab: 0, id: 0, .. } => active,
-        ProviderEvent::OpDone { id: 0, .. } => owner.or(active),
-        _ => owner,
+        ProviderEvent::OpDone { tab, id: 0, .. } => owner(*tab).or(active),
+        ProviderEvent::Changes { tab, .. }
+        | ProviderEvent::Rescan { tab, .. }
+        | ProviderEvent::DirSize { tab, .. }
+        | ProviderEvent::DirSizeBatch { tab, .. }
+        | ProviderEvent::SizesSkipped { tab, .. }
+        | ProviderEvent::OpDone { tab, .. }
+        | ProviderEvent::OpProgress { tab, .. }
+        | ProviderEvent::OpNotice { tab, .. }
+        | ProviderEvent::OpConflict { tab, .. }
+        | ProviderEvent::OpConflicts { tab, .. }
+        | ProviderEvent::OpFailure { tab, .. }
+        | ProviderEvent::Untrashable { tab, .. }
+        | ProviderEvent::Navigate { tab, .. }
+        | ProviderEvent::NetworkConnected { tab, .. }
+        | ProviderEvent::SavedServerConnected { tab, .. }
+        | ProviderEvent::NetworkDiscovery { tab, .. }
+        | ProviderEvent::Reveal { tab, .. }
+        | ProviderEvent::Hashed { tab, .. }
+        | ProviderEvent::Measured { tab, .. }
+        | ProviderEvent::Status { tab, .. }
+        | ProviderEvent::Unwatched { tab, .. }
+        | ProviderEvent::Access { tab, .. }
+        | ProviderEvent::NotExecutable { tab, .. }
+        | ProviderEvent::WrongPassphrase { tab, .. }
+        | ProviderEvent::OpenAsk { tab, .. }
+        | ProviderEvent::MountAsk { tab, .. }
+        | ProviderEvent::MountAskDone { tab, .. }
+        | ProviderEvent::Denied { tab, .. } => owner(*tab),
+    }
+}
+
+fn deliver_git<'a>(mut apps: impl Iterator<Item = &'a mut App>, event: GitEvent) {
+    if let Some(app) = apps.find(|app| owns_tab(app, event.tab())) {
+        app.on_git(event);
     }
 }
 
@@ -62,30 +96,7 @@ impl<P: Platform> Handler<P> {
             ProviderEvent::Denied { error, .. } => tracing::warn!("{}", flit_core::redact::passwords(error)),
             _ => {}
         }
-        let target = match &ev {
-            ProviderEvent::NetworkDiscovery { tab, .. } => self.window_of_tab(*tab),
-            ProviderEvent::Changes { tab, .. } | ProviderEvent::Rescan { tab, .. } | ProviderEvent::DirSize { tab, .. } | ProviderEvent::DirSizeBatch { tab, .. } | ProviderEvent::SizesSkipped { tab, .. } => self.window_of_tab(*tab),
-            ProviderEvent::OpDone { tab, .. } | ProviderEvent::Untrashable { tab, .. } | ProviderEvent::Denied { tab, .. } => operation_window(&ev, self.window_of_tab(*tab), self.active),
-            ProviderEvent::Navigate { tab, .. }
-            | ProviderEvent::SavedServerConnected { tab, .. }
-            | ProviderEvent::WrongPassphrase { tab, .. }
-            | ProviderEvent::NetworkConnected { tab, .. }
-            | ProviderEvent::Reveal { tab, .. }
-            | ProviderEvent::OpProgress { tab, .. }
-            | ProviderEvent::OpConflict { tab, .. }
-            | ProviderEvent::OpConflicts { tab, .. }
-            | ProviderEvent::OpFailure { tab, .. }
-            | ProviderEvent::Hashed { tab, .. }
-            | ProviderEvent::Measured { tab, .. }
-            | ProviderEvent::Status { tab, .. }
-            | ProviderEvent::OpNotice { tab, .. }
-            | ProviderEvent::Access { tab, .. }
-            | ProviderEvent::NotExecutable { tab, .. }
-            | ProviderEvent::OpenAsk { tab, .. }
-            | ProviderEvent::Unwatched { tab, .. }
-            | ProviderEvent::MountAsk { tab, .. }
-            | ProviderEvent::MountAskDone { tab, .. } => self.window_of_tab(*tab),
-        };
+        let target = recipient(&ev, |tab| self.window_of_tab(tab), self.active);
         if let Some(st) = target.and_then(|id| self.windows.get_mut(&id)) {
             st.app.on_provider_event(ev, now);
         }
@@ -144,10 +155,7 @@ impl<P: Platform> Handler<P> {
             }
         }
         while let Ok(ev) = self.git.events.try_recv() {
-            let target = self.apps_mut().find(|app| owns_tab(app, ev.tab()));
-            if let Some(app) = target {
-                app.on_git(ev);
-            }
+            deliver_git(self.apps_mut(), ev);
         }
         while let Ok((window, ev)) = self.search.events.try_recv() {
             self.with_window(window, |st| st.app.on_search_event(ev, now));
@@ -159,6 +167,7 @@ impl<P: Platform> Handler<P> {
             }
             self.saved.nav.pinned = list;
             self.sync_tray();
+            self.save_state();
         }
         for reply in self.places.poll() {
             match reply {

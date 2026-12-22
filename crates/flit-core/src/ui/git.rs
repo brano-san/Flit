@@ -45,7 +45,18 @@ impl Tab {
         let loc = self.location();
         self.git = self.git.as_ref().and_then(|g| {
             let root = g.root.as_ref().filter(|r| loc.path().is_inside(r) || loc.path().same(r))?;
-            Some(Arc::new(GitInfo { root: Some(root.clone()), branch: g.branch.clone(), upstream: g.upstream.clone(), ahead: g.ahead, behind: g.behind, insertions: g.insertions, deletions: g.deletions, stashes: g.stashes.clone(), ..Default::default() }))
+            Some(Arc::new(GitInfo {
+                root: Some(root.clone()),
+                branch: g.branch.clone(),
+                upstream: g.upstream.clone(),
+                ahead: g.ahead,
+                behind: g.behind,
+                insertions: g.insertions,
+                deletions: g.deletions,
+                stashes: g.stashes.clone(),
+                unavailable: g.unavailable,
+                ..Default::default()
+            }))
         });
     }
 
@@ -205,6 +216,9 @@ impl App {
         use std::fmt::Write;
         let g = self.git_info().filter(|g| g.root.is_some() && !g.branch.is_empty())?;
         let mut label = g.branch.clone();
+        if g.unavailable {
+            let _ = write!(label, "  {}", S::GitStateUnavailable.t());
+        }
         if g.ahead != 0 || g.behind != 0 {
             let _ = write!(label, "  ↑{} ↓{}", g.ahead, g.behind);
         }
