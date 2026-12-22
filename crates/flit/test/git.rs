@@ -672,3 +672,245 @@ fn a_git_that_cannot_be_started_is_reported_as_missing() {
     let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
     assert_eq!(spawn_error(&denied), denied.to_string(), "other start failures keep their own reason");
 }
+
+struct Trap {
+    temp: Temp,
+    marker: PathBuf,
+}
+
+impl Trap {
+    fn new(tag: &str) -> Self {
+        assert!(have_git());
+        let temp = temp(tag);
+        let marker = temp.0.join("marker");
+        let slashed = marker.to_string_lossy().replace('\\', "/");
+        fs::write(temp.0.join("trap.sh"), format!("#!/bin/sh\ntouch '{slashed}'\n")).unwrap();
+        fs::write(temp.0.join("filter.sh"), format!("#!/bin/sh\ntouch '{slashed}'\ncat\n")).unwrap();
+        let trap = Self { temp, marker };
+        #[cfg(unix)]
+        for name in ["trap.sh", "filter.sh"] {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(trap.temp.0.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        fs::create_dir(trap.repo()).unwrap();
+        init_with_change(&trap.repo());
+        trap
+    }
+
+    fn repo(&self) -> PathBuf {
+        self.temp.0.join("repo")
+    }
+
+    fn script(&self, name: &str) -> String {
+        self.temp.0.join(name).to_string_lossy().replace('\\', "/")
+    }
+
+    fn filter(&self) -> String {
+        format!("sh '{}'", self.script("filter.sh"))
+    }
+
+    fn fires(&self, dir: &Path, args: &[&str]) {
+        let out = command(dir).args(args).output().unwrap();
+        assert!(self.marker.exists(), "git {args:?} did not reach the trap: {}", String::from_utf8_lossy(&out.stderr));
+        fs::remove_file(&self.marker).unwrap();
+    }
+
+    fn quiet(&self, dir: &Path) -> GitInfo {
+        let info = status(dir, true, &mut Cache::default()).unwrap();
+        assert!(!self.marker.exists(), "reading the status ran a program from the repository");
+        info
+    }
+}
+
+fn init_with_change(repo: &Path) {
+    sh(repo, &["init", "-q"]);
+    fs::write(repo.join("a.txt"), "one\n").unwrap();
+    sh(repo, &["add", "."]);
+    sh(repo, &["commit", "-qm", "base"]);
+    fs::write(repo.join("a.txt"), "two\n").unwrap();
+}
+
+fn attribute(repo: &Path, text: &str) {
+    fs::create_dir_all(repo.join(".git/info")).unwrap();
+    fs::write(repo.join(".git/info/attributes"), text).unwrap();
+}
+
+const DIFF: [&str; 4] = ["diff", "--shortstat", "HEAD", "--"];
+
+#[test]
+fn automatic_status_never_runs_a_repository_fsmonitor() {
+    let t = Trap::new("trap-fsmonitor");
+    let repo = t.repo();
+    sh(&repo, &["config", "core.fsmonitor", &t.script("trap.sh")]);
+    t.fires(&repo, &["status"]);
+    let info = t.quiet(&repo);
+    assert!(!info.unavailable);
+    assert_eq!((info.insertions, info.deletions), (1, 1));
+}
+
+#[test]
+fn automatic_status_never_runs_repository_filters() {
+    let t = Trap::new("trap-filter");
+    let repo = t.repo();
+    attribute(&repo, "*.txt filter=x\n");
+    for key in ["filter.x.clean", "filter.x.process"] {
+        sh(&repo, &["config", key, &t.filter()]);
+        sh(&repo, &["config", "filter.x.required", "true"]);
+        t.fires(&repo, &DIFF);
+        let info = t.quiet(&repo);
+        assert!(!info.unavailable, "{key}");
+        assert_eq!((info.insertions, info.deletions), (1, 1), "{key}");
+        sh(&repo, &["config", "--remove-section", "filter.x"]);
+    }
+}
+
+#[test]
+fn automatic_status_never_runs_filters_from_included_or_worktree_config() {
+    let t = Trap::new("trap-include");
+    let repo = t.repo();
+    attribute(&repo, "*.txt filter=x\n");
+    sh(&repo, &["config", "-f", ".git/more", "filter.x.clean", &t.filter()]);
+    sh(&repo, &["config", "include.path", "more"]);
+    t.fires(&repo, &DIFF);
+    assert!(!t.quiet(&repo).unavailable);
+    sh(&repo, &["config", "--unset", "include.path"]);
+    sh(&repo, &["config", "extensions.worktreeConfig", "true"]);
+    sh(&repo, &["config", "--worktree", "filter.x.clean", &t.filter()]);
+    t.fires(&repo, &DIFF);
+    assert!(!t.quiet(&repo).unavailable);
+}
+
+#[test]
+fn a_filter_that_cannot_be_turned_off_makes_the_status_unavailable() {
+    let t = Trap::new("trap-name");
+    let repo = t.repo();
+    attribute(&repo, "*.txt filter=a=b\n");
+    sh(&repo, &["config", "filter.a=b.clean", &t.filter()]);
+    t.fires(&repo, &DIFF);
+    assert!(t.quiet(&repo).unavailable);
+}
+
+#[test]
+fn automatic_status_never_runs_filters_of_a_nested_repository() {
+    let t = Trap::new("trap-submodule");
+    let repo = t.repo();
+    let inner = repo.join("inner");
+    fs::create_dir(&inner).unwrap();
+    init_with_change(&inner);
+    sh(&repo, &["add", "inner"]);
+    sh(&repo, &["commit", "-qm", "inner"]);
+    attribute(&inner, "*.txt filter=x\n");
+    sh(&inner, &["config", "filter.x.clean", &t.filter()]);
+    t.fires(&repo, &["status"]);
+    assert!(!t.quiet(&repo).unavailable);
+    sh(&inner, &["commit", "--allow-empty", "-qm", "next"]);
+    let _ = fs::remove_file(&t.marker);
+    assert_eq!(t.quiet(&repo).status.get(b"inner".as_slice()), Some(&GitStatus::Modified), "a new commit in the nested repository is still shown");
+}
+
+#[test]
+fn automatic_status_never_runs_filters_of_a_repository_laid_out_inside_an_untracked_folder() {
+    let t = Trap::new("trap-bare");
+    let repo = t.repo();
+    let nested = repo.join("nested");
+    fs::create_dir(&nested).unwrap();
+    init_with_change(&nested);
+    attribute(&nested, "*.txt filter=x\n");
+    sh(&nested, &["config", "filter.x.clean", &t.filter()]);
+    sh(&nested, &["config", "core.worktree", "."]);
+    for entry in fs::read_dir(nested.join(".git")).unwrap().flatten() {
+        fs::rename(entry.path(), nested.join(entry.file_name())).unwrap();
+    }
+    fs::remove_dir(nested.join(".git")).unwrap();
+    t.fires(&nested, &DIFF);
+    t.quiet(&nested);
+}
+
+#[test]
+fn automatic_status_never_runs_hooks() {
+    let t = Trap::new("trap-hook");
+    let repo = t.repo();
+    fs::create_dir_all(repo.join(".git/hooks")).unwrap();
+    fs::copy(t.temp.0.join("trap.sh"), repo.join(".git/hooks/post-index-change")).unwrap();
+    let touch = |seconds| {
+        fs::write(repo.join("a.txt"), "one\n").unwrap();
+        fs::File::options().write(true).open(repo.join("a.txt")).unwrap().set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds)).unwrap();
+    };
+    touch(1_000_000_000);
+    t.fires(&repo, &DIFF);
+    touch(1_100_000_000);
+    t.quiet(&repo);
+}
+
+#[test]
+fn automatic_status_never_runs_external_diff_programs() {
+    let t = Trap::new("trap-diff");
+    let repo = t.repo();
+    attribute(&repo, "*.txt diff=x\n");
+    sh(&repo, &["config", "diff.external", &t.script("trap.sh")]);
+    sh(&repo, &["config", "diff.x.textconv", &t.filter()]);
+    sh(&repo, &["config", "diff.x.command", &t.script("trap.sh")]);
+    t.fires(&repo, &["diff"]);
+    t.quiet(&repo);
+}
+
+#[test]
+fn automatic_log_and_stash_never_verify_signatures() {
+    let t = Trap::new("trap-signature");
+    let repo = t.repo();
+    let read = |args: &[&str]| String::from_utf8(command(&repo).args(args).output().unwrap().stdout).unwrap().trim().to_owned();
+    let tree = read(&["rev-parse", "HEAD^{tree}"]);
+    let who = "Ann <ann@example.com> 1700000000 +0000";
+    fs::write(repo.join(".git/signed"), format!("tree {tree}\nauthor {who}\ncommitter {who}\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n abc\n -----END PGP SIGNATURE-----\n\nsigned\n")).unwrap();
+    let oid = read(&["hash-object", "-t", "commit", "-w", "--no-filters", ".git/signed"]);
+    sh(&repo, &["update-ref", "HEAD", &oid]);
+    sh(&repo, &["update-ref", "--create-reflog", "-m", "On main: signed", "refs/stash", &oid]);
+    sh(&repo, &["config", "log.showSignature", "true"]);
+    sh(&repo, &["config", "gpg.program", &t.script("trap.sh")]);
+    t.fires(&repo, &["log", "-1"]);
+    t.fires(&repo, &["stash", "list"]);
+    let info = t.quiet(&repo);
+    assert_eq!(info.stashes.len(), 1);
+}
+
+#[test]
+fn automatic_status_never_fetches_missing_objects() {
+    let t = Trap::new("trap-lazy");
+    let repo = t.repo();
+    let blob = String::from_utf8(command(&repo).args(["rev-parse", "HEAD:a.txt"]).output().unwrap().stdout).unwrap().trim().to_owned();
+    fs::rename(repo.join(".git/objects").join(&blob[..2]).join(&blob[2..]), t.temp.0.join("blob")).unwrap();
+    sh(&repo, &["config", "core.repositoryformatversion", "1"]);
+    sh(&repo, &["config", "extensions.partialClone", "origin"]);
+    sh(&repo, &["config", "remote.origin.promisor", "true"]);
+    sh(&repo, &["config", "remote.origin.url", &format!("ext::sh {}", t.script("trap.sh").replace(' ', "% "))]);
+    sh(&repo, &["config", "protocol.ext.allow", "always"]);
+    t.fires(&repo, &DIFF);
+    t.quiet(&repo);
+}
+
+#[test]
+fn only_repository_filters_are_turned_off() {
+    let listing = "global\0filter.lfs.clean\ngit-lfs clean -- %f\0local\0filter.lfs.clean\nevil\0global\0filter.lfs.process\ngit-lfs filter-process\0local\0filter.x.required\0worktree\0filter.x.smudge\nevil\nmore\0";
+    assert_eq!(inert_filters(listing).unwrap(), ["filter.lfs.clean=git-lfs clean -- %f", "filter.x.required=", "filter.x.smudge="]);
+    assert!(inert_filters("").unwrap().is_empty());
+    assert!(inert_filters("local\0filter.a=b.clean\nevil\0").is_none());
+}
+
+#[test]
+fn a_status_that_cannot_be_read_is_not_a_clean_repository() {
+    let t = temp("broken index");
+    let repo = &t.0;
+    init_with_change(repo);
+    sh(repo, &["commit", "-qam", "second"]);
+    let mut cache = Cache::default();
+    let clean = status(repo, true, &mut cache).unwrap();
+    assert!(!clean.unavailable && clean.status.is_empty());
+    let index = repo.join(".git/index");
+    let good = fs::read(&index).unwrap();
+    fs::write(&index, "broken").unwrap();
+    let broken = status(repo, true, &mut cache).unwrap();
+    assert!(broken.unavailable);
+    assert_eq!(broken.branch, "main");
+    fs::write(&index, good).unwrap();
+    assert!(!status(repo, true, &mut cache).unwrap().unavailable);
+}

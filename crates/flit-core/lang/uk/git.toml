@@ -53,6 +53,7 @@ deleted = "Видалено"
 renamed = "Перейменовано"
 untracked = "Не відстежується"
 conflict = "Конфлікт"
+unavailable = "стан недоступний"
 
 [op]
 syncing = "Синхронізація…"

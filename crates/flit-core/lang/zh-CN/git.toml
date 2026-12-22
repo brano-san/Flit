@@ -53,6 +53,7 @@ deleted = "已删除"
 renamed = "已重命名"
 untracked = "未跟踪"
 conflict = "冲突"
+unavailable = "状态不可用"
 
 [op]
 syncing = "正在同步…"

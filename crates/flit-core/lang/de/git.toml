@@ -53,6 +53,7 @@ deleted = "Gelöscht"
 renamed = "Umbenannt"
 untracked = "Nicht verfolgt"
 conflict = "Konflikt"
+unavailable = "Status nicht verfügbar"
 
 [op]
 syncing = "Synchronisierung läuft…"
