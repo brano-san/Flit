@@ -30,7 +30,7 @@ impl App {
         g.dl.rect(r.pane, t.bg);
         let hot = matches!(self.hover, Hit::Preview(PaneHit::Split)) || matches!(self.drag, Drag::Preview { hit: PaneHit::Split, .. });
         let line = if self.right_side() { Rect::new(r.pane.x, r.pane.y, 1.0, r.pane.h) } else { Rect::new(r.pane.x, r.pane.y, r.pane.w, 1.0) };
-        let now = self.clock();
+        let now = self.last_frame.unwrap_or_else(Instant::now);
         let p = &mut self.preview;
         let waiting =
             matches!(p.content, Content::Loading) || !p.facts_ready && p.facts_gen == p.gen && matches!(p.content, Content::Basic(None | Some(Note::Message(_))) | Content::Handler) || matches!(p.content, Content::Media { .. }) && p.image.is_none() && !p.host.ready;

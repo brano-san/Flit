@@ -1,3 +1,4 @@
+use crate::skip::skip;
 use super::*;
 use crate::temp::Temp;
 use flit_core::provider::{Failure, OpCtl, Recover};
@@ -430,7 +431,7 @@ fn copies_and_moves_to_another_device_ask_when_the_free_space_is_short() {
     let shm = Path::new("/dev/shm");
     let far = std::fs::metadata(shm).is_ok_and(|m| m.dev() != std::fs::metadata(t.path()).unwrap().dev());
     if !far {
-        return eprintln!("skipped: /dev/shm is not another device");
+        return skip("/dev/shm is not another device");
     }
     let other = shm.join(format!("flit-test-room-{}", std::process::id()));
     std::fs::create_dir_all(&other).unwrap();
@@ -692,7 +693,7 @@ fn bench_copy_a_thousand_small_files_and_one_large_file_against_cp() {
 #[test]
 fn a_failing_item_asks_and_retry_skip_and_skip_all_work() {
     if unsafe { libc::geteuid() } == 0 {
-        return;
+        return skip("root ignores folder permissions");
     }
     let t = Temp::new("ops-fail");
     let src = t.path().join("src");

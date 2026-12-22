@@ -1,3 +1,4 @@
+use crate::skip::skip;
 use super::*;
 use crate::temp::Temp;
 
@@ -122,7 +123,7 @@ fn as_root() -> bool {
 fn emptying_the_trash_removes_folders_with_read_only_subfolders() {
     use std::os::unix::fs::PermissionsExt;
     if as_root() {
-        return;
+        return skip("root ignores folder permissions");
     }
     let t = Temp::new("trash-readonly");
     let trash = home(&t);
@@ -146,7 +147,7 @@ fn emptying_the_trash_removes_folders_with_read_only_subfolders() {
 fn forcing_a_delete_never_follows_links_out_of_the_trash() {
     use std::os::unix::fs::PermissionsExt;
     if as_root() {
-        return;
+        return skip("root ignores folder permissions");
     }
     let t = Temp::new("trash-links");
     let trash = home(&t);
@@ -187,7 +188,7 @@ fn a_staged_duplicate_records_its_original_path_for_restore() {
 fn emptying_can_read_a_trashed_private_directory_without_read_permission() {
     use std::os::unix::fs::PermissionsExt;
     if as_root() {
-        return;
+        return skip("root ignores folder permissions");
     }
     let t = Temp::new("trash-unreadable");
     let trash = home(&t);

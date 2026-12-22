@@ -1,6 +1,5 @@
 placeholder = "Choisir une option…"
 descriptions = "Afficher les descriptions"
-restart = "Redémarrage nécessaire"
 no_match = "Aucune option correspondante."
 
 [group]

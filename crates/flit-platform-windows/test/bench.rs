@@ -462,12 +462,13 @@ fn within<S>(over: &mut Vec<String>, label: &str, budget_ms: f64, runs: usize, m
         }
     }
     eprintln!("BUDGET {label:<44} median {median:>9.3} ms   budget {budget_ms} ms");
-    if median > budget_ms && std::env::var_os("CI").is_none() {
+    if median > budget_ms {
         over.push(format!("{label}: {median:.3} ms > {budget_ms} ms"));
     }
 }
 
 #[test]
+#[ignore = "times disk operations, run it alone in a release profile"]
 fn everyday_disk_operations_stay_within_their_budgets() {
     let d = Dir::temp("budget");
     let mut sh = ShellCom::new().unwrap();

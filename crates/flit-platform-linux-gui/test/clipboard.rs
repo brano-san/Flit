@@ -1,3 +1,4 @@
+use crate::skip::skip;
 use super::*;
 use x11rb::protocol::xproto::Window;
 
@@ -61,10 +62,9 @@ fn fetch(conn: &XCBConnection, window: Window, clipboard: Atom, target: Atom) ->
 #[test]
 fn an_x11_clipboard_owner_answers_every_format_until_it_is_replaced() {
     if std::env::var_os("DISPLAY").is_none() {
-        eprintln!("no X server, skipped");
-        return;
+        return skip("no X server");
     }
-    let Ok((conn, screen)) = XCBConnection::connect(None) else { return };
+    let (conn, screen) = XCBConnection::connect(None).unwrap();
     let root = conn.setup().roots[screen].root;
     let window = conn.generate_id().unwrap();
     conn.create_window(0, window, root, 0, 0, 1, 1, 0, WindowClass::INPUT_ONLY, 0, &CreateWindowAux::new()).unwrap();
@@ -110,8 +110,7 @@ fn only_plain_text_types_count_as_text_to_paste_into_a_field() {
 #[test]
 fn the_x11_text_watch_follows_each_new_owner_of_the_selection() {
     if std::env::var_os("DISPLAY").is_none() {
-        eprintln!("no X server, skipped");
-        return;
+        return skip("no X server");
     }
     let (tx, rx) = crossbeam_channel::unbounded();
     let selection = format!("FLIT_TEST_TEXT_{}", std::process::id());

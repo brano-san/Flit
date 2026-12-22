@@ -39,6 +39,24 @@ fn every_linux_package_ships_the_service_binary_and_both_units() {
 }
 
 #[test]
+fn deb_and_rpm_ship_every_icon_size_and_the_file_manager_service_sample() {
+    let manifest = repo("crates/flit/Cargo.toml");
+    let ships = |source: &str, dir: &str| {
+        let name = source.rsplit('/').next().unwrap();
+        assert!(manifest.contains(&format!("[\"../../{source}\", \"usr/share/{dir}/\", \"644\"]")), "deb lacks {source}");
+        assert!(manifest.contains(&format!("{{ source = \"../../{source}\", dest = \"/usr/share/{dir}/{name}\", mode = \"644\" }}")), "rpm lacks {source}");
+    };
+    let icons = format!("{}/../../assets/icon/hicolor", env!("CARGO_MANIFEST_DIR"));
+    for size in std::fs::read_dir(icons).unwrap() {
+        let size = size.unwrap().file_name().into_string().unwrap();
+        let file = if size == "scalable" { "flit.svg" } else { "flit.png" };
+        ships(&format!("assets/icon/hicolor/{size}/apps/{file}"), &format!("icons/hicolor/{size}/apps"));
+    }
+    ships("assets/org.freedesktop.FileManager1.service", "flit/dbus");
+    assert!(lines(&repo("assets/org.freedesktop.FileManager1.service")).contains(&"Exec=/usr/bin/flit --dbus-activated"));
+}
+
+#[test]
 fn the_service_hardening_never_needs_user_namespaces() {
     let unit = repo("assets/flit-indexd.service");
     let l = lines(&unit);

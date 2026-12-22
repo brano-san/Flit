@@ -190,16 +190,11 @@ impl App {
                     }
                     g.dl.rect(Rect::new(r.x + s(PAD), r.bottom() - 1.0, (r.w - 2.0 * s(PAD)).max(0.0), 1.0), t.separator);
                     let tx = r.x + s(PAD) + s(indent(*i));
-                    let restart = RESTART.contains(&set.id);
                     let text_w = label_w(*i, r, s);
                     let tm = title_marks(&query, set.title.t());
                     Paint::new(g, t, sc).marked((tx, mid(r, mf)), set.title.t(), &tm, font, (t.text, t.accent), text_w);
                     if describe && (g.measure(&self.setting_help(line), small) > ui.hints.w - 2.0 * s(PAD) || g.measure(set.title.t(), font) > text_w) {
                         cut.push((k, Rect::new(tx, r.y, text_w, r.h)));
-                    }
-                    if restart {
-                        let c = control_rect(r, s);
-                        centered(g, Rect::new(c.x - s(24.0), r.y, s(20.0), r.h), G_RESTART, icons, t.text_dim);
                     }
                     let value = self.setting_value_text(*i);
                     match (set.kind, set.displayed(self)) {

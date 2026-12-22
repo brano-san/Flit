@@ -1,3 +1,4 @@
+use crate::skip::skip;
 use super::*;
 use flit_core::render::Rect;
 use std::io::{BufRead, BufReader, Write};
@@ -22,7 +23,7 @@ fn button_layout_signals_preserve_empty_strings_and_ignore_other_settings() {
 #[test]
 fn button_layout_changes_arrive_from_a_private_portal_bus_including_no_buttons() {
     if !tool("dbus-daemon") || !tool("dbus-send") {
-        return;
+        return skip("dbus-daemon or dbus-send is missing");
     }
     let mut daemon = Command::new("dbus-daemon").args(["--session", "--nofork", "--print-address=1"]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
     let mut address = String::new();
@@ -60,7 +61,7 @@ fn button_layout_changes_arrive_from_a_private_portal_bus_including_no_buttons()
 #[test]
 fn the_private_settings_read_reply_unwraps_both_variants_and_preserves_empty() {
     if !tool("dbus-daemon") {
-        return;
+        return skip("dbus-daemon is missing");
     }
     let mut daemon = Command::new("dbus-daemon").args(["--session", "--nofork", "--print-address=1"]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
     let mut address = String::new();
@@ -286,13 +287,11 @@ fn wait(what: &str, mut ready: impl FnMut() -> bool) {
 #[test]
 fn a_real_atspi_client_walks_invokes_and_hears_focus() {
     if !tool("dbus-daemon") || !tool("gdbus") || !std::path::Path::new("/usr/libexec/at-spi-bus-launcher").exists() {
-        eprintln!("skipped: dbus-daemon, gdbus or at-spi2-core is missing");
-        return;
+        return skip("dbus-daemon, gdbus or at-spi2-core is missing");
     }
     let probe = Command::new("python3").args(["-c", "import gi; gi.require_version('Atspi', '2.0'); from gi.repository import Atspi"]).status();
     if !probe.is_ok_and(|s| s.success()) {
-        eprintln!("skipped: python3-gi with Atspi 2.0 is missing");
-        return;
+        return skip("python3-gi with Atspi 2.0 is missing");
     }
     let mut daemon = Command::new("dbus-daemon").args(["--session", "--nofork", "--print-address=1"]).env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY").env("GSETTINGS_BACKEND", "memory").stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
     let mut address = String::new();
@@ -366,8 +365,7 @@ fn only_the_appearance_color_scheme_setting_counts() {
 #[test]
 fn the_portal_setting_changed_signal_switches_the_theme_live() {
     if !tool("dbus-daemon") || !tool("dbus-send") {
-        eprintln!("skipped: dbus-daemon or dbus-send is missing");
-        return;
+        return skip("dbus-daemon or dbus-send is missing");
     }
     let mut daemon = Command::new("dbus-daemon").args(["--session", "--nofork", "--print-address=1"]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
     let mut address = String::new();
@@ -409,8 +407,7 @@ fn only_the_gnome_mouse_double_click_setting_counts() {
 #[test]
 fn a_changed_gnome_double_click_time_is_heard_live_and_other_settings_are_not() {
     if !tool("dbus-daemon") || !tool("dbus-send") {
-        eprintln!("skipped: dbus-daemon or dbus-send is missing");
-        return;
+        return skip("dbus-daemon or dbus-send is missing");
     }
     let mut daemon = Command::new("dbus-daemon").args(["--session", "--nofork", "--print-address=1"]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
     let mut address = String::new();
@@ -494,7 +491,7 @@ fn font_rendering_changes_of_gnome_are_heard() {
 #[test]
 fn unix_fds_keep_their_argument_position_without_becoming_integers() {
     use std::os::fd::AsRawFd;
-    let Some(api) = dbus::load() else { return };
+    let Some(api) = dbus::load() else { return skip("libdbus is missing") };
     let file = std::fs::File::open("/dev/null").unwrap();
     let decoded = unsafe {
         let msg = (api.new_signal)(c"/test".as_ptr(), c"org.flit.Test".as_ptr(), c"Changed".as_ptr());

@@ -33,6 +33,20 @@ fn unix(p: &[u8]) -> FsPath {
 }
 
 #[test]
+fn replacement_backups_must_lie_in_a_trash_and_replace_a_target_of_the_operation() {
+    let op = FileOp::Copy { items: vec![unix(b"/src/a")], dest: unix(b"/out") };
+    let reported = |target: &str, backup: Option<&str>| check_replacements(&op, &[(unix(target.as_bytes()), backup.map(|p| FsPath::parse(p).unwrap()))]).is_ok();
+    assert!(reported("/out/a", Some("/t/files/a")));
+    assert!(reported("/out/a", None));
+    for backup in ["/etc/a", "/t/files", "/t/files/a/inner", r"C:\t\files\a"] {
+        assert!(!reported("/out/a", Some(backup)), "{backup}");
+    }
+    assert!(!reported("/etc/a", Some("/t/files/a")));
+    assert!(!reported("/src/a", None));
+    assert!(check_replacements(&FileOp::Trash(vec![unix(b"/src/a")]), &[]).is_err());
+}
+
+#[test]
 fn roundtrip_every_message() {
     let target = unix(b"/tmp/target");
     let replay = Replay { steps: vec![FileOp::Trash(vec![target.clone()])], checks: vec![(target, Some(flit_core::undo::Stamp { size: 1, modified: -10, device: 2, file: 3, access: None }))], recheck_tree: false, captured_ns: Some(1_234_567_890_123_456_789) };

@@ -1,3 +1,4 @@
+use crate::skip::skip;
 use super::*;
 use crate::temp::Temp;
 use std::os::unix::fs::PermissionsExt;
@@ -76,7 +77,7 @@ fn a_thumbnailer_writes_a_png_that_is_read_back_fitted_and_removed() {
 
 #[test]
 fn the_installed_gdk_pixbuf_thumbnailer_draws_a_bmp() {
-    let Some(program) = crate::shell::on_path(std::ffi::OsStr::new("gdk-pixbuf-thumbnailer")) else { return };
+    let Some(program) = crate::shell::on_path(std::ffi::OsStr::new("gdk-pixbuf-thumbnailer")) else { return skip("gdk-pixbuf-thumbnailer is missing") };
     let t = Temp::new("thumbnailer-bmp");
     let src = t.path().join("p.bmp");
     let (w, h) = (64u32, 32u32);

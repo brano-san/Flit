@@ -1,3 +1,4 @@
+use crate::skip::skip;
 use super::*;
 use crate::temp::Temp;
 use flit_core::provider::{OpCtl, Resolve, Template};
@@ -50,7 +51,7 @@ fn unlock(dir: &Path) {
 #[test]
 fn operations_that_write_into_folders_the_user_cannot_change_ask_for_root_first() {
     if is_root() {
-        return;
+        return skip("root is never asked to elevate");
     }
     let t = Temp::new("elevate-need");
     let dir = locked(&t);
@@ -92,7 +93,7 @@ fn only_permission_failures_are_retried_and_finished_deletions_are_not_repeated(
 #[test]
 fn a_permission_failure_in_the_engine_carries_the_access_code() {
     if is_root() {
-        return;
+        return skip("root is never asked to elevate");
     }
     let t = Temp::new("elevate-code");
     let dir = locked(&t);
@@ -137,7 +138,7 @@ fn the_helper_runs_the_operation_and_asks_back_about_conflicts() {
 #[test]
 fn permission_changes_ask_for_root_only_for_items_of_other_users_or_foreign_owners() {
     if is_root() {
-        return;
+        return skip("root is never asked to elevate");
     }
     let t = Temp::new("elevate-access");
     let mine = fs_path(&t.file("mine", 1));
@@ -318,8 +319,8 @@ fn only_root_owned_files_in_root_owned_folders_nobody_else_can_write_are_trusted
 
 #[test]
 fn the_one_off_elevation_refuses_a_flit_of_the_user_and_an_untrusted_setfacl() {
-    if unsafe { libc::geteuid() } == 0 {
-        return;
+    if is_root() {
+        return skip("root is never asked to elevate");
     }
     let t = Temp::new("one-off-user-flit");
     fake_pkexec(&t, "touch \"$(dirname \"$0\")/ran\"; exit 0");

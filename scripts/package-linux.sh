@@ -20,10 +20,17 @@ cp "$root/assets/org.freedesktop.FileManager1.service" "$root/assets/org.freedes
 cp "$root/assets/flit.portal" "$stage/share/xdg-desktop-portal/portals/"
 cp "$root/assets/flit-indexd.service" "$root/assets/flit-indexd.socket" "$stage/share/flit/systemd/"
 cp -r "$root/assets/icon/hicolor" "$stage/share/icons/"
-cp "$root/LICENSE" "$root/crates/flit-platform-linux-gui/assets/LICENSE-FlitSans.txt" "$root/crates/flit-platform-linux-gui/assets/LICENSE-FlitIcons.txt" "$stage/share/doc/flit/"
+cp "$root/LICENSE" "$root/THIRD-PARTY.md" "$root/packaging/licenses/UnRAR.txt" "$root/crates/flit-platform-linux-gui/assets/LICENSE-FlitSans.txt" "$root/crates/flit-platform-linux-gui/assets/LICENSE-FlitIcons.txt" "$stage/share/doc/flit/"
 install -m 755 "$root/scripts/install-linux.sh" "$stage/install.sh"
 bash "$root/scripts/check-glibc.sh" "$max_glibc" "$stage"
 tar -C "$out" -czf "$out/$name.tar.gz" "$name"
+contents=$(tar -tzf "$out/$name.tar.gz")
+for notice in LICENSE THIRD-PARTY.md UnRAR.txt LICENSE-FlitSans.txt LICENSE-FlitIcons.txt; do
+    if ! printf '%s\n' "$contents" | grep -qxF "$name/share/doc/flit/$notice"; then
+        printf 'The archive lacks %s\n' "$notice" >&2
+        exit 1
+    fi
+done
 echo "$out/$name.tar.gz"
 
 cd "$root"

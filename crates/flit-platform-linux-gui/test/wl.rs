@@ -1,12 +1,14 @@
 use super::*;
+use crate::skip::skip;
+
+fn test_compositor() -> Option<Connection> {
+    let socket = std::env::var_os("FLIT_TEST_WAYLAND_DISPLAY").filter(|path| !path.is_empty())?;
+    Some(Connection::from_socket(std::os::unix::net::UnixStream::connect(socket).unwrap()).unwrap())
+}
 
 #[test]
 fn a_shared_display_binds_activation_and_clipboard_but_needs_an_input_serial() {
-    if std::env::var_os("WAYLAND_DISPLAY").is_none() {
-        eprintln!("no Wayland compositor, skipped");
-        return;
-    }
-    let Ok(own) = Connection::connect_to_env() else { return };
+    let Some(own) = test_compositor() else { return skip("no FLIT_TEST_WAYLAND_DISPLAY with a private compositor") };
     let mut wl = Wl::connect(own.backend().display_ptr().cast()).expect("the shared display answers");
     assert!(wl.manager.is_some(), "every desktop compositor has a data device manager");
     wl.pump();
@@ -19,16 +21,9 @@ fn a_shared_display_binds_activation_and_clipboard_but_needs_an_input_serial() {
 
 #[test]
 fn copying_twice_releases_the_clipboard_devices_and_keeps_the_connection() {
-    if std::env::var_os("WAYLAND_DISPLAY").is_none() {
-        eprintln!("no Wayland compositor, skipped");
-        return;
-    }
-    let Ok(own) = Connection::connect_to_env() else { return };
+    let Some(own) = test_compositor() else { return skip("no FLIT_TEST_WAYLAND_DISPLAY with a private compositor") };
     let mut wl = Wl::connect(own.backend().display_ptr().cast()).expect("the shared display answers");
-    if wl.manager.is_none() {
-        return;
-    }
-    let Some((seat, ..)) = wl.state.seats.first() else { return };
+    let (seat, ..) = wl.state.seats.first().expect("the test compositor has a seat");
     wl.state.input = Some((seat.clone(), 1));
     for _ in 0..2 {
         let payload = Arc::new(crate::clipboard::payload(&[flit_core::FsPath::parse("/tmp/x").unwrap()], false));
