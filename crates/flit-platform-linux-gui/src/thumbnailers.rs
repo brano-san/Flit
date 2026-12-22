@@ -58,7 +58,7 @@ fn installed() -> &'static [Thumbnailer] {
 }
 
 pub fn command(exec: &str, input: &Path, output: &Path, size: u32) -> Vec<OsString> {
-    let uri = format!("file://{}", flit_platform_linux::percent_encode(input.as_os_str().as_bytes()));
+    let uri = crate::uri::file_uri(input.as_os_str().as_bytes());
     exec.split_whitespace()
         .map(|arg| {
             let mut out = Vec::new();
@@ -144,7 +144,7 @@ pub fn store(cache: &Path, path: &Path, dir: &str, png: &[u8]) -> Option<PathBuf
         return None;
     }
     let mtime = std::fs::metadata(path).ok()?.mtime();
-    let uri = format!("file://{}", flit_platform_linux::percent_encode(path.as_os_str().as_bytes()));
+    let uri = crate::uri::file_uri(path.as_os_str().as_bytes());
     let data = with_thumb_text(png, &uri, mtime)?;
     let folder = cache.join(dir);
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&folder).ok()?;

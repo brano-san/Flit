@@ -347,7 +347,7 @@ pub fn applies(a: &Action, items: &[Item]) -> bool {
 }
 
 fn uri(p: &Path) -> String {
-    format!("file://{}", flit_platform_linux::percent_encode(p.as_os_str().as_encoded_bytes()))
+    crate::uri::file_uri(p.as_os_str().as_encoded_bytes())
 }
 
 fn lossy(p: &Path) -> String {

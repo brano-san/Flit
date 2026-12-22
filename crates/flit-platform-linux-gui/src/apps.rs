@@ -169,7 +169,7 @@ pub fn handlers_by_lineage<'a>(mime: &str, entries: &'a [Entry], assoc: &Assoc, 
 
 pub fn command(exec: &str, files: &[PathBuf], name: &str, desktop: &Path) -> Vec<String> {
     let mut out = Vec::new();
-    let uri = |p: &PathBuf| format!("file://{}", flit_platform_linux::percent_encode(p.as_os_str().as_encoded_bytes()));
+    let uri = |p: &PathBuf| crate::uri::file_uri(p.as_os_str().as_encoded_bytes());
     let mut used = false;
     for arg in crate::shell::split_args(exec) {
         match arg.as_str() {
