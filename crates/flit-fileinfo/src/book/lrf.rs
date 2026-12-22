@@ -1,4 +1,5 @@
-use super::palm::{date, le16, le32, strip_markup};
+use super::palm::{date, le16, le32};
+use super::zipped::strip_markup;
 use crate::picture::MAX_PIXELS;
 use crate::{picture, read_at, Cover, Field, Found, Section, MAX_ENTRY_BYTES, MAX_TEXT_BYTES};
 use flate2::read::ZlibDecoder;

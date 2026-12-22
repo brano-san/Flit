@@ -1,4 +1,5 @@
-use super::palm::{le16, le32, le64, strip_markup};
+use super::palm::{le16, le32, le64};
+use super::zipped::strip_markup;
 use crate::{picture, read_at, Cover, Field, Found, Section, MAX_ENTRY_BYTES};
 use std::fs::File;
 use std::io::{Cursor, Read, Seek};

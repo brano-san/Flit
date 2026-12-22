@@ -37,7 +37,7 @@ fn blobs(bytes: &[u8]) -> (Vec<Vec<u8>>, bool) {
     if text.contains("-----BEGIN ") {
         return pem(&text);
     }
-    match base64(&text) {
+    match crate::base64(text.as_bytes()) {
         Some(der) if der.first() == Some(&SEQUENCE) => (vec![der], false),
         _ => (Vec::new(), false),
     }
@@ -58,38 +58,13 @@ fn pem(text: &str) -> (Vec<Vec<u8>>, bool) {
         let wanted = matches!(label, "CERTIFICATE" | "X509 CERTIFICATE" | "TRUSTED CERTIFICATE" | "PKCS7" | "PKCS #7 SIGNED DATA" | "CMS");
         if wanted && !secret && out.len() < MAX_BLOBS {
             let armored: String = body.get(..stop).unwrap_or_default().lines().filter(|l| !l.contains(':')).collect();
-            if let Some(der) = base64(&armored) {
+            if let Some(der) = crate::base64(armored.as_bytes()) {
                 out.push(der);
             }
         }
         rest = body.get(stop + marker.len()..).unwrap_or_default();
     }
     (out, private_key)
-}
-
-fn base64(text: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(text.len() / 4 * 3);
-    let (mut acc, mut bits) = (0u32, 0u32);
-    for c in text.bytes() {
-        let v = match c {
-            b'A'..=b'Z' => c - b'A',
-            b'a'..=b'z' => c - b'a' + 26,
-            b'0'..=b'9' => c - b'0' + 52,
-            b'+' | b'-' => 62,
-            b'/' | b'_' => 63,
-            b'=' => break,
-            c if c.is_ascii_whitespace() => continue,
-            _ => return None,
-        };
-        acc = (acc << 6) | u32::from(v);
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((acc >> bits) as u8);
-            acc &= (1 << bits) - 1;
-        }
-    }
-    (!out.is_empty()).then_some(out)
 }
 
 fn describe(blobs: &[Vec<u8>], mut private_key: bool, found: &mut Found) {

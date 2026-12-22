@@ -1,5 +1,6 @@
+use super::zipped::strip_markup;
 use super::{chm, kfx};
-use crate::{picture, read_at, read_head, Cover, Field, Found, Section, MAX_ENTRY_BYTES, MAX_TEXT_BYTES};
+use crate::{picture, read_at, read_head, Cover, Field, Found, Section, MAX_ENTRY_BYTES};
 use std::fs::File;
 
 const HEADER_LEN: usize = 78;
@@ -410,59 +411,6 @@ pub(super) fn date(value: &str) -> String {
         v.get(..10).unwrap_or(v).to_string()
     } else {
         v.to_string()
-    }
-}
-
-pub(super) fn strip_markup(value: &str) -> String {
-    let mut out = String::with_capacity(value.len().min(MAX_TEXT_BYTES));
-    let mut rest = value;
-    while let Some(c) = rest.chars().next() {
-        if out.len() >= MAX_TEXT_BYTES {
-            break;
-        }
-        match c {
-            '<' => {
-                rest = rest.find('>').and_then(|e| rest.get(e + 1..)).unwrap_or("");
-                out.push(' ');
-            }
-            '&' => {
-                let end = rest.char_indices().take(12).find(|&(_, c)| c == ';').map(|(i, _)| i);
-                match end.and_then(|e| Some((e, entity(rest.get(1..e)?)?))) {
-                    Some((e, ch)) => {
-                        out.push(ch);
-                        rest = rest.get(e + 1..).unwrap_or("");
-                    }
-                    None => {
-                        out.push('&');
-                        rest = rest.get(1..).unwrap_or("");
-                    }
-                }
-            }
-            _ => {
-                out.push(c);
-                rest = rest.get(c.len_utf8()..).unwrap_or("");
-            }
-        }
-    }
-    out
-}
-
-fn entity(name: &str) -> Option<char> {
-    match name {
-        "amp" => Some('&'),
-        "lt" => Some('<'),
-        "gt" => Some('>'),
-        "quot" => Some('"'),
-        "apos" => Some('\''),
-        "nbsp" => Some(' '),
-        _ => {
-            let num = name.strip_prefix('#')?;
-            let code = match num.strip_prefix(['x', 'X']) {
-                Some(hex) => u32::from_str_radix(hex, 16).ok()?,
-                None => num.parse().ok()?,
-            };
-            char::from_u32(code)
-        }
     }
 }
 

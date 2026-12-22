@@ -84,3 +84,26 @@ fn damaged_databases_are_read_without_panics() {
     let looped = Scratch::new("cycle", &cycle).read().unwrap();
     assert!(looped.tables.iter().find(|t| t.name == "big").is_some_and(|t| t.more), "a page that points back at itself ends the walk");
 }
+
+#[test]
+fn column_names_that_start_like_a_constraint_are_columns() {
+    let named = columns("CREATE TABLE f(id INTEGER PRIMARY KEY, checksum TEXT, unique_id INT, primary_mail TEXT, foreign_key INT, constraint_name TEXT, name TEXT, UNIQUE(name), CHECK(unique_id > 0), CONSTRAINT k FOREIGN KEY (unique_id) REFERENCES g(id))");
+    assert_eq!(named.names, row(&["id", "checksum", "unique_id", "primary_mail", "foreign_key", "constraint_name", "name"]));
+    assert_eq!(columns("CREATE TABLE t(a, b, PRIMARY\tKEY(b))").key, [1]);
+}
+
+#[test]
+fn comments_in_create_statements_are_ignored() {
+    let noted = columns("CREATE TABLE g(id INTEGER PRIMARY KEY, -- user's id (first, one\n /* it's a, \"note\" */ name TEXT DEFAULT '--', \"a--b\" TEXT -- last\n) /* tail */ WITHOUT ROWID");
+    assert_eq!(noted.names, row(&["id", "name", "a--b"]));
+    assert!(noted.without_rowid);
+    assert_eq!(columns("CREATE TABLE h(a, /* open").names, Vec::<String>::new());
+}
+
+#[test]
+fn virtual_generated_columns_hold_no_stored_value() {
+    let generated = columns("CREATE TABLE v(id INTEGER PRIMARY KEY, a INT, b INT GENERATED ALWAYS AS (a * 2) VIRTUAL, c TEXT, d AS(a + 1), e INT AS (a || 'stored') STORED, f TEXT DEFAULT ' as ')");
+    assert_eq!(generated.names, row(&["id", "a", "c", "e", "f"]));
+    let values = ["", "1", "cee", "2"].map(|v| (!v.is_empty()).then(|| v.to_owned())).to_vec();
+    assert_eq!(arranged(&generated, values, Some(9)), row(&["9", "1", "cee", "2", "NULL"]));
+}
