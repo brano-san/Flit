@@ -67,7 +67,6 @@ const PAD: f32 = 16.0;
 const INDENT: f32 = 22.0;
 pub const NESTED: [&str; 9] = ["files.system", "files.dotfiles", "files.sizes_ssd", "files.sizes_hdd", "files.sizes_network", "files.single_click_files", "files.single_click_folders", "files.single_click_columns", "general.startup_pages"];
 const NUMBER_DROPDOWNS: [&str; 3] = [settings::SPACING, settings::OPACITY, settings::CACHE];
-pub const RESTART: [&str; 0] = [];
 pub(super) const EXPORT_NAME: &str = "flit-settings.json";
 const OS_NAME: &str = if cfg!(windows) { "Windows" } else { "Linux" };
 
@@ -75,7 +74,6 @@ const G_PLUS: &str = "\u{E710}";
 const G_DOWN: &str = "\u{E70D}";
 const G_SEARCH: &str = "\u{E721}";
 const G_DESCRIBE: &str = "\u{E8A5}";
-const G_RESTART: &str = "\u{E72C}";
 
 fn page_glyph(page: Page) -> &'static str {
     match page {
@@ -590,8 +588,7 @@ fn label_w(i: usize, r: Rect, s: impl Fn(f32) -> f32) -> f32 {
         Kind::Toggle(..) => switch_rect(r, &s).x,
         _ => control_rect(r, &s).x,
     };
-    let restart = if RESTART.contains(&SETTINGS[i].id) { s(24.0) } else { 0.0 };
-    (control - s(PAD) - restart - (r.x + s(PAD) + s(indent(i)))).max(0.0)
+    (control - s(PAD) - (r.x + s(PAD) + s(indent(i)))).max(0.0)
 }
 
 fn info_label_w(r: Rect, s: impl Fn(f32) -> f32) -> f32 {

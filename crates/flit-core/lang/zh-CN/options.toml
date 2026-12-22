@@ -1,6 +1,5 @@
 placeholder = "选择选项…"
 descriptions = "显示说明"
-restart = "需要重启"
 no_match = "没有匹配的选项。"
 
 [group]
