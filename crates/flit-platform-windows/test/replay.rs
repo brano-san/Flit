@@ -770,7 +770,10 @@ fn workspace_snapshot(path: &std::path::Path) -> std::collections::BTreeMap<Path
             }
             let path = entry.path();
             let name = path.strip_prefix(root).unwrap().to_path_buf();
-            if entry.file_type().unwrap().is_dir() {
+            let kind = entry.file_type().unwrap();
+            if kind.is_symlink() {
+                out.insert(name, None);
+            } else if kind.is_dir() {
                 out.insert(name, None);
                 visit(root, &path, out);
             } else {
