@@ -39,7 +39,9 @@ try {
     foreach ($exe in @('flit.exe', 'flit-indexd.exe')) {
         Copy-Item -LiteralPath (Join-Path $BinaryDirectory $exe) -Destination (Join-Path $stage $exe)
     }
-    Copy-Item -LiteralPath (Join-Path $repo 'LICENSE') -Destination $stage
+    foreach ($notice in @('LICENSE', 'THIRD-PARTY.md', 'packaging/licenses/UnRAR.txt')) {
+        Copy-Item -LiteralPath (Join-Path $repo $notice) -Destination $stage
+    }
     Add-Type -AssemblyName System.Drawing
     $source = [System.Drawing.Image]::FromFile((Join-Path $repo 'assets/icon/hicolor/256x256/apps/flit.png'))
     try {

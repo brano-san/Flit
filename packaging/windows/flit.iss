@@ -35,6 +35,8 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
 Source: "..\..\target\dist\flit.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\target\dist\flit-indexd.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\THIRD-PARTY.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\packaging\licenses\UnRAR.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
