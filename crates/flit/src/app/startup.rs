@@ -196,7 +196,7 @@ pub fn run<P: Platform>(open: Open, instance: Option<P::Instance>, metrics: Opti
     let integrate = !headless && !capture;
     let about = About { file: settings_file.clone().and_then(fs_path), logs: P::state_dir().map(|d| d.join("logs")).and_then(fs_path), store_managed: update::store_managed(), system_integration_unavailable: !integrate, ..Default::default() };
     let settings = Settings::start::<P>(settings_file.filter(|_| settings_error.is_none() && !picking && metrics.is_none() && !pseudo), settings_text, workers.thumb_cache.clone(), integrate, wake.clone());
-    let search = SearchClient::start::<P>(wake.clone(), P::utc_offset_minutes(), local.tags().clone())?;
+    let search = SearchClient::start::<P>(wake.clone(), P::utc_offset_minutes, local.tags().clone())?;
     let open = if activated { opens.recv_timeout(ACTIVATION_WAIT).unwrap_or(open) } else { open };
     let unix = P::caps().unix_paths;
     let (open, queued) = startup_opens(open, unix);

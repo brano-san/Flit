@@ -134,7 +134,7 @@ enum Page {
 
 pub struct Session {
     shared: Arc<SharedIndex>,
-    utc_offset_min: i32,
+    utc_offset: fn() -> i32,
     facets_open: Arc<AtomicU64>,
     current: Option<Box<Current>>,
     access: Option<Arc<dyn Visibility>>,
@@ -143,8 +143,8 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn new(shared: Arc<SharedIndex>, utc_offset_min: i32) -> Self {
-        Self { shared, utc_offset_min, facets_open: Arc::default(), current: None, access: None, status_seen: 0, refreshed: Instant::now() }
+    pub fn new(shared: Arc<SharedIndex>, utc_offset: fn() -> i32) -> Self {
+        Self { shared, utc_offset, facets_open: Arc::default(), current: None, access: None, status_seen: 0, refreshed: Instant::now() }
     }
 
     pub fn with_facets(mut self, facets_open: Arc<AtomicU64>) -> Self {
@@ -163,7 +163,7 @@ impl Session {
                 if latest.load(Ordering::Acquire) != gen {
                     return;
                 }
-                let search = match query::parse_with_conditions(&text, &conditions, Clock::system(self.utc_offset_min)) {
+                let search = match query::parse_with_conditions(&text, &conditions, Clock::system((self.utc_offset)())) {
                     Ok(mut query) => {
                         query.paths = paths;
                         Some(Search { query, sort, results: None })
@@ -190,7 +190,7 @@ impl Session {
                 let Some(results) = c.search.as_mut().and_then(|s| s.results.as_mut()) else { return };
                 if facets {
                     if results.facets.is_none() {
-                        results.facets = engine.result_facets(&results.set, self.utc_offset_min, &cancel);
+                        results.facets = engine.result_facets(&results.set, (self.utc_offset)(), &cancel);
                     }
                     drop(engine);
                     if let Some(counts) = results.facets.as_ref().filter(|_| !cancel()) {
@@ -206,6 +206,7 @@ impl Session {
                     }
                 }
             }
+            Message::Close => self.current = None,
             _ => {}
         }
     }

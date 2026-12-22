@@ -116,7 +116,7 @@ fn bench_live_walk() {
         let f = run(&windows, "kernel32", &|| true);
         eprintln!("BENCH walk C:\\Windows\\System32 ({pass}) for \"kernel32\": {} hits in {} folders, {:.0} ms", f.hits.len(), f.folders, t.elapsed().as_secs_f64() * 1e3);
     }
-    let mut client = SearchClient::start::<crate::P>(std::sync::Arc::new(|| {}), 0, flit_core::tags::TagCell::default()).unwrap();
+    let mut client = SearchClient::start::<crate::P>(std::sync::Arc::new(|| {}), || 0, flit_core::tags::TagCell::default()).unwrap();
     let mut gen = 0;
     for (label, folder, text) in [("20 000 files", root.clone(), "f07"), (r"C:\Windows", FsPath::parse(r"C:\Windows").unwrap(), "kernel32")] {
         let folder = flit_core::Location::from_local(folder);

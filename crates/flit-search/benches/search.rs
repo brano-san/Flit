@@ -77,7 +77,7 @@ fn bench_size(c: &mut Criterion, n: usize, label: &str) {
         let name = if refresh { "refresh" } else { "repeat" };
         let label = format!("{label}/session_facets_{name}");
         let latest = Arc::new(AtomicU64::new(1));
-        let mut session = Session::new(shared.clone(), 0).with_facets(latest.clone());
+        let mut session = Session::new(shared.clone(), || 0).with_facets(latest.clone());
         let mut ready = false;
         c.bench_function(&label, |b| {
             if !ready {

@@ -37,7 +37,7 @@ fn query(gen: u64, text: &str) -> Message {
 
 #[test]
 fn query_answers_with_total_and_first_page() {
-    let mut s = Session::new(shared(), 0);
+    let mut s = Session::new(shared(), || 0);
     let latest = AtomicU64::new(1);
     let out = run(&mut s, &latest, query(1, "file0"));
     assert_eq!(out[0], Message::QueryDone { gen: 1, total: 100, version: 1 });
@@ -52,7 +52,7 @@ fn query_answers_with_total_and_first_page() {
 
 #[test]
 fn superseded_queries_are_skipped() {
-    let mut s = Session::new(shared(), 0);
+    let mut s = Session::new(shared(), || 0);
     let latest = AtomicU64::new(3);
     assert!(run(&mut s, &latest, query(2, "file")).is_empty());
     assert!(run(&mut s, &latest, Message::GetRows { gen: 2, from: 0, to: 10 }).is_empty());
@@ -61,7 +61,7 @@ fn superseded_queries_are_skipped() {
 
 #[test]
 fn bad_queries_report_an_error_and_no_rows() {
-    let mut s = Session::new(shared(), 0);
+    let mut s = Session::new(shared(), || 0);
     let latest = AtomicU64::new(1);
     let out = run(&mut s, &latest, query(1, "regex:("));
     assert!(matches!(&out[0], Message::Error { gen: 1, message } if message.contains("regex")));
@@ -73,7 +73,7 @@ fn bad_queries_report_an_error_and_no_rows() {
 #[test]
 fn index_changes_refresh_the_result_and_status_is_pushed() {
     let sh = shared();
-    let mut s = Session::new(sh.clone(), 0);
+    let mut s = Session::new(sh.clone(), || 0);
     let latest = AtomicU64::new(1);
     run(&mut s, &latest, query(1, "new"));
     sh.set_volume(VolumeInfo { id: "C:".into(), label: String::new(), file_system: "NTFS".into(), files: 101, state: VolumeState::Ready });
@@ -98,7 +98,7 @@ fn index_changes_refresh_the_result_and_status_is_pushed() {
 fn w3_review_summaries_are_cached_and_refresh_at_the_same_total_after_an_index_change() {
     let shared = shared();
     let open = Arc::new(AtomicU64::new(1));
-    let mut s = Session::new(shared.clone(), 0).with_facets(open.clone());
+    let mut s = Session::new(shared.clone(), || 0).with_facets(open.clone());
     let latest = AtomicU64::new(1);
     let facets = Message::GetFacets { gen: 1, open: true };
     let folders = Message::GetFolders { gen: 1 };
@@ -139,7 +139,7 @@ fn folder_sorted_results_carry_group_starts() {
     }
     v.commit();
     s.write().volumes.push(v);
-    let mut session = Session::new(s, 0);
+    let mut session = Session::new(s, || 0);
     let latest = AtomicU64::new(1);
     let by_folder = Sort { key: SortKey::Path, descending: false };
     let out = run(&mut session, &latest, Message::Query { gen: 1, text: "x".into(), conditions: Vec::new(), sort: by_folder, paths: Default::default() });
@@ -164,7 +164,7 @@ fn a_removed_volume_leaves_open_results_and_the_status() {
     for id in ["C:", "D:"] {
         shared.set_volume(VolumeInfo { id: id.into(), label: String::new(), file_system: String::new(), files: 0, state: VolumeState::Ready });
     }
-    let mut s = Session::new(shared.clone(), 0);
+    let mut s = Session::new(shared.clone(), || 0);
     let latest = AtomicU64::new(1);
     assert_eq!(run(&mut s, &latest, query(1, "file"))[0], Message::QueryDone { gen: 1, total: 400, version: 1 });
     let (seen, _) = shared.status();
@@ -184,7 +184,7 @@ fn a_removed_volume_leaves_open_results_and_the_status() {
 #[test]
 fn sending_any_search_reply_leaves_the_index_writable() {
     let index = shared();
-    let mut session = Session::new(index.clone(), 0).with_facets(Arc::new(AtomicU64::new(1)));
+    let mut session = Session::new(index.clone(), || 0).with_facets(Arc::new(AtomicU64::new(1)));
     let latest = AtomicU64::new(1);
     let mut replies = 0;
     let mut blocked = 0;
@@ -206,7 +206,7 @@ fn sending_any_search_reply_leaves_the_index_writable() {
 
 #[test]
 fn superseded_pages_are_not_materialized() {
-    let mut session = Session::new(shared(), 0);
+    let mut session = Session::new(shared(), || 0);
     let latest = AtomicU64::new(1);
     run(&mut session, &latest, query(1, "file"));
     latest.store(2, Ordering::Release);
@@ -217,7 +217,7 @@ fn superseded_pages_are_not_materialized() {
 fn cancelling_while_waiting_for_the_index_leaves_the_page_cache_unchanged() {
     let index = SharedIndex::new();
     index.write().volumes.extend([volume("C:", 5000), volume("D:", 5000)]);
-    let mut session = Session::new(index.clone(), 0);
+    let mut session = Session::new(index.clone(), || 0);
     let latest = AtomicU64::new(1);
     let cached = |s: &Session| s.current.as_ref().unwrap().search.as_ref().unwrap().results.as_ref().unwrap().set.materialized();
     let replies = run(&mut session, &latest, query(1, "file"));
@@ -243,7 +243,7 @@ fn cancelling_while_waiting_for_the_index_leaves_the_page_cache_unchanged() {
 fn rejected_queries_drop_old_summaries_and_never_request_a_sort() {
     let index = shared();
     let latest = AtomicU64::new(1);
-    let mut session = Session::new(index.clone(), 0);
+    let mut session = Session::new(index.clone(), || 0);
     run(&mut session, &latest, query(1, "file"));
     assert!(!run(&mut session, &latest, Message::GetFolders { gen: 1 }).is_empty());
     let mut bad = query(2, "regex:(");
@@ -260,6 +260,55 @@ fn rejected_queries_drop_old_summaries_and_never_request_a_sort() {
     session.tick(&latest, &mut |m| out.push(m));
     assert_eq!(out, [Message::QueryDone { gen: 2, total: 0, version: 2 }]);
     assert!(!index.read().has_order(crate::index::Order::Size));
+}
+
+fn stale(session: &mut Session, index: &SharedIndex) {
+    index.write().version += 1;
+    session.refreshed -= REFRESH_EVERY;
+}
+
+#[test]
+fn a_closed_search_stops_refreshing_until_the_next_query() {
+    let index = shared();
+    let latest = AtomicU64::new(1);
+    let mut session = Session::new(index.clone(), || 0);
+    let ticked = |session: &mut Session| {
+        let mut out = Vec::new();
+        session.tick(&latest, &mut |m| out.push(m));
+        out
+    };
+    run(&mut session, &latest, query(1, "file"));
+    stale(&mut session, &index);
+    assert!(!ticked(&mut session).is_empty());
+    assert!(run(&mut session, &latest, Message::Close).is_empty());
+    stale(&mut session, &index);
+    assert!(ticked(&mut session).is_empty());
+    assert!(run(&mut session, &latest, Message::GetRows { gen: 1, from: 0, to: 10 }).is_empty());
+    latest.store(2, Ordering::Release);
+    assert!(matches!(run(&mut session, &latest, query(2, "file"))[..], [Message::QueryDone { gen: 2, total: 100, .. }, Message::Rows { .. }]));
+}
+
+#[test]
+fn each_query_reads_the_current_utc_offset() {
+    static OFFSET: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+    let hour = 36_000_000_000;
+    let day = 24 * hour;
+    let index = SharedIndex::new();
+    let mut v = VolumeIndex::new("C:", b"C:\\", b'\\');
+    v.upsert(&IndexRecord { id: 5, parent: 5, name: b".", size: 0, modified: 0, attrs: attr::DIR });
+    v.upsert(&IndexRecord { id: 6, parent: 5, name: b"late.txt", size: 0, modified: 154_116 * day + 23 * hour + hour / 2, attrs: 0 });
+    v.commit();
+    index.write().volumes.push(v);
+    let mut session = Session::new(index, || OFFSET.load(Ordering::Acquire));
+    let latest = AtomicU64::new(1);
+    let mut total = |text: &str, gen| {
+        latest.store(gen, Ordering::Release);
+        let Some(Message::QueryDone { total, .. }) = run(&mut session, &latest, query(gen, text)).into_iter().next() else { panic!() };
+        total
+    };
+    assert_eq!((total("dm:2022-12-16", 1), total("dm:2022-12-17", 2)), (1, 0));
+    OFFSET.store(60, Ordering::Release);
+    assert_eq!((total("dm:2022-12-16", 3), total("dm:2022-12-17", 4)), (0, 1));
 }
 
 #[test]
@@ -280,7 +329,7 @@ fn compaction_drops_deleted_slots_and_refreshes_open_queries() {
         e.version += 1;
     }
     let latest = AtomicU64::new(1);
-    let mut session = Session::new(index.clone(), 0);
+    let mut session = Session::new(index.clone(), || 0);
     let before = run(&mut session, &latest, query(1, "file"));
     let (slots, epoch) = {
         let e = index.read();
