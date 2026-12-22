@@ -14,9 +14,9 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::atomic::{AtomicU64, AtomicU8};
 use std::sync::OnceLock;
 
-const MIN_CHUNK: usize = 4096;
+const MIN_CHUNK: usize = if cfg!(test) { 1 << 8 } else { 1 << 12 };
 const LIGHT_TASKS: usize = 16;
-const SMALL: usize = 1 << 16;
+const SMALL: usize = if cfg!(test) { 1 << 10 } else { 1 << 16 };
 pub const MAX_ROWS: u64 = 1024;
 pub const MAX_GROUPED: u64 = 200_000;
 
@@ -72,6 +72,11 @@ struct FilterMemo<'a> {
     scope: &'a PathScope,
     children: &'a [u32],
     depth: bool,
+    access: Option<&'a dyn Visibility>,
+}
+
+fn listable(access: Option<&dyn Visibility>, v: &VolumeIndex, dir: u32) -> bool {
+    access.is_none_or(|a| v.anchored(dir) && a.can_list(v, dir))
 }
 
 enum Parent {
@@ -93,7 +98,7 @@ fn same_path(path: &FsPath, left: &[u8], right: &[u8]) -> bool {
     if path.case_sensitive() {
         left == right
     } else {
-        left.eq_ignore_ascii_case(right)
+        left.eq_ignore_ascii_case(right) || (!(left.is_ascii() && right.is_ascii()) && lowercase(left) == lowercase(right))
     }
 }
 
@@ -502,7 +507,7 @@ impl<'q> Prepared<'q> {
                 Filter::Tag(_) | Filter::Rating(..) | Filter::Comment(_) | Filter::PortableTag(_) => false,
                 Filter::Directory(dir) => v.is_dir(i) == *dir,
                 Filter::Attributes(mask) => v.attrs[k_].bits() & mask == *mask,
-                Filter::Children(lo, hi) => v.is_dir(i) && memo.children.get(k_).is_some_and(|&n| (*lo..*hi).contains(&u64::from(n))),
+                Filter::Children(lo, hi) => v.is_dir(i) && memo.children.get(k_).is_some_and(|&n| (*lo..*hi).contains(&u64::from(n))) && listable(memo.access, v, i),
                 Filter::Depth(lo, hi) => (*lo..*hi).contains(&u64::from(depth(v, i))),
                 Filter::Created(..) | Filter::Accessed(..) => false,
                 Filter::Any(queries) => {
@@ -519,7 +524,7 @@ impl<'q> Prepared<'q> {
                         }
                     }
                     let plain = crate::query::Plain { name: v.name(i), lower_name: v.lower_name(i), path: &sc.path, lower_path: &sc.lower_path, size: v.sizes[k_], modified: v.modified[k_], dir: v.is_dir(i) };
-                    let facts = crate::query::Facts { attrs: v.attrs[k_].bits(), children: memo.children.get(k_).copied(), depth: memo.depth.then(|| depth(v, i)), ..Default::default() };
+                    let facts = crate::query::Facts { attrs: v.attrs[k_].bits(), children: memo.children.get(k_).copied().filter(|_| !v.is_dir(i) || listable(memo.access, v, i)), depth: memo.depth.then(|| depth(v, i)), ..Default::default() };
                     queries.iter().any(|q| q.matches_with(&plain, facts, &|_| false, &|_| false))
                 }
             };
@@ -572,11 +577,11 @@ fn depth(v: &VolumeIndex, mut i: u32) -> u32 {
 }
 
 fn scan(v: &VolumeIndex, p: &Prepared<'_>, scope: &PathScope, access: Option<&dyn Visibility>, cancel: Cancel<'_>) -> Option<Vec<Vec<u32>>> {
-    let visible = |i: u32| access.is_none_or(|a| a.can_list(v, v.parents[i as usize]));
+    let visible = |i: u32| access.is_none_or(|a| v.anchored(i) && a.can_list(v, v.parents[i as usize]));
     let paths = p.path_memo(v, cancel)?;
     let children = if p.query.uses(&|f| matches!(f, Filter::Children(..))) { Some(v.child_counts(cancel)?) } else { None };
     let children = children.as_deref().map_or(&[][..], Vec::as_slice);
-    let memo = &FilterMemo { paths: &paths, scope, children, depth: p.query.uses(&|f| matches!(f, Filter::Depth(..))) };
+    let memo = &FilterMemo { paths: &paths, scope, children, depth: p.query.uses(&|f| matches!(f, Filter::Depth(..))), access };
     if let Some((k, range)) = p.prefix_candidates(v) {
         let candidates = &v.perms[Order::Name as usize][range];
         return chunks(candidates.len(), p.tasks)

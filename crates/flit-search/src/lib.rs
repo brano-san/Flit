@@ -6,5 +6,9 @@ pub mod session;
 pub mod snapshot;
 
 #[cfg(test)]
+#[path = "../test/differential.rs"]
+mod differential;
+
+#[cfg(test)]
 #[path = "../test/fuzz.rs"]
 mod fuzz;

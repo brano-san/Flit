@@ -841,3 +841,67 @@ fn deep_pages_match_forward_merge_and_cancel_without_advancing() {
         }
     }
 }
+
+struct Asked(std::sync::Mutex<Vec<String>>);
+
+impl Visibility for Asked {
+    fn can_list(&self, v: &VolumeIndex, dir: u32) -> bool {
+        let mut path = Vec::new();
+        v.parent_path_into(dir, &mut Vec::new(), &mut path);
+        self.0.lock().unwrap().push(String::from_utf8(path).unwrap());
+        true
+    }
+}
+
+#[test]
+fn entries_whose_parent_has_not_arrived_are_hidden_from_a_filtered_client_and_never_judged() {
+    let mut v = VolumeIndex::new("C:", b"C:\\", b'\\');
+    put(&mut v, 5, 5, ".", 0, 0, true);
+    put(&mut v, 20, 900, "secret.docx", 1, 0, false);
+    put(&mut v, 21, 901, "Private", 0, 0, true);
+    put(&mut v, 22, 21, "deep.txt", 1, 0, false);
+    put(&mut v, 23, 5, "top.txt", 1, 0, false);
+    v.commit();
+    let mut e = Engine { volumes: vec![v], version: 1 };
+    let access = Asked(Default::default());
+    let found = |e: &Engine, text: &str| {
+        let query = parse(text, clock()).unwrap();
+        let mut rs = e.search_as(&query, Sort { key: SortKey::Name, descending: false }, Some(&access), &|| false).unwrap();
+        e.rows(&mut rs, 0, 10).0.entries(true).unwrap().map(|(name, _)| String::from_utf8_lossy(name).into_owned()).collect::<Vec<_>>()
+    };
+    assert_eq!(found(&e, ""), ["top.txt"]);
+    assert!(found(&e, "child-count:1").is_empty());
+    assert!(access.0.lock().unwrap().iter().all(|path| path == r"C:\"));
+    put(&mut e.volumes[0], 901, 5, "Users", 0, 0, true);
+    e.volumes[0].commit();
+    assert_eq!(found(&e, ""), ["deep.txt", "Private", "top.txt", "Users"]);
+    assert!(access.0.lock().unwrap().contains(&r"C:\Users\Private".to_owned()));
+}
+
+#[test]
+fn child_counts_of_unlistable_folders_are_not_disclosed() {
+    let e = sample();
+    let sort = Sort { key: SortKey::Name, descending: false };
+    let count = |text: &str, access: Option<&dyn Visibility>| e.search_as(&parse(text, clock()).unwrap(), sort, access, &|| false).unwrap().total;
+    for text in ["src child-count:2", "src empty:false", "src <child-count:2 | size:99>"] {
+        assert_eq!(count(text, None), 1, "{text}");
+        assert_eq!(count(text, Some(&Deny("src"))), 0, "{text}");
+        assert_eq!(count(text, Some(&Deny("nothing"))), 1, "{text}");
+    }
+}
+
+#[test]
+fn folder_scopes_ignore_the_case_of_every_letter() {
+    let mut v = VolumeIndex::new("C:", b"C:\\", b'\\');
+    put(&mut v, 5, 5, ".", 0, 0, true);
+    put(&mut v, 6, 5, "Проекты", 0, 0, true);
+    put(&mut v, 7, 6, "file.txt", 1, 0, false);
+    v.commit();
+    let mut e = ready(Engine { volumes: vec![v], version: 1 });
+    let mut query = parse("file", clock()).unwrap();
+    query.paths.under = FsPath::parse(r"c:\проекты");
+    let sort = Sort { key: SortKey::Name, descending: false };
+    assert_eq!(e.search(&query, sort, &|| false).unwrap().total, 1);
+    put(&mut e.volumes[0], 8, 6, "file2.txt", 1, 0, false);
+    assert_eq!(e.search(&query, sort, &|| false).unwrap().total, 2);
+}
