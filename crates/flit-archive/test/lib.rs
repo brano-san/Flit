@@ -1157,3 +1157,16 @@ fn zip_unicode_names_links_and_rejections_preserve_raw_names_and_ordinals() {
     let items: Vec<_> = index.items.iter().map(|i| (i.ordinal, i.path.as_str(), i.stored_name.as_slice())).collect();
     assert_eq!(items, [(2, "本.txt", raw.as_slice()), (3, "plain", b"plain".as_slice())]);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn publishing_without_an_exclusive_rename_never_overwrites() {
+    let t = Temp::new("publish-fallback");
+    t.write("part", b"new");
+    t.write("taken", b"keep");
+    let error = crate::security::publish_without_noreplace(&t.path("part"), &t.path("taken")).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!((t.read("part"), t.read("taken")), (b"new".to_vec(), b"keep".to_vec()));
+    crate::security::publish_without_noreplace(&t.path("part"), &t.path("free")).unwrap();
+    assert_eq!((t.path("part").exists(), t.read("free")), (false, b"new".to_vec()));
+}

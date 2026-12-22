@@ -91,7 +91,7 @@ pub fn host(p: &FsPath) -> Option<&Path> {
 pub fn rename_local_noreplace(from: &FsPath, to: &FsPath) -> io::Result<()> {
     let host_bytes = |path: &FsPath| cstring(host(path).ok_or(io::ErrorKind::InvalidInput)?.as_os_str().as_bytes());
     let (from, to) = (host_bytes(from)?, host_bytes(to)?);
-    crate::ops::rename_exact(CWD, &from, CWD, &to)
+    crate::ops::rename_free(CWD, &from, CWD, &to)
 }
 
 pub fn fs_error(e: &io::Error) -> FsError {

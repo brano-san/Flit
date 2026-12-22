@@ -7,6 +7,17 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Refused {
+    Nothing,
+    Rename,
+    RenameAndLink,
+}
+
+thread_local! {
+    pub(super) static REFUSED: std::cell::Cell<Refused> = const { std::cell::Cell::new(Refused::Nothing) };
+}
+
 fn fp(p: &Path) -> FsPath {
     FsPath::parse_exact(p.as_os_str().as_bytes()).unwrap()
 }
@@ -1000,4 +1011,149 @@ fn a_linux_move_uses_the_resolved_primary_name_and_skip_keeps_the_group_at_sourc
     assert_eq!(read(&destination.join("photo (2).jpg.xmp")), "metadata");
     assert_eq!(read(&destination.join("photo.jpg.xmp")), "existing metadata");
     assert!(!primary.exists() && !sidecar.exists());
+}
+
+#[test]
+fn ordinary_renames_and_moves_work_without_an_exclusive_rename_and_never_overwrite() {
+    for refused in [Refused::Rename, Refused::RenameAndLink] {
+        REFUSED.set(refused);
+        let t = Temp::new("ops-no-exclusive");
+        let into = t.path().join("into");
+        std::fs::create_dir(&into).unwrap();
+        let (file, folder) = (t.path().join("file"), t.path().join("folder"));
+        write(&file, "file");
+        write(&folder.join("inner"), "inner");
+        ok(run(&FileOp::Move { items: vec![fp(&file), fp(&folder)], dest: fp(&into) }, &quiet(Resolve::Skip), None));
+        assert_eq!((listing(&into), listing(t.path())), (vec![b"file".to_vec(), b"folder".to_vec()], vec![b"into".to_vec()]));
+        ok(run(&FileOp::Rename { item: fp(&into.join("file")), name: b"renamed".to_vec() }, &quiet(Resolve::Skip), None));
+        ok(run(&FileOp::Rename { item: fp(&into.join("folder")), name: b"directory".to_vec() }, &quiet(Resolve::Skip), None));
+        assert_eq!((read(&into.join("renamed")), read(&into.join("directory/inner"))), ("file".into(), "inner".into()));
+
+        write(&t.path().join("renamed"), "keep");
+        std::fs::create_dir(t.path().join("directory")).unwrap();
+        let occupied = run(&FileOp::Rename { item: fp(&t.path().join("renamed")), name: b"directory".to_vec() }, &quiet(Resolve::Skip), None);
+        assert!(occupied.error.unwrap().message.contains("already exists"));
+        let (skip, asked) = answering(Resolve::Skip, false);
+        assert!(run(&FileOp::Move { items: vec![fp(&into.join("renamed"))], dest: fp(t.path()) }, &skip, None).items.is_empty());
+        assert_eq!(asked.lock().unwrap().len(), 1);
+        assert_eq!((read(&t.path().join("renamed")), read(&into.join("renamed"))), ("keep".into(), "file".into()));
+    }
+}
+
+#[test]
+fn replacing_works_without_an_exclusive_rename_and_keeps_the_old_file_in_the_trash() {
+    for refused in [Refused::Rename, Refused::RenameAndLink] {
+        for moving in [false, true] {
+            for recycling in [false, true] {
+                REFUSED.set(refused);
+                let t = Temp::new("ops-replace-no-exclusive");
+                let trash = recycling.then(|| Trash::new(t.path().join("data/Trash"), unsafe { libc::getuid() }));
+                let (from, into) = (t.path().join("file"), t.path().join("into"));
+                write(&from, "incoming");
+                write(&into.join("file"), "old");
+                let op = if moving { FileOp::Move { items: vec![fp(&from)], dest: fp(&into) } } else { FileOp::Copy { items: vec![fp(&from)], dest: fp(&into) } };
+                ok(run(&op, &quiet(Resolve::Replace), trash.as_ref()));
+                assert_eq!((listing(&into), read(&into.join("file"))), (vec![b"file".to_vec()], "incoming".into()));
+                assert_eq!(from.exists(), !moving);
+                if recycling {
+                    assert_eq!(read(&t.path().join("data/Trash/files/file")), "old");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn undo_without_an_exclusive_rename_links_files_and_refuses_what_it_cannot_do_exclusively() {
+    use flit_core::undo::Step;
+    use flit_platform::FileOps;
+
+    struct Shell;
+    impl FileOps for Shell {
+        fn file_op(&mut self, op: &FileOp, job: &Job) -> OpOutcome {
+            run(op, job, None)
+        }
+
+        fn clipboard_files(&mut self) -> Result<(Vec<FsPath>, bool), PlatformError> {
+            unreachable!()
+        }
+
+        fn clear_clipboard(&mut self) {}
+    }
+
+    for (refused, folder, undone) in [(Refused::Rename, false, true), (Refused::Rename, true, false), (Refused::RenameAndLink, false, false)] {
+        REFUSED.set(refused);
+        let t = Temp::new("ops-undo-no-exclusive");
+        let (from, to) = (t.path().join("before"), t.path().join("after"));
+        write(&if folder { from.join("inner") } else { from.clone() }, "content");
+        let op = FileOp::Rename { item: fp(&from), name: b"after".to_vec() };
+        let job = quiet(Resolve::Skip);
+        let report = flit_platform::replay::report(op.clone(), ok(Shell.file_op(&op, &job)), Some(undo_fs()), &job);
+        let Some(Step::Checked(plan)) = flit_core::undo::inverse(&report) else { panic!("expected a checked undo") };
+        let job = Job::new(OpCtl::checked(plan.clone()), Box::new(|_| {}), Box::new(|_| {}));
+        let (result, _) = flit_platform::replay::run(&mut Shell, &plan, Some(undo_fs()), &job);
+        assert_eq!((from.exists(), to.exists()), (undone, !undone));
+        let error = result.error.map(|e| e.message);
+        assert_eq!(error.is_none(), undone, "{error:?}");
+        assert!(error.is_none_or(|e| e.contains(S::ErrorsOpsNoExclusiveRename.en())));
+    }
+}
+
+#[test]
+fn a_folder_is_not_copied_or_moved_into_itself_through_a_link() {
+    let t = Temp::new("ops-self-link");
+    let folder = t.path().join("folder");
+    write(&folder.join("sub/file"), "content");
+    for (name, target) in [("link", &folder), ("deep", &folder.join("sub"))] {
+        let link = t.path().join(name);
+        symlink(target, &link).unwrap();
+        for op in [FileOp::Copy { items: vec![fp(&folder)], dest: fp(&link) }, FileOp::Move { items: vec![fp(&folder)], dest: fp(&link) }] {
+            let error = run(&op, &quiet(Resolve::Skip), None).error.unwrap();
+            assert!(error.message.contains("the destination folder is inside the source folder"), "{error}");
+            assert_eq!((listing(&folder), listing(&folder.join("sub"))), (vec![b"sub".to_vec()], vec![b"file".to_vec()]));
+        }
+    }
+}
+
+#[test]
+fn operations_on_items_from_many_folders_fit_a_small_descriptor_limit() {
+    const CHILD: &str = "FLIT_TEST_FEW_DESCRIPTORS";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", "ops::tests::operations_on_items_from_many_folders_fit_a_small_descriptor_limit", "--nocapture"]).env(CHILD, "1").output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        return;
+    }
+    let limit = libc::rlimit { rlim_cur: 128, rlim_max: 128 };
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) }, 0);
+    let t = Temp::new("ops-many-parents");
+    let into = t.path().join("into");
+    std::fs::create_dir(&into).unwrap();
+    let files: Vec<_> = (0..300)
+        .map(|i| {
+            let file = t.path().join(format!("p{i}/f{i}"));
+            write(&file, "content");
+            file
+        })
+        .collect();
+    let items: Vec<_> = files.iter().map(|f| fp(f)).collect();
+    let edit = flit_core::provider::AccessEdit { mode: flit_core::provider::ModeEdit { set: 0o100, clear: 0 }, ..Default::default() };
+    ok(run(&FileOp::SetAccess { items: items.clone(), edit }, &quiet(Resolve::Skip), None));
+    ok(run(&FileOp::Copy { items: items.clone(), dest: fp(&into) }, &quiet(Resolve::Skip), None));
+    assert_eq!(listing(&into).len(), 300);
+    let away: Vec<_> = items.iter().map(|i| (i.clone(), sibling(i, b"moved"))).collect();
+    ok(run(&FileOp::MoveTo(away.clone()), &quiet(Resolve::Skip), None));
+    ok(run(&FileOp::Delete(away.into_iter().map(|(_, to)| to).collect()), &quiet(Resolve::Skip), None));
+    assert!((0..300).all(|i| listing(&t.path().join(format!("p{i}"))).is_empty()));
+}
+
+#[test]
+fn a_parent_replaced_since_it_was_listed_is_not_used() {
+    let t = Temp::new("ops-replaced-parent");
+    let file = t.path().join("parent/file");
+    write(&file, "first");
+    let place = Place { id: top(&fp(&file)).unwrap().dir.identity().unwrap(), held: None };
+    assert!(place.open(&fp(&file), &mut None).is_ok());
+    std::fs::rename(t.path().join("parent"), t.path().join("aside")).unwrap();
+    write(&file, "second");
+    assert_eq!(place.open(&fp(&file), &mut None).err().unwrap().raw_os_error(), Some(libc::ENOENT));
 }

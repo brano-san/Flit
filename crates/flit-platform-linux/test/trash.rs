@@ -201,3 +201,64 @@ fn emptying_can_read_a_trashed_private_directory_without_read_permission() {
     assert_eq!(removed, std::slice::from_ref(&moved));
     assert!(!moved.exists());
 }
+
+#[test]
+fn the_longest_names_can_be_trashed_and_keep_their_original_path() {
+    let t = Temp::new("trash-long");
+    let trash = home(&t);
+    let long = format!("{}.txt", "я".repeat(125));
+    assert_eq!(long.len(), 254);
+    let bytes = [&[0x80; 250][..], b".text"].concat();
+    for name in [long.as_bytes(), &bytes] {
+        let victim = t.path().join(OsStr::from_bytes(name));
+        for _ in 0..2 {
+            std::fs::write(&victim, b"x").unwrap();
+            let moved = trash.trash(&victim).unwrap();
+            assert!(moved.exists() && !victim.exists());
+            assert_eq!(trash.entry(&moved).unwrap().1, victim);
+        }
+    }
+    let kept = trash.trash(&{
+        std::fs::write(t.path().join(&long), b"x").unwrap();
+        t.path().join(&long)
+    });
+    let kept = kept.unwrap().file_name().unwrap().to_str().unwrap().to_owned();
+    assert!(kept.starts_with("яя") && kept.ends_with("я.txt.3"), "{kept}");
+}
+
+#[test]
+fn an_item_reached_through_a_link_goes_to_the_trash_of_its_real_volume() {
+    const CHILD: &str = "FLIT_TEST_TRASH_MOUNT";
+    if std::env::var_os(CHILD).is_none() {
+        let t = Temp::new("trash-link");
+        let output = std::process::Command::new("unshare")
+            .args(["-rm", "sh", "-c", "mount -t tmpfs none \"$1\" || exit 77; exec \"$2\" --exact trash::tests::an_item_reached_through_a_link_goes_to_the_trash_of_its_real_volume --nocapture", "sh"])
+            .arg(t.path())
+            .arg(std::env::current_exe().unwrap())
+            .env(CHILD, t.path())
+            .output();
+        let Ok(output) = output else { return eprintln!("unshare is not installed") };
+        let text = String::from_utf8_lossy(&output.stderr);
+        if output.status.code() == Some(77) || text.contains("unshare: ") {
+            return eprintln!("mounts are not allowed here: {text}");
+        }
+        assert!(output.status.success(), "{text}");
+        return;
+    }
+    let mount = PathBuf::from(std::env::var_os(CHILD).unwrap());
+    let t = Temp::new("trash-link-home");
+    let trash = home(&t);
+    std::fs::create_dir_all(mount.join("dir/deep")).unwrap();
+    std::fs::write(mount.join("dir/deep/file"), b"x").unwrap();
+    std::os::unix::fs::symlink(mount.join("dir"), t.path().join("link")).unwrap();
+    let victim = t.path().join("link/deep/file");
+    let moved = trash.trash(&victim).unwrap();
+    let dirs = trash.dirs(std::slice::from_ref(&mount));
+    assert!(moved.starts_with(&mount) && dirs.iter().any(|d| moved.parent() == Some(&d.join("files"))), "{moved:?} {dirs:?}");
+    std::fs::remove_dir(mount.join("dir/deep")).unwrap();
+    let pair = (FsPath::parse_exact(moved.as_os_str().as_bytes()).unwrap(), FsPath::parse_exact(victim.as_os_str().as_bytes()).unwrap());
+    let out = crate::ops::run(&flit_core::provider::FileOp::Restore(vec![pair]), &flit_platform::Job::detached(flit_core::provider::Resolve::Skip), Some(&trash));
+    assert!(out.error.is_none(), "{:?}", out.error);
+    assert!(victim.exists() && !moved.exists());
+    assert!(!same_origin(&mount.join("dir/deep/file"), &t.path().join("link/other/file")));
+}

@@ -26,6 +26,7 @@ mod writeback;
 
 const CHUNK: usize = 8 << 20;
 const BUFFER: usize = 1 << 20;
+const HELD_PARENTS: usize = 32;
 const NOT_LINUX: &str = "The operation names a path that is not a Linux path";
 
 struct Pump<'a> {
@@ -44,7 +45,8 @@ struct Tally {
 
 struct Parent {
     dir: OwnedFd,
-    dev: OnceCell<u64>,
+    id: OnceCell<(u64, u64)>,
+    ancestors: OnceCell<Vec<(u64, u64)>>,
 }
 
 impl AsFd for Parent {
@@ -55,15 +57,38 @@ impl AsFd for Parent {
 
 impl Parent {
     fn new(dir: OwnedFd) -> Self {
-        Self { dir, dev: OnceCell::new() }
+        Self { dir, id: OnceCell::new(), ancestors: OnceCell::new() }
+    }
+
+    fn identity(&self) -> io::Result<(u64, u64)> {
+        if let Some(&id) = self.id.get() {
+            return Ok(id);
+        }
+        let node = node_at(self.as_fd(), c".", false)?;
+        Ok(*self.id.get_or_init(|| (node.dev, node.ino)))
     }
 
     fn device(&self) -> io::Result<u64> {
-        if let Some(&dev) = self.dev.get() {
-            return Ok(dev);
+        self.identity().map(|(dev, _)| dev)
+    }
+
+    fn within(&self, folder: &Node) -> bool {
+        folder.ino != 0 && self.ancestors.get_or_init(|| ancestors(self.as_fd())).contains(&(folder.dev, folder.ino))
+    }
+}
+
+fn ancestors(dir: BorrowedFd<'_>) -> Vec<(u64, u64)> {
+    let mut found = Vec::new();
+    let mut above: Option<OwnedFd> = None;
+    loop {
+        let at = above.as_ref().map_or(dir, |fd| fd.as_fd());
+        let Ok(node) = node_at(at, c".", false) else { return found };
+        if found.last() == Some(&(node.dev, node.ino)) {
+            return found;
         }
-        let dev = node_at(self.as_fd(), c".", false)?.dev;
-        Ok(*self.dev.get_or_init(|| dev))
+        found.push((node.dev, node.ino));
+        let Ok(up) = open_at(at, c"..", OFlags::PATH | OFlags::DIRECTORY, 0) else { return found };
+        above = Some(up);
     }
 }
 
@@ -76,6 +101,37 @@ struct Top {
     parent_dev: u64,
 }
 
+struct Place {
+    id: (u64, u64),
+    held: Option<Rc<Parent>>,
+}
+
+impl Place {
+    fn open(&self, item: &FsPath, last: &mut LastParent) -> io::Result<Rc<Parent>> {
+        if let Some(dir) = &self.held {
+            return Ok(dir.clone());
+        }
+        let dir = batch_parent(item, false, last)?;
+        if dir.identity()? != self.id {
+            *last = None;
+            return Err(errno(libc::ENOENT));
+        }
+        Ok(dir)
+    }
+}
+
+struct Item {
+    place: Place,
+    name: CString,
+    node: Node,
+}
+
+impl Item {
+    fn mount_point(&self) -> bool {
+        self.node.mounted_on(self.place.id.0)
+    }
+}
+
 fn errno(code: i32) -> io::Error {
     io::Error::from_raw_os_error(code)
 }
@@ -84,15 +140,68 @@ fn unlink_at(dir: BorrowedFd<'_>, name: &CStr, folder: bool) -> io::Result<()> {
     Ok(fs::unlinkat(dir, name, if folder { AtFlags::REMOVEDIR } else { AtFlags::empty() })?)
 }
 
-pub(crate) fn rename_exact(sdir: BorrowedFd<'_>, sname: &CStr, ddir: BorrowedFd<'_>, dname: &CStr) -> io::Result<()> {
-    Ok(fs::renameat_with(sdir, sname, ddir, dname, fs::RenameFlags::NOREPLACE)?)
+fn no_exclusive_rename() -> io::Error {
+    io::Error::new(io::ErrorKind::Unsupported, S::ErrorsOpsNoExclusiveRename.en())
 }
 
-fn rename_at(sdir: BorrowedFd<'_>, sname: &CStr, ddir: BorrowedFd<'_>, dname: &CStr, replace: bool) -> io::Result<()> {
-    if !replace {
-        return rename_exact(sdir, sname, ddir, dname);
+fn lacks_exclusive_rename(e: &io::Error) -> bool {
+    e.kind() == io::ErrorKind::Unsupported
+}
+
+fn rename_noreplace(sdir: BorrowedFd<'_>, sname: &CStr, ddir: BorrowedFd<'_>, dname: &CStr) -> rustix::io::Result<()> {
+    #[cfg(test)]
+    if tests::REFUSED.get() != tests::Refused::Nothing {
+        return Err(Errno::INVAL);
     }
-    Ok(fs::renameat(sdir, sname, ddir, dname)?)
+    fs::renameat_with(sdir, sname, ddir, dname, fs::RenameFlags::NOREPLACE)
+}
+
+fn link_at(sdir: BorrowedFd<'_>, sname: &CStr, ddir: BorrowedFd<'_>, dname: &CStr) -> rustix::io::Result<()> {
+    #[cfg(test)]
+    if tests::REFUSED.get() == tests::Refused::RenameAndLink {
+        return Err(Errno::PERM);
+    }
+    fs::linkat(sdir, sname, ddir, dname, AtFlags::empty())
+}
+
+pub(crate) fn rename_exact(sdir: BorrowedFd<'_>, sname: &CStr, ddir: BorrowedFd<'_>, dname: &CStr) -> io::Result<()> {
+    match rename_noreplace(sdir, sname, ddir, dname) {
+        Err(Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP) => rename_by_link(sdir, sname, ddir, dname),
+        result => Ok(result?),
+    }
+}
+
+fn rename_by_link(sdir: BorrowedFd<'_>, sname: &CStr, ddir: BorrowedFd<'_>, dname: &CStr) -> io::Result<()> {
+    let source = node_at(sdir, sname, false)?;
+    if source.is_dir() {
+        return Err(no_exclusive_rename());
+    }
+    match link_at(sdir, sname, ddir, dname) {
+        Err(Errno::PERM | Errno::OPNOTSUPP | Errno::NOSYS | Errno::INVAL | Errno::MLINK) => return Err(no_exclusive_rename()),
+        result => result?,
+    }
+    if !node_at(sdir, sname, false).is_ok_and(|now| (now.dev, now.ino) == (source.dev, source.ino)) {
+        return Ok(());
+    }
+    match unlink_at(sdir, sname, false) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => {
+            let _ = unlink_at(ddir, dname, false);
+            Err(e)
+        }
+        _ => Ok(()),
+    }
+}
+
+pub(crate) fn rename_free(sdir: BorrowedFd<'_>, sname: &CStr, ddir: BorrowedFd<'_>, dname: &CStr) -> io::Result<()> {
+    match rename_exact(sdir, sname, ddir, dname) {
+        Err(e) if lacks_exclusive_rename(&e) => {}
+        result => return result,
+    }
+    match node_at(ddir, dname, false) {
+        Ok(_) => Err(errno(libc::EEXIST)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(fs::renameat(sdir, sname, ddir, dname)?),
+        Err(e) => Err(e),
+    }
 }
 
 fn sparse(st: &fs::Stat) -> bool {
@@ -253,9 +362,9 @@ fn failed_at(path: &FsPath, e: &io::Error) -> String {
 
 fn rename_through_temporary(dir: BorrowedFd<'_>, from: &CStr, to: &CStr) -> io::Result<()> {
     let tmp = cstring(&numbered(dir, &[from.to_bytes(), b".flit-rename"].concat(), true, b"", true))?;
-    rename_at(dir, from, dir, &tmp, false)?;
-    rename_at(dir, &tmp, dir, to, false).inspect_err(|_| {
-        let _ = rename_at(dir, &tmp, dir, from, false);
+    rename_free(dir, from, dir, &tmp)?;
+    rename_free(dir, &tmp, dir, to).inspect_err(|_| {
+        let _ = rename_free(dir, &tmp, dir, from);
     })
 }
 
@@ -324,6 +433,7 @@ struct Engine<'a> {
     lang: Lang,
     free: fn(BorrowedFd<'_>) -> Option<u64>,
     trash: Option<&'a Trash>,
+    held: Vec<Rc<Parent>>,
 }
 
 impl<'a> Engine<'a> {
@@ -344,6 +454,7 @@ impl<'a> Engine<'a> {
             lang: flit_core::i18n::lang(),
             free: free_space,
             trash: None,
+            held: Vec::new(),
         }
     }
 
@@ -420,12 +531,41 @@ impl<'a> Engine<'a> {
         });
     }
 
-    fn tops<'b>(&mut self, items: impl IntoIterator<Item = &'b FsPath>) -> Vec<Option<Top>> {
+    fn place(&mut self, dir: &Rc<Parent>) -> io::Result<Place> {
+        let id = dir.identity()?;
+        if self.held.len() < HELD_PARENTS && !self.held.last().is_some_and(|last| Rc::ptr_eq(last, dir)) {
+            self.held.push(dir.clone());
+        }
+        Ok(Place { id, held: self.held.last().filter(|last| Rc::ptr_eq(last, dir)).cloned() })
+    }
+
+    fn reopen(&mut self, item: &FsPath, place: &Place, last: &mut LastParent) -> io::Result<Rc<Parent>> {
+        loop {
+            match place.open(item, last) {
+                Err(e) if self.trouble(item, &e) => {}
+                result => return result,
+            }
+        }
+    }
+
+    fn saved_file(&self, original: &FsPath, saved: &FsPath, error: &io::Error) -> String {
+        flit_core::i18n::fill(S::ErrorsOpsSavedFile.in_lang(self.lang), &[("original", &original.display()), ("saved", &saved.display()), ("error", &reason(saved, error))])
+    }
+
+    fn enters_itself(&mut self, src: &FsPath, node: &Node, parent: &Parent) -> bool {
+        let nested = node.is_dir() && parent.within(node);
+        if nested {
+            self.note(format!("{}: the destination folder is inside the source folder", src.display()));
+        }
+        nested
+    }
+
+    fn tops<'b>(&mut self, items: impl IntoIterator<Item = &'b FsPath>) -> Vec<Option<Item>> {
         let mut last = None;
         items
             .into_iter()
             .map(|p| loop {
-                match batch_top(p, &mut last) {
+                match batch_top(p, &mut last).and_then(|t| Ok(Item { place: self.place(&t.dir)?, name: t.name, node: t.node })) {
                     Ok(t) => break Some(t),
                     Err(e) if e.raw_os_error() == Some(libc::ENOENT) => {
                         self.note(format!("{}: the item no longer exists", p.display()));
@@ -459,6 +599,16 @@ impl<'a> Engine<'a> {
                 Ok(child) if child.is_dir() && !mounts && child.mounted_on(node.dev) => t.entries += 1,
                 Ok(child) => self.tally(fd.as_fd(), &n, &child, mounts, t),
                 Err(_) => {}
+            }
+        }
+    }
+
+    fn tally_items(&self, items: &[FsPath], tops: &[Option<Item>], mounts: bool, total: &mut Tally) {
+        let mut last = None;
+        for (item, t) in items.iter().zip(tops) {
+            let Some(t) = t else { continue };
+            if let Ok(dir) = t.place.open(item, &mut last) {
+                self.tally(dir.as_fd(), &t.name, &t.node, mounts, total);
             }
         }
     }
@@ -655,43 +805,58 @@ impl<'a> Engine<'a> {
             }
             let recycled = self.trash.and_then(|trash| {
                 let path = host(dst)?;
-                let file = fs_path(&trash.trash_checked(path).ok()?)?;
-                Some((trash, file))
+                let moved = match trash.trash_checked(path) {
+                    Err(e) if lacks_exclusive_rename(&e) => trash.trash(path),
+                    result => result,
+                };
+                Some((trash, fs_path(&moved.ok()?)?))
             });
             let displaced = if recycled.is_none() {
                 let state = state.as_deref().ok_or(io::ErrorKind::NotFound)?;
                 let (stamp, _) = undo_stamp(dst)?;
-                let (path, record) = flit_platform::pending::stage_delete(state, dst, stamp, false, |_, to| rename_exact(ddir, dname, ddir, &cstring(to.file_name())?))?;
-                Some((cstring(path.file_name())?, record))
+                match flit_platform::pending::stage_delete(state, dst, stamp, false, |_, to| rename_exact(ddir, dname, ddir, &cstring(to.file_name())?)) {
+                    Ok((path, record)) => Some((cstring(path.file_name())?, record)),
+                    Err(e) if lacks_exclusive_rename(&e) => None,
+                    Err(e) => return Err(e),
+                }
             } else {
                 None
             };
-            let restore = |displaced: Option<(CString, flit_platform::pending::Record)>| {
-                if let Some((trash, backup)) = &recycled {
-                    let info = host(backup).and_then(|p| trash.entry(p).ok()).map(|(info, _)| info);
-                    if let (Some(info), Ok(from)) = (info, top(backup)) {
-                        if rename_exact(from.dir.as_fd(), &from.name, ddir, dname).is_ok() {
-                            let _ = std::fs::remove_file(info);
-                        }
-                    }
+            let overwrite = recycled.is_none() && displaced.is_none();
+            let restore = |displaced: Option<(CString, flit_platform::pending::Record)>, cause: io::Error| {
+                let (saved, restored) = if let Some((trash, backup)) = &recycled {
+                    let restored = host(backup).ok_or_else(|| errno(libc::EINVAL)).and_then(|p| trash.entry(p)).and_then(|(info, _)| {
+                        let from = top(backup)?;
+                        rename_exact(from.dir.as_fd(), &from.name, ddir, dname)?;
+                        let _ = std::fs::remove_file(info);
+                        Ok(())
+                    });
+                    (backup.clone(), restored)
                 } else if let Some((old, record)) = displaced {
-                    if rename_exact(ddir, &old, ddir, dname).is_ok() {
+                    let restored = rename_exact(ddir, &old, ddir, dname);
+                    if restored.is_ok() {
                         record.finish();
                     }
+                    (sibling(dst, old.to_bytes()), restored)
+                } else {
+                    return cause;
+                };
+                match restored {
+                    Ok(()) => cause,
+                    Err(_) => io::Error::new(cause.kind(), self.saved_file(dst, &saved, &cause)),
                 }
             };
             let (from, file) = if mode == Mode::Move { (sdir, sname) } else { (dir, new) };
             let placed_node = (mode == Mode::Across).then(|| node_at(from, file, false).ok()).flatten();
-            if let Err(error) = rename_exact(from, file, ddir, dname) {
-                restore(displaced);
-                return Err(error);
+            let placed = if overwrite { fs::renameat(from, file, ddir, dname).map_err(io::Error::from) } else { rename_free(from, file, ddir, dname) };
+            if let Err(error) = placed {
+                return Err(restore(displaced, error));
             }
             if mode == Mode::Across {
                 if let Err(error) = unlink_at(sdir, sname, false) {
-                    if placed_node.is_some_and(|n| node_at(ddir, dname, false).is_ok_and(|now| (now.dev, now.ino) == (n.dev, n.ino))) && rename_exact(ddir, dname, dir, new).is_ok() {
-                        restore(displaced);
-                    }
-                    return Err(error);
+                    let ours = !overwrite && placed_node.is_some_and(|n| node_at(ddir, dname, false).is_ok_and(|now| (now.dev, now.ino) == (n.dev, n.ino)));
+                    let removed = ours && rename_free(ddir, dname, dir, new).is_ok();
+                    return Err(if removed { restore(displaced, error) } else { error });
                 }
             }
             if mode == Mode::Move {
@@ -823,7 +988,7 @@ impl<'a> Engine<'a> {
                 let _group = self.job.defer_companion_cancellation(src);
                 match mode {
                     Mode::Move if self.job.ctl().replay().is_some() => rename_exact(sdir, sname, ddir, &dname),
-                    Mode::Move => rename_at(sdir, sname, ddir, &dname, false),
+                    Mode::Move => rename_free(sdir, sname, ddir, &dname),
                     _ => self.create(sdir, sname, node, ddir, &dname, mode, &dst),
                 }
             };
@@ -959,6 +1124,9 @@ impl<'a> Engine<'a> {
                     continue;
                 }
             };
+            if engine.enters_itself(&from, &item.node, &dest) {
+                continue;
+            }
             let result = engine.transfer(item.dir.as_fd(), &item.name, &from, &dest, to.clone(), &item.node, mode);
             if matches!(result, Res::Nothing) && host(&to).is_some_and(|p| std::fs::symlink_metadata(p).is_ok()) {
                 engine.note(flit_platform::companion_collision(&to));
@@ -983,21 +1151,24 @@ impl<'a> Engine<'a> {
         };
         let tops = self.tops(items);
         let mut total = Tally::default();
-        for t in tops.iter().flatten() {
-            self.tally(t.dir.as_fd(), &t.name, &t.node, true, &mut total);
-        }
+        self.tally_items(items, &tops, true, &mut total);
         if !self.room(dest_fd.as_fd(), dest, total.bytes) {
             return;
         }
         self.running(total);
+        let mut last = None;
         for (item, t) in items.iter().zip(&tops) {
             if self.stopped() {
                 break;
             }
             let Some(t) = t else { continue };
+            let Ok(dir) = self.reopen(item, &t.place, &mut last) else { continue };
+            if self.enters_itself(item, &t.node, &dest_fd) {
+                continue;
+            }
             let dup = item.parent().as_ref() == Some(dest);
             let dst = if dup { dest.join(&numbered(dest_fd.as_fd(), item.file_name(), t.node.is_dir(), flit_core::name::copy_suffix_in(self.lang).as_bytes(), true)) } else { dest.join(item.file_name()) };
-            let r = self.transfer(t.dir.as_fd(), &t.name, item, &dest_fd, dst, &t.node, Mode::Copy);
+            let r = self.transfer(dir.as_fd(), &t.name, item, &dest_fd, dst, &t.node, Mode::Copy);
             self.keep_group(item, r, Mode::Copy);
         }
     }
@@ -1005,41 +1176,44 @@ impl<'a> Engine<'a> {
     fn moves(&mut self, pairs: &[(FsPath, FsPath)], make_parents: bool) -> Vec<Option<FsPath>> {
         self.preparing();
         let tops = self.tops(pairs.iter().map(|(from, _)| from));
-        let mut last = None;
+        let (mut from_last, mut to_last) = (None, None);
         let mut dests = Vec::with_capacity(pairs.len());
         let mut total = Tally::default();
         let mut far: Vec<(u64, usize, u64)> = Vec::new();
-        for ((_, to), t) in pairs.iter().zip(&tops) {
-            let fd = match t {
+        for ((from, to), t) in pairs.iter().zip(&tops) {
+            let place = match t {
                 Some(_) => loop {
-                    match batch_parent(to, make_parents, &mut last) {
-                        Ok(fd) => break Some(fd),
+                    match batch_parent(to, make_parents, &mut to_last).and_then(|dir| self.place(&dir)) {
+                        Ok(place) => break Some(place),
                         Err(e) if self.trouble(to, &e) => {}
                         Err(_) => break None,
                     }
                 },
                 None => None,
             };
-            if let (Some(t), Some(fd)) = (t, &fd) {
-                match fd.device().ok().filter(|&dev| dev != t.node.dev) {
-                    Some(dev) => {
-                        let mut moved = Tally::default();
-                        self.tally(t.dir.as_fd(), &t.name, &t.node, false, &mut moved);
-                        total.entries += moved.entries;
-                        total.bytes += moved.bytes;
-                        match far.iter_mut().find(|(d, ..)| *d == dev) {
-                            Some((_, _, need)) => *need += moved.bytes,
-                            None => far.push((dev, dests.len(), moved.bytes)),
-                        }
+            if let (Some(t), Some(place)) = (t, &place) {
+                let dev = place.id.0;
+                if dev == t.node.dev {
+                    total.entries += 1;
+                } else {
+                    let mut moved = Tally::default();
+                    if let Ok(dir) = t.place.open(from, &mut from_last) {
+                        self.tally(dir.as_fd(), &t.name, &t.node, false, &mut moved);
                     }
-                    None => total.entries += 1,
+                    total.entries += moved.entries;
+                    total.bytes += moved.bytes;
+                    match far.iter_mut().find(|(d, ..)| *d == dev) {
+                        Some((_, _, need)) => *need += moved.bytes,
+                        None => far.push((dev, dests.len(), moved.bytes)),
+                    }
                 }
             }
-            dests.push(fd);
+            dests.push(place);
         }
         for (_, k, need) in far {
-            let (Some(fd), Some(dir)) = (&dests[k], pairs[k].1.parent()) else { continue };
-            if !self.room(fd.as_fd(), &dir, need) {
+            let (Some(place), Some(dir)) = (&dests[k], pairs[k].1.parent()) else { continue };
+            let Ok(dest) = place.open(&pairs[k].1, &mut to_last) else { continue };
+            if !self.room(dest.as_fd(), &dir, need) {
                 return vec![None; pairs.len()];
             }
         }
@@ -1049,8 +1223,13 @@ impl<'a> Engine<'a> {
             if self.stopped() {
                 break;
             }
-            let (Some(t), Some(fd)) = (t, &dests[k]) else { continue };
-            let r = self.transfer(t.dir.as_fd(), &t.name, from, fd, to.clone(), &t.node, Mode::Move);
+            let (Some(t), Some(place)) = (t, &dests[k]) else { continue };
+            let Ok(dir) = self.reopen(from, &t.place, &mut from_last) else { continue };
+            let Ok(dest) = self.reopen(to, place, &mut to_last) else { continue };
+            if from != to && self.enters_itself(from, &t.node, &dest) {
+                continue;
+            }
+            let r = self.transfer(dir.as_fd(), &t.name, from, &dest, to.clone(), &t.node, Mode::Move);
             if let Res::Whole(to) = &r {
                 placed[k] = Some(to.clone());
             }
@@ -1072,7 +1251,7 @@ impl<'a> Engine<'a> {
             if self.job.ctl().replay().is_some() {
                 return rename_exact(dir, &t.name, dir, &target);
             }
-            match rename_at(dir, &t.name, dir, &target, false) {
+            match rename_free(dir, &t.name, dir, &target) {
                 Err(e) if e.raw_os_error() == Some(libc::EEXIST) && t.name != target && node_at(dir, &target, false).is_ok_and(|n| (n.dev, n.ino) == (t.node.dev, t.node.ino)) => rename_through_temporary(dir, &t.name, &target),
                 r => r,
             }
@@ -1227,16 +1406,16 @@ impl<'a> Engine<'a> {
         self.preparing();
         let tops = self.tops(dirs);
         let mut total = Tally::default();
-        for t in tops.iter().flatten() {
-            self.tally(t.dir.as_fd(), &t.name, &t.node, false, &mut total);
-        }
+        self.tally_items(dirs, &tops, false, &mut total);
         self.running(total);
+        let mut last = None;
         for (d, t) in dirs.iter().zip(&tops) {
             if self.stopped() {
                 break;
             }
             let Some(t) = t else { continue };
-            match open_dir_at(t.dir.as_fd(), &t.name) {
+            let Ok(dir) = self.reopen(d, &t.place, &mut last) else { continue };
+            match open_dir_at(dir.as_fd(), &t.name) {
                 Ok(fd) => {
                     let root = Parent::new(fd);
                     self.flatten_dir(&root, d, root.as_fd(), d, t.node.dev);
@@ -1319,15 +1498,17 @@ impl<'a> Engine<'a> {
     fn delete(&mut self, items: &[FsPath], state: Option<&Path>) {
         self.preparing();
         let tops = self.tops(items);
+        let mut last = None;
         let stages: Vec<_> = items
             .iter()
             .zip(&tops)
             .map(|(path, top)| {
                 let state = state?;
-                let top = top.as_ref().filter(|t| !t.node.mounted_on(t.parent_dev) && !self.stopped())?;
+                let top = top.as_ref().filter(|t| !t.mount_point() && !self.stopped())?;
+                let parent = top.place.open(path, &mut last).ok()?;
                 let (stamp, _) = undo_stamp(path).ok()?;
                 flit_platform::pending::stage_delete(state, path, stamp, false, |_, to| {
-                    let dir = top.dir.as_fd();
+                    let dir = parent.as_fd();
                     rename_exact(dir, &top.name, dir, &cstring(to.file_name())?)
                 })
                 .ok()
@@ -1337,13 +1518,15 @@ impl<'a> Engine<'a> {
         let mut allowed = Vec::with_capacity(items.len());
         for ((item, t), stage) in items.iter().zip(&tops).zip(&stages) {
             let ok = match t {
-                Some(t) if t.node.mounted_on(t.parent_dev) => {
+                Some(t) if t.mount_point() => {
                     self.note(format!("{}: a file system is mounted here, and Flit does not delete mount points", item.display()));
                     false
                 }
                 Some(t) => {
                     let name = stage.as_ref().and_then(|(p, _)| cstring(p.file_name()).ok());
-                    self.tally(t.dir.as_fd(), name.as_deref().unwrap_or(&t.name), &t.node, false, &mut total);
+                    if let Ok(dir) = t.place.open(item, &mut last) {
+                        self.tally(dir.as_fd(), name.as_deref().unwrap_or(&t.name), &t.node, false, &mut total);
+                    }
                     true
                 }
                 None => false,
@@ -1353,7 +1536,18 @@ impl<'a> Engine<'a> {
         self.running(total);
         for (((item, t), ok), stage) in items.iter().zip(&tops).zip(allowed).zip(stages) {
             let Some(t) = t.as_ref().filter(|_| ok) else { continue };
-            let dir = t.dir.as_fd();
+            let parent = match self.reopen(item, &t.place, &mut last) {
+                Ok(parent) => parent,
+                Err(error) => {
+                    if let Some((path, record)) = stage {
+                        record.keep();
+                        self.first = Some(self.saved_file(item, &path, &error));
+                        self.failed += 1;
+                    }
+                    continue;
+                }
+            };
+            let dir = parent.as_fd();
             let deleted = if let Some((path, record)) = stage {
                 let name = match cstring(path.file_name()) {
                     Ok(name) => name,
@@ -1386,7 +1580,7 @@ impl<'a> Engine<'a> {
                     match restored {
                         Ok(()) => record.finish(),
                         Err(error) => {
-                            self.first = Some(flit_core::i18n::fill(S::ErrorsOpsSavedFile.in_lang(self.lang), &[("original", &item.display()), ("saved", &path.display()), ("error", &reason(&path, &error))]));
+                            self.first = Some(self.saved_file(item, &path, &error));
                             self.failed += 1;
                         }
                     }
@@ -1453,7 +1647,7 @@ impl<'a> Engine<'a> {
         let mut valid = Vec::new();
         for (trashed, original) in pairs {
             match host(trashed).ok_or_else(|| errno(libc::EINVAL)).and_then(|h| trash.entry(h)) {
-                Ok((info, from)) if fs_path(&from).as_ref() == Some(original) => {
+                Ok((info, from)) if host(original).is_some_and(|original| crate::trash::same_origin(&from, original)) => {
                     infos.push(info);
                     valid.push((trashed.clone(), original.clone()));
                 }

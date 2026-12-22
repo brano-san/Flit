@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 
 const STICKY: u32 = 0o1000;
 const MAX_INFO: u64 = 64 << 10;
+const MAX_NAME: usize = 255;
+const INFO_SUFFIX: &str = ".trashinfo";
 
 pub struct Trash {
     home: PathBuf,
@@ -140,11 +142,38 @@ fn now_secs() -> i64 {
 }
 
 fn candidate(base: &OsStr, k: u32) -> OsString {
-    let mut name = base.to_os_string();
-    if k > 1 {
-        name.push(format!(".{k}"));
+    let number = if k > 1 { format!(".{k}") } else { String::new() };
+    let mut name = shortened(base.as_bytes(), MAX_NAME - INFO_SUFFIX.len() - number.len());
+    name.extend_from_slice(number.as_bytes());
+    OsString::from_vec(name)
+}
+
+fn shortened(name: &[u8], room: usize) -> Vec<u8> {
+    if name.len() <= room {
+        return name.to_vec();
     }
-    name
+    let ext = flit_core::name::ext_len(name);
+    let tail = if ext == 0 || ext + 1 > room / 2 { &b""[..] } else { &name[name.len() - ext - 1..] };
+    let end = room - tail.len();
+    let cut = (end.saturating_sub(3)..=end).rev().find(|&at| name[at] & 0xc0 != 0x80).unwrap_or(end);
+    [&name[..cut], tail].concat()
+}
+
+fn resolved(path: &Path) -> PathBuf {
+    let Some((mut above, name)) = path.parent().zip(path.file_name()) else { return path.to_path_buf() };
+    let mut below = PathBuf::from(name);
+    loop {
+        if let Ok(real) = fs::canonicalize(above) {
+            return real.join(below);
+        }
+        let Some((up, name)) = above.parent().zip(above.file_name()) else { return path.to_path_buf() };
+        below = Path::new(name).join(below);
+        above = up;
+    }
+}
+
+pub fn same_origin(recorded: &Path, original: &Path) -> bool {
+    recorded == original || recorded == resolved(original)
 }
 
 impl Trash {
@@ -162,8 +191,9 @@ impl Trash {
         if device(&self.home)? == dev {
             return Ok((self.home.clone(), path.as_os_str().as_bytes().to_vec()));
         }
-        let top = mount_point(path, dev);
-        let relative = path.strip_prefix(&top).unwrap_or(path).as_os_str().as_bytes().to_vec();
+        let path = resolved(path);
+        let top = mount_point(&path, dev);
+        let relative = path.strip_prefix(&top).unwrap_or(&path).as_os_str().as_bytes().to_vec();
         Ok((self.top_trash(&top), relative))
     }
 
@@ -307,7 +337,7 @@ impl Trash {
                     }
                 };
                 let name = entry.file_name();
-                let payload = name.as_bytes().strip_suffix(b".trashinfo").map(|n| files.join(OsStr::from_bytes(n)));
+                let payload = name.as_bytes().strip_suffix(INFO_SUFFIX.as_bytes()).map(|n| files.join(OsStr::from_bytes(n)));
                 if payload.is_some_and(|p| fs::symlink_metadata(p).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)) {
                     if let Err(e) = fs::remove_file(entry.path()) {
                         error = Some(e);
@@ -334,7 +364,7 @@ impl Trash {
         let dir = files.parent().ok_or_else(not_trashed)?;
         let base = self.base_of(dir).ok_or_else(not_trashed)?;
         let mut info_name = name.to_os_string();
-        info_name.push(".trashinfo");
+        info_name.push(INFO_SUFFIX);
         let info = dir.join("info").join(info_name);
         let mut text = Vec::new();
         File::open(&info)?.take(MAX_INFO).read_to_end(&mut text)?;
@@ -367,7 +397,7 @@ impl Trash {
         for k in 1.. {
             let name = candidate(base, k);
             let mut info_name = name.clone().into_vec();
-            info_name.extend_from_slice(b".trashinfo");
+            info_name.extend_from_slice(INFO_SUFFIX.as_bytes());
             let info_path = info.join(OsStr::from_bytes(&info_name));
             let mut file = match OpenOptions::new().write(true).create_new(true).open(&info_path) {
                 Ok(f) => f,
