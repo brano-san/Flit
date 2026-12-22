@@ -17,6 +17,7 @@ pub(super) enum Refused {
     MoveAside,
     Probe,
     ProbeAndSource,
+    ProbeAndIdentity,
 }
 
 impl Refused {
@@ -1206,7 +1207,7 @@ fn trash_in(t: &Temp) -> Trash {
 
 #[test]
 fn a_file_moved_onto_itself_through_another_name_of_its_folder_survives() {
-    for refused in [Refused::Nothing, Refused::Probe, Refused::ProbeAndSource, Refused::Rename, Refused::RenameAndLink] {
+    for refused in [Refused::Nothing, Refused::Probe, Refused::ProbeAndSource, Refused::ProbeAndIdentity, Refused::Rename, Refused::RenameAndLink] {
         for recycling in [false, true] {
             let t = Temp::new("ops-same-file");
             let trash = recycling.then(|| trash_in(&t));

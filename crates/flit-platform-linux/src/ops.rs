@@ -274,7 +274,7 @@ fn read_link(dir: BorrowedFd<'_>, name: &CStr, hint: u64) -> io::Result<CString>
 
 fn sees_stage(dir: BorrowedFd<'_>, name: &CStr) -> bool {
     #[cfg(test)]
-    if matches!(tests::REFUSED.get(), tests::Refused::Probe | tests::Refused::ProbeAndSource) {
+    if matches!(tests::REFUSED.get(), tests::Refused::Probe | tests::Refused::ProbeAndSource | tests::Refused::ProbeAndIdentity) {
         return false;
     }
     node_at(dir, name, false).is_ok()
@@ -289,6 +289,14 @@ fn source_remains(dir: BorrowedFd<'_>, name: &CStr, node: &Node) -> bool {
         libc::S_IFREG => open_at(dir, name, OFlags::RDONLY | OFlags::NONBLOCK, 0).is_ok(),
         _ => node_at(dir, name, false).is_ok(),
     }
+}
+
+fn is_object(dir: BorrowedFd<'_>, name: &CStr, object: &Node) -> bool {
+    #[cfg(test)]
+    if tests::REFUSED.get() == tests::Refused::ProbeAndIdentity {
+        return false;
+    }
+    node_at(dir, name, false).is_ok_and(|now| (now.dev, now.ino) == (object.dev, object.ino))
 }
 
 fn same_folder(source: BorrowedFd<'_>, target: &Parent, mode: Mode) -> bool {
@@ -911,7 +919,7 @@ impl<'a> Engine<'a> {
                 return Err(restore(displaced, true, error.into()));
             }
             if mode == Mode::Across {
-                let source_is_new = placed_node.is_some_and(|new| node_at(sdir, sname, false).is_ok_and(|now| (now.dev, now.ino) == (new.dev, new.ino)));
+                let source_is_new = placed_node.is_some_and(|new| is_object(sdir, sname, &new));
                 let removed = if source_is_new { Err(Refusal::SameItem) } else { unlink_at(sdir, sname, false).map_err(Refusal::from) };
                 if let Err(refusal) = removed {
                     let ours = !overwrite && placed_node.is_some_and(|n| node_at(ddir, dname, false).is_ok_and(|now| (now.dev, now.ino) == (n.dev, n.ino)));
