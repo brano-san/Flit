@@ -1291,6 +1291,7 @@ fn moving_through_a_second_mount_of_the_same_folder_keeps_everything() {
         std::fs::create_dir(t.path().join(name)).unwrap();
     }
     let output = std::process::Command::new("unshare").arg("-rm").arg(std::env::current_exe().unwrap()).args(["--exact", "ops::tests::moving_through_a_second_mount_of_the_same_folder_keeps_everything", "--nocapture"]).env(CHILD, t.path()).output().unwrap();
+    let _ = std::fs::set_permissions(t.path().join("work/work"), std::fs::Permissions::from_mode(0o700));
     assert!(output.status.success(), "{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
 }
 
@@ -1366,4 +1367,36 @@ fn a_replacement_that_cannot_remove_its_source_is_rolled_back_or_says_where_the_
             assert!(source.join("later").exists() && !into.join("later").exists());
         }
     }
+}
+
+#[test]
+fn an_object_replaced_after_the_inventory_is_not_deleted() {
+    let t = Temp::new("ops-inventory");
+    let tree = t.path().join("tree");
+    write(&tree.join("listed"), "listed");
+    write(&tree.join("replaced"), "listed");
+    let (record, inventory) = flit_platform::pending::in_place(Some(&t.path().join("state")), &fp(&tree), undo_fs(), || false).unwrap();
+    std::fs::rename(tree.join("replaced"), t.path().join("moved")).unwrap();
+    write(&tree.join("replaced"), "newcomer");
+    let job = quiet(Resolve::Skip);
+    let mut engine = Engine::new(&job);
+    let found = top(&fp(&tree)).unwrap();
+    assert!(!engine.delete_at(found.dir.as_fd(), &found.name, &fp(&tree), &found.node, Some(&inventory)));
+    record.finish();
+    assert!(engine.error().is_some());
+    assert_eq!(listing(&tree), [b"replaced"]);
+    assert_eq!(read(&tree.join("replaced")), "newcomer");
+}
+
+#[test]
+fn a_full_disk_ends_the_operation_instead_of_failing_file_by_file() {
+    let t = Temp::new("ops-full-disk");
+    let item = t.path().join("item");
+    write(&item, "content");
+    let job = quiet(Resolve::Skip);
+    let mut engine = Engine::new(&job);
+    assert!(!engine.trouble(&fp(&item), &errno(libc::ENOSPC)));
+    assert!(matches!(transfer(&mut engine, &item, &t.path().join("copy"), Mode::Copy), Res::Nothing));
+    assert!(!t.path().join("copy").exists());
+    assert_eq!(engine.failed, 1);
 }

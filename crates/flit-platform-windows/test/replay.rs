@@ -12,6 +12,7 @@ struct TransferFixture {
     shell_only: bool,
     shell_refuses: bool,
     shell_attempts: std::cell::Cell<usize>,
+    operations: usize,
 }
 
 impl TransferFixture {
@@ -23,7 +24,7 @@ impl TransferFixture {
         for folder in ["source", "destination"] {
             std::fs::create_dir(dir.join(folder)).unwrap();
         }
-        Self { dir, root: FsPath::parse(root.to_str().unwrap()).unwrap(), can_recycle: true, locked_backup: None, shell_only: false, shell_refuses: false, shell_attempts: Default::default() }
+        Self { dir, root: FsPath::parse(root.to_str().unwrap()).unwrap(), can_recycle: true, locked_backup: None, shell_only: false, shell_refuses: false, shell_attempts: Default::default(), operations: 0 }
     }
 
     fn path(&self, name: &str) -> FsPath {
@@ -94,6 +95,7 @@ impl Recycle for TransferFixture {
 
 impl FileOps for TransferFixture {
     fn file_op(&mut self, op: &FileOp, job: &Job) -> OpOutcome {
+        self.operations += 1;
         crate::fileops::checked_op(op, job, self)
     }
 
@@ -158,8 +160,10 @@ fn missing_recycle_metadata_blocks_undo_before_it_touches_the_replacement() {
     let backup = report.undo.replaced[0].1.as_ref().unwrap();
     let info = crate::recycle::info_file(backup).unwrap();
     std::fs::remove_file(crate::fileops::std_path(&info)).unwrap();
+    let before = t.operations;
     let (result, _) = t.execute(flit_core::undo::inverse(&report).unwrap());
     assert!(result.error.is_some());
+    assert_eq!(t.operations, before);
     assert!(result.items.is_empty());
     assert_eq!(t.read(r"destination\file"), b"new");
     assert_eq!(std::fs::read(crate::fileops::std_path(backup)).unwrap(), b"old");
@@ -1098,4 +1102,79 @@ fn a_volume_without_file_ids_still_replaces_files_and_never_loses_an_aliased_one
     drop(engine);
     let _ = std::fs::remove_dir_all(t.dir.join("state"));
     assert_eq!(workspace_snapshot(&t.dir), before);
+}
+
+#[test]
+fn a_backup_recorded_for_another_path_blocks_undo_before_any_operation() {
+    let mut t = TransferFixture::new();
+    let from = t.write(r"source\file", b"new");
+    t.write(r"destination\file", b"old");
+    let report = t.apply(FileOp::Copy { items: vec![from], dest: t.path("destination") });
+    let backup = report.undo.replaced[0].1.clone().unwrap();
+    let other = t.write(r"source\other", b"unrelated");
+    let foreign = t.put_in_bin(&other).unwrap();
+    let info = |payload: &FsPath| crate::fileops::std_path(&crate::recycle::info_file(payload).unwrap());
+    std::fs::copy(info(&foreign), info(&backup)).unwrap();
+    let before = t.operations;
+    let (result, _) = t.execute(flit_core::undo::inverse(&report).unwrap());
+    assert!(result.error.unwrap().message.contains(backup.display().as_ref()));
+    assert_eq!(t.operations, before);
+    assert_eq!(t.read(r"destination\file"), b"new");
+    assert_eq!(std::fs::read(crate::fileops::std_path(&backup)).unwrap(), b"old");
+}
+
+#[test]
+fn a_full_disk_ends_the_copy_instead_of_failing_file_by_file() {
+    let t = TransferFixture::new();
+    let items = [t.write(r"source\first", &[1; 4096]), t.write(r"source\second", &[2; 4096])];
+    let job = Job::detached(Resolve::Replace);
+    let mut engine = Engine { recycle: &t, fail_after_chunk: Some(|_| Some(ERROR_DISK_FULL)), ..Engine::new(&job) };
+    assert!(engine.copy(&items, &t.path("destination")).is_none());
+    assert!(engine.done.is_empty());
+    assert_eq!(engine.failed, 1);
+    assert!(engine.error().unwrap().message.contains("first"));
+}
+
+#[test]
+fn an_object_replaced_after_the_inventory_is_not_deleted() {
+    let t = TransferFixture::new();
+    std::fs::create_dir(t.dir.join(r"source\tree")).unwrap();
+    t.write(r"source\tree\listed", b"listed");
+    t.write(r"source\tree\replaced", b"listed");
+    let tree = t.path(r"source\tree");
+    let (record, inventory) = flit_platform::pending::in_place(Some(&t.dir.join("state")), &tree, undo_fs(), || false).unwrap();
+    std::fs::rename(t.dir.join(r"source\tree\replaced"), t.dir.join(r"destination\moved")).unwrap();
+    t.write(r"source\tree\replaced", b"newcomer");
+    let job = Job::detached(Resolve::Skip);
+    let mut engine = Engine::new(&job);
+    assert!(!engine.delete_tree(&tree, &stat(&tree).unwrap(), true, Some(&inventory)));
+    record.finish();
+    assert!(engine.error().is_some());
+    assert_eq!(t.read(r"source\tree\replaced"), b"newcomer");
+    assert!(!t.dir.join(r"source\tree\listed").exists());
+}
+
+#[test]
+fn a_target_changed_after_placement_is_not_taken_away_by_the_rollback() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let t = TransferFixture::new();
+    let from = t.write(r"source\held", b"incoming");
+    let to = t.write(r"destination\held", b"previous");
+    let source = std::fs::OpenOptions::new().read(true).share_mode(1).open(crate::fileops::std_path(&from)).unwrap();
+    let stamp = |path: &FsPath| {
+        let folder = path.parent().unwrap();
+        if folder.file_name() == b"source" {
+            std::fs::write(crate::fileops::std_path(&folder.parent().unwrap().join(b"destination").join(b"held")), b"written by another program").unwrap();
+        }
+        undo_stamp(path)
+    };
+    let job = Job::detached(Resolve::Replace);
+    let mut engine = Engine { recycle: &t, files: replay::FileSystem { stamp, children: undo_children }, pending_state: Some(t.dir.join("state")), ..Engine::new(&job) };
+    assert!(engine.replace_file(&from, &to, 8, Mode::Across).is_err());
+    drop(source);
+    let backup = job.take_replaced().remove(0).1.unwrap();
+    assert!(engine.error().unwrap().message.contains(backup.display().as_ref()));
+    assert_eq!(std::fs::read(crate::fileops::std_path(&backup)).unwrap(), b"previous");
+    assert_eq!(t.read(r"destination\held"), b"written by another program");
+    assert_eq!(t.read(r"source\held"), b"incoming");
 }
