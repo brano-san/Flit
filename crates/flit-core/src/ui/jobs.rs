@@ -387,7 +387,7 @@ impl Jobs {
     fn progress(&self) -> Option<f32> {
         let running = self.list.iter().filter(|j| j.state == JobState::Running);
         let (sum, count) = running.fold((0.0, 0usize), |(sum, count), j| (sum + j.fraction(), count + 1));
-        (count > 0).then(|| sum / count as f32)
+        (count > 0).then_some(sum / count as f32)
     }
 
     pub(super) fn set_bin_total(&mut self, id: OpId, items: usize) {
