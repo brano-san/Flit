@@ -15,13 +15,13 @@ fn a_file_gets_access_and_date_groups() {
     let t = Temp::new("props");
     let f = t.file("a.txt", 3);
     std::fs::set_permissions(&f, std::os::unix::fs::PermissionsExt::from_mode(0o640)).unwrap();
-    let groups = properties(&f);
+    let groups = properties(&f, &Style::default());
     assert_eq!(groups.len(), 2);
     assert_eq!(groups[0].rows[0].1, "rw-r----- (640)");
     let uid = unsafe { libc::getuid() };
     assert!(groups[0].rows[1].1.ends_with(&format!("({uid})")) || groups[0].rows[1].1 == uid.to_string());
     assert!(groups[1].rows.iter().any(|(k, v)| k == S::PropertiesChanged.t() && v.contains(':')));
-    assert!(properties(&t.path().join("missing")).is_empty());
+    assert!(properties(&t.path().join("missing"), &Style::default()).is_empty());
 }
 
 fn acl_blob(entries: &[(u16, u16, u32)]) -> Vec<u8> {
@@ -57,10 +57,10 @@ fn links_show_their_target_and_say_when_it_is_missing() {
     t.file("a.txt", 3);
     std::os::unix::fs::symlink("a.txt", t.path().join("good")).unwrap();
     std::os::unix::fs::symlink("../gone", t.path().join("bad")).unwrap();
-    let good = properties(&t.path().join("good"));
+    let good = properties(&t.path().join("good"), &Style::default());
     assert_eq!((good[0].title.as_str(), &good[0].rows[..]), (S::PropertiesLink.t(), &[(S::PropertiesLinkTarget.t().to_owned(), "a.txt".to_owned())][..]));
-    assert_eq!(properties(&t.path().join("bad"))[0].rows[0].1, "../gone (missing)");
-    assert!(properties(&t.path().join("a.txt")).iter().all(|g| g.title != S::PropertiesLink.t()), "a plain file has no link group");
+    assert_eq!(properties(&t.path().join("bad"), &Style::default())[0].rows[0].1, "../gone (missing)");
+    assert!(properties(&t.path().join("a.txt"), &Style::default()).iter().all(|g| g.title != S::PropertiesLink.t()), "a plain file has no link group");
 }
 
 #[test]
@@ -69,12 +69,23 @@ fn access_lists_and_extended_attributes_get_their_own_group() {
     let f = t.file("a.txt", 3);
     set_xattr(&f, "user.xdg.comment", b"note");
     set_xattr(&f, "system.posix_acl_access", &acl_blob(&[(1, 6, u32::MAX), (2, 4, 4242), (4, 4, u32::MAX), (0x10, 4, u32::MAX), (0x20, 0, u32::MAX)]));
-    let groups = properties(&f);
+    let groups = properties(&f, &Style::default());
     let security = groups.iter().find(|g| g.title == S::PropertiesSecurity.t()).expect("a security group");
     assert_eq!(security.rows[0].0, S::PropertiesAcl.t());
     assert!(security.rows[0].1.contains(":r--") && security.rows[0].1.starts_with("user::rw-, user:"), "{}", security.rows[0].1);
     assert_eq!(security.rows.last().unwrap(), &(S::PropertiesXattrs.t().to_owned(), "user.xdg.comment".to_owned()));
     let plain = t.file("b.txt", 1);
     assert!(extended_rows(&plain).is_empty());
-    assert_eq!(properties(&plain).len(), 2);
+    assert_eq!(properties(&plain, &Style::default()).len(), 2);
+}
+
+#[test]
+fn dates_follow_the_chosen_format() {
+    let t = Temp::new("props-date-style");
+    let f = t.path().join("a.txt");
+    std::fs::write(&f, "x").unwrap();
+    let style = Style { dates: flit_core::fmt::DateFormat::System, system: ("dd.MM.yyyy".into(), "HH:mm".into()), ..Style::default() };
+    let groups = properties(&f, &style);
+    let dates = groups.iter().find(|g| g.title == S::PropertiesDates.t()).unwrap();
+    assert!(dates.rows.len() >= 2 && dates.rows.iter().all(|(_, d)| d.as_bytes()[2] == b'.' && d.as_bytes()[5] == b'.'), "{dates:?}");
 }

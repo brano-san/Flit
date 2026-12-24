@@ -346,7 +346,9 @@ fn synthetic(n: u64) -> (Listing, SortKeys) {
 
 #[test]
 fn fast_sort_matches_comparator() {
-    let (l, k) = synthetic(3000);
+    let (l, k) = synthetic(700);
+    let item_groups: std::collections::HashSet<u64> = (0..l.len() as u32).map(|i| items_bucket(&l, i)).collect();
+    assert_eq!(item_groups.len(), 5, "the rows reach every group of item counts they can");
     let groups = [GroupField::None, GroupField::Name, GroupField::Type, GroupField::Size, GroupField::Modified, GroupField::Created, GroupField::Accessed, GroupField::Items, GroupField::Volume, GroupField::FolderUsage, GroupField::Tag];
     for field in [SortField::Name, SortField::Size, SortField::Modified, SortField::Created, SortField::Accessed, SortField::Items, SortField::Folders, SortField::Files, SortField::Volume, SortField::FolderUsage, SortField::Type, SortField::Tag] {
         for (descending, folders) in [(false, Folders::First), (true, Folders::First), (false, Folders::Last), (true, Folders::Mixed), (false, Folders::HiddenLast), (true, Folders::HiddenLast)] {

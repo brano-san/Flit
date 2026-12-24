@@ -115,7 +115,15 @@ fn deleted_places_count_as_gone_but_places_on_an_offline_root_stay() {
     if cfg!(windows) {
         let free = (b'H'..=b'Z').rev().map(|c| format!("{}:\\", c as char)).find(|r| std::fs::metadata(r).is_err()).unwrap();
         assert!(!gone(&FsPath::parse(&format!("{free}Photos")).unwrap()), "a bookmark on a drive that is not connected is kept");
-        assert!(!gone(&FsPath::parse(r"\\flit-offline-host.invalid\share\docs").unwrap()), "and so is one on an unreachable share");
+    }
+    let docs = FsPath::parse(r"\\server\share\docs").unwrap();
+    assert!(!missing(&docs, |_| false), "a bookmark on an unreachable share is kept");
+    assert!(missing(&docs, |p| p.is_root()), "one deleted from a reachable share is gone");
+    for stick in ["/run/media/u/STICK", "/media/u/STICK", "/media/STICK", "/mnt/disk"] {
+        let stick = FsPath::parse(stick).unwrap();
+        assert!(!missing(&stick, |p| *p != stick), "a bookmark on an unmounted drive is kept");
+        let inside = stick.join(b"folder").join(b"deleted");
+        assert!(missing(&inside, |p| *p != inside), "one deleted from a mounted drive is gone");
     }
 }
 

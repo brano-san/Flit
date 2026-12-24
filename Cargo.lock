@@ -876,7 +876,6 @@ dependencies = [
  "jpeg-decoder",
  "lzma-rust2",
  "png",
- "postcard",
  "quick-xml",
  "ruzstd",
  "serde",

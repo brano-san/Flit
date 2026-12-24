@@ -1,5 +1,9 @@
 use super::*;
 
+fn all_in(paths: &[FsPath], folder: &FsPath) -> bool {
+    paths.chunk_by(|a, b| a.beside(b)).all(|run| run[0].parent().is_some_and(|parent| parent.same(folder)))
+}
+
 impl App {
     pub(in crate::ui) fn ops_mouse_down(&mut self, x: f32, y: f32, button: MouseButton, clicks: u8, now: Instant) -> bool {
         self.ops.press = None;
@@ -62,7 +66,7 @@ impl App {
             }
             return false;
         }
-        let Ok(paths) = self.item_paths(&items) else { return false };
+        let Ok(paths) = self.item_roots(&items) else { return false };
         if paths.is_empty() {
             return false;
         }
@@ -113,7 +117,7 @@ impl App {
             }
         }
         let Some(p) = self.ops.press.take().filter(|p| (p.deferred || p.open || p.toggle) && button == MouseButton::Left) else { return };
-        if self.hit(x, y) != Hit::Row(p.row) {
+        if self.hit(x, y) != Hit::Row(p.row) || p.entry != self.entry_in_row(p.row) {
             return;
         }
         if p.toggle {
@@ -179,15 +183,22 @@ impl App {
         }
     }
 
+    fn entry_in_row(&self, row: usize) -> Option<(u64, u32)> {
+        let v = self.tab().view.as_ref()?;
+        Some((v.snap().gen, *v.rows().get(row)?))
+    }
+
     pub(in crate::ui) fn open_on_release(&mut self, row: usize) -> bool {
-        let Some(p) = self.ops.press.as_mut().filter(|p| p.row == row) else { return false };
+        let entry = self.entry_in_row(row);
+        let Some(p) = self.ops.press.as_mut().filter(|p| p.row == row && p.entry == entry) else { return false };
         p.open = true;
         true
     }
 
     pub(in crate::ui) fn press_row(&mut self, row: usize, button: MouseButton, clicks: u8, x: f32, y: f32, now: Instant) -> bool {
+        let entry = self.entry_in_row(row);
         if button == MouseButton::Right {
-            self.ops.press = Some(Press { row, x, y, deferred: false, slow: false, open: false, toggle: false, right: true });
+            self.ops.press = Some(Press { row, entry, x, y, deferred: false, slow: false, open: false, toggle: false, right: true });
             return false;
         }
         if button != MouseButton::Left || clicks >= 2 {
@@ -205,7 +216,7 @@ impl App {
             v.anchor = Some(i);
         }
         let slow = deferred && settled && on_name && v.selected_count() == 1;
-        self.ops.press = Some(Press { row, x, y, deferred, slow, open: false, toggle, right: false });
+        self.ops.press = Some(Press { row, entry, x, y, deferred, slow, open: false, toggle, right: false });
         deferred || toggle
     }
 
@@ -384,7 +395,7 @@ impl App {
                     allowed & COPY
                 } else {
                     let e = choose_effect(allowed, m, d.paths.iter().all(|p| same_volume(p, dest, &self.nav.sidebar.places.drives)));
-                    let all_here = d.paths.iter().all(|p| p.parent().is_some_and(|q| q.same(dest)));
+                    let all_here = all_in(&d.paths, dest);
                     if d.right {
                         let choices = self.drop_choices(&d.paths, d.ours, dest, allowed);
                         [e, COPY, MOVE, LINK].into_iter().find(|c| choices & c != 0).unwrap_or(NONE)
@@ -410,7 +421,7 @@ impl App {
         if archive::split(dest).is_some() {
             choices &= COPY;
         }
-        if paths.iter().all(|p| p.parent().is_some_and(|q| q.same(dest))) {
+        if all_in(paths, dest) {
             choices &= !MOVE;
         }
         if !self.caps.supports("file.shortcut") {
@@ -619,7 +630,7 @@ impl App {
             let out = over(y, sb.list.y, sb.list.bottom());
             if out != 0.0 {
                 let before = sb.scroll.target;
-                sb.scroll.by(-out * DRAG_SCROLL_RATE * dt, sb.content_h - sb.list.h);
+                sb.scroll.by(out * DRAG_SCROLL_RATE * dt, sb.content_h - sb.list.h);
                 moved |= sb.scroll.target != before;
             }
         }

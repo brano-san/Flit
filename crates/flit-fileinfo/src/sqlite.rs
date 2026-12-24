@@ -275,6 +275,60 @@ fn split_top(s: &str) -> Vec<&str> {
     out
 }
 
+fn without_comments(sql: &str) -> String {
+    let mut out = String::with_capacity(sql.len());
+    let mut quote: Option<char> = None;
+    let mut rest = sql;
+    while let Some(c) = rest.chars().next() {
+        let end = match quote {
+            None if rest.starts_with("--") => Some(rest.find('\n').unwrap_or(rest.len())),
+            None if rest.starts_with("/*") => Some(rest[2..].find("*/").map_or(rest.len(), |i| i + 4)),
+            _ => None,
+        };
+        if let Some(end) = end {
+            out.push(' ');
+            rest = &rest[end..];
+            continue;
+        }
+        quote = match (quote, c) {
+            (Some(q), c) if c == q => None,
+            (None, '"' | '\'' | '`') => Some(c),
+            (None, '[') => Some(']'),
+            (open, _) => open,
+        };
+        out.push(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    out
+}
+
+fn is_constraint(def: &str) -> bool {
+    let word = def.trim_start().split(|c: char| c.is_whitespace() || c == '(').next().unwrap_or("");
+    ["constraint", "primary", "unique", "check", "foreign"].iter().any(|k| word.eq_ignore_ascii_case(k))
+}
+
+fn is_virtual(rest: &str) -> bool {
+    let mut outer = String::new();
+    let (mut depth, mut quote) = (0usize, None::<char>);
+    for c in rest.chars() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'' | '`') => quote = Some(c),
+            (None, '[') => quote = Some(']'),
+            (None, '(') => {
+                depth += 1;
+                outer.push(' ');
+            }
+            (None, ')') => depth = depth.saturating_sub(1),
+            (None, c) if depth == 0 => outer.push(c),
+            _ => {}
+        }
+    }
+    let has = |word: &str| outer.split_whitespace().any(|w| w.eq_ignore_ascii_case(word));
+    has("as") && !has("stored")
+}
+
 fn identifier(s: &str) -> (String, &str) {
     let s = s.trim_start();
     let close = match s.chars().next() {
@@ -302,15 +356,15 @@ fn words(s: &str) -> String {
 
 pub(crate) fn columns(sql: &str) -> Columns {
     let mut out = Columns::default();
+    let sql = without_comments(sql);
+    let sql = sql.as_str();
     let Some(open) = sql.find('(') else { return out };
     let Some(close) = closing(sql, open) else { return out };
     out.without_rowid = words(&sql[close + 1..]).contains("without rowid");
     let mut table_key: Vec<String> = Vec::new();
     let mut integer: Vec<bool> = Vec::new();
     for def in split_top(&sql[open + 1..close]) {
-        let lower = words(def);
-        let constraint = ["constraint ", "primary key", "unique", "check", "foreign key"].iter().any(|k| lower.starts_with(k));
-        if constraint {
+        if is_constraint(def) {
             if let Some(rest) = def.to_ascii_lowercase().find("primary").map(|at| &def[at..]) {
                 if let Some(o) = rest.find('(') {
                     let inner = closing(rest, o).map_or(&rest[o + 1..], |c| &rest[o + 1..c]);
@@ -320,7 +374,7 @@ pub(crate) fn columns(sql: &str) -> Columns {
             continue;
         }
         let (name, rest) = identifier(def);
-        if name.is_empty() {
+        if name.is_empty() || is_virtual(rest) {
             continue;
         }
         let rest = words(rest);

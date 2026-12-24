@@ -256,6 +256,26 @@ impl VolumeIndex {
         }
     }
 
+    pub(crate) fn anchored(&self, i: u32) -> bool {
+        if self.orphan_parents.is_empty() {
+            return true;
+        }
+        let mut cur = i;
+        for _ in 0..=MAX_DEPTH {
+            match self.parents[cur as usize] {
+                _ if self.attrs[cur as usize].bits() & ROOT != 0 => return true,
+                NONE => return !self.orphan_parents.contains_key(&cur),
+                p => cur = p,
+            }
+        }
+        false
+    }
+
+    pub(crate) fn record(&self, i: u32) -> IndexRecord<'_> {
+        let k = i as usize;
+        IndexRecord { id: self.ids[k], parent: self.parent_id(i), name: self.name(i), size: self.sizes[k], modified: self.modified[k], attrs: self.attrs[k].bits() & KEPT_ATTRS }
+    }
+
     pub fn has_order(&self, order: Order) -> bool {
         order == Order::Name || self.built & (1 << order as u8) != 0
     }

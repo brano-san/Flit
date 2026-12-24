@@ -1,5 +1,5 @@
 pkgname=flit
-pkgver=0.1.0
+pkgver=0.17.0
 pkgrel=1
 pkgdesc="Fast GPU-drawn file manager"
 arch=('x86_64' 'aarch64')
@@ -36,8 +36,7 @@ package() {
     install -Dm644 assets/flit.desktop "$pkgdir/usr/share/applications/flit.desktop"
     install -Dm644 assets/flit.portal "$pkgdir/usr/share/xdg-desktop-portal/portals/flit.portal"
     install -Dm644 assets/org.freedesktop.impl.portal.desktop.flit.service "$pkgdir/usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.flit.service"
-    install -d "$pkgdir/usr/share/flit/dbus"
-    sed "s#@BINDIR@#/usr/bin#" assets/org.freedesktop.FileManager1.service > "$pkgdir/usr/share/flit/dbus/org.freedesktop.FileManager1.service"
+    install -Dm644 assets/org.freedesktop.FileManager1.service "$pkgdir/usr/share/flit/dbus/org.freedesktop.FileManager1.service"
     install -d "$pkgdir/usr/share/icons"
     cp -r assets/icon/hicolor "$pkgdir/usr/share/icons/"
     install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"

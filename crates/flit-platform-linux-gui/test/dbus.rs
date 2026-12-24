@@ -1,3 +1,4 @@
+use crate::skip::skip;
 use super::*;
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
@@ -45,7 +46,7 @@ fn call(address: &str, method: &str, uri: &str, startup_id: &str) -> std::proces
 
 #[test]
 fn a_private_session_bus_delivers_show_items_to_the_open_sink() {
-    let Some((mut daemon, address)) = private_bus() else { return };
+    let Some((mut daemon, address)) = private_bus() else { return skip("dbus-daemon is missing") };
     let _serial = STARTUP_TOKEN_USERS.lock().unwrap_or_else(|e| e.into_inner());
     let (rx, ok) = serving(&address);
     if !ok {
@@ -72,10 +73,10 @@ fn names_owner(address: &str) -> String {
 
 #[test]
 fn a_name_held_by_another_file_manager_is_left_alone() {
-    let Some((mut daemon, address)) = private_bus() else { return };
+    let Some((mut daemon, address)) = private_bus() else { return skip("dbus-daemon is missing") };
     let Some(api) = load() else {
         let _ = daemon.kill();
-        return;
+        return skip("libdbus is missing");
     };
     let addr = CString::new(address.clone()).unwrap();
     let other = unsafe {
@@ -110,7 +111,7 @@ fn a_call_queued_by_bus_activation_is_answered() {
     std::fs::write(services.join("org.freedesktop.FileManager1.service"), "[D-BUS Service]\nName=org.freedesktop.FileManager1\nExec=/bin/sleep 30\n").unwrap();
     let config = dir.path().join("bus.conf");
     std::fs::write(&config, format!("<busconfig><include>/usr/share/dbus-1/session.conf</include><servicedir>{}</servicedir></busconfig>", services.display())).unwrap();
-    let Ok(mut daemon) = Command::new("dbus-daemon").arg(format!("--config-file={}", config.display())).args(["--nofork", "--print-address=1"]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else { return };
+    let Ok(mut daemon) = Command::new("dbus-daemon").arg(format!("--config-file={}", config.display())).args(["--nofork", "--print-address=1"]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else { return skip("dbus-daemon is missing") };
     let mut address = String::new();
     BufReader::new(daemon.stdout.take().unwrap()).read_line(&mut address).unwrap();
     let address = address.trim().to_owned();
@@ -258,7 +259,7 @@ fn failed_writes_discard_the_message_and_abandon_only_unfinished_containers() {
         step('a');
     }
 
-    let Some(mut api) = Api::load() else { return };
+    let Some(mut api) = Api::load() else { return skip("libdbus is missing") };
     api.open_container = open;
     api.close_container = close;
     api.iter_append_basic = basic;

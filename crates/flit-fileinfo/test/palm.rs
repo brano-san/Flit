@@ -90,7 +90,7 @@ fn mobi_fixture() -> Vec<u8> {
         (100, b"Lewis Carroll".to_vec()),
         (100, b"John Tenniel".to_vec()),
         (101, b"Macmillan".to_vec()),
-        (103, b"<p>A girl &amp; a <b>rabbit</b> hole</p>".to_vec()),
+        (103, b"<p>A girl &amp; a <b>r</b>abbit &mdash; hole</p>".to_vec()),
         (104, b"9780000000001".to_vec()),
         (105, b"Fantasy".to_vec()),
         (106, b"1865-11-26T00:00:00+00:00".to_vec()),
@@ -110,7 +110,7 @@ fn mobi_metadata_and_cover() {
     assert_eq!(value(&info, Field::Title).as_deref(), Some("Alice’s Adventures"));
     assert_eq!(value(&info, Field::Authors).as_deref(), Some("Lewis Carroll, John Tenniel"));
     assert_eq!(value(&info, Field::Publisher).as_deref(), Some("Macmillan"));
-    assert_eq!(value(&info, Field::Description).as_deref(), Some("A girl & a rabbit hole"));
+    assert_eq!(value(&info, Field::Description).as_deref(), Some("A girl & a rabbit — hole"));
     assert_eq!(value(&info, Field::Isbn).as_deref(), Some("9780000000001"));
     assert_eq!(value(&info, Field::Genre).as_deref(), Some("Fantasy"));
     assert_eq!(value(&info, Field::Published).as_deref(), Some("1865-11-26"));

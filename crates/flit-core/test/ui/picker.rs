@@ -1,5 +1,8 @@
 use super::*;
+use crate::listing::{DirSnapshot, Listing, Meta};
+use crate::sort::{CaseMode, SortKeys, ViewSpec};
 use crate::ui::harness::{app, frame};
+use std::time::Duration;
 
 #[test]
 fn double_click_returns_a_file_instead_of_launching_it() {
@@ -131,4 +134,26 @@ fn picker_filters_a_directory_by_file_type_and_keeps_unclassified_files_visible(
     let view = app.tab().view.as_ref().unwrap();
     let visible: Vec<_> = view.rows().iter().map(|&i| view.listing().name(i)).collect();
     assert_eq!(visible, [b"README".as_slice(), b"unknown"]);
+}
+
+#[test]
+fn enter_on_a_folder_in_a_save_dialog_opens_it_and_saves_nothing() {
+    let mut app = app(&[]);
+    let mut listing = Listing::default();
+    let mut keys = SortKeys::new(CaseMode::Insensitive);
+    let i = listing.push(b"Reports", Meta { attrs: crate::listing::attr::DIR, ..Default::default() });
+    keys.push(listing.name(i));
+    let t = app.tab();
+    let snap = DirSnapshot { gen: t.gen, path: t.location().path().clone(), listing, keys, order: vec![0], view: ViewSpec::default(), done: true, error: None, elapsed: Duration::ZERO };
+    t.slot.publish(Arc::new(snap));
+    app.poll();
+    app.start_picker(Request::from_cli(vec![b"--save".to_vec(), b"file.png".to_vec()]).unwrap());
+    let v = app.tab_mut().view.as_mut().unwrap();
+    v.set_selected(0, true);
+    v.focus = Some(0);
+    app.dialogs.picker.as_mut().unwrap().focused = None;
+    app.on_event(&Event::Key { key: Key::Enter, pressed: true, mods: Default::default() }, Instant::now());
+    assert!(!app.drain_effects().any(|e| matches!(e, Effect::Picked { .. })));
+    assert!(app.dialogs.picker.is_some());
+    assert_eq!(app.current_location().file_name(), b"Reports");
 }

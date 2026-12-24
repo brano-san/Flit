@@ -2,6 +2,7 @@ use crate::extract::{cancelled, meta_of, numbered, numbered_by, ticks, Outcome};
 use crate::index;
 use crate::security;
 use crate::names::fold;
+use crate::tarball::{stored_size, Tarball};
 use crate::{corrupt, io_error, std_path, Env};
 use flit_core::archive::{self, Compression, Format};
 use flit_core::listing::Meta;
@@ -25,55 +26,76 @@ pub(crate) struct Source {
     required: bool,
 }
 
-fn collect(items: &[FsPath], prefix: &str, job: &Job) -> Result<Vec<Source>, PlatformError> {
+fn collect(items: &[FsPath], prefix: &str, whole_roots: bool, job: &Job) -> Result<Vec<Source>, PlatformError> {
     let mut out = Vec::new();
     for item in items {
         let name = flit_core::name::display(item.file_name()).into_owned();
         let before = out.len();
-        loop {
+        while let Err((path, error)) = walk(std_path(item), item.clone(), format!("{prefix}{name}"), !whole_roots, job, &mut out) {
+            if !whole_roots {
+                return Err(error);
+            }
             if job.cancelled() {
                 return Err(cancelled());
             }
-            let Err((path, error)) = walk(std_path(item), item.clone(), format!("{prefix}{name}"), &mut out) else { break };
             out.truncate(before);
-            if !job.asks_failures() {
-                return Err(error);
-            }
-            match job.fail(Failure { path, error: error.operation_error(), fatal: false }) {
-                Some(Recover::Retry) => continue,
-                Some(Recover::Skip) => break,
-                None => return Err(cancelled()),
+            if !retry(path, error, job)? {
+                break;
             }
         }
     }
     Ok(out)
 }
 
+fn retry(path: FsPath, error: PlatformError, job: &Job) -> Result<bool, PlatformError> {
+    if !job.asks_failures() {
+        return Err(error);
+    }
+    match job.fail(Failure { path, error: error.operation_error(), fatal: false }) {
+        Some(choice) => Ok(choice == Recover::Retry),
+        None => Err(cancelled()),
+    }
+}
+
 fn children(entries: io::Result<impl Iterator<Item = io::Result<fs::DirEntry>>>) -> io::Result<Vec<std::ffi::OsString>> {
     entries?.map(|entry| entry.map(|e| e.file_name())).collect()
 }
 
-fn walk(path: PathBuf, from: FsPath, name: String, out: &mut Vec<Source>) -> Result<(), (FsPath, PlatformError)> {
-    let fail = |e| (from.clone(), io_error(e));
-    let link = fs::symlink_metadata(&path).map_err(fail)?;
-    let symlink = link.file_type().is_symlink();
-    let meta = if symlink { fs::metadata(&path).map_err(fail)? } else { link };
-    let modified = meta.modified().map_or(0, ticks);
-    if !meta.is_dir() {
-        out.push(Source { path, from, name, dir: false, size: meta.len(), modified, required: false });
-        return Ok(());
-    }
-    out.push(Source { path: path.clone(), from: from.clone(), name: name.clone(), dir: true, size: 0, modified, required: false });
-    if symlink {
-        return Ok(());
-    }
-    let mut children = children(fs::read_dir(&path)).map_err(fail)?;
-    children.sort();
+fn walk(path: PathBuf, from: FsPath, name: String, skip_alone: bool, job: &Job, out: &mut Vec<Source>) -> Result<(), (FsPath, PlatformError)> {
+    let children = loop {
+        if job.cancelled() {
+            return Err((from, cancelled()));
+        }
+        let error = match visit(&path, &from, &name, out) {
+            Ok(children) => break children,
+            Err(e) => io_error(e),
+        };
+        if !skip_alone {
+            return Err((from, error));
+        }
+        if !retry(from.clone(), error, job).map_err(|e| (from.clone(), e))? {
+            return Ok(());
+        }
+    };
     for c in children {
         let text = c.to_string_lossy().into_owned();
-        walk(path.join(&c), from.join(text.as_bytes()), format!("{name}/{text}"), out)?;
+        walk(path.join(&c), from.join(text.as_bytes()), format!("{name}/{text}"), skip_alone, job, out)?;
     }
     Ok(())
+}
+
+fn visit(path: &Path, from: &FsPath, name: &str, out: &mut Vec<Source>) -> io::Result<Vec<std::ffi::OsString>> {
+    let link = fs::symlink_metadata(path)?;
+    let symlink = link.file_type().is_symlink();
+    let meta = if symlink { fs::metadata(path)? } else { link };
+    let dir = meta.is_dir();
+    if !dir && !meta.is_file() {
+        return Err(io::Error::new(io::ErrorKind::Unsupported, flit_core::i18n::S::ErrorsArchiveSpecialFile.en()));
+    }
+    let mut inner = if dir && !symlink { children(fs::read_dir(path))? } else { Vec::new() };
+    inner.sort();
+    out.push(Source { path: path.to_owned(), from: from.clone(), name: name.to_owned(), dir, size: if dir { 0 } else { meta.len() }, modified: meta.modified().map_or(0, ticks), required: false });
+    Ok(inner)
 }
 
 struct Progress<'a, R> {
@@ -538,7 +560,7 @@ pub fn compress(items: &[FsPath], archive: &FsPath, options: &Compression, job: 
     if items.is_empty() {
         return Ok(Vec::new());
     }
-    let sources = collect(items, "", job).map_err(fail)?;
+    let sources = collect(items, "", false, job).map_err(fail)?;
     if sources.is_empty() {
         return Ok(Vec::new());
     }
@@ -609,6 +631,9 @@ pub fn add(items: &[FsPath], archive: &FsPath, inner: &str, job: &Job, env: &Env
     if index.sevenz.as_ref().is_some_and(|a| a.blocks.iter().flat_map(|b| &b.coders).any(|c| c.encoder_method_id() == sevenz_rust2::EncoderMethod::ID_AES256_SHA256)) {
         return Err(fail(encrypted_add()));
     }
+    if index.shadowed {
+        return Err(fail(PlatformError::new(-1, flit_core::i18n::S::ErrorsArchiveDuplicateNames.en())));
+    }
     let real = if fs::symlink_metadata(&path).map_err(|e| fail(io_error(e)))?.file_type().is_symlink() { fs::canonicalize(&path).map_err(|e| fail(io_error(e)))? } else { path.clone() };
     let original = File::open(&real).map_err(|e| fail(io_error(e)))?;
     let expected = security::version(&original).map_err(|e| fail(io_error(e)))?;
@@ -622,12 +647,13 @@ pub fn add(items: &[FsPath], archive: &FsPath, inner: &str, job: &Job, env: &Env
         return Err(fail(PlatformError::new(-1, "Items inside archives cannot be added to an archive; extract them first")));
     }
     let prefix = if inner.is_empty() { String::new() } else { format!("{inner}/") };
-    let mut sources = collect(items, &prefix, job).map_err(fail)?;
+    let mut sources = collect(items, &prefix, true, job).map_err(fail)?;
     let key_prefix = fold(&prefix);
     let mut drop_roots: HashSet<String> = HashSet::new();
     let mut rename: HashMap<String, String> = HashMap::new();
     let mut skip: HashSet<String> = HashSet::new();
-    let taken = |k: &str| index.items.iter().map(|i| &i.key).chain(&index.links).any(|key| key == k || (key.starts_with(k) && key.as_bytes().get(k.len()) == Some(&b'/')));
+    let links: Vec<String> = index.links.iter().map(|l| fold(l)).collect();
+    let taken = |k: &str| index.items.iter().map(|i| &i.key).chain(&links).any(|key| key == k || (key.starts_with(k) && key.as_bytes().get(k.len()) == Some(&b'/')));
     for item in items {
         let name = flit_core::name::display(item.file_name()).into_owned();
         let key = format!("{key_prefix}{}", fold(&name));
@@ -682,11 +708,14 @@ pub fn add(items: &[FsPath], archive: &FsPath, inner: &str, job: &Job, env: &Env
             return written.sync_all().map_err(write_error);
         }
         let mut src = zip::ZipArchive::new(io::BufReader::new(File::open(&real).map_err(io_error)?)).map_err(|e| corrupt(&e.to_string()))?;
-        let aligned = src.len() == index.entries;
+        if src.len() != index.entries {
+            return Err(corrupt("The ZIP central directory is damaged"));
+        }
         let by_ordinal: HashMap<usize, &index::Item> = index.items.iter().map(|i| (i.ordinal, i)).collect();
         let mut z = zip::ZipWriter::new(BufWriter::new(file));
+        z.set_raw_comment(src.comment().into()).map_err(|e| corrupt(&e.to_string()))?;
         for k in 0..src.len() {
-            let item = if aligned { by_ordinal.get(&k).copied() } else { None };
+            let item = by_ordinal.get(&k).copied();
             if item.is_some_and(|i| dropped(&i.key)) {
                 continue;
             }
@@ -830,7 +859,7 @@ fn copy_exact(reader: &mut dyn Read, writer: &mut dyn Write, bytes: u64, job: &J
 fn rewrite_tar<W: Write>(w: W, path: &Path, format: Format, legacy: Option<flit_core::archive::Encoding>, sources: &[Source], dropped: &impl Fn(&str) -> bool, job: &Job) -> Result<(), PlatformError> {
     let write = |writer: &mut dyn Write| -> Result<(), PlatformError> {
         let parsed = std::cell::Cell::new(0);
-        let mut archive = tar::Archive::new(Counted { inner: tar_reader(path, format)?, position: &parsed, job });
+        let mut archive = Tarball::new(Counted { inner: tar_reader(path, format)?, position: &parsed, job });
         let mut raw = tar_reader(path, format)?;
         let mut builder = tar::Builder::new(writer);
         let mut position = 0;
@@ -842,7 +871,7 @@ fn rewrite_tar<W: Write>(w: W, path: &Path, format: Format, legacy: Option<flit_
             let name = index::entry_text(&entry.path_bytes(), false, legacy);
             let keep = !crate::names::safe_path(&name).is_some_and(|name| dropped(&fold(&name)));
             let start = parsed.get();
-            let size = if entry.header().entry_type().is_gnu_sparse() { entry.header().entry_size().map_err(write_error)? } else { entry.size() };
+            let size = stored_size(&entry).map_err(write_error)?;
             let end = start.checked_add(size).and_then(|end| end.checked_add((512 - size % 512) % 512)).ok_or_else(|| io_error(io::Error::from(io::ErrorKind::InvalidData)))?;
             let mut discard = io::sink();
             let sink: &mut dyn Write = if keep { builder.get_mut() } else { &mut discard };

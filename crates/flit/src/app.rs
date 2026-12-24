@@ -36,7 +36,7 @@ use std::time::{Duration, Instant};
 
 const TAB_STRIDE: TabId = 1 << 32;
 const ATLAS: u32 = 2048;
-const OPS_GRACE: Duration = Duration::from_secs(2);
+const SAVE_GRACE: Duration = Duration::from_secs(2);
 const ADMIN_PASSWORD_WAIT: Duration = Duration::from_secs(300);
 const ADMIN_IDLE: Duration = Duration::from_secs(10);
 
@@ -52,6 +52,13 @@ type Devices<P> = Graphics<<<P as WindowPlatform>::Renderer as Renderer>::Device
 
 fn owns_tab(app: &App, tab: TabId) -> bool {
     app.tabs().first().is_some_and(|first| first.id / TAB_STRIDE == tab / TAB_STRIDE)
+}
+
+fn take_idle_open(queued: &mut Vec<Open>) -> Open {
+    if queued.first().is_some_and(crate::system_link::handles) {
+        return Open::default();
+    }
+    queued.remove(0)
 }
 
 fn tools(app: &App) -> Tools {
@@ -128,6 +135,8 @@ struct Handler<P: Platform> {
     updates: update::UpdateWorker,
     update_window: Option<WindowId>,
     restarting: bool,
+    restart_pending: bool,
+    load_error: Option<String>,
     awake: KeepAwake,
     quitting: std::collections::HashSet<WindowId>,
     quit_session: Option<Session>,
@@ -219,18 +228,24 @@ impl<P: Platform> Handler<P> {
                 return false;
             }
         }
+        self.save_state();
         self.settings.finish();
-        if self.picker_result.is_none() && self.background_startup.is_none() && flit_core::i18n::lang() != flit_core::i18n::Lang::Pseudo {
-            if let Some(path) = &self.state_path {
-                if let Err(e) = state::save_to(path, &self.saved) {
-                    tracing::warn!("cannot save window state: {e}");
-                }
-            }
-        }
         let snapshot = self.quit_session.take().or(self.closed_session.take());
         self.final_session(snapshot);
+        let end = Instant::now() + OPS_GRACE;
+        let agents = || self.wsl.values().chain(&self.admin);
+        agents().for_each(WslProvider::quit);
+        self.tags.wait_saved(SAVE_GRACE);
         self.local.wait_idle(OPS_GRACE);
+        agents().for_each(|agent| agent.wait_idle(end));
         true
+    }
+
+    fn save_state(&self) {
+        let kept = self.picker_result.is_none() && self.background_startup.is_none() && flit_core::i18n::lang() != flit_core::i18n::Lang::Pseudo;
+        if let Some(path) = self.state_path.as_ref().filter(|_| kept) {
+            self.settings.send(Job::SaveState(path.clone(), Box::new(self.saved.clone())));
+        }
     }
 
     fn tab_over(&mut self, window: &Win<P>, at: Option<(f32, f32)>) {
@@ -499,6 +514,7 @@ impl<P: Platform> WindowHandler<Ws<P>> for Handler<P> {
             Ok(t) => t,
             Err(e) => {
                 tracing::error!("text: {e}");
+                self.queued_opens.clear();
                 window.close();
                 return;
             }
@@ -509,6 +525,9 @@ impl<P: Platform> WindowHandler<Ws<P>> for Handler<P> {
         app.on_event(&Event::Resized { width, height }, now);
         app.on_event(&Event::ThemeChanged { dark: window.is_dark_mode() }, now);
         app.set_maximized(window.is_maximized());
+        if let Some(error) = self.load_error.take() {
+            app.status_error(error);
+        }
         window.set_title(&app.window_title());
         window.set_folder(app.current_location().to_windows().as_ref());
         let id = window.id();
@@ -541,9 +560,13 @@ impl<P: Platform> WindowHandler<Ws<P>> for Handler<P> {
         if event == Event::SessionEnding && !self.ending {
             if let Some(st) = self.windows.get_mut(&id) {
                 st.placement = Some(window.placement());
+                self.saved = st.snapshot(window);
             }
+            self.save_state();
             let s = self.quit_session.take().unwrap_or_else(|| self.session());
             self.final_session(Some(s));
+            self.settings.flush(SAVE_GRACE);
+            self.tags.wait_saved(SAVE_GRACE);
             self.ending = true;
         }
         let Some(st) = self.windows.get_mut(&id) else { return };
@@ -624,8 +647,10 @@ impl<P: Platform> WindowHandler<Ws<P>> for Handler<P> {
             st.visible.closed.store(true, Ordering::Relaxed);
             st.app.shutdown();
             for e in st.app.drain_effects().collect::<Vec<_>>() {
-                if let Effect::Provider { provider, req } = e {
-                    self.submit(provider, req);
+                match e {
+                    Effect::Provider { provider, req } => self.submit(provider, req),
+                    Effect::Tags(req) => self.tags.submit(Some(id), req),
+                    _ => {}
                 }
             }
         }
@@ -641,9 +666,7 @@ impl<P: Platform> WindowHandler<Ws<P>> for Handler<P> {
                 if let Some((writer, snapshot)) = self.writer.as_ref().zip(self.closed_session.as_ref()) {
                     writer.send(snapshot.clone());
                 }
-                if let Some(path) = self.state_path.clone() {
-                    self.settings.send(Job::SaveState(path, Box::new(self.saved.clone())));
-                }
+                self.save_state();
                 if let Some(cache) = self.workers.thumb_cache.clone() {
                     let _ = spawn("flit-release-thumbs", move || locked(&cache).release());
                 }
@@ -666,7 +689,7 @@ impl<P: Platform> WindowHandler<Ws<P>> for Handler<P> {
             Idle::Exit if self.finish_idle() => flit_platform::Idle::Exit,
             Idle::Wait => flit_platform::Idle::Wait,
             Idle::Open | Idle::Exit => {
-                let mut open = self.queued_opens.remove(0);
+                let mut open = take_idle_open(&mut self.queued_opens);
                 let last_window = self.closed_session.as_ref().filter(|_| open.target == OpenTarget::Default && open.is_empty() && matches!(self.saved.persisted.startup, Startup::Continue)).and_then(|s| s.windows().next());
                 let (app, placement) = if let Some(restore) = self.background_startup.take() {
                     if let Some(files) = &self.files {

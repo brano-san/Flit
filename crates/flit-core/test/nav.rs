@@ -1,7 +1,7 @@
 use super::*;
 
 fn view(v: u8) -> Restore {
-    Restore { select: vec![vec![v]], focus: Some(vec![v]), scroll: f32::from(v), scroll_target: f32::from(v) }
+    Restore { select: vec![EntryKey::root(vec![v])], focus: Some(EntryKey::root(vec![v])), scroll: f32::from(v), scroll_target: f32::from(v) }
 }
 
 #[test]

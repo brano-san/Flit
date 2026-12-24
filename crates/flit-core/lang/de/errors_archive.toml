@@ -5,3 +5,6 @@ no_add = "Dateien können nur zu ZIP-, 7z-, TAR- und TAR.GZ-Archiven hinzugefüg
 encrypted_add = "Ein Kennwort ist erforderlich. Flit kann keine Dateien zu verschlüsselten 7z-Archiven hinzufügen"
 hard_linked = "Für dieses Archiv gibt es weitere harte Links. Beim Hinzufügen von Dateien würden diese Links weiterhin auf die alte Fassung verweisen. Erstellen Sie zuerst eine separate Kopie"
 password_kept = "Flit behält das Kennwort bis zum Beenden im Arbeitsspeicher"
+special_file = "Pipes, Sockets und Geräte können nicht zu einem Archiv hinzugefügt werden"
+duplicate_names = "Dieses ZIP-Archiv enthält mehrere Einträge mit demselben Namen. Beim Hinzufügen von Dateien gingen die älteren verloren. Entpacken Sie es und erstellen Sie ein neues Archiv"
+links_skipped = "{path}: Links und Spezialdateien werden nicht entpackt: {names}"

@@ -1,6 +1,7 @@
-files = ["Filtrer {n} fichier…", "Filtrer {n} fichiers…", "Filtrer {n} fichiers…"]
+files = ["Filtrer {n} élément…", "Filtrer {n} éléments…", "Filtrer {n} éléments…"]
 seconds = "{n} s"
 toggle_all = "Tout cocher"
 untoggle_all = "Tout décocher"
 no_saved = "Aucun filtre enregistré"
 completions = "Tab · {choices}"
+idle = "Filtrer…"

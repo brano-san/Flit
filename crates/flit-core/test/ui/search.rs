@@ -510,7 +510,7 @@ fn enter_opens_and_ctrl_enter_reveals_in_the_folder() {
     assert!(!app.search_active());
     assert_eq!(app.current_location(), &Location::parse(r"C:\data").unwrap());
     let t = app.tab();
-    assert_eq!(t.loading.as_ref().and_then(|l| l.select.clone()), Some(b"a.txt".to_vec()));
+    assert_eq!(t.loading.as_ref().and_then(|l| l.select.clone()), Some(crate::listing::EntryKey::root(b"a.txt".to_vec())));
     app.open_search();
     key(&mut app, Key::Down, NO);
     key(&mut app, Key::Down, NO);
@@ -538,7 +538,7 @@ fn header_clicks_switch_the_order_and_escape_closes() {
     assert!(!app.search_active());
     assert!(app.drain_effects().any(|e| matches!(e, Effect::Title(t) if t.ends_with("— Flit") && !t.starts_with("Search"))));
     key(&mut app, Key::Char('F'), CTRL_ALT);
-    assert!(requests(&mut app).is_empty(), "reopening keeps the previous query and results");
+    assert!(matches!(&requests(&mut app)[..], [SearchRequest::Query { sort: SearchSort { key: SearchKey::Size, descending: true }, .. }]), "reopening asks the previous query again");
     key(&mut app, Key::Char('T'), CTRL);
     assert!(!app.search_active());
     assert_eq!(app.tabs().len(), 2);
@@ -1001,4 +1001,110 @@ fn configuration_replaces_active_and_closed_queries() {
     assert!(gen_of(&a) > gen);
     a.on_search_event(SearchEvent::QueryError { gen: gen_of(&a), message: "failed".into() }, t0());
     assert_eq!(a.search_finished(), Some(0));
+}
+
+#[test]
+fn closing_cancels_the_query_and_reopening_asks_again_from_the_same_place() {
+    let mut a = app();
+    a.open_search();
+    a.on_event(&Event::Char('f'), t0());
+    let total = 50 * PAGE;
+    let gen = gen_of(&a);
+    a.on_search_event(SearchEvent::Done { gen, total, version: 1 }, t0());
+    a.on_search_event(SearchEvent::Rows { gen, from: 0, rows: page(0, PAGE) }, t0());
+    frame(&mut a);
+    a.search.scroll = 900.0;
+    a.search.focus = Some(30);
+    requests(&mut a);
+    a.close_search();
+    assert_eq!(requests(&mut a), [SearchRequest::Close]);
+    a.close_search();
+    assert!(requests(&mut a).is_empty());
+    a.open_search();
+    assert!(matches!(requests(&mut a)[..], [SearchRequest::Query { gen: next, .. }] if next == gen + 1));
+    frame(&mut a);
+    assert!(requests(&mut a).is_empty(), "pages wait for the new result");
+    assert!(a.search.row(3).is_some());
+    a.on_search_event(SearchEvent::Done { gen, total: 1, version: 1 }, t0());
+    a.on_search_event(SearchEvent::Done { gen: gen + 1, total, version: 1 }, t0());
+    frame(&mut a);
+    assert_eq!((a.search.scroll, a.search.focus), (900.0, Some(30)));
+    assert!(requests(&mut a).iter().all(|r| matches!(r, SearchRequest::Rows { gen: asked, .. } if *asked == gen + 1)));
+    a.close_search();
+    a.search_for("other");
+    let queries = requests(&mut a);
+    assert!(matches!(&queries[..], [SearchRequest::Close, SearchRequest::Query { text, .. }] if text == "other"), "{queries:?}");
+    assert_eq!((a.search.scroll, a.search.focus, a.search.total), (0.0, None, 0));
+}
+
+fn found(a: &mut App, rows: Vec<SearchRow>) {
+    let gen = gen_of(a);
+    a.on_search_event(SearchEvent::Done { gen, total: rows.len() as u64, version: 0 }, t0());
+    a.on_search_event(SearchEvent::Rows { gen, from: 0, rows }, t0());
+    frame(a);
+    a.drain_effects().for_each(drop);
+}
+
+#[test]
+fn an_empty_result_says_why_the_search_failed_on_screen_and_to_screen_readers() {
+    use crate::a11y::Role;
+    let mut a = app();
+    a.open_search();
+    let status = |a: &mut App| a.accessibility().nodes.iter().find(|n| n.role == Role::Status).map(|n| n.name.clone());
+    assert_eq!(status(&mut a), None, "nothing is said before an answer arrives");
+    a.on_search_event(SearchEvent::QueryError { gen: gen_of(&a), message: "The service did not answer".into() }, t0());
+    frame(&mut a);
+    assert_eq!(status(&mut a).as_deref(), Some("The service did not answer"));
+    a.search_query(t0());
+    let gen = gen_of(&a);
+    a.on_search_event(SearchEvent::Done { gen, total: 0, version: 0 }, t0());
+    frame(&mut a);
+    assert_eq!(status(&mut a).as_deref(), Some(S::SearchNoMatch.t()));
+}
+
+#[test]
+fn a_long_search_error_wraps_inside_the_result_list() {
+    let mut a = app();
+    a.on_event(&Event::Resized { width: 480, height: 600 }, t0());
+    a.open_search();
+    let message = "unavailable ".repeat(12);
+    a.on_search_event(SearchEvent::QueryError { gen: gen_of(&a), message }, t0());
+    let mut g = Gfx::new(Mono, 2048);
+    a.frame(&mut g, t0());
+    let list = a.search_layout().list;
+    let glyphs: Vec<_> = g.dl.instances.iter().filter(|i| i.rect[2] == 6.0 && i.rect[3] == 8.0 && i.rect[1] > list.y && i.rect[1] < list.bottom() && i.rect[0] >= list.x).collect();
+    assert!(glyphs.len() > 100, "the whole message is drawn, {} glyphs", glyphs.len());
+    assert!(glyphs.iter().all(|i| i.rect[0] + i.rect[2] <= list.right()));
+}
+
+#[test]
+fn the_menu_keys_open_the_menu_of_the_focused_result() {
+    use crate::ui::menu::Cmd;
+    const SHIFT: Mods = Mods { ctrl: false, shift: true, alt: false };
+    for (pressed, mods) in [(Key::Apps, NO), (Key::F(10), SHIFT)] {
+        let mut a = app();
+        a.open_search();
+        found(&mut a, page(0, 3));
+        key(&mut a, Key::Down, NO);
+        key(&mut a, Key::Down, NO);
+        key(&mut a, pressed, mods);
+        assert!(a.drain_effects().any(|e| matches!(e, Effect::ShellMenu(_))));
+        assert!(a.menu.iter().any(|c| matches!(c, Cmd::Search { action: "copy", location, .. } if location.display() == r"C:\data\f1.txt")));
+    }
+}
+
+#[test]
+fn ctrl_c_copies_the_focused_result_unless_query_text_is_selected() {
+    let mut a = app();
+    a.search_for("f");
+    a.search.edit.move_to(1, false);
+    found(&mut a, page(0, 3));
+    key(&mut a, Key::Char('C'), CTRL);
+    assert_eq!(a.drain_effects().count(), 0, "no result is focused");
+    key(&mut a, Key::Down, NO);
+    key(&mut a, Key::Char('C'), CTRL);
+    assert!(a.drain_effects().any(|e| matches!(e, Effect::SetClipboardFiles { paths, cut: false } if paths[0].display() == r"C:\data\f0.txt")));
+    a.search.edit.select_all();
+    key(&mut a, Key::Char('C'), CTRL);
+    assert!(a.drain_effects().any(|e| matches!(e, Effect::SetClipboard(s) if s == "f")));
 }

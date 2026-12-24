@@ -1,17 +1,18 @@
+use crate::listing::EntryKey;
 use crate::location::Location;
 
 pub const MAX_RESTORED_NAMES: usize = 1000;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Restore {
-    pub select: Vec<Vec<u8>>,
-    pub focus: Option<Vec<u8>>,
+    pub select: Vec<EntryKey>,
+    pub focus: Option<EntryKey>,
     pub scroll: f32,
     pub scroll_target: f32,
 }
 
 impl Restore {
-    pub fn capped(mut select: Vec<Vec<u8>>, focus: Option<Vec<u8>>, scroll: f32, scroll_target: f32) -> Self {
+    pub fn capped(mut select: Vec<EntryKey>, focus: Option<EntryKey>, scroll: f32, scroll_target: f32) -> Self {
         select.truncate(MAX_RESTORED_NAMES);
         Self { select, focus, scroll, scroll_target }
     }

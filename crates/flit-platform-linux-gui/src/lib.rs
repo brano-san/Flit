@@ -42,6 +42,7 @@ mod tiling;
 mod turbo;
 mod udisks;
 mod update;
+mod uri;
 mod window;
 pub mod file_chooser;
 mod wallpaper;
@@ -53,6 +54,10 @@ pub mod xdg;
 #[cfg(test)]
 #[path = "../test/temp.rs"]
 mod temp;
+
+#[cfg(test)]
+#[path = "../../flit-platform-linux/test/skip.rs"]
+mod skip;
 
 #[cfg(test)]
 #[path = "../test/frame.rs"]

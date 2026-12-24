@@ -1,6 +1,6 @@
 use crate::filter::NameFilter;
 use crate::hash::{self, FxHashMap, FxHashSet, FxHasher};
-use crate::listing::{attr, reserve_change, ChangeKind, DirChange, DirSnapshot, DirStats, Label, Listing, PropKey};
+use crate::listing::{attr, reserve_change, ChangeKind, DirChange, DirSnapshot, DirStats, EntryKey, Label, Listing, PropKey};
 use crate::path::PathKind;
 use crate::sort::{self, GroupField, ViewSpec};
 use std::hash::Hasher;
@@ -80,6 +80,10 @@ pub fn rel_path(l: &Listing, i: u32, sep: u8, out: &mut Vec<u8>) {
         out.push(sep);
     }
     out.extend_from_slice(l.name(i));
+}
+
+pub(crate) fn within(path: &[u8], sep: u8, folders: &FxHashSet<Vec<u8>>) -> bool {
+    folders.contains(path) || path.iter().enumerate().any(|(cut, &b)| b == sep && folders.contains(&path[..cut]))
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -213,6 +217,7 @@ pub struct DirView {
     sel: Vec<u64>,
     sel_count: usize,
     sel_rev: u64,
+    intent: u64,
     pub focus: Option<u32>,
     pub anchor: Option<u32>,
     names: Option<NameIndex>,
@@ -240,6 +245,7 @@ impl DirView {
             sel: Vec::new(),
             sel_count: 0,
             sel_rev: 0,
+            intent: 0,
             focus: None,
             anchor: None,
             names: None,
@@ -307,7 +313,11 @@ impl DirView {
     }
 
     pub fn separator(&self) -> u8 {
-        separator(self.snap.path.kind())
+        let l = &self.snap.listing;
+        match self.snap.path.kind() {
+            PathKind::Computer if !l.is_empty() && l.name(0).starts_with(b"/") => 0,
+            kind => separator(kind),
+        }
     }
 
     pub fn depth(&self, i: u32) -> usize {
@@ -562,6 +572,41 @@ impl DirView {
         names.first.find(hash::hash(name), |&i| l.name(i) == name).copied()
     }
 
+    pub fn locate(&self, keys: &[EntryKey]) -> Vec<Option<u32>> {
+        self.locate_where(keys, |i| self.is_visible(i))
+    }
+
+    pub(crate) fn locate_live(&self, keys: &[EntryKey]) -> Vec<Option<u32>> {
+        self.locate_where(keys, |i| self.listing().entries[i as usize].attrs & attr::DELETED == 0)
+    }
+
+    fn locate_where(&self, keys: &[EntryKey], accept: impl Fn(u32) -> bool) -> Vec<Option<u32>> {
+        let l = self.listing();
+        let mut found = vec![None; keys.len()];
+        let mut wanted = FxHashMap::<&[u8], smallvec::SmallVec<[usize; 1]>>::default();
+        for (k, key) in keys.iter().enumerate() {
+            wanted.entry(&key.name).or_default().push(k);
+        }
+        for i in 0..l.len() as u32 {
+            if wanted.is_empty() {
+                break;
+            }
+            let name = l.name(i);
+            let Some(open) = wanted.get_mut(name) else { continue };
+            open.retain(|k| {
+                let hit = keys[*k].names(l, i) && accept(i);
+                if hit {
+                    found[*k] = Some(i);
+                }
+                !hit
+            });
+            if open.is_empty() {
+                wanted.remove(name);
+            }
+        }
+        found
+    }
+
     pub(crate) fn is_visible(&self, i: u32) -> bool {
         let (l, v) = (&self.snap.listing, &self.snap.view);
         let root = || self.tree.as_ref().and_then(|tree| tree.roots.get(*self.pos.get(i as usize)? as usize)).copied().unwrap_or(i);
@@ -577,7 +622,20 @@ impl DirView {
         self.sel.get(i as usize / 64).is_some_and(|w| w >> (i % 64) & 1 != 0)
     }
 
+    pub fn intent(&self) -> u64 {
+        self.intent
+    }
+
+    pub(crate) fn carry_intent(&mut self, intent: u64) {
+        self.intent = intent;
+    }
+
     pub fn set_selected(&mut self, i: u32, on: bool) {
+        self.intent += 1;
+        self.mark(i, on);
+    }
+
+    pub(crate) fn mark(&mut self, i: u32, on: bool) {
         let w = i as usize / 64;
         if w >= self.sel.len() {
             if !on {
@@ -600,6 +658,11 @@ impl DirView {
     }
 
     pub fn clear_selection(&mut self) {
+        self.intent += 1;
+        self.unmark();
+    }
+
+    pub(crate) fn unmark(&mut self) {
         self.sel.clear();
         self.sel_count = 0;
         self.sel_rev += 1;
@@ -673,7 +736,7 @@ impl DirView {
     fn prune(&mut self) {
         let gone: Vec<u32> = self.marked().chain(self.focus).chain(self.anchor).filter(|&i| !self.is_visible(i)).collect();
         for i in gone {
-            self.set_selected(i, false);
+            self.mark(i, false);
             if self.focus == Some(i) {
                 self.focus = None;
             }
@@ -688,6 +751,14 @@ impl DirView {
     }
 
     pub(crate) fn apply_all<C: Borrow<DirChange>>(&mut self, changes: impl IntoIterator<Item = C>) -> bool {
+        self.apply_changes(changes, Vec::new())
+    }
+
+    pub(crate) fn replace_nested(&mut self, rows: Vec<(u32, Option<Vec<u8>>)>) -> bool {
+        self.apply_changes(std::iter::empty::<DirChange>(), rows)
+    }
+
+    fn apply_changes<C: Borrow<DirChange>>(&mut self, changes: impl IntoIterator<Item = C>, nested: Vec<(u32, Option<Vec<u8>>)>) -> bool {
         let mut touched = Vec::new();
         let mut old_row = None;
         let mut incremental = sort::incremental(&self.snap.view);
@@ -695,6 +766,42 @@ impl DirView {
         let mut relabeled = false;
         let mut companions_changed = false;
         let (mut lost_sel, mut lost_focus) = (false, false);
+        let mut gone_dirs = FxHashSet::default();
+        let sep = self.separator();
+        for (i, name) in nested {
+            incremental = false;
+            companions_changed = true;
+            let (selected, focused, anchored) = (self.is_selected(i), self.focus == Some(i), self.anchor == Some(i));
+            let snap = Arc::make_mut(&mut self.snap);
+            let l = &mut snap.listing;
+            let entry = l.entries[i as usize];
+            if entry.is_dir() {
+                let mut path = Vec::new();
+                rel_path(l, i, sep, &mut path);
+                gone_dirs.insert(path);
+            }
+            l.mark_deleted(i);
+            touched.push(i);
+            let Some(name) = name else {
+                lost_sel |= selected;
+                lost_focus |= focused;
+                continue;
+            };
+            let folder = l.folder(i).to_vec();
+            let renamed = l.push_nested(&name, entry.meta(), entry.accessed, &folder);
+            snap.keys.push_change(snap.listing.label(renamed));
+            touched.push(renamed);
+            if selected {
+                self.mark(i, false);
+                self.mark(renamed, true);
+            }
+            if focused {
+                self.focus = Some(renamed);
+            }
+            if anchored {
+                self.anchor = Some(renamed);
+            }
+        }
         for c in changes {
             let c = c.borrow();
             if c.name.len() > u16::MAX as usize {
@@ -717,6 +824,9 @@ impl DirView {
             }
             let i = match existing {
                 Some(i) if c.kind == ChangeKind::Removed => {
+                    if snap.listing.nested > 0 && snap.listing.entries[i as usize].is_dir() {
+                        gone_dirs.insert(c.name.clone());
+                    }
                     snap.listing.mark_deleted(i);
                     companions_changed = true;
                     if let Some(names) = &mut self.names {
@@ -759,6 +869,18 @@ impl DirView {
             };
             touched.push(i);
         }
+        if !gone_dirs.is_empty() {
+            for i in 0..self.snap.listing.len() as u32 {
+                let l = &self.snap.listing;
+                if l.entries[i as usize].attrs & (attr::NESTED | attr::DELETED) == attr::NESTED && within(l.folder(i), sep, &gone_dirs) {
+                    lost_sel |= self.is_selected(i);
+                    lost_focus |= self.focus == Some(i);
+                    incremental = false;
+                    Arc::make_mut(&mut self.snap).listing.mark_deleted(i);
+                    touched.push(i);
+                }
+            }
+        }
         if relabeled {
             let snap = Arc::make_mut(&mut self.snap);
             snap.keys.rebuild(&snap.listing);
@@ -792,7 +914,7 @@ impl DirView {
         self.focus = Some(i);
         self.anchor = Some(i);
         if select {
-            self.set_selected(i, true);
+            self.mark(i, true);
         }
         select
     }

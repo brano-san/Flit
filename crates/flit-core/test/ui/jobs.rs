@@ -1134,3 +1134,162 @@ fn late_replies_from_a_closed_window_cannot_finish_or_prompt_for_the_same_job_id
     assert!(second.op_ctl(other).is_some());
     finish(&mut second, other, None);
 }
+
+fn focused_node(app: &mut App) -> crate::a11y::Node {
+    let t = app.accessibility();
+    t.nodes[t.focus.unwrap()].clone()
+}
+
+#[test]
+fn the_dialog_checkbox_is_reached_with_tab_toggled_with_space_and_announced() {
+    use crate::a11y::Role;
+    let mut app = app_at(r"C:\x");
+    let (id, ctl) = paste(&mut app);
+    let answer = asked(&mut app, id, &ctl);
+    for _ in 0..app.dialog_buttons().len() - 1 {
+        key(&mut app, Key::Tab);
+    }
+    let node = focused_node(&mut app);
+    assert_eq!((node.role, node.name.as_str(), node.selected), (Role::CheckBox, S::UiConflictApplyAll.t(), false));
+    key(&mut app, Key::Space);
+    assert!(focused_node(&mut app).selected);
+    key(&mut app, Key::Enter);
+    assert_eq!(answer.join().unwrap(), Some(Resolve::KeepBoth));
+    assert_eq!(ctl.policy(), Some(Resolve::KeepBoth), "the answer covers the remaining conflicts");
+}
+
+#[test]
+fn a_screen_reader_can_tick_delete_permanently_and_dialogs_without_a_box_have_no_node_for_it() {
+    use crate::a11y::Role;
+    let mut app = app_at(r"C:\x");
+    let boxes = |app: &mut App| app.accessibility().nodes.iter().filter(|n| n.role == Role::CheckBox).map(|n| n.id).collect::<Vec<_>>();
+    app.ask_confirm(FileOp::Delete(vec![p(r"C:\x\a")]));
+    assert!(boxes(&mut app).is_empty());
+    key(&mut app, Key::Escape);
+    app.ask_confirm(FileOp::Trash(vec![p(r"C:\x\a")]));
+    let id = boxes(&mut app)[0];
+    app.on_event(&Event::Invoke(id), t0());
+    app.on_event(&Event::A11yFocus(id), t0());
+    key(&mut app, Key::Enter);
+    let op = app.drain_effects().find_map(|e| if let Effect::Provider { req: ProviderRequest::Op { op, .. }, .. } = e { Some(op) } else { None });
+    assert!(matches!(op, Some(FileOp::Delete(_))), "{op:?}");
+}
+
+#[test]
+fn the_operations_panel_works_from_the_keyboard() {
+    let mut app = app_at(r"C:\x");
+    let (_, older) = paste(&mut app);
+    let (_, newer) = paste(&mut app);
+    app.toggle_jobs();
+    key(&mut app, Key::Space);
+    assert!(newer.is_paused() && !older.is_paused());
+    key(&mut app, Key::Down);
+    key(&mut app, Key::Down);
+    key(&mut app, Key::Delete);
+    assert!(older.is_cancelled() && !newer.is_cancelled());
+    key(&mut app, Key::Up);
+    shift(&mut app, Key::Delete);
+    assert!(!newer.is_cancelled());
+    assert!(app.dialogs.asks.is_empty(), "Delete never reaches the files behind the panel");
+    key(&mut app, Key::Delete);
+    assert!(newer.is_cancelled());
+    key(&mut app, Key::Escape);
+    assert!(!app.jobs_open());
+}
+
+#[test]
+fn the_operations_panel_takes_keys_only_while_the_list_has_the_focus() {
+    let mut app = app_at(r"C:\x");
+    let (_, ctl) = paste(&mut app);
+    app.toggle_jobs();
+    app.focus = super::super::Focus::Nav;
+    key(&mut app, Key::Space);
+    key(&mut app, Key::Delete);
+    assert!(!ctl.is_paused() && !ctl.is_cancelled());
+    app.focus = super::super::Focus::List;
+    app.drain_effects().for_each(drop);
+    key(&mut app, Key::Enter);
+    assert!(app.jobs_open() && !app.drain_effects().any(|e| matches!(e, Effect::Provider { .. })), "Enter opens nothing behind the panel");
+    key(&mut app, Key::Space);
+    assert!(ctl.is_paused());
+}
+
+#[test]
+fn the_operations_panel_publishes_rows_with_state_and_buttons_that_never_hit_another_job() {
+    use crate::a11y::Role;
+    let mut app = app_at(r"C:\x");
+    let (id, ctl) = paste(&mut app);
+    app.toggle_jobs();
+    let title = app.job_states()[0].0.clone();
+    let row = focused_node(&mut app);
+    assert_eq!((row.role, &row.name, row.value.is_empty()), (Role::ListItem, &title, false));
+    let find = |app: &mut App, name: S| app.accessibility().nodes.iter().find(|n| n.role == Role::Button && n.name == name.t()).map(|n| n.id);
+    let pause = find(&mut app, S::UiJobPause).unwrap();
+    app.on_event(&Event::Invoke(pause), t0());
+    assert!(ctl.is_paused());
+    let cancel = find(&mut app, S::UiButtonCancel).unwrap();
+    let (_, newer) = paste(&mut app);
+    app.on_event(&Event::Invoke(cancel), t0());
+    assert!(!newer.is_cancelled() && !ctl.is_cancelled(), "a stale node does nothing");
+    let tree = app.accessibility();
+    let old = tree.nodes.iter().find(|n| n.id == cancel).expect("the button keeps its identity").id;
+    app.on_event(&Event::Invoke(old), t0());
+    assert!(ctl.is_cancelled() && !newer.is_cancelled());
+    finish(&mut app, id, None);
+    assert!(find(&mut app, S::UiJobClearCompleted).is_some());
+}
+
+#[test]
+fn an_empty_operations_panel_says_so_and_still_guards_delete() {
+    let mut app = app_at(r"C:\x");
+    app.toggle_jobs();
+    let node = focused_node(&mut app);
+    assert_eq!((node.name.as_str(), node.value.as_str()), (S::UiJobOperations.t(), S::UiJobNone.t()));
+    key(&mut app, Key::Delete);
+    assert!(app.dialogs.asks.is_empty());
+}
+
+fn long_conflict(app: &mut App) -> (String, String) {
+    let (id, _) = paste(app);
+    let folder = format!("Projects {}", "with a long folder name ".repeat(4)).trim_end().to_owned();
+    let name = format!("{} final.docx", "quarterly report draft ".repeat(8).trim_end());
+    let meta = crate::listing::Meta::default();
+    let conflict = Conflict { source: p(&format!(r"C:\x\{name}")), target: p(&format!(r"C:\dst\{folder}\{name}")), from: meta, to: meta };
+    app.push_ask(Ask::Conflict { id, conflict });
+    (name, folder)
+}
+
+#[test]
+fn a_long_name_in_a_conflict_is_cut_in_the_middle_and_the_folder_stays_visible() {
+    let mut app = app_at(r"C:\x");
+    let (name, _) = long_conflict(&mut app);
+    let mut g = Gfx::new(Mono, 1024);
+    let room = DIALOG_W - 40.0;
+    let (font, style) = (app.ui_font(13.0), room * NAME_SHARE);
+    let (_, lines) = app.dialog_text_with(&mut |p| fit_middle(&mut g, quoted(p), font, style)).unwrap();
+    assert!(lines[0].contains("docx") && lines[0].contains('\u{2026}') && lines[0].contains("name"), "{}", lines[0]);
+    let rows = two_rows(&mut g, &lines[0], font, room);
+    assert!(rows.len() == 2 && rows.iter().all(|r| g.measure(r, font) <= room), "{rows:?}");
+    assert!(app.dialog_text().unwrap().1[0].contains(&name), "screen readers get the whole name");
+}
+
+#[test]
+fn dialog_text_never_reaches_the_checkbox_or_the_buttons() {
+    let mut app = app_at(r"C:\x");
+    long_conflict(&mut app);
+    app.layout();
+    let r = &app.ops.jobs.r;
+    let lines = app.dialog_text().unwrap().1.len() as f32;
+    let last = r.dialog.y + 20.0 + 16.0 + 12.0 + 18.0 + 22.0 * lines;
+    assert!(last <= r.check.y, "{last} and {:?}", r.check);
+}
+
+#[test]
+fn the_no_room_dialog_counts_in_the_chosen_units() {
+    let mut app = app_at(r"C:\x");
+    let (id, _) = paste(&mut app);
+    app.style.decimal = true;
+    app.push_ask(Ask::Conflict { id, conflict: limits::short_of_space(&p(r"D:\"), 5_000_000, 1_000_000) });
+    let line = app.dialog_text().unwrap().1.remove(0);
+    assert!(line.contains("5.0 MB") && line.contains("1.0 MB"), "{line}");
+}

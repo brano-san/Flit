@@ -1056,3 +1056,72 @@ fn windows_never_offers_the_title_setting_and_ignores_it_in_a_shared_settings_fi
     assert_eq!(app.tabs.panels.caption, before);
     assert!(app.tab().status_text().is_none());
 }
+
+fn split_on_one_folder() -> App {
+    let mut app = app_at(r"C:\a");
+    deliver(&mut app, &[("one", false)]);
+    key(&mut app, Key::Char('S'), CTRL_SHIFT);
+    deliver(&mut app, &[("one", false)]);
+    app.drain_effects().for_each(drop);
+    assert_eq!(app.parked_tabs().count(), 1);
+    app
+}
+
+fn apply_setting(app: &mut App, id: &str, value: crate::ui::settings::Value) {
+    let i = crate::ui::settings::index(id).unwrap();
+    app.apply_settings(&[(i, value)]);
+}
+
+fn first_tags(t: &Tab) -> u32 {
+    t.view.as_ref().unwrap().listing().entries[0].tags
+}
+
+fn tag_book(names: &[&str]) -> Arc<crate::tags::Tags> {
+    let mut s = crate::tags::TagStore { tags: Vec::new(), files: Default::default() };
+    for (k, n) in names.iter().enumerate() {
+        s.add(n, crate::tags::COLORS[k].1).unwrap();
+    }
+    Arc::new(crate::tags::Tags::new(1, &s, &Default::default()))
+}
+
+#[test]
+fn file_settings_reach_the_tabs_of_every_panel() {
+    use crate::ui::settings::Value;
+    let mut app = split_on_one_folder();
+    let companions = app.tab().view_spec.hide_companions;
+    apply_setting(&mut app, "files.show_hidden", Value::Bool(true));
+    apply_setting(&mut app, "files.hide_companions", Value::Bool(!companions));
+    for t in [app.tab()].into_iter().chain(app.parked_tabs()) {
+        assert!(t.view_spec.show_hidden);
+        assert_eq!(t.view_spec.hide_companions, !companions);
+    }
+}
+
+#[test]
+fn turning_streams_on_lists_the_folders_of_every_panel_again() {
+    let mut app = split_on_one_folder();
+    let tabs: Vec<TabId> = [app.tab().id].into_iter().chain(app.parked_tabs().map(|t| t.id)).collect();
+    app.toggle_streams(t0());
+    assert_eq!(listed(&mut app).into_iter().map(|t| t.0).collect::<Vec<_>>(), tabs);
+}
+
+#[test]
+fn a_raised_watch_limit_reloads_blind_tabs_of_every_panel() {
+    let mut app = split_on_one_folder();
+    let (tab, gen) = app.parked_tabs().map(|t| (t.id, t.gen)).next().unwrap();
+    app.on_provider_event(ProviderEvent::Unwatched { tab, gen, limit: true }, t0());
+    app.watch_limit_raised(&crate::ui::WatchLimit::Raised(524_288), t0());
+    assert_eq!(listed(&mut app).into_iter().map(|t| t.0).collect::<Vec<_>>(), [tab]);
+}
+
+#[test]
+fn tag_changes_reach_the_tabs_of_every_panel() {
+    let mut app = split_on_one_folder();
+    let changed = |tags, files, dropped| crate::tags::TagEvent::Changed { tags, files, dropped };
+    app.on_tags(changed(tag_book(&["A", "B"]), vec![(FsPath::parse(r"C:\a\one").unwrap(), 0b10)], None), t0());
+    assert_eq!(first_tags(app.tab()), 0b10);
+    assert_eq!(app.parked_tabs().map(first_tags).collect::<Vec<_>>(), [0b10]);
+    app.on_tags(changed(tag_book(&["B"]), Vec::new(), Some(0)), t0());
+    assert_eq!(first_tags(app.tab()), 0b01);
+    assert_eq!(app.parked_tabs().map(first_tags).collect::<Vec<_>>(), [0b01], "tag bits are positions and shift in every panel");
+}

@@ -21,7 +21,7 @@ pub use indexer::{root_of, start_indexer};
 pub use local::{measure, read_deep, via_unc, LocalProvider, CANCELLED};
 pub use platform::{DevicePlatform, FilePlatform, NetworkPlatform, Platform, ProfilePlatform, SearchPlatform, ShellPlatform, SystemPlatform, WindowPlatform};
 pub use window::{Window, WindowControls, WindowFrame, WindowShell, WindowTransfer};
-pub use wsl::{AgentImage, AgentImages, AgentLauncher, AgentProcess, Clipboard, Timing, WslProvider, UNMAPPABLE};
+pub use wsl::{AgentImage, AgentImages, AgentLauncher, AgentProcess, Clipboard, Timing, WslProvider, OPS_GRACE, UNMAPPABLE};
 
 use crossbeam_channel::Sender;
 use flit_core::atlas::Slot;
@@ -399,7 +399,7 @@ pub trait Shell: Sized {
     fn column_props(&mut self, _path: &FsPath) -> flit_core::listing::ColumnValues {
         flit_core::listing::ColumnValues::default()
     }
-    fn properties(&mut self, _path: &FsPath) -> Vec<PropGroup> {
+    fn properties(&mut self, _path: &FsPath, _style: &flit_core::fmt::Style) -> Vec<PropGroup> {
         Vec::new()
     }
     fn inspector_values(&mut self, _path: &FsPath, _keys: &[(&str, flit_core::i18n::S)]) -> Vec<(String, String)> {

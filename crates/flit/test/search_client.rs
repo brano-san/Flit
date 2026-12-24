@@ -21,7 +21,7 @@ fn requests_map_to_protocol_messages() {
     assert!(matches!(to_message(&q), Some(Message::Query { text, conditions, paths, .. })
         if text.is_empty() && conditions.is_empty() && paths.under.as_ref().unwrap().as_bytes() == br"D:\"));
     assert_eq!(to_message(&SearchRequest::Rows { gen: 3, from: 64, to: 128 }), Some(Message::GetRows { gen: 3, from: 64, to: 128 }));
-    assert_eq!(to_message(&SearchRequest::Close), None);
+    assert_eq!(to_message(&SearchRequest::Close), Some(Message::Close));
 }
 
 #[test]
@@ -111,7 +111,7 @@ fn tag_cell(files: &[&str]) -> TagCell {
 fn disabled_tags_block_direct_and_portable_queries() {
     let (me, rx) = unbounded();
     let (out, events) = unbounded();
-    let mut w = Worker::<crate::P>::new(rx, me, out, Arc::new(|| {}), 0, tag_cell(&[r"C:\a.txt"]));
+    let mut w = Worker::<crate::P>::new(rx, me, out, Arc::new(|| {}), || 0, tag_cell(&[r"C:\a.txt"]));
     w.tags_enabled = false;
     for text in ["tag:important", "portable-tag:travel", "ext:txt OR tag:important"] {
         w.request(7, window_search(1), SearchRequest::Query { gen: 1, text: text.into(), conditions: Vec::new(), sort: SearchSort::default(), scope: SearchScope::All, paths: Default::default() });
@@ -126,7 +126,7 @@ fn tag_queries_are_answered_from_the_tag_store_and_follow_its_changes() {
     let (me, rx) = unbounded();
     let (out, events) = unbounded();
     let cell = tag_cell(&[r"C:\a.txt"]);
-    let mut w = Worker::<crate::P>::new(rx, me, out, Arc::new(|| {}), 0, cell.clone());
+    let mut w = Worker::<crate::P>::new(rx, me, out, Arc::new(|| {}), || 0, cell.clone());
     let latest = window_search(1);
     let got = |events: &Receiver<(WindowId, SearchEvent)>| events.try_iter().map(|(_, e)| e).collect::<Vec<_>>();
     w.request(7, latest.clone(), SearchRequest::Query { gen: 1, text: "tag:important".into(), conditions: Vec::new(), sort: SearchSort::default(), scope: SearchScope::All, paths: Default::default() });
@@ -150,7 +150,7 @@ fn tag_queries_in_a_folder_keep_only_its_files() {
     let (me, rx) = unbounded();
     let (out, events) = unbounded();
     let cell = tag_cell(&[r"C:\Docs\a.txt", r"C:\Docs\Sub\b.txt", r"C:\Other\c.txt"]);
-    let mut w = Worker::<crate::P>::new(rx, me, out, Arc::new(|| {}), 0, cell);
+    let mut w = Worker::<crate::P>::new(rx, me, out, Arc::new(|| {}), || 0, cell);
     let docs = flit_core::Location::parse(r"C:\Docs").unwrap();
     let by_folder = SearchSort { key: SearchKey::Folder, descending: false };
     w.request(1, window_search(1), SearchRequest::Query { gen: 1, text: "tag:".into(), conditions: Vec::new(), sort: by_folder, scope: SearchScope::Indexed(docs), paths: Default::default() });
@@ -164,7 +164,7 @@ fn tag_queries_in_a_folder_keep_only_its_files() {
 fn indexing_off_answers_without_an_index() {
     let (me, rx) = unbounded();
     let (out, events) = unbounded();
-    let mut w = Worker::<crate::P>::new(rx, me, out, Arc::new(|| {}), 0, TagCell::default());
+    let mut w = Worker::<crate::P>::new(rx, me, out, Arc::new(|| {}), || 0, TagCell::default());
     let latest = window_search(1);
     w.request(2, latest.clone(), SearchRequest::Indexing(false));
     assert_eq!(events.try_iter().map(|(_, e)| e).collect::<Vec<_>>(), [SearchEvent::Status { backend: SearchBackend::Off, volumes: Vec::new(), note: None }]);
@@ -180,7 +180,7 @@ fn walk_scopes_stream_found_events_and_serve_rows() {
     let dir = crate::find::tests::Scratch::new("search", &["one.txt", "sub/two.txt", "sub/skip.md"]);
     let (me, rx) = unbounded();
     let (out, events) = unbounded();
-    let mut w = Worker::<crate::P>::new(rx, me, out, Arc::new(|| {}), 0, TagCell::default());
+    let mut w = Worker::<crate::P>::new(rx, me, out, Arc::new(|| {}), || 0, TagCell::default());
     let folder = flit_core::Location::from_local(dir.path());
     let latest = window_search(1);
     w.request(3, latest.clone(), SearchRequest::Query { gen: 1, text: "ext:txt".into(), conditions: Vec::new(), sort: SearchSort::default(), scope: SearchScope::Walk(folder), paths: Default::default() });
@@ -289,7 +289,7 @@ mod service {
     fn worker(dir: &Dir) -> (Worker<crate::P>, Receiver<(WindowId, SearchEvent)>) {
         let (me, rx) = unbounded();
         let (out, events) = unbounded();
-        let mut w = Worker::<crate::P>::new(rx, me, out, Arc::new(|| {}), 0, TagCell::default());
+        let mut w = Worker::<crate::P>::new(rx, me, out, Arc::new(|| {}), || 0, TagCell::default());
         let socket = dir.socket();
         w.connect = Box::new(move || sock::connect_at(&socket, sock::uid(), sock::CONNECT_TIMEOUT));
         let files = dir.0.join("files");
@@ -386,6 +386,41 @@ mod service {
     }
 
     #[test]
+    fn a_service_from_before_the_close_message_still_answers_and_never_gets_it() {
+        let dir = Dir::new("previous");
+        let listener = sock::bind_at(&dir.socket(), sock::uid()).unwrap();
+        let (seen, messages) = unbounded();
+        std::thread::spawn(move || {
+            let serve = move |mut conn: UnixConn| {
+                let hello = Hello::new(Protocol::Index, WITHOUT_CLOSE);
+                let greeted = read_hello(&mut conn, &hello).is_ok();
+                if write_frame(&mut conn, &hello).is_err() || !greeted {
+                    return;
+                }
+                let mut buf = Vec::new();
+                while let Ok(message) = read_frame::<_, Message>(&mut conn, &mut buf) {
+                    if let Message::Query { gen, .. } = message {
+                        let _ = write_frame(&mut conn, &Message::QueryDone { gen, total: 42, version: 0 });
+                    }
+                    let _ = seen.send(message);
+                }
+            };
+            sock::serve_on(listener, sock::uid(), 4, Arc::new(serve))
+        });
+        let (mut w, events) = worker(&dir);
+        let latest = window_search(1);
+        for gen in [1, 2] {
+            query_gen(&mut w, &latest, gen);
+            let answered = std::iter::from_fn(|| events.recv_timeout(Duration::from_secs(5)).ok()).any(|(_, e)| matches!(e, SearchEvent::Done { gen: done, total: 42, .. } if done == gen));
+            assert!(answered, "generation {gen}");
+            w.request(1, latest.clone(), SearchRequest::Close);
+            assert!(!w.links.contains_key(&1));
+        }
+        assert!(w.remote_failed.is_none());
+        assert!(messages.try_iter().all(|m| matches!(m, Message::Query { .. })));
+    }
+
+    #[test]
     fn a_service_that_never_greets_is_given_up_after_the_hello_timeout() {
         let dir = Dir::new("mute");
         let _listener = sock::bind_at(&dir.socket(), sock::uid()).unwrap();
@@ -401,8 +436,12 @@ mod service {
     }
 
     fn query_gen(w: &mut Worker<crate::P>, latest: &Arc<WindowSearch>, gen: u64) {
+        query_window(w, 1, latest, gen);
+    }
+
+    fn query_window(w: &mut Worker<crate::P>, window: WindowId, latest: &Arc<WindowSearch>, gen: u64) {
         latest.generation.store(gen, Ordering::Release);
-        w.request(1, latest.clone(), SearchRequest::Query { gen, text: "report".into(), conditions: Vec::new(), sort: SearchSort::default(), scope: SearchScope::All, paths: Default::default() });
+        w.request(window, latest.clone(), SearchRequest::Query { gen, text: "report".into(), conditions: Vec::new(), sort: SearchSort::default(), scope: SearchScope::All, paths: Default::default() });
     }
 
     fn counted(w: &mut Worker<crate::P>, dir: &Dir) -> Arc<std::sync::atomic::AtomicUsize> {
@@ -438,6 +477,32 @@ mod service {
     }
 
     #[test]
+    fn every_window_returns_to_the_service_and_the_index_in_flit_stops() {
+        let dir = Dir::new("return");
+        let (mut w, _events) = worker(&dir);
+        w.retry = Duration::ZERO;
+        let windows = [1, 2, 3].map(|window| (window, window_search(1)));
+        for (window, latest) in &windows {
+            query_window(&mut w, *window, latest, 1);
+        }
+        w.request(3, windows[2].1.clone(), SearchRequest::Close);
+        let index = Arc::downgrade(w.local.as_ref().unwrap());
+        let local = |w: &Worker<crate::P>| w.links.iter().filter(|(_, link)| matches!(link, Link::Local { .. })).map(|(&window, _)| window).collect::<Vec<_>>();
+        assert_eq!(local(&w).len(), 3);
+        fake_service(&dir.socket(), Mode::Answer);
+        query_window(&mut w, 1, &windows[0].1, 2);
+        assert_eq!(local(&w), [2], "the closed search has nothing to keep");
+        assert!(w.local.is_some());
+        query_window(&mut w, 2, &windows[1].1, 2);
+        assert!(local(&w).is_empty() && w.local.is_none());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while index.strong_count() > 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(index.strong_count(), 0, "the indexer thread stops");
+    }
+
+    #[test]
     fn a_failed_service_is_not_asked_again_before_the_pause() {
         let dir = Dir::new("pause");
         let (mut w, events) = worker(&dir);
@@ -463,7 +528,7 @@ fn dropping_the_client_releases_the_worker_while_idle() {
         Arc::new(move || {
             let _ = &held;
         }),
-        0,
+        || 0,
         TagCell::default(),
     )
     .unwrap();
@@ -475,7 +540,7 @@ fn dropping_the_client_releases_the_worker_while_idle() {
 fn queued_facets_cannot_recreate_forgotten_windows_or_replace_a_reused_id() {
     let (tx, rx) = unbounded();
     let (out, events) = unbounded();
-    let mut worker = Worker::<crate::P>::new(rx, tx.clone(), out, Arc::new(|| {}), 0, TagCell::default());
+    let mut worker = Worker::<crate::P>::new(rx, tx.clone(), out, Arc::new(|| {}), || 0, TagCell::default());
     let mut client = SearchClient { tx, latest: HashMap::new(), events, portable: false, tags_enabled: true };
     let mut forgotten = Vec::new();
     for window in 1..=100 {
@@ -507,13 +572,52 @@ fn forgetting_a_window_cancels_the_search_before_the_worker_receives_the_command
 }
 
 #[test]
+fn closing_the_search_cancels_it_before_the_worker_receives_the_command() {
+    let (tx, rx) = unbounded();
+    let mut client = SearchClient { tx, latest: HashMap::new(), events: unbounded().1, portable: false, tags_enabled: true };
+    client.submit(5, SearchRequest::Query { gen: 23, text: "aaa".into(), conditions: Vec::new(), sort: SearchSort::default(), scope: SearchScope::All, paths: Default::default() });
+    client.submit(5, SearchRequest::Facets { gen: 23, open: true });
+    let Cmd::Req(_, token, _) = rx.recv().unwrap() else { panic!("missing request") };
+    client.submit(5, SearchRequest::Close);
+    assert_eq!((token.generation.load(Ordering::Acquire), token.facets.load(Ordering::Acquire)), (0, 0));
+    client.submit(5, SearchRequest::Query { gen: 24, text: "aaa".into(), conditions: Vec::new(), sort: SearchSort::default(), scope: SearchScope::All, paths: Default::default() });
+    assert_eq!(token.generation.load(Ordering::Acquire), 24);
+}
+
+#[test]
+fn a_missing_folder_is_walked_instead_of_asked_from_the_index() {
+    let dir = crate::find::tests::Scratch::new("scope-missing", &["one.txt"]);
+    let missing = Location::Local(dir.path().join(b"gone"));
+    let mut scope = SearchScope::Indexed(missing.clone());
+    follow_links(&mut scope);
+    assert_eq!(scope, SearchScope::Walk(missing));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_junction_searches_the_index_under_the_folder_it_points_to() {
+    let dir = crate::find::tests::Scratch::new("scope-junction", &["Real/one.txt"]);
+    let (real, link) = (dir.0.join("Real"), dir.0.join("link"));
+    let made = std::process::Command::new("cmd").args(["/d", "/c", "mklink", "/J"]).arg(&link).arg(&real).output().unwrap();
+    assert!(made.status.success(), "{made:?}");
+    let expected = std::fs::canonicalize(&real).unwrap();
+    let expected = SearchScope::Indexed(Location::parse(expected.to_str().unwrap().strip_prefix(r"\\?\").unwrap()).unwrap());
+    for typed in [link.to_str().unwrap().to_owned(), real.to_str().unwrap().to_uppercase()] {
+        let mut scope = SearchScope::Indexed(Location::parse(&typed).unwrap());
+        follow_links(&mut scope);
+        assert_eq!(scope, expected, "{typed}");
+    }
+    std::fs::remove_dir(&link).unwrap();
+}
+
+#[test]
 fn superseded_walks_do_not_start_or_wake_the_window() {
     let dir = crate::find::tests::Scratch::new("superseded", &["one.txt"]);
     let folder = flit_core::Location::from_local(dir.path());
     let (me, rx) = unbounded();
     let (out, _events) = unbounded();
     let (wake, wakes) = unbounded();
-    let mut worker = Worker::<crate::P>::new(rx, me, out, Arc::new(move || wake.send(()).unwrap()), 0, TagCell::default());
+    let mut worker = Worker::<crate::P>::new(rx, me, out, Arc::new(move || wake.send(()).unwrap()), || 0, TagCell::default());
     let latest = window_search(101);
     let mut started = 0;
     for gen in 1..=101 {
@@ -534,14 +638,14 @@ fn superseded_walks_do_not_start_or_wake_the_window() {
 #[test]
 fn only_active_searches_and_local_subscriptions_need_a_timer() {
     let (me, rx) = unbounded();
-    let mut w = Worker::<crate::P>::new(rx, me, unbounded().0, Arc::new(|| {}), 0, tag_cell(&[r"C:\a.txt"]));
+    let mut w = Worker::<crate::P>::new(rx, me, unbounded().0, Arc::new(|| {}), || 0, tag_cell(&[r"C:\a.txt"]));
     let latest = window_search(1);
     assert_eq!(w.tick_interval(), None);
     w.request(7, latest.clone(), SearchRequest::Query { gen: 1, text: "tag:important".into(), conditions: Vec::new(), sort: SearchSort::default(), scope: SearchScope::All, paths: Default::default() });
     assert_eq!(w.tick_interval(), Some(TICK));
     w.request(7, latest.clone(), SearchRequest::Close);
     assert_eq!(w.tick_interval(), None);
-    w.links.insert(7, Link::Local { session: Session::new(SharedIndex::new(), 0), latest });
+    w.links.insert(7, Link::Local { session: Session::new(SharedIndex::new(), || 0), latest });
     assert_eq!(w.tick_interval(), Some(TICK));
 }
 
@@ -559,7 +663,7 @@ fn invalid_replies_preserve_the_query_generation() {
 fn background_settings_disable_indexing_before_the_first_window_search() {
     let (tx, rx) = unbounded();
     let (out, events) = unbounded();
-    let mut worker = Worker::<crate::P>::new(rx, tx.clone(), out, Arc::new(|| {}), 0, TagCell::default());
+    let mut worker = Worker::<crate::P>::new(rx, tx.clone(), out, Arc::new(|| {}), || 0, TagCell::default());
     worker.connect = Box::new(|| panic!("unexpected service connection"));
     worker.fallback = Box::new(|| panic!("unexpected indexer startup"));
     let mut client = SearchClient { tx, latest: HashMap::new(), events, portable: false, tags_enabled: true };
@@ -579,7 +683,7 @@ fn background_settings_disable_indexing_before_the_first_window_search() {
 fn portable_search_failures_are_terminal_and_versioned() {
     let (me, rx) = unbounded();
     let (out, events) = unbounded();
-    let mut w = Worker::<crate::P>::new(rx, me, out, Arc::new(|| {}), 0, tag_cell(&[]));
+    let mut w = Worker::<crate::P>::new(rx, me, out, Arc::new(|| {}), || 0, tag_cell(&[]));
     for portable in [false, true] {
         w.portable = portable;
         w.request(7, window_search(2), SearchRequest::Query { gen: 2, text: "portable-tag:travel".into(), conditions: Vec::new(), sort: SearchSort::default(), scope: SearchScope::All, paths: Default::default() });
@@ -592,7 +696,7 @@ fn unix_tag_scope_respects_case_and_literal_backslashes() {
     let (me, rx) = unbounded();
     let (out, events) = unbounded();
     let cell = tag_cell(&["/Foo/sub/a", "/foo/b", r"/Foo\other/c", "/Foobar/d"]);
-    let mut w = Worker::<crate::P>::new(rx, me, out, Arc::new(|| {}), 0, cell);
+    let mut w = Worker::<crate::P>::new(rx, me, out, Arc::new(|| {}), || 0, cell);
     let scope = SearchScope::Walk(flit_core::Location::parse("/Foo").unwrap());
     w.request(1, window_search(1), SearchRequest::Query { gen: 1, text: "tag:".into(), conditions: Vec::new(), sort: SearchSort::default(), scope, paths: Default::default() });
     assert!(matches!(events.try_recv(), Ok((1, SearchEvent::Done { total: 1, .. }))));

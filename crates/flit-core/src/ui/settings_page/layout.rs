@@ -279,7 +279,7 @@ impl App {
                     };
                     let bounds = if role == Role::ComboBox { control_rect(r, s) } else { r };
                     let n = put(t, targets, section, at(hit), role, set.title.t(), bounds);
-                    t.nodes[n].help = if RESTART.contains(&set.id) { format!("{} {}", set.help.t(), S::OptionsRestart.t()) } else { set.help.t().to_owned() };
+                    t.nodes[n].help = set.help.t().to_owned();
                     t.nodes[n].value = self.setting_value_text(*i);
                     t.nodes[n].selected = set.displayed(self) == Value::Bool(true);
                     if let (Kind::Number { .. }, false) = (set.kind, number_dropdown(*i)) {

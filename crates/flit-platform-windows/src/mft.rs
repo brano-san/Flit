@@ -7,13 +7,14 @@ use flit_platform::{IndexSource, PlatformError};
 use flit_search::index::{Checkpoint, IndexRecord, IndexSink};
 use flit_search::proto::{VolumeInfo, VolumeState};
 use std::collections::{HashMap, HashSet};
-use std::mem::size_of;
+use std::mem::{offset_of, size_of};
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use windows::core::PCWSTR;
+use windows::Wdk::Storage::FileSystem::{FileHardLinkInformation, NtQueryInformationFile, FILE_LINKS_INFORMATION, FILE_LINK_ENTRY_INFORMATION};
 use windows::Win32::Foundation::*;
 use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::Ioctl::*;
-use windows::Win32::System::IO::{DeviceIoControl, OVERLAPPED};
+use windows::Win32::System::IO::{DeviceIoControl, IO_STATUS_BLOCK, OVERLAPPED};
 
 #[path = "mft_record.rs"]
 mod record;
@@ -23,13 +24,12 @@ pub(crate) use record::{usn_records, UsnRecord};
 
 #[cfg(test)]
 use record::{RecordMeta, ATTR_DATA, ATTR_END, ATTR_REPARSE_POINT, ATTR_STANDARD_INFORMATION, RECORD_IN_USE};
-#[cfg(test)]
-use std::mem::offset_of;
 
 const FIRST_USER_RECORD: u64 = 16;
 const IO_BUFFER: usize = 1 << 20;
 const MFT_CHUNK: u64 = 4 << 20;
 const IO_ALIGN: usize = 4096;
+const LINKS_BUFFER: usize = 64 * 1024;
 
 impl UsnRecord<'_> {
     fn is_dir(&self) -> bool {
@@ -49,18 +49,24 @@ pub(crate) struct Hidden {
     dirs: HashSet<u64>,
 }
 
+fn metafile(frn: u64) -> bool {
+    frn & FRN_MASK < FIRST_USER_RECORD
+}
+
 impl Hidden {
     pub fn new(root: u64) -> Self {
         Self { root, dirs: HashSet::new() }
+    }
+
+    fn hides(&self, parent: u64) -> bool {
+        (parent != self.root && metafile(parent)) || self.dirs.contains(&parent)
     }
 
     pub fn admit(&mut self, frn: u64, parent: u64, dir: bool) -> bool {
         if frn == self.root {
             return false;
         }
-        let metafile = frn & FRN_MASK < FIRST_USER_RECORD;
-        let under_metafile = parent != self.root && parent & FRN_MASK < FIRST_USER_RECORD;
-        let hidden = metafile || under_metafile || self.dirs.contains(&parent);
+        let hidden = metafile(frn) || self.hides(parent);
         if hidden && dir {
             self.dirs.insert(frn);
         }
@@ -71,7 +77,8 @@ impl Hidden {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Change {
     Remove(u64),
-    Upsert { frn: u64, parent: u64, name: Vec<u8>, attrs: u32, time: i64 },
+    Hide(u64),
+    Upsert { frn: u64, parent: u64, name: Vec<u8>, attrs: u32, time: i64, relinked: bool },
 }
 
 #[derive(Default)]
@@ -83,18 +90,21 @@ pub(crate) struct Coalesce {
 
 impl Coalesce {
     pub fn push(&mut self, r: &UsnRecord<'_>, hidden: &mut Hidden) {
-        if !hidden.admit(r.frn, r.parent, r.is_dir()) {
+        if r.frn == hidden.root {
             return;
         }
+        let admitted = hidden.admit(r.frn, r.parent, r.is_dir());
         let renaming_away = r.reason & USN_REASON_RENAME_OLD_NAME != 0 && r.reason & USN_REASON_RENAME_NEW_NAME == 0;
-        let change = if r.reason & USN_REASON_FILE_DELETE != 0 {
+        let change = if !admitted && !r.is_dir() && !metafile(r.frn) && r.reason & USN_REASON_FILE_DELETE == 0 {
+            Some(Change::Hide(r.frn))
+        } else if !admitted || r.reason & USN_REASON_FILE_DELETE != 0 {
             Some(Change::Remove(r.frn))
         } else if renaming_away {
             None
         } else {
             let mut name = Vec::new();
             r.name_into(&mut self.wide, &mut name);
-            Some(Change::Upsert { frn: r.frn, parent: r.parent, name, attrs: r.attrs, time: r.time })
+            Some(Change::Upsert { frn: r.frn, parent: r.parent, name, attrs: r.attrs, time: r.time, relinked: r.reason & USN_REASON_HARD_LINK_CHANGE != 0 })
         };
         match self.slot.get(&r.frn) {
             Some(&k) => self.changes[k] = change,
@@ -227,6 +237,66 @@ fn read_mft<S: IndexSink>(volume: HANDLE, sink: &mut S) -> Result<Vec<Meta>, Pla
     Ok(meta)
 }
 
+fn links(file: &OwnedHandle) -> Option<Vec<(u64, Vec<u8>)>> {
+    let mut buf = vec![0u64; LINKS_BUFFER / 8];
+    let mut iosb = IO_STATUS_BLOCK::default();
+    let status = unsafe { NtQueryInformationFile(HANDLE(file.as_raw_handle()), &mut iosb, buf.as_mut_ptr() as _, LINKS_BUFFER as u32, FileHardLinkInformation) };
+    if status.is_err() {
+        return None;
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(buf.as_ptr() as *const u8, iosb.Information.min(LINKS_BUFFER)) };
+    let mut at = offset_of!(FILE_LINKS_INFORMATION, Entry);
+    let mut found = Vec::new();
+    loop {
+        let entry = bytes.get(at..)?;
+        let u32_at = |offset: usize| entry.get(offset..offset + 4)?.try_into().ok().map(u32::from_le_bytes);
+        let next = u32_at(offset_of!(FILE_LINK_ENTRY_INFORMATION, NextEntryOffset))? as usize;
+        let parent = u64_at(entry, offset_of!(FILE_LINK_ENTRY_INFORMATION, ParentFileId))?;
+        let units = u32_at(offset_of!(FILE_LINK_ENTRY_INFORMATION, FileNameLength))? as usize;
+        let name = entry.get(offset_of!(FILE_LINK_ENTRY_INFORMATION, FileName)..)?.get(..units.checked_mul(2)?)?;
+        let wide: Vec<u16> = name.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
+        let mut leaf = Vec::new();
+        name::push_utf16(&mut leaf, &wide);
+        found.push((parent, leaf));
+        if next == 0 {
+            return Some(found);
+        }
+        at += next;
+    }
+}
+
+struct Stat {
+    size: u64,
+    modified: i64,
+    attrs: u32,
+    links: Option<Vec<(u64, Vec<u8>)>>,
+}
+
+fn stat(root: &OwnedHandle, frn: u64, relinked: bool) -> Option<Stat> {
+    let h = crate::fs::open_by_id(root, frn, FILE_READ_ATTRIBUTES.0).ok()?;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    unsafe { GetFileInformationByHandle(HANDLE(h.as_raw_handle()), &mut info) }.ok()?;
+    let mut tag = FILE_ATTRIBUTE_TAG_INFO::default();
+    if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+        let _ = unsafe { GetFileInformationByHandleEx(HANDLE(h.as_raw_handle()), FileAttributeTagInfo, &mut tag as *mut _ as _, size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32) };
+    }
+    let dir = info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0;
+    let size = if dir { 0 } else { ((info.nFileSizeHigh as u64) << 32) | info.nFileSizeLow as u64 };
+    let modified = ((info.ftLastWriteTime.dwHighDateTime as i64) << 32) | info.ftLastWriteTime.dwLowDateTime as i64;
+    Some(Stat { size, modified, attrs: map_attrs(info.dwFileAttributes, tag.ReparseTag), links: if relinked { links(&h) } else { None } })
+}
+
+fn visible_link(links: Vec<(u64, Vec<u8>)>, hidden: &Hidden) -> Option<(u64, Vec<u8>)> {
+    links.into_iter().find(|(parent, _)| !hidden.hides(*parent))
+}
+
+fn surviving(links: Option<Vec<(u64, Vec<u8>)>>, parent: u64, name: Vec<u8>, hidden: &Hidden) -> (u64, Vec<u8>) {
+    match links {
+        Some(links) if !links.contains(&(parent, name.clone())) => visible_link(links, hidden).unwrap_or((parent, name)),
+        _ => (parent, name),
+    }
+}
+
 struct Ntfs {
     volume: OwnedHandle,
     root: OwnedHandle,
@@ -246,7 +316,35 @@ fn open_ntfs(root: &FsPath) -> Result<Ntfs, PlatformError> {
     Ok(Ntfs { volume, root: dir, root_id, journal: journal.UsnJournalID, hidden: Hidden::new(root_id) })
 }
 
+fn invalid_page() -> PlatformError {
+    PlatformError::new(-1, "invalid USN record page")
+}
+
+fn enumerate<'b>(volume: &OwnedHandle, start: u64, buf: &'b mut [u64]) -> Result<Option<(u64, &'b [u8])>, PlatformError> {
+    let input = MFT_ENUM_DATA_V0 { StartFileReferenceNumber: start, LowUsn: 0, HighUsn: i64::MAX };
+    let len = size_of_val(buf);
+    let mut got = 0u32;
+    let r = unsafe { DeviceIoControl(HANDLE(volume.as_raw_handle()), FSCTL_ENUM_USN_DATA, Some(&input as *const _ as _), size_of::<MFT_ENUM_DATA_V0>() as u32, Some(buf.as_mut_ptr() as _), len as u32, Some(&mut got), None) };
+    if let Err(e) = r {
+        return if WIN32_ERROR::from_error(&e) == Some(ERROR_HANDLE_EOF) { Ok(None) } else { Err(err(e)) };
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(buf.as_ptr() as *const u8, (got as usize).min(len)) };
+    let after = u64_at(bytes, 0).ok_or_else(invalid_page)?;
+    Ok(Some((after, &bytes[8..])))
+}
+
 impl Ntfs {
+    fn find_hidden(&mut self) -> Result<(), PlatformError> {
+        let mut buf = vec![0u64; IO_BUFFER / 8];
+        if let Some((_, records)) = enumerate(&self.volume, 0, &mut buf)? {
+            for r in usn_records(records) {
+                let r = r.map_err(|()| invalid_page())?;
+                self.hidden.admit(r.frn, r.parent, r.is_dir());
+            }
+        }
+        Ok(())
+    }
+
     fn prepare<S: IndexSink>(&self, sink: &mut S) -> Result<(USN_JOURNAL_DATA_V0, Vec<Meta>), PlatformError> {
         let journal = query_journal(HANDLE(self.volume.as_raw_handle())).map_err(err)?;
         Ok((journal, read_mft(HANDLE(self.volume.as_raw_handle()), sink)?))
@@ -257,23 +355,12 @@ impl Ntfs {
         self.hidden = Hidden::new(self.root_id);
         sink.upsert(&IndexRecord { id: self.root_id, parent: self.root_id, name: b".", size: 0, modified: 0, attrs: attr::DIR });
         let total = meta.len() as u64;
-        let mut input = MFT_ENUM_DATA_V0 { StartFileReferenceNumber: 0, LowUsn: 0, HighUsn: i64::MAX };
+        let mut start = 0;
         let mut buf = vec![0u64; IO_BUFFER / 8];
         let (mut wide, mut leaf) = (Vec::new(), Vec::new());
-        loop {
-            let mut got = 0u32;
-            let r = unsafe { DeviceIoControl(HANDLE(self.volume.as_raw_handle()), FSCTL_ENUM_USN_DATA, Some(&input as *const _ as _), size_of::<MFT_ENUM_DATA_V0>() as u32, Some(buf.as_mut_ptr() as _), IO_BUFFER as u32, Some(&mut got), None) };
-            if let Err(e) = r {
-                if WIN32_ERROR::from_error(&e) == Some(ERROR_HANDLE_EOF) {
-                    break;
-                }
-                return Err(err(e));
-            }
-            let bytes = unsafe { std::slice::from_raw_parts(buf.as_ptr() as *const u8, (got as usize).min(IO_BUFFER)) };
-            let invalid = || PlatformError::new(-1, "invalid USN record page");
-            let after = u64_at(bytes, 0).ok_or_else(invalid)?;
-            for r in usn_records(&bytes[8..]) {
-                let r = r.map_err(|()| invalid())?;
+        while let Some((after, records)) = enumerate(&self.volume, start, &mut buf)? {
+            for r in usn_records(records) {
+                let r = r.map_err(|()| invalid_page())?;
                 if !self.hidden.admit(r.frn, r.parent, r.is_dir()) {
                     continue;
                 }
@@ -282,30 +369,16 @@ impl Ntfs {
                 let size = if r.is_dir() { 0 } else { m.size };
                 sink.upsert(&IndexRecord { id: r.frn, parent: r.parent, name: &leaf, size, modified: m.modified, attrs: map_attrs(r.attrs, m.tag) });
             }
-            if after & FRN_MASK <= input.StartFileReferenceNumber & FRN_MASK {
+            if after & FRN_MASK <= start & FRN_MASK {
                 break;
             }
-            input.StartFileReferenceNumber = after;
+            start = after;
             sink.progress(total + (after & FRN_MASK).min(total), 2 * total.max(1));
             if sink.cancelled() {
                 return Err(cancelled());
             }
         }
         Ok(Checkpoint { journal: journal.UsnJournalID, next: journal.NextUsn })
-    }
-
-    fn stat(&self, frn: u64) -> Option<(u64, i64, u32)> {
-        let h = crate::fs::open_by_id(&self.root, frn, FILE_READ_ATTRIBUTES.0).ok()?;
-        let mut info = BY_HANDLE_FILE_INFORMATION::default();
-        unsafe { GetFileInformationByHandle(HANDLE(h.as_raw_handle()), &mut info) }.ok()?;
-        let mut tag = FILE_ATTRIBUTE_TAG_INFO::default();
-        if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
-            let _ = unsafe { GetFileInformationByHandleEx(HANDLE(h.as_raw_handle()), FileAttributeTagInfo, &mut tag as *mut _ as _, size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32) };
-        }
-        let dir = info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0;
-        let size = if dir { 0 } else { ((info.nFileSizeHigh as u64) << 32) | info.nFileSizeLow as u64 };
-        let modified = ((info.ftLastWriteTime.dwHighDateTime as i64) << 32) | info.ftLastWriteTime.dwLowDateTime as i64;
-        Some((size, modified, map_attrs(info.dwFileAttributes, tag.ReparseTag)))
     }
 
     fn changes<S: IndexSink>(&mut self, from: Checkpoint, sink: &mut S) -> Result<Option<Checkpoint>, PlatformError> {
@@ -343,8 +416,16 @@ impl Ntfs {
         for change in pending.finish() {
             match change {
                 Change::Remove(frn) => sink.remove(frn),
-                Change::Upsert { frn, parent, name, attrs, time } => {
-                    let (size, modified, attrs) = self.stat(frn).unwrap_or((0, time, map_attrs(attrs, 0)));
+                Change::Hide(frn) => {
+                    let found = stat(&self.root, frn, true).and_then(|mut file| Some((visible_link(file.links.take()?, &self.hidden)?, file)));
+                    match found {
+                        Some(((parent, name), Stat { size, modified, attrs, .. })) => sink.upsert(&IndexRecord { id: frn, parent, name: &name, size, modified, attrs }),
+                        None => sink.remove(frn),
+                    }
+                }
+                Change::Upsert { frn, parent, name, attrs, time, relinked } => {
+                    let Stat { size, modified, attrs, links } = stat(&self.root, frn, relinked).unwrap_or(Stat { size: 0, modified: time, attrs: map_attrs(attrs, 0), links: None });
+                    let (parent, name) = surviving(links, parent, name, &self.hidden);
                     sink.upsert(&IndexRecord { id: frn, parent, name: &name, size, modified, attrs });
                 }
             }
@@ -434,7 +515,8 @@ impl IndexSource for MftIndex {
     fn changes<S: IndexSink>(&mut self, volume: &str, from: Checkpoint, sink: &mut S) -> Result<Option<Checkpoint>, PlatformError> {
         if !self.modes.contains_key(volume) {
             match self.ntfs(volume)? {
-                Some(n) if n.journal == from.journal => {
+                Some(mut n) if n.journal == from.journal => {
+                    n.find_hidden()?;
                     self.modes.insert(volume.to_owned(), Mode::Mft(Box::new(n)));
                 }
                 _ => return Ok(None),

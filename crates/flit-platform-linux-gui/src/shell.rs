@@ -816,8 +816,8 @@ impl Shell for LinuxShell {
         session_bus() && host(path).is_some_and(|p| sushi_calls(p).iter().any(|args| ask_session(args)))
     }
 
-    fn properties(&mut self, path: &FsPath) -> Vec<flit_core::preview::PropGroup> {
-        host(path).map(crate::props::properties).unwrap_or_default()
+    fn properties(&mut self, path: &FsPath, style: &flit_core::fmt::Style) -> Vec<flit_core::preview::PropGroup> {
+        host(path).map(|p| crate::props::properties(p, style)).unwrap_or_default()
     }
 
     fn access(&mut self, items: &[FsPath]) -> Option<(Vec<Option<flit_core::provider::Access>>, flit_core::provider::Accounts)> {
@@ -828,7 +828,7 @@ impl Shell for LinuxShell {
         let title = if folder { S::SettingsPageRowBrowseFolder } else { S::SettingsPageRowBrowse }.t().trim_end_matches(['…', '.']);
         let filter = exts.iter().map(|e| format!("*.{e}")).collect::<Vec<_>>().join(" ");
         let uri = crate::atspi::choose_file(title, exts, folder, start.and_then(host).map(|p| p.as_os_str().as_bytes()), &filter)?;
-        crate::xdg::fs_path(Path::new(std::ffi::OsStr::from_bytes(&flit_platform_linux::percent_decode(uri.strip_prefix("file://")?.as_bytes()))))
+        crate::xdg::fs_path(Path::new(std::ffi::OsStr::from_bytes(&crate::uri::path_of_uri(uri.as_bytes())?)))
     }
 
     fn needs_exec_bit(&mut self, path: &FsPath) -> bool {
@@ -916,7 +916,7 @@ impl FileOps for LinuxShell {
 
     fn can_restore(&self, backup: &FsPath, original: &FsPath) -> bool {
         let (Some(backup), Some(original), Ok(trash)) = (host(backup), host(original), places::trash()) else { return false };
-        trash.entry(backup).is_ok_and(|(_, found)| found.as_path() == original)
+        trash.entry(backup).is_ok_and(|(_, found)| flit_platform_linux::same_origin(&found, original))
     }
 
     fn file_op(&mut self, op: &FileOp, job: &Job) -> OpOutcome {
@@ -1084,7 +1084,7 @@ fn place_icon_name(path: &FsPath) -> &'static str {
 static OWN_FILES: std::sync::Mutex<Option<(String, bool)>> = std::sync::Mutex::new(None);
 
 pub fn uri_list(paths: &[FsPath]) -> String {
-    paths.iter().map(|p| format!("file://{}\r\n", flit_platform_linux::percent_encode(p.as_bytes()))).collect()
+    paths.iter().map(|p| crate::uri::file_uri(p.as_bytes()) + "\r\n").collect()
 }
 
 pub fn parse_file_list(bytes: &[u8]) -> (Vec<FsPath>, bool) {
@@ -1254,7 +1254,7 @@ fn session_bus() -> bool {
 const SUSHI_WAIT: Duration = Duration::from_secs(4);
 
 pub fn sushi_calls(path: &Path) -> [Vec<String>; 2] {
-    let uri = format!("file://{}", flit_platform_linux::percent_encode(path.as_os_str().as_bytes()));
+    let uri = crate::uri::file_uri(path.as_os_str().as_bytes());
     let call = |interface: &str, window: &str| {
         let method = format!("{interface}.ShowFile");
         ["gdbus", "call", "--session", "--timeout", "3", "--dest", "org.gnome.NautilusPreviewer", "--object-path", "/org/gnome/NautilusPreviewer", "--method", &method, &uri, window, "true"].map(str::to_owned).to_vec()

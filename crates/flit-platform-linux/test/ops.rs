@@ -1,3 +1,4 @@
+use crate::skip::skip;
 use super::*;
 use crate::temp::Temp;
 use flit_core::provider::{Failure, OpCtl, Recover};
@@ -6,6 +7,33 @@ use std::os::unix::fs::{symlink, FileExt, FileTypeExt, MetadataExt, PermissionsE
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Refused {
+    Nothing,
+    Rename,
+    RenameAndLink,
+    Restore,
+    MoveAside,
+    Probe,
+    ProbeAndSource,
+    ProbeAndIdentity,
+}
+
+impl Refused {
+    pub(super) fn rename_error(self, from: &CStr, to: &CStr) -> Option<Errno> {
+        match self {
+            Self::Rename | Self::RenameAndLink => Some(Errno::INVAL),
+            Self::Restore if to == c"held" && from != c"new" => Some(Errno::IO),
+            Self::MoveAside if to == c"new" => Some(Errno::IO),
+            _ => None,
+        }
+    }
+}
+
+thread_local! {
+    pub(super) static REFUSED: std::cell::Cell<Refused> = const { std::cell::Cell::new(Refused::Nothing) };
+}
 
 fn fp(p: &Path) -> FsPath {
     FsPath::parse_exact(p.as_os_str().as_bytes()).unwrap()
@@ -419,7 +447,7 @@ fn copies_and_moves_to_another_device_ask_when_the_free_space_is_short() {
     let shm = Path::new("/dev/shm");
     let far = std::fs::metadata(shm).is_ok_and(|m| m.dev() != std::fs::metadata(t.path()).unwrap().dev());
     if !far {
-        return eprintln!("skipped: /dev/shm is not another device");
+        return skip("/dev/shm is not another device");
     }
     let other = shm.join(format!("flit-test-room-{}", std::process::id()));
     std::fs::create_dir_all(&other).unwrap();
@@ -681,7 +709,7 @@ fn bench_copy_a_thousand_small_files_and_one_large_file_against_cp() {
 #[test]
 fn a_failing_item_asks_and_retry_skip_and_skip_all_work() {
     if unsafe { libc::geteuid() } == 0 {
-        return;
+        return skip("root ignores folder permissions");
     }
     let t = Temp::new("ops-fail");
     let src = t.path().join("src");
@@ -1000,4 +1028,402 @@ fn a_linux_move_uses_the_resolved_primary_name_and_skip_keeps_the_group_at_sourc
     assert_eq!(read(&destination.join("photo (2).jpg.xmp")), "metadata");
     assert_eq!(read(&destination.join("photo.jpg.xmp")), "existing metadata");
     assert!(!primary.exists() && !sidecar.exists());
+}
+
+#[test]
+fn ordinary_renames_and_moves_work_without_an_exclusive_rename_and_never_overwrite() {
+    for refused in [Refused::Rename, Refused::RenameAndLink] {
+        REFUSED.set(refused);
+        let t = Temp::new("ops-no-exclusive");
+        let into = t.path().join("into");
+        std::fs::create_dir(&into).unwrap();
+        let (file, folder) = (t.path().join("file"), t.path().join("folder"));
+        write(&file, "file");
+        write(&folder.join("inner"), "inner");
+        ok(run(&FileOp::Move { items: vec![fp(&file), fp(&folder)], dest: fp(&into) }, &quiet(Resolve::Skip), None));
+        assert_eq!((listing(&into), listing(t.path())), (vec![b"file".to_vec(), b"folder".to_vec()], vec![b"into".to_vec()]));
+        ok(run(&FileOp::Rename { item: fp(&into.join("file")), name: b"renamed".to_vec() }, &quiet(Resolve::Skip), None));
+        ok(run(&FileOp::Rename { item: fp(&into.join("folder")), name: b"directory".to_vec() }, &quiet(Resolve::Skip), None));
+        assert_eq!((read(&into.join("renamed")), read(&into.join("directory/inner"))), ("file".into(), "inner".into()));
+
+        write(&t.path().join("renamed"), "keep");
+        std::fs::create_dir(t.path().join("directory")).unwrap();
+        let occupied = run(&FileOp::Rename { item: fp(&t.path().join("renamed")), name: b"directory".to_vec() }, &quiet(Resolve::Skip), None);
+        assert!(occupied.error.unwrap().message.contains("already exists"));
+        let (skip, asked) = answering(Resolve::Skip, false);
+        assert!(run(&FileOp::Move { items: vec![fp(&into.join("renamed"))], dest: fp(t.path()) }, &skip, None).items.is_empty());
+        assert_eq!(asked.lock().unwrap().len(), 1);
+        assert_eq!((read(&t.path().join("renamed")), read(&into.join("renamed"))), ("keep".into(), "file".into()));
+    }
+}
+
+#[test]
+fn replacing_works_without_an_exclusive_rename_and_keeps_the_old_file_in_the_trash() {
+    for refused in [Refused::Rename, Refused::RenameAndLink] {
+        for moving in [false, true] {
+            for recycling in [false, true] {
+                REFUSED.set(refused);
+                let t = Temp::new("ops-replace-no-exclusive");
+                let trash = recycling.then(|| Trash::new(t.path().join("data/Trash"), unsafe { libc::getuid() }));
+                let (from, into) = (t.path().join("file"), t.path().join("into"));
+                write(&from, "incoming");
+                write(&into.join("file"), "old");
+                let op = if moving { FileOp::Move { items: vec![fp(&from)], dest: fp(&into) } } else { FileOp::Copy { items: vec![fp(&from)], dest: fp(&into) } };
+                ok(run(&op, &quiet(Resolve::Replace), trash.as_ref()));
+                assert_eq!((listing(&into), read(&into.join("file"))), (vec![b"file".to_vec()], "incoming".into()));
+                assert_eq!(from.exists(), !moving);
+                if recycling {
+                    assert_eq!(read(&t.path().join("data/Trash/files/file")), "old");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn undo_without_an_exclusive_rename_links_files_and_refuses_what_it_cannot_do_exclusively() {
+    use flit_core::undo::Step;
+    use flit_platform::FileOps;
+
+    struct Shell;
+    impl FileOps for Shell {
+        fn file_op(&mut self, op: &FileOp, job: &Job) -> OpOutcome {
+            run(op, job, None)
+        }
+
+        fn clipboard_files(&mut self) -> Result<(Vec<FsPath>, bool), PlatformError> {
+            unreachable!()
+        }
+
+        fn clear_clipboard(&mut self) {}
+    }
+
+    for (refused, folder, undone) in [(Refused::Rename, false, true), (Refused::Rename, true, false), (Refused::RenameAndLink, false, false)] {
+        REFUSED.set(refused);
+        let t = Temp::new("ops-undo-no-exclusive");
+        let (from, to) = (t.path().join("before"), t.path().join("after"));
+        write(&if folder { from.join("inner") } else { from.clone() }, "content");
+        let op = FileOp::Rename { item: fp(&from), name: b"after".to_vec() };
+        let job = quiet(Resolve::Skip);
+        let report = flit_platform::replay::report(op.clone(), ok(Shell.file_op(&op, &job)), Some(undo_fs()), &job);
+        let Some(Step::Checked(plan)) = flit_core::undo::inverse(&report) else { panic!("expected a checked undo") };
+        let job = Job::new(OpCtl::checked(plan.clone()), Box::new(|_| {}), Box::new(|_| {}));
+        let (result, _) = flit_platform::replay::run(&mut Shell, &plan, Some(undo_fs()), &job);
+        assert_eq!((from.exists(), to.exists()), (undone, !undone));
+        let error = result.error.map(|e| e.message);
+        assert_eq!(error.is_none(), undone, "{error:?}");
+        assert!(error.is_none_or(|e| e.contains(S::ErrorsOpsNoExclusiveRename.en())));
+    }
+}
+
+#[test]
+fn a_folder_is_not_copied_or_moved_into_itself_through_a_link() {
+    let t = Temp::new("ops-self-link");
+    let folder = t.path().join("folder");
+    write(&folder.join("sub/file"), "content");
+    for (name, target) in [("link", &folder), ("deep", &folder.join("sub"))] {
+        let link = t.path().join(name);
+        symlink(target, &link).unwrap();
+        for op in [FileOp::Copy { items: vec![fp(&folder)], dest: fp(&link) }, FileOp::Move { items: vec![fp(&folder)], dest: fp(&link) }] {
+            let error = run(&op, &quiet(Resolve::Skip), None).error.unwrap();
+            assert!(error.message.contains("the destination folder is inside the source folder"), "{error}");
+            assert_eq!((listing(&folder), listing(&folder.join("sub"))), (vec![b"sub".to_vec()], vec![b"file".to_vec()]));
+        }
+    }
+}
+
+#[test]
+fn operations_on_items_from_many_folders_fit_a_small_descriptor_limit() {
+    const CHILD: &str = "FLIT_TEST_FEW_DESCRIPTORS";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", "ops::tests::operations_on_items_from_many_folders_fit_a_small_descriptor_limit", "--nocapture"]).env(CHILD, "1").output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        return;
+    }
+    let limit = libc::rlimit { rlim_cur: 128, rlim_max: 128 };
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) }, 0);
+    let t = Temp::new("ops-many-parents");
+    let into = t.path().join("into");
+    std::fs::create_dir(&into).unwrap();
+    let files: Vec<_> = (0..300)
+        .map(|i| {
+            let file = t.path().join(format!("p{i}/f{i}"));
+            write(&file, "content");
+            file
+        })
+        .collect();
+    let items: Vec<_> = files.iter().map(|f| fp(f)).collect();
+    let edit = flit_core::provider::AccessEdit { mode: flit_core::provider::ModeEdit { set: 0o100, clear: 0 }, ..Default::default() };
+    ok(run(&FileOp::SetAccess { items: items.clone(), edit }, &quiet(Resolve::Skip), None));
+    ok(run(&FileOp::Copy { items: items.clone(), dest: fp(&into) }, &quiet(Resolve::Skip), None));
+    assert_eq!(listing(&into).len(), 300);
+    let away: Vec<_> = items.iter().map(|i| (i.clone(), sibling(i, b"moved"))).collect();
+    ok(run(&FileOp::MoveTo(away.clone()), &quiet(Resolve::Skip), None));
+    ok(run(&FileOp::Delete(away.into_iter().map(|(_, to)| to).collect()), &quiet(Resolve::Skip), None));
+    assert!((0..300).all(|i| listing(&t.path().join(format!("p{i}"))).is_empty()));
+}
+
+#[test]
+fn a_parent_replaced_since_it_was_listed_is_not_used() {
+    let t = Temp::new("ops-replaced-parent");
+    let file = t.path().join("parent/file");
+    write(&file, "first");
+    let place = Place { id: top(&fp(&file)).unwrap().dir.identity().unwrap(), held: None };
+    assert!(place.open(&fp(&file), &mut None).is_ok());
+    std::fs::rename(t.path().join("parent"), t.path().join("aside")).unwrap();
+    write(&file, "second");
+    assert_eq!(place.open(&fp(&file), &mut None).err().unwrap().raw_os_error(), Some(libc::ENOENT));
+}
+
+fn snapshot(dir: &Path) -> std::collections::BTreeMap<PathBuf, Option<Vec<u8>>> {
+    let mut found = std::collections::BTreeMap::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_dir() {
+            found.append(&mut snapshot(&entry.path()));
+            found.insert(entry.path(), None);
+        } else if entry.file_type().unwrap().is_file() {
+            found.insert(entry.path(), Some(std::fs::read(entry.path()).unwrap()));
+        }
+    }
+    found
+}
+
+fn transfer(engine: &mut Engine<'_>, from: &Path, to: &Path, mode: Mode) -> Res {
+    let (src, dest) = (fp(from), Parent::new(open_dir(to.parent().unwrap()).unwrap()));
+    let source = top(&src).unwrap();
+    engine.transfer(source.dir.as_fd(), &source.name, &src, &dest, fp(to), &source.node, mode)
+}
+
+fn pending_records_about(dir: &Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(pending_state().unwrap().join("pending-deletes")) else { return 0 };
+    let dir = dir.as_os_str().as_bytes();
+    entries.flatten().filter_map(|entry| std::fs::read(entry.path()).ok()).filter(|bytes| bytes.windows(dir.len()).any(|part| part == dir)).count()
+}
+
+fn trash_in(t: &Temp) -> Trash {
+    Trash::new(t.path().join("data/Trash"), unsafe { libc::getuid() })
+}
+
+#[test]
+fn a_file_moved_onto_itself_through_another_name_of_its_folder_survives() {
+    for refused in [Refused::Nothing, Refused::Probe, Refused::ProbeAndSource, Refused::ProbeAndIdentity, Refused::Rename, Refused::RenameAndLink] {
+        for recycling in [false, true] {
+            let t = Temp::new("ops-same-file");
+            let trash = recycling.then(|| trash_in(&t));
+            let folder = t.path().join("folder");
+            let item = folder.join("item");
+            write(&item, "only copy");
+            symlink(&folder, t.path().join("alias")).unwrap();
+            let inode = std::fs::metadata(&item).unwrap().ino();
+            REFUSED.set(refused);
+            let job = quiet(Resolve::Replace);
+            let mut engine = Engine { trash: trash.as_ref(), ..Engine::new(&job) };
+            let result = transfer(&mut engine, &t.path().join("alias/item"), &item, Mode::Across);
+            REFUSED.set(Refused::Nothing);
+            assert!(matches!(result, Res::Nothing));
+            assert_eq!((listing(&folder), read(&item)), (vec![b"item".to_vec()], "only copy".into()));
+            assert_eq!(std::fs::metadata(&item).unwrap().ino(), inode);
+            assert!(engine.error().unwrap().message.contains("the same item"), "{:?}", engine.error());
+            assert!(job.take_replaced().is_empty());
+            assert_eq!(pending_records_about(t.path()), 0);
+        }
+    }
+}
+
+#[test]
+fn a_folder_merged_onto_itself_through_another_name_keeps_files_and_empty_folders() {
+    for mode in [Mode::Copy, Mode::Move, Mode::Across] {
+        for name in ["tree", "empty"] {
+            let t = Temp::new("ops-same-folder");
+            let folder = t.path().join("folder");
+            write(&folder.join("tree/file"), "only copy");
+            std::fs::create_dir_all(folder.join("tree/inner/empty")).unwrap();
+            std::fs::create_dir(folder.join("empty")).unwrap();
+            symlink(&folder, t.path().join("alias")).unwrap();
+            let before = snapshot(t.path());
+            let job = quiet(Resolve::Replace);
+            let mut engine = Engine::new(&job);
+            let result = transfer(&mut engine, &t.path().join("alias").join(name), &folder.join(name), mode);
+            assert_eq!(snapshot(t.path()), before, "{mode:?} {name}");
+            assert!(!matches!(result, Res::Whole(_)));
+            assert!(engine.done.is_empty() && engine.error().unwrap().message.contains("the same item"));
+        }
+    }
+}
+
+#[test]
+fn moving_through_a_second_mount_of_the_same_folder_keeps_everything() {
+    const CHILD: &str = "FLIT_TEST_SECOND_MOUNT";
+    let mount = |args: &[&OsStr]| std::process::Command::new("mount").args(args).status().is_ok_and(|status| status.success());
+    if let Some(dir) = std::env::var_os(CHILD) {
+        let dir = PathBuf::from(dir);
+        let (folder, bound, layered) = (dir.join("folder"), dir.join("bound"), dir.join("layered"));
+        assert!(mount(&["--bind".as_ref(), folder.as_ref(), bound.as_ref()]));
+        let options = format!("lowerdir={0}/lower,upperdir={0}/folder,workdir={0}/work", dir.display());
+        let mut aliases = vec![(bound, true)];
+        if mount(&["-t".as_ref(), "overlay".as_ref(), "-o".as_ref(), options.as_ref(), "overlay".as_ref(), layered.as_ref()]) {
+            aliases.push((layered, false));
+        } else {
+            eprintln!("skipped: an overlay cannot be mounted here");
+        }
+        let before = snapshot(&folder);
+        for (alias, one_device) in aliases {
+            assert_eq!(std::fs::metadata(&alias).unwrap().dev() == std::fs::metadata(&folder).unwrap().dev(), one_device);
+            let items = ["item", "tree", "empty"].map(|name| fp(&alias.join(name))).to_vec();
+            for op in [FileOp::Move { items: items.clone(), dest: fp(&folder) }, FileOp::Copy { items, dest: fp(&folder) }] {
+                let out = run(&op, &quiet(Resolve::Replace), None);
+                assert_eq!(snapshot(&folder), before, "{op:?}");
+                assert!(out.items.is_empty());
+                assert!(out.error.unwrap().message.contains("the same item"));
+            }
+        }
+        return;
+    }
+    if !std::process::Command::new("unshare").args(["-rm", "mount", "-t", "tmpfs", "tmpfs", "/mnt"]).status().is_ok_and(|status| status.success()) {
+        return skip("a private mount namespace is not available");
+    }
+    let t = Temp::new("ops-second-mount");
+    let folder = t.path().join("folder");
+    write(&folder.join("item"), "only copy");
+    write(&folder.join("tree/file"), "only inner copy");
+    std::fs::create_dir_all(folder.join("tree/inner/empty")).unwrap();
+    for name in ["folder/empty", "bound", "layered", "lower", "work"] {
+        std::fs::create_dir(t.path().join(name)).unwrap();
+    }
+    let output = std::process::Command::new("unshare").arg("-rm").arg(std::env::current_exe().unwrap()).args(["--exact", "ops::tests::moving_through_a_second_mount_of_the_same_folder_keeps_everything", "--nocapture"]).env(CHILD, t.path()).output().unwrap();
+    let _ = std::fs::set_permissions(t.path().join("work/work"), std::fs::Permissions::from_mode(0o700));
+    assert!(output.status.success(), "{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+}
+
+#[test]
+fn replacing_one_hard_link_with_another_keeps_the_shared_content() {
+    for mode in [Mode::Copy, Mode::Move, Mode::Across] {
+        for target in ["target/item", "source/other"] {
+            for recycling in [false, true] {
+                let t = Temp::new("ops-hard-link");
+                let trash = recycling.then(|| trash_in(&t));
+                let (from, to) = (t.path().join("source/item"), t.path().join(target));
+                write(&from, "shared");
+                std::fs::create_dir(t.path().join("target")).unwrap();
+                std::fs::hard_link(&from, &to).unwrap();
+                let job = quiet(Resolve::Replace);
+                let mut engine = Engine { trash: trash.as_ref(), ..Engine::new(&job) };
+                let result = transfer(&mut engine, &from, &to, mode);
+                assert!(matches!(result, Res::Whole(_)), "{mode:?} {target}: {:?}", engine.error());
+                assert!(engine.error().is_none());
+                assert_eq!(read(&to), "shared");
+                assert_eq!(from.exists(), mode == Mode::Copy, "{mode:?} {target}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_replacement_that_cannot_remove_its_source_is_rolled_back_or_says_where_the_old_file_is() {
+    if unsafe { libc::getuid() } == 0 {
+        return skip("root can remove files from read-only folders");
+    }
+    for refused in [Refused::Nothing, Refused::Restore, Refused::MoveAside] {
+        for recycling in [false, true] {
+            let t = Temp::new("ops-rollback");
+            let trash = recycling.then(|| trash_in(&t));
+            let (source, into) = (t.path().join("source"), t.path().join("into"));
+            write(&source.join("held"), "incoming");
+            write(&source.join("later"), "untouched");
+            write(&into.join("held"), "old");
+            std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o555)).unwrap();
+            REFUSED.set(refused);
+            let job = quiet(Resolve::Replace);
+            let mut engine = Engine { trash: trash.as_ref(), ..Engine::new(&job) };
+            let first = transfer(&mut engine, &source.join("held"), &into.join("held"), Mode::Across);
+            let stopped = engine.stopped();
+            REFUSED.set(Refused::Nothing);
+            std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(matches!(first, Res::Nothing));
+            let message = engine.error().unwrap().message;
+            let replaced = job.take_replaced();
+            assert_eq!(read(&source.join("held")), "incoming");
+            assert_eq!(stopped, refused != Refused::Nothing);
+            if refused == Refused::Nothing {
+                assert_eq!((listing(&into), read(&into.join("held"))), (vec![b"held".to_vec()], "old".into()));
+                assert!(replaced.is_empty() && !message.contains("remains at"), "{message}");
+                assert_eq!(pending_records_about(t.path()), 0);
+                continue;
+            }
+            assert_eq!(into.join("held").exists(), refused == Refused::MoveAside);
+            if refused == Refused::MoveAside {
+                assert_eq!(read(&into.join("held")), "incoming");
+            }
+            let saved = if recycling {
+                t.path().join("data/Trash/files/held")
+            } else {
+                let staged = listing(&into).into_iter().find(|name| flit_platform::pending::is_delete_name(name)).unwrap();
+                into.join(OsStr::from_bytes(&staged))
+            };
+            assert_eq!(read(&saved), "old");
+            assert!(message.contains(saved.to_str().unwrap()) && message.contains("remains at"), "{message}");
+            assert_eq!(replaced, [(fp(&into.join("held")), recycling.then(|| fp(&saved)))]);
+            assert!(matches!(transfer(&mut engine, &source.join("later"), &into.join("later"), Mode::Across), Res::Nothing));
+            assert!(source.join("later").exists() && !into.join("later").exists());
+        }
+    }
+}
+
+#[test]
+fn an_object_replaced_after_the_inventory_is_not_deleted() {
+    let t = Temp::new("ops-inventory");
+    let tree = t.path().join("tree");
+    write(&tree.join("listed"), "listed");
+    write(&tree.join("replaced"), "listed");
+    let (record, inventory) = flit_platform::pending::in_place(Some(&t.path().join("state")), &fp(&tree), undo_fs(), || false).unwrap();
+    std::fs::rename(tree.join("replaced"), t.path().join("moved")).unwrap();
+    write(&tree.join("replaced"), "newcomer");
+    let job = quiet(Resolve::Skip);
+    let mut engine = Engine::new(&job);
+    let found = top(&fp(&tree)).unwrap();
+    assert!(!engine.delete_at(found.dir.as_fd(), &found.name, &fp(&tree), &found.node, Some(&inventory)));
+    record.finish();
+    assert!(engine.error().is_some());
+    assert_eq!(listing(&tree), [b"replaced"]);
+    assert_eq!(read(&tree.join("replaced")), "newcomer");
+}
+
+#[test]
+fn a_full_disk_ends_the_operation_instead_of_failing_file_by_file() {
+    let t = Temp::new("ops-full-disk");
+    let item = t.path().join("item");
+    write(&item, "content");
+    let job = quiet(Resolve::Skip);
+    let mut engine = Engine::new(&job);
+    assert!(!engine.trouble(&fp(&item), &errno(libc::ENOSPC)));
+    assert!(matches!(transfer(&mut engine, &item, &t.path().join("copy"), Mode::Copy), Res::Nothing));
+    assert!(!t.path().join("copy").exists());
+    assert_eq!(engine.failed, 1);
+}
+
+#[test]
+fn a_failed_replacement_returns_the_old_file_from_the_trash_without_exclusive_renames() {
+    if unsafe { libc::getuid() } == 0 {
+        return skip("root can remove files from read-only folders");
+    }
+    for mode in [Mode::Move, Mode::Across] {
+        let t = Temp::new("ops-trash-rollback");
+        let trash = trash_in(&t);
+        let (source, into) = (t.path().join("source"), t.path().join("into"));
+        write(&source.join("held"), "incoming");
+        write(&into.join("held"), "old");
+        std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o555)).unwrap();
+        REFUSED.set(Refused::RenameAndLink);
+        let job = quiet(Resolve::Replace);
+        let mut engine = Engine { trash: Some(&trash), ..Engine::new(&job) };
+        let result = transfer(&mut engine, &source.join("held"), &into.join("held"), mode);
+        REFUSED.set(Refused::Nothing);
+        std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(matches!(result, Res::Nothing));
+        assert!(engine.error().is_some());
+        assert_eq!((read(&source.join("held")), read(&into.join("held"))), ("incoming".into(), "old".into()), "{mode:?}");
+        assert_eq!(listing(&into), [b"held"]);
+        assert!(job.take_replaced().is_empty());
+    }
 }

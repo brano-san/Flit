@@ -1033,3 +1033,14 @@ fn enumeration_errors_are_not_end_of_list() {
     let items: IEnumShellItems = FailedEnumeration.into();
     assert_eq!(next_item(&items).unwrap_err().code(), windows::Win32::Foundation::E_FAIL);
 }
+
+#[test]
+fn a_declined_restore_does_not_claim_the_file_that_occupies_the_name() {
+    let t = TempDir::new("declined-restore");
+    let original = t.file("original", "occupant");
+    let recycled = t.file("recycled", "still in the bin");
+    let pair = (recycled.clone(), original);
+    assert!(!came_back(&pair));
+    std::fs::remove_file(std_path(&recycled)).unwrap();
+    assert!(came_back(&pair));
+}

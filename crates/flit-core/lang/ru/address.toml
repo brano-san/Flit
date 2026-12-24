@@ -1,4 +1,4 @@
-cannot_open = "Не удается открыть {location} в Flit"
+cannot_open = "Не удаётся открыть {location} в Flit"
 handed_to_explorer = "Flit не может показать {location}, поэтому расположение откроется в Проводнике"
 visited_deeper = "Посещено, глубже"
 filter_files = ["Фильтр: {n} файл...", "Фильтр: {n} файла...", "Фильтр: {n} файлов..."]

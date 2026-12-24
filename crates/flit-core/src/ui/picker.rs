@@ -188,6 +188,11 @@ impl App {
         }
     }
 
+    fn picker_on_folder(&self) -> bool {
+        let saving = self.dialogs.picker.as_ref().is_some_and(|picker| matches!(picker.request.mode, Mode::Save(_)));
+        saving && self.tab().view.as_ref().is_some_and(|v| v.focus.is_some_and(|i| v.is_selected(i) && v.listing().entries[i as usize].is_dir()))
+    }
+
     fn picker_activate(&mut self, control: Control, now: Instant) {
         if let Some(owner) = self.dialogs.picker.as_ref().and_then(|picker| picker.dropdown(control)) {
             self.open_picker_dropdown(control, owner);
@@ -399,7 +404,7 @@ impl App {
             }
             Event::Key { key: Key::Enter, pressed: true, .. } if self.focus == Focus::List => {
                 let focused = picker.focused;
-                if focused.is_none() && self.picker_paths(1).is_empty() {
+                if focused.is_none() && (self.picker_paths(1).is_empty() || self.picker_on_folder()) {
                     return false;
                 }
                 self.picker_activate(focused.filter(|c| *c != Control::Name).unwrap_or(Control::Accept), now);

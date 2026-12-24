@@ -4,6 +4,7 @@ use super::menu::{Cmd, Mark, MenuItem};
 use super::popup::{MenuOutcome, MenuView};
 use super::widgets::Ghost;
 use super::{App, Effect, Hit, MenuOwner, ShellMenu};
+use crate::i18n::S;
 use crate::input::{Event, MouseButton};
 use crate::provider::Launch;
 use crate::render::Rect;
@@ -338,8 +339,14 @@ impl App {
             (_, Event::Key { .. } | Event::Char(_) | Event::Pinch(_)) => MenuOutcome::Open,
             _ => return false,
         };
+        self.dirty |= matches!(ev, Event::Key { .. });
+        self.menu_outcome(outcome, now);
+        true
+    }
+
+    fn menu_outcome(&mut self, outcome: MenuOutcome, now: Instant) {
         match outcome {
-            MenuOutcome::Open => self.dirty |= matches!(ev, Event::Key { .. }),
+            MenuOutcome::Open => {}
             MenuOutcome::Closed => self.close_own_menu(),
             MenuOutcome::Pin(key, pin, anchor) => self.ask_pin(key, pin, anchor, now),
             MenuOutcome::Toggled(k) => {
@@ -348,7 +355,6 @@ impl App {
             }
             MenuOutcome::Command(k) => self.run_own_menu_command(k, now),
         }
-        true
     }
 
     fn run_own_menu_command(&mut self, k: usize, now: Instant) {
@@ -421,30 +427,61 @@ impl App {
         self.dirty = true;
     }
 
-    pub(super) fn dropdown_a11y(&self, tree: &mut crate::a11y::Tree, targets: &mut Vec<(u64, Hit)>) -> Option<usize> {
+    pub(super) fn menu_a11y(&self, tree: &mut crate::a11y::Tree, targets: &mut Vec<(u64, Hit)>) -> Option<usize> {
         use crate::a11y::Role;
-        let menu = self.own_menu.as_ref().filter(|m| m.dropdown.is_some())?;
-        let Some(View::Plain(view)) = menu.view.as_ref() else { return None };
-        let bounds = view.panels().next()?;
-        let list = tree.add(0, 1 << 57, Role::List, "", bounds);
-        let mut focus = list;
-        for (id, name, bounds, selected, hot) in view.dropdown_items() {
-            let node = super::a11y::put(tree, targets, list, Hit::DropdownItem(id), Role::ListItem, name, bounds);
-            tree.nodes[node].selected = selected;
-            if hot {
-                focus = node;
+        const FIELD: u64 = 25;
+        let menu = self.own_menu.as_ref()?;
+        let (panels, entries): (Vec<Rect>, Vec<_>) = match menu.view.as_ref()? {
+            View::Plain(v) => (v.panels().collect(), v.entries().collect()),
+            View::Context(c) => (vec![c.list_rect()], c.entries().collect()),
+        };
+        let (list_role, item_role) = if menu.dropdown.is_some() { (Role::List, Role::ListItem) } else { (Role::Tree, Role::TreeItem) };
+        let mut focus = None;
+        if let Some(View::Context(c)) = &menu.view {
+            let field = tree.add(0, FIELD, Role::Edit, S::MenusSearchCommand.t(), c.field);
+            tree.nodes[field].value = c.query.text().to_owned();
+            if entries.is_empty() {
+                tree.nodes[field].help = S::MenusNoMatch.t().into();
+            }
+            focus = Some(field);
+        }
+        let lists: Vec<usize> = panels.iter().zip(1u64 << 57..).map(|(&bounds, id)| tree.add(0, id, list_role, "", bounds)).collect();
+        let first = *lists.first()?;
+        let mut hot = None;
+        for e in entries {
+            let parent = lists.get(e.depth).copied().unwrap_or(first);
+            let id = menu_entry_id(e.key, e.name);
+            let node = tree.add(parent, id, item_role, e.name, e.rect);
+            targets.push((id, Hit::MenuEntry(e.key)));
+            let n = &mut tree.nodes[node];
+            (n.selected, n.enabled, n.expanded) = (e.checked, !e.disabled, e.expanded);
+            n.help = e.keys.to_owned();
+            n.level = menu.dropdown.is_none().then_some(e.depth as u32 + 1);
+            if e.hot {
+                hot = Some(node);
             }
         }
-        Some(focus)
+        hot.or(focus).or(Some(first))
     }
 
-    pub(super) fn dropdown_a11y_item(&mut self, id: usize, invoke: bool, now: Instant) {
-        let Some(View::Plain(view)) = self.own_menu.as_mut().filter(|m| m.dropdown.is_some()).and_then(|m| m.view.as_mut()) else { return };
-        if view.focus_dropdown_item(id) {
+    pub(super) fn menu_offers(&self, key: usize, a11y: u64) -> bool {
+        let offered = |e: super::popup::Entry| e.key == key && menu_entry_id(key, e.name) == a11y;
+        match self.own_menu.as_ref().and_then(|m| m.view.as_ref()) {
+            Some(View::Plain(v)) => v.entries().any(offered),
+            Some(View::Context(c)) => c.entries().any(offered),
+            None => false,
+        }
+    }
+
+    pub(super) fn menu_a11y_entry(&mut self, key: usize, invoke: bool, now: Instant) {
+        let outcome = match self.own_menu.as_mut().and_then(|m| m.view.as_mut()) {
+            Some(View::Plain(v)) => v.point(key, invoke),
+            Some(View::Context(c)) => c.point(key, invoke),
+            None => None,
+        };
+        if let Some(outcome) = outcome {
             self.dirty = true;
-            if invoke {
-                self.run_own_menu_command(id, now);
-            }
+            self.menu_outcome(outcome, now);
         }
     }
 
@@ -602,6 +639,10 @@ impl App {
             self.remember_menu(kind, latest);
         }
     }
+}
+
+fn menu_entry_id(key: usize, name: &str) -> u64 {
+    crate::hash::hash(&("menu", key, name)) | super::a11y::LEAF
 }
 
 #[cfg(test)]

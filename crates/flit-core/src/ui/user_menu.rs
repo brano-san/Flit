@@ -117,13 +117,14 @@ fn ext_of(name: &[u8]) -> String {
 const CATEGORY_IDS: [&str; 7] = ["folder", "audio", "video", "image", "text", "other", "background"];
 
 fn category(dir: bool, ext: &str) -> &'static str {
+    let kind = crate::preview::kind(ext.as_bytes());
     if dir {
         "folder"
-    } else if ["mp3", "wav", "flac", "ogg", "m4a", "aac", "opus", "wma"].contains(&ext) {
+    } else if kind == crate::preview::Kind::Audio {
         "audio"
-    } else if ["mp4", "mkv", "webm", "avi", "mov", "mpeg", "mpg", "wmv"].contains(&ext) {
+    } else if kind == crate::preview::Kind::Video {
         "video"
-    } else if crate::preview::IMAGES.contains(&ext) {
+    } else if crate::preview::is_picture(ext.as_bytes()) {
         "image"
     } else if ["txt", "md", "markdown", "csv", "json", "xml", "html", "css", "js", "ts", "rs", "py", "toml", "yaml", "yml", "log", "ini", "conf"].contains(&ext) {
         "text"

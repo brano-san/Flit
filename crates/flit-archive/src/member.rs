@@ -1,4 +1,5 @@
 use crate::index::{self, rar_error, sevenz_error, Raw};
+use crate::tarball::{Entries, Tarball};
 use crate::{corrupt, io_error};
 use flit_core::archive::Format;
 use flit_platform::PlatformError;
@@ -80,10 +81,10 @@ impl Seek for ArchiveReader {
     }
 }
 
-pub(crate) fn seekable_tar(path: &Path) -> Result<tar::Archive<ArchiveReader>, PlatformError> {
+pub(crate) fn seekable_tar(path: &Path) -> Result<Tarball<ArchiveReader>, PlatformError> {
     let file = tar_file(path)?;
     let end = file.get_ref().metadata().map_err(io_error)?.len();
-    Ok(tar::Archive::new(ArchiveReader { file, position: 0, end }))
+    Ok(Tarball::new(ArchiveReader { file, position: 0, end }))
 }
 
 fn tar_damaged(e: io::Error) -> PlatformError {
@@ -95,7 +96,7 @@ fn tar_regular(e: &tar::Entry<'_, impl Read>) -> bool {
     kind.is_file() || kind.is_contiguous()
 }
 
-fn tar_members<R: Read>(entries: tar::Entries<'_, R>) -> Result<Vec<Member>, PlatformError> {
+fn tar_members<R: Read>(entries: Entries<'_, R>) -> Result<Vec<Member>, PlatformError> {
     let mut out = Vec::new();
     for e in entries.take(MAX_MEMBERS) {
         let e = e.map_err(tar_damaged)?;
@@ -106,7 +107,7 @@ fn tar_members<R: Read>(entries: tar::Entries<'_, R>) -> Result<Vec<Member>, Pla
     Ok(out)
 }
 
-fn tar_member<R: Read>(entries: tar::Entries<'_, R>, name: &str, max: u64, streamed: bool) -> Result<Vec<u8>, PlatformError> {
+fn tar_member<R: Read>(entries: Entries<'_, R>, name: &str, max: u64, streamed: bool) -> Result<Vec<u8>, PlatformError> {
     let mut skipped = 0u64;
     for e in entries.take(MAX_MEMBERS) {
         let e = e.map_err(tar_damaged)?;
@@ -146,14 +147,14 @@ pub fn members(path: &Path) -> Result<Vec<Member>, PlatformError> {
         Format::Zip => {
             let mut f = File::open(path).map_err(io_error)?;
             let len = f.metadata().map_err(io_error)?.len();
-            named(index::zip_entries(&mut f, len, 0)?)
+            named(index::zip_index(&mut f, len, 0)?.0)
         }
         Format::SevenZ => named(index::sevenz_index(path, None)?.0),
         Format::Rar => named(index::rar_index(path, None, 0)?),
         Format::Tar => tar_members(seekable_tar(path)?.entries_with_seek().map_err(io_error)?)?,
-        Format::TarGz => tar_members(tar::Archive::new(flate2::read::MultiGzDecoder::new(tar_file(path)?)).entries().map_err(io_error)?)?,
-        Format::TarZst => tar_members(tar::Archive::new(index::zst_file(path)?).entries().map_err(io_error)?)?,
-        Format::TarXz | Format::TarBz2 => tar_members(tar::Archive::new(index::stream_file(format, path)?).entries().map_err(io_error)?)?,
+        Format::TarGz => tar_members(Tarball::new(flate2::read::MultiGzDecoder::new(tar_file(path)?)).entries().map_err(io_error)?)?,
+        Format::TarZst => tar_members(Tarball::new(index::zst_file(path)?).entries().map_err(io_error)?)?,
+        Format::TarXz | Format::TarBz2 => tar_members(Tarball::new(index::stream_file(format, path)?).entries().map_err(io_error)?)?,
         Format::Gz | Format::Zst | Format::Xz | Format::Bz2 | Format::Lzh => return Err(corrupt("This archive format has no member listing")),
     })
 }
@@ -165,11 +166,13 @@ pub fn read_member(path: &Path, name: &str, max: u64) -> Result<Vec<u8>, Platfor
         Format::Zip => {
             let mut f = File::open(path).map_err(io_error)?;
             let len = f.metadata().map_err(io_error)?.len();
-            let raws = index::zip_entries(&mut f, len, 0)?;
+            let raws = index::zip_index(&mut f, len, 0)?.0;
             let ordinal = raws.iter().position(|r| !r.dir && String::from_utf8_lossy(&r.name) == name).ok_or_else(missing)?;
             let mut zip = zip::ZipArchive::new(BufReader::new(f)).map_err(|e| corrupt(&format!("The ZIP archive cannot be read: {e}")))?;
-            let k = if zip.len() == raws.len() { Some(ordinal) } else { zip.index_for_name(name) };
-            let entry = zip.by_index(k.ok_or_else(missing)?).map_err(|e| corrupt(&format!("The ZIP entry cannot be read: {e}")))?;
+            if zip.len() != raws.len() {
+                return Err(corrupt("The ZIP central directory is damaged"));
+            }
+            let entry = zip.by_index(ordinal).map_err(|e| corrupt(&format!("The ZIP entry cannot be read: {e}")))?;
             let size = entry.size();
             capped(entry, size, max)
         }
@@ -224,9 +227,9 @@ pub fn read_member(path: &Path, name: &str, max: u64) -> Result<Vec<u8>, Platfor
             Err(missing())
         }
         Format::Tar => tar_member(seekable_tar(path)?.entries_with_seek().map_err(io_error)?, name, max, false),
-        Format::TarGz => tar_member(tar::Archive::new(flate2::read::MultiGzDecoder::new(tar_file(path)?)).entries().map_err(io_error)?, name, max, true),
-        Format::TarZst => tar_member(tar::Archive::new(index::zst_file(path)?).entries().map_err(io_error)?, name, max, true),
-        Format::TarXz | Format::TarBz2 => tar_member(tar::Archive::new(index::stream_file(format, path)?).entries().map_err(io_error)?, name, max, true),
+        Format::TarGz => tar_member(Tarball::new(flate2::read::MultiGzDecoder::new(tar_file(path)?)).entries().map_err(io_error)?, name, max, true),
+        Format::TarZst => tar_member(Tarball::new(index::zst_file(path)?).entries().map_err(io_error)?, name, max, true),
+        Format::TarXz | Format::TarBz2 => tar_member(Tarball::new(index::stream_file(format, path)?).entries().map_err(io_error)?, name, max, true),
         Format::Gz | Format::Zst | Format::Xz | Format::Bz2 | Format::Lzh => Err(corrupt("This archive format has no member listing")),
     }
 }

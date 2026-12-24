@@ -86,10 +86,10 @@ impl App {
             self.refilter_tab(k);
         }
         if let (Some((selected, focus, anchor)), Some(view)) = (selection, &mut self.tabs.items[k].view) {
-            view.clear_selection();
+            view.unmark();
             for name in selected {
                 if let Some(i) = view.find(&name).filter(|&i| view.is_visible(i)) {
-                    view.set_selected(i, true);
+                    view.mark(i, true);
                 }
             }
             view.focus = focus.and_then(|name| view.find(&name)).filter(|&i| view.is_visible(i));

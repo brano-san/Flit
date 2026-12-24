@@ -16,6 +16,8 @@ const ARRIVE_BRANCH: u8 = 2;
 const ARRIVE_MESSAGE: u8 = 3;
 const ARRIVE_UNDO: u8 = 4;
 const BUTTON_W: f32 = 26.0;
+const MESSAGE_W: f32 = 240.0;
+const MESSAGE_MIN_W: f32 = 100.0;
 const ROLL_LIFT: f32 = 8.0;
 const ROLL: std::time::Duration = std::time::Duration::from_millis(120);
 
@@ -79,7 +81,7 @@ impl BottomHit {
 
 impl App {
     pub(super) fn bottom_hit(&self, x: f32, y: f32) -> Option<Hit> {
-        self.layout.bar.iter().find(|(_, r)| r.contains(x, y)).map(|&(b, _)| Hit::Bottom(b))
+        self.layout.bar.iter().find(|(_, r)| r.contains(x, y)).map(|&(b, _)| Hit::Bottom(b)).or_else(|| self.layout.status_text.contains(x, y).then_some(Hit::StatusText))
     }
 
     pub(super) fn bottom_click(&mut self, b: BottomHit) {
@@ -87,7 +89,7 @@ impl App {
             BottomHit::Subfolders => self.toggle_subfolders(),
             BottomHit::Retain => {
                 self.prefs.retain_filter = !self.prefs.retain_filter;
-                for t in &mut self.tabs.items {
+                for t in self.tabs.all_mut() {
                     t.retain_filter = self.prefs.retain_filter;
                 }
             }
@@ -158,14 +160,9 @@ impl App {
     }
 
     pub(super) fn filter_placeholder<'a>(&self, arena: &'a Bump) -> &'a str {
-        let n = self.tab().view.as_ref().map_or(0, |v| {
-            let c = v.all_counts();
-            if self.tab().subfolders {
-                c.dirs + c.files
-            } else {
-                v.snap().order.len()
-            }
-        });
+        let Some(v) = current_view(self) else { return S::FilterIdle.t() };
+        let c = v.all_counts();
+        let n = if self.tab().subfolders { c.dirs + c.files } else { v.snap().order.len() };
         let mut label = bumpalo::collections::String::new_in(arena);
         crate::trn_into!(&mut label, P::FilterFiles, n);
         label.into_bump_str()
@@ -192,7 +189,7 @@ impl App {
         let (glyph, hidden) = if b == BottomHit::Folders { (G_FOLDER, spec.hide_dirs) } else { (G_FILE, spec.hide_files) };
         let font = self.ui_font(12.0);
         let (pad, icon) = (self.s(6.0), self.s(16.0));
-        let w = g.measure(label, font) + icon + 3.0 * pad;
+        let w = self.counter_w(g, label);
         let br = Rect::new(right - w, r.y + self.s(2.0), w, r.h - self.s(4.0));
         let lit = self.lit(Hit::Bottom(b));
         if lit > 0.0 {
@@ -222,155 +219,8 @@ impl App {
         br.x - self.s(2.0)
     }
 
-    pub(super) fn draw_status<B: TextBackend>(&mut self, g: &mut Gfx<B>, arena: &Bump, t: &Theme) {
-        let r = self.status_face();
-        self.layout.bar.clear();
-        let right_from = g.dl.instances.len();
-        let font = self.ui_font(12.0);
-        let m = g.metrics(font);
-        let baseline = (r.y + (r.h + m.ascent - m.descent) / 2.0).round();
-        let pad = self.s(10.0);
-        let bw = self.s(BUTTON_W);
-        let br = |x: f32| Rect::new(x, r.y + (r.h - bw).max(0.0) / 2.0, bw, bw.min(r.h));
-        let mut right = r.right() - self.s(6.0);
-        let (mode, zoom) = (self.tab().mode, self.tab().zoom);
-        let zr = Rect::new(right - self.s(ZOOM_W), r.y + self.s(2.0), self.s(ZOOM_W), r.h - self.s(4.0));
-        if mode.zoomed() {
-            let fill = Rect::new(zr.x, zr.y, zr.w * zoom.min(100) as f32 / 100.0, zr.h);
-            g.dl.round_rect(zr, crate::theme::mix(t.input_bg, t.button_hover, self.lit(Hit::Bottom(BottomHit::Zoom)).max(f32::from(u8::from(self.menu_open_from(Hit::Bottom(BottomHit::Zoom)))))), self.s(3.0));
-            if fill.w > 0.0 {
-                g.dl.round_rect(fill, t.accent.alpha(0x60), self.s(3.0));
-            }
-            let label = bumpalo::format!(in arena, "{}%", zoom);
-            let w = g.measure(&label, font);
-            g.text(zr.x + (zr.w - w) / 2.0, baseline, &label, font, t.text, f32::INFINITY);
-            self.layout.bar.push((BottomHit::Zoom, zr));
-            right = zr.x - self.s(4.0);
-        }
-        let look = if mode.zoomed() { layout_of_zoom(zoom) } else { mode };
-        self.bar_button(g, t, br(right - bw), BottomHit::Layout, look.icon(), false);
-        right -= bw + self.s(2.0);
-        let order = self.tab().view_spec.sort.folders != Folders::First;
-        self.bar_button(g, t, br(right - bw), BottomHit::Order, G_ORDER, order);
-        right -= bw + self.s(6.0);
-        if let Some(off) = self.tab().live_off {
-            let b = br(right - bw);
-            let lit = self.lit(Hit::Bottom(BottomHit::LiveOff));
-            if lit > 0.0 {
-                g.dl.round_rect(b, super::widgets::faded(t.button_hover, lit), self.s(3.0));
-            }
-            centered(g, b, G_WARNING, self.icon_font(12.0), if off == LiveOff::Limit { t.error } else { t.text_dim });
-            self.layout.bar.push((BottomHit::LiveOff, b));
-            right -= bw + self.s(4.0);
-        }
-
-        let in_bin = self.tab().view_loc.is_recycle_bin();
-        let branch = self.git_branch_label().filter(|_| !in_bin);
-        let filter_edge = self.nav.filter.field.x + 2.0 * bw + pad + self.s(6.0);
-        let branch_min = g.measure(G_BRANCH, font) + self.s(16.0);
-        let branch_edge = filter_edge + self.s(super::filter::MIN_W);
-
+    fn bar_message<'a>(&self, arena: &'a Bump, t: &Theme) -> (&'a str, crate::render::Color) {
         let tab = self.tab();
-        let current = tab.view.as_ref().filter(|v| v.snap().gen == tab.gen && !tab.location().is_home_page());
-        if let Some(v) = current {
-            let (spec, all, shown) = (v.snap().view, v.all_counts(), v.shown_counts());
-            let label = |n: usize, total: usize, hidden: bool| match hidden {
-                true => bumpalo::format!(in arena, "0/{}", total),
-                false if n == total => bumpalo::format!(in arena, "{}", total),
-                false => bumpalo::format!(in arena, "{}/{}", n, total),
-            };
-            let (files, dirs) = (label(shown.files, all.files, spec.hide_files), label(shown.dirs, all.dirs, spec.hide_dirs));
-            let settled = v.snap().done && tab.loading.is_none();
-            right = self.counter(g, t, right, BottomHit::Files, &files, settled);
-            right = self.counter(g, t, right, BottomHit::Folders, &dirs, settled);
-        }
-        let mut arrived = bumpalo::collections::Vec::new_in(arena);
-        let stats = self.tab().stats;
-        let at = g.dl.instances.len();
-        if let Some(done) = stats.op.or(stats.done).filter(|d| d.as_millis() > ELAPSED_MIN_MS) {
-            let mut n = bumpalo::collections::String::new_in(arena);
-            crate::i18n::decimal(&mut n, done.as_secs_f64(), 1);
-            let label = arena.alloc_str(&crate::tr!(S::FilterSeconds, n = n));
-            let w = g.measure(label, font);
-            let icon = self.s(16.0);
-            right -= w + icon + self.s(10.0);
-            centered(g, Rect::new(right, r.y, icon, r.h), G_CLOCK, self.icon_font(12.0), t.text_dim);
-            g.text(right + icon + self.s(4.0), baseline, label, font, t.text_dim, f32::INFINITY);
-            self.layout.bar.push((BottomHit::Elapsed, Rect::new(right, r.y, w + icon + self.s(4.0), r.h)));
-            right -= self.s(6.0);
-            arrived.push((ARRIVE_ELAPSED, at, g.dl.instances.len()));
-        }
-        let at = g.dl.instances.len();
-
-        let encoding = self.encoding_label();
-        let encoding = [encoding.as_str()];
-        let bin = BIN_BUTTONS.map(S::t);
-        let labels: &[&str] = if in_bin {
-            &bin
-        } else if encoding[0].is_empty() {
-            &[]
-        } else {
-            &encoding
-        };
-        let mut buttons = [Rect::default(); 3];
-        for (k, label) in labels.iter().enumerate().rev() {
-            let w = g.measure(label, font) + self.s(16.0);
-            right -= w;
-            let b = Rect::new(right, r.y + self.s(2.0), w, r.h - self.s(4.0));
-            buttons[k] = b;
-            let lit = self.lit(if in_bin { Hit::Bin(k) } else { Hit::Encoding });
-            if lit > 0.0 {
-                g.dl.round_rect(b, super::widgets::faded(t.button_hover, lit), self.s(3.0));
-            }
-            g.text(b.x + self.s(8.0), baseline, label, font, t.text_dim, f32::INFINITY);
-            right -= self.s(4.0);
-        }
-        if !labels.is_empty() {
-            arrived.push((ARRIVE_BUTTONS, at, g.dl.instances.len()));
-        }
-        let at = g.dl.instances.len();
-        self.layout.encoding = if in_bin { Rect::default() } else { buttons[0] };
-        self.layout.bin = if in_bin { buttons } else { Default::default() };
-        self.layout.branch = Rect::default();
-        if let Some(label) = branch.filter(|_| right - branch_edge >= branch_min) {
-            let label = arena.alloc_str(&format!("{G_BRANCH} {label}"));
-            let full = g.measure(label, font) + self.s(16.0);
-            let (label, w) = if full <= right - branch_edge {
-                (&*label, full)
-            } else {
-                let name = arena.alloc_str(&format!("{G_BRANCH} {}", self.git_branch().unwrap_or_default()));
-                let width = g.measure(name, font) + self.s(16.0);
-                if width <= right - branch_edge {
-                    (&*name, width)
-                } else {
-                    (G_BRANCH, branch_min)
-                }
-            };
-            right -= w;
-            let b = Rect::new(right, r.y + self.s(2.0), w, r.h - self.s(4.0));
-            let lit = self.lit(Hit::Branch);
-            if lit > 0.0 {
-                g.dl.round_rect(b, super::widgets::faded(t.button_hover, lit), self.s(3.0));
-            }
-            g.text(b.x + self.s(8.0), baseline, label, font, t.text_dim, f32::INFINITY);
-            self.layout.branch = b;
-            arrived.push((ARRIVE_BRANCH, at, g.dl.instances.len()));
-        }
-
-        self.fit_filter(right - 2.0 * bw - pad - self.s(6.0));
-        let left_from = g.dl.instances.len();
-        self.draw_filter(g, t, arena);
-        let mut x = self.nav.filter.field.right() + self.s(4.0);
-        let (subfolders, retain) = (self.tab().subfolders, self.prefs.retain_filter);
-        self.bar_button(g, t, br(x), BottomHit::Subfolders, G_SUBFOLDERS, subfolders);
-        x += bw + self.s(2.0);
-        self.bar_button(g, t, br(x), BottomHit::Retain, G_RETAIN, retain);
-        x += bw + self.s(4.0);
-        let left_end = x;
-        x += pad;
-
-        let tab = self.tab();
-        let trashed = tab.undo.as_ref().map(|(n, _)| *n);
         let mut s = bumpalo::collections::String::new_in(arena);
         let mut color = t.text_dim;
         if let Some(message) = &tab.status {
@@ -379,7 +229,7 @@ impl App {
         } else if self.quick_tags {
             self.quick_tag_hint(&mut s);
             color = t.text;
-        } else if let Some(n) = trashed {
+        } else if let Some(n) = tab.undo.as_ref().map(|(n, _)| *n) {
             crate::trn_into!(&mut s, P::UiJobTrashBar, n as u64);
             color = t.text;
         } else if let Some(v) = current_view(self) {
@@ -409,18 +259,196 @@ impl App {
         } else if let Some(l) = &tab.loading {
             s.push_str(l.note.as_deref().unwrap_or(S::UiStatusLoading.t()));
         }
+        (s.into_bump_str(), color)
+    }
+
+    fn counter_w<B: TextBackend>(&self, g: &mut Gfx<B>, label: &str) -> f32 {
+        g.measure(label, self.ui_font(12.0)) + self.s(16.0) + 3.0 * self.s(6.0)
+    }
+
+    pub(super) fn draw_status<B: TextBackend>(&mut self, g: &mut Gfx<B>, arena: &Bump, t: &Theme) {
+        let r = self.status_face();
+        self.layout.bar.clear();
+        let right_from = g.dl.instances.len();
+        let font = self.ui_font(12.0);
+        let m = g.metrics(font);
+        let baseline = (r.y + (r.h + m.ascent - m.descent) / 2.0).round();
+        let pad = self.s(10.0);
+        let bw = self.s(BUTTON_W);
+        let br = |x: f32| Rect::new(x, r.y + (r.h - bw).max(0.0) / 2.0, bw, bw.min(r.h));
+        let mut right = r.right() - self.s(6.0);
+        let (message, color) = self.bar_message(arena, t);
+        let trashed = self.tab().undo.is_some();
+        let important = trashed || self.tab().status.is_some();
         let undo_label = S::ActionsEditUndo.t();
-        let undo_w = if trashed.is_some() { g.measure(undo_label, font) + self.s(16.0) } else { 0.0 };
-        let undo_room = if trashed.is_some() { undo_w + self.s(4.0) } else { 0.0 };
+        let undo_w = if trashed { g.measure(undo_label, font) + self.s(16.0) } else { 0.0 };
+        let undo_room = if trashed { undo_w + self.s(4.0) } else { 0.0 };
+        let full = g.measure(message, font);
+        let [reserve, least] = [MESSAGE_W, MESSAGE_MIN_W].map(|most| if important { full.min(self.s(most)) + undo_room + 2.0 * pad } else { self.s(6.0) });
+        let filter_end = self.nav.filter.field.x + self.s(super::filter::MIN_W) + 2.0 * bw + self.s(10.0);
+        let limit = filter_end + reserve;
+        let tab = self.tab();
+        let current = tab.view.as_ref().filter(|v| v.snap().gen == tab.gen && !tab.location().is_home_page());
+        let counters = current.map(|v| {
+            let (spec, all, shown) = (v.snap().view, v.all_counts(), v.shown_counts());
+            let label = |n: usize, total: usize, hidden: bool| match hidden {
+                true => bumpalo::format!(in arena, "0/{}", total),
+                false if n == total => bumpalo::format!(in arena, "{}", total),
+                false => bumpalo::format!(in arena, "{}/{}", n, total),
+            };
+            let (files, dirs) = (label(shown.files, all.files, spec.hide_files), label(shown.dirs, all.dirs, spec.hide_dirs));
+            ([(BottomHit::Files, files), (BottomHit::Folders, dirs)], v.snap().done && tab.loading.is_none())
+        });
+        let counters_w: f32 = counters.iter().flat_map(|(labels, _)| labels).map(|(_, label)| self.counter_w(g, label) + self.s(2.0)).sum();
+        let zoom_w = if self.tab().mode.zoomed() { self.s(ZOOM_W) + self.s(4.0) } else { 0.0 };
+        let live_w = if self.tab().live_off.is_some() { bw + self.s(4.0) } else { 0.0 };
+        let counted = if right - counters_w >= limit { counters_w } else { 0.0 };
+        let controls = right - zoom_w - 2.0 * bw - self.s(8.0) - live_w - counted >= filter_end + least;
+        let (mode, zoom) = (self.tab().mode, self.tab().zoom);
+        if controls {
+            let zr = Rect::new(right - self.s(ZOOM_W), r.y + self.s(2.0), self.s(ZOOM_W), r.h - self.s(4.0));
+            if mode.zoomed() {
+                let fill = Rect::new(zr.x, zr.y, zr.w * zoom.min(100) as f32 / 100.0, zr.h);
+                g.dl.round_rect(zr, crate::theme::mix(t.input_bg, t.button_hover, self.lit(Hit::Bottom(BottomHit::Zoom)).max(f32::from(u8::from(self.menu_open_from(Hit::Bottom(BottomHit::Zoom)))))), self.s(3.0));
+                if fill.w > 0.0 {
+                    g.dl.round_rect(fill, t.accent.alpha(0x60), self.s(3.0));
+                }
+                let label = bumpalo::format!(in arena, "{}%", zoom);
+                let w = g.measure(&label, font);
+                g.text(zr.x + (zr.w - w) / 2.0, baseline, &label, font, t.text, f32::INFINITY);
+                self.layout.bar.push((BottomHit::Zoom, zr));
+                right = zr.x - self.s(4.0);
+            }
+            let look = if mode.zoomed() { layout_of_zoom(zoom) } else { mode };
+            self.bar_button(g, t, br(right - bw), BottomHit::Layout, look.icon(), false);
+            right -= bw + self.s(2.0);
+            let order = self.tab().view_spec.sort.folders != Folders::First;
+            self.bar_button(g, t, br(right - bw), BottomHit::Order, G_ORDER, order);
+            right -= bw + self.s(6.0);
+            if let Some(off) = self.tab().live_off {
+                let b = br(right - bw);
+                let lit = self.lit(Hit::Bottom(BottomHit::LiveOff));
+                if lit > 0.0 {
+                    g.dl.round_rect(b, super::widgets::faded(t.button_hover, lit), self.s(3.0));
+                }
+                centered(g, b, G_WARNING, self.icon_font(12.0), if off == LiveOff::Limit { t.error } else { t.text_dim });
+                self.layout.bar.push((BottomHit::LiveOff, b));
+                right -= bw + self.s(4.0);
+            }
+        }
+
+        let in_bin = self.tab().view_loc.is_recycle_bin();
+        let branch = self.git_branch_label().filter(|_| !in_bin);
+        let branch_min = g.measure(G_BRANCH, font) + self.s(16.0);
+
+        if let Some((labels, settled)) = &counters {
+            for (b, label) in labels {
+                if right - self.counter_w(g, label) < limit {
+                    break;
+                }
+                right = self.counter(g, t, right, *b, label, *settled);
+            }
+        }
+        let mut arrived = bumpalo::collections::Vec::new_in(arena);
+        let stats = self.tab().stats;
+        let at = g.dl.instances.len();
+        if let Some(done) = stats.op.or(stats.done).filter(|d| d.as_millis() > ELAPSED_MIN_MS) {
+            let mut n = bumpalo::collections::String::new_in(arena);
+            crate::i18n::decimal(&mut n, done.as_secs_f64(), 1);
+            let label = arena.alloc_str(&crate::tr!(S::FilterSeconds, n = n));
+            let w = g.measure(label, font);
+            let icon = self.s(16.0);
+            if right - w - icon - self.s(10.0) >= limit {
+                right -= w + icon + self.s(10.0);
+                centered(g, Rect::new(right, r.y, icon, r.h), G_CLOCK, self.icon_font(12.0), t.text_dim);
+                g.text(right + icon + self.s(4.0), baseline, label, font, t.text_dim, f32::INFINITY);
+                self.layout.bar.push((BottomHit::Elapsed, Rect::new(right, r.y, w + icon + self.s(4.0), r.h)));
+                right -= self.s(6.0);
+                arrived.push((ARRIVE_ELAPSED, at, g.dl.instances.len()));
+            }
+        }
+        let at = g.dl.instances.len();
+
+        let encoding = self.encoding_label();
+        let encoding = [encoding.as_str()];
+        let bin = BIN_BUTTONS.map(S::t);
+        let labels: &[&str] = if in_bin {
+            &bin
+        } else if encoding[0].is_empty() {
+            &[]
+        } else {
+            &encoding
+        };
+        let mut buttons = [Rect::default(); 3];
+        for (k, label) in labels.iter().enumerate().rev() {
+            let w = g.measure(label, font) + self.s(16.0);
+            if right - w < limit {
+                break;
+            }
+            right -= w;
+            let b = Rect::new(right, r.y + self.s(2.0), w, r.h - self.s(4.0));
+            buttons[k] = b;
+            let lit = self.lit(if in_bin { Hit::Bin(k) } else { Hit::Encoding });
+            if lit > 0.0 {
+                g.dl.round_rect(b, super::widgets::faded(t.button_hover, lit), self.s(3.0));
+            }
+            g.text(b.x + self.s(8.0), baseline, label, font, t.text_dim, f32::INFINITY);
+            right -= self.s(4.0);
+        }
+        if !labels.is_empty() {
+            arrived.push((ARRIVE_BUTTONS, at, g.dl.instances.len()));
+        }
+        let at = g.dl.instances.len();
+        self.layout.encoding = if in_bin { Rect::default() } else { buttons[0] };
+        self.layout.bin = if in_bin { buttons } else { Default::default() };
+        self.layout.branch = Rect::default();
+        if let Some(label) = branch.filter(|_| right - limit >= branch_min) {
+            let label = arena.alloc_str(&format!("{G_BRANCH} {label}"));
+            let full = g.measure(label, font) + self.s(16.0);
+            let (label, w) = if full <= right - limit {
+                (&*label, full)
+            } else {
+                let name = arena.alloc_str(&format!("{G_BRANCH} {}", self.git_branch().unwrap_or_default()));
+                let width = g.measure(name, font) + self.s(16.0);
+                if width <= right - limit {
+                    (&*name, width)
+                } else {
+                    (G_BRANCH, branch_min)
+                }
+            };
+            right -= w;
+            let b = Rect::new(right, r.y + self.s(2.0), w, r.h - self.s(4.0));
+            let lit = self.lit(Hit::Branch);
+            if lit > 0.0 {
+                g.dl.round_rect(b, super::widgets::faded(t.button_hover, lit), self.s(3.0));
+            }
+            g.text(b.x + self.s(8.0), baseline, label, font, t.text_dim, f32::INFINITY);
+            self.layout.branch = b;
+            arrived.push((ARRIVE_BRANCH, at, g.dl.instances.len()));
+        }
+
+        self.fit_filter(right - 2.0 * bw - self.s(10.0) - reserve);
+        let left_from = g.dl.instances.len();
+        self.draw_filter(g, t, arena);
+        let mut x = self.nav.filter.field.right() + self.s(4.0);
+        let (subfolders, retain) = (self.tab().subfolders, self.prefs.retain_filter);
+        self.bar_button(g, t, br(x), BottomHit::Subfolders, G_SUBFOLDERS, subfolders);
+        x += bw + self.s(2.0);
+        self.bar_button(g, t, br(x), BottomHit::Retain, G_RETAIN, retain);
+        x += bw + self.s(4.0);
+        let left_end = x;
+        x += pad;
+
         let room = (right - x - pad - undo_room).max(0.0);
-        let text_w = g.measure(&s, font).min(room);
+        let text_w = full.min(room);
         let text_x = right - text_w;
+        self.layout.status_text = if full > room && self.tab().status.is_some() { Rect::new(text_x, r.y, text_w, r.h) } else { Rect::default() };
         if text_w > 0.0 {
             let at = g.dl.instances.len();
-            g.text(text_x, baseline, &s, font, color, text_w);
+            g.text(text_x, baseline, message, font, color, text_w);
             arrived.push((ARRIVE_MESSAGE, at, g.dl.instances.len()));
         }
-        if trashed.is_some() && right - x - pad >= undo_room {
+        if trashed && right - x - pad >= undo_room {
             let at = g.dl.instances.len();
             let (label, w) = (undo_label, undo_w);
             let b = Rect::new(text_x - w - self.s(4.0), r.y + self.s(2.0), w, r.h - self.s(4.0));
@@ -463,10 +491,11 @@ impl App {
         let asked = std::mem::replace(&mut self.raising_watch_limit, false);
         match outcome {
             WatchLimit::Raised(n) => {
-                let blind: Vec<usize> = (0..self.tabs.items.len()).filter(|&k| self.tabs.items[k].live_off == Some(LiveOff::Limit)).collect();
-                for k in blind {
-                    self.reload(k, now);
-                }
+                self.each_pane(|a, k| {
+                    if a.tabs.items[k].live_off == Some(LiveOff::Limit) {
+                        a.reload(k, now);
+                    }
+                });
                 if asked {
                     self.status(crate::tr!(S::UiAppWatchLimitRaised, n = n));
                 }

@@ -49,10 +49,6 @@ pub fn suggested_name(raw: &[u8]) -> Option<Vec<u8>> {
     (flit_proto::listing::check_name(&name, false).is_ok() && name != b"." && name != b"..").then_some(name)
 }
 
-pub fn file_uri(path: &Path) -> Vec<u8> {
-    format!("file://{}", flit_platform_linux::percent_encode(path.as_os_str().as_encoded_bytes())).into_bytes()
-}
-
 pub trait Link {
     fn direct_save(&self) -> Atom;
     fn owner(&self) -> Option<Window>;
@@ -176,7 +172,7 @@ pub fn prepare(offer: &Offer, fallback: Option<DroppedFile>, root: &Path) -> std
     use std::os::unix::ffi::OsStrExt;
     let dir = crate::dropped::private_dir(root, PREFIX, NEXT.fetch_add(1, Ordering::Relaxed), || false)?;
     let staging = Staging { file: dir.join(std::ffi::OsStr::from_bytes(&offer.name)), dir };
-    let uri = file_uri(&staging.file);
+    let uri = crate::uri::file_uri(staging.file.as_os_str().as_bytes()).into_bytes();
     let data = Arc::new(DroppedFile { name: offer.name.clone(), bytes: Vec::new() });
     let (sender, replies) = std::sync::mpsc::channel();
     let mut all = promises();

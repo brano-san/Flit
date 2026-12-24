@@ -7,6 +7,7 @@ use super::{App, Effect, Hit, IconKind, IconRequest, Route, G_BACK, G_FILE, G_FO
 use crate::hash;
 use crate::i18n::{P, S};
 use crate::input::{Key, Mods};
+use crate::listing::DirSnapshot;
 use crate::location::Location;
 use crate::name;
 use crate::open::OpenTarget;
@@ -15,9 +16,10 @@ use crate::provider::ProviderRequest;
 use crate::render::Rect;
 use crate::text::{FontStyle, Gfx, TextBackend};
 use crate::theme::{ink_on, Theme};
+use rayon::prelude::*;
 use std::borrow::Cow;
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Instant;
 
 const QUICK: [Section; 4] = [Section::Recents, Section::Bookmarks, Section::Storage, Section::Places];
@@ -25,6 +27,7 @@ const G_TYPED: &str = "\u{E81C}";
 const G_MARK: &str = "\u{E72B}";
 const ICON: f32 = 16.0;
 const BAR_W: f32 = 60.0;
+const PARALLEL_RANK: usize = 4096;
 
 #[derive(Clone, Debug)]
 pub(super) enum Kind {
@@ -57,6 +60,15 @@ impl Row {
         }
     }
 
+    fn may_have_key(&self, key: &str) -> bool {
+        let Kind::Entry { parent, raw: None, .. } = &self.kind else { return true };
+        if !matches!(&**parent, Location::Local(p) if matches!(p.kind(), PathKind::Drive | PathKind::Unc | PathKind::Unix)) {
+            return true;
+        }
+        let label = self.label.as_bytes();
+        label.last().is_none_or(|&b| char::from(b).is_whitespace() || b == b'/' || b == b'\\') || key.bytes().rev().zip(label.iter().rev()).take_while(|(_, b)| b.is_ascii()).all(|(k, b)| k == b.to_ascii_lowercase())
+    }
+
     fn folder(&self) -> bool {
         match &self.kind {
             Kind::Place(it) => it.glyph != G_FILE,
@@ -72,6 +84,20 @@ pub(super) enum Line {
     Row(usize, Vec<Range<usize>>),
 }
 
+struct RankedFolder {
+    dir: Location,
+    snap: Weak<DirSnapshot>,
+    order: Vec<u32>,
+    query: String,
+}
+
+#[derive(Default)]
+struct Ranked {
+    rows: Vec<Row>,
+    lines: Vec<Line>,
+    listing: Option<RankedFolder>,
+}
+
 #[derive(Default)]
 pub(super) struct Go {
     pub crumb: Option<usize>,
@@ -84,6 +110,7 @@ pub(super) struct Go {
     pub count: usize,
     pub buttons: [Rect; 3],
     seen: Option<String>,
+    listing: Option<RankedFolder>,
 }
 
 pub(super) fn with_sep(loc: &Location) -> String {
@@ -97,13 +124,48 @@ pub(super) fn with_sep(loc: &Location) -> String {
     s
 }
 
+type Scored = (i32, usize, Vec<Range<usize>>);
+
 fn ranked(query: &str, rows: &[Row], from: usize) -> Vec<Line> {
+    ranked_among(query, rows, (from..rows.len()).collect())
+}
+
+fn ranked_among(query: &str, rows: &[Row], among: Vec<usize>) -> Vec<Line> {
     if query.is_empty() {
-        return (from..rows.len()).map(|k| Line::Row(k, Vec::new())).collect();
+        return among.into_iter().map(|k| Line::Row(k, Vec::new())).collect();
     }
-    let mut scored: Vec<(i32, usize, Vec<Range<usize>>)> = (from..rows.len()).filter_map(|k| fuzzy(query, &rows[k].label).map(|m| (m.score, k, m.ranges))).collect();
-    scored.sort_by_key(|&(s, k, _)| (std::cmp::Reverse(s), k));
+    let score = |k: usize| fuzzy(query, &rows[k].label).map(|m| (m.score, k, m.ranges));
+    let best_first = |&(s, k, _): &Scored| (std::cmp::Reverse(s), k);
+    let scored = match (among.len() >= PARALLEL_RANK).then(crate::sort::own_pool).flatten() {
+        Some(pool) => pool.install(|| {
+            let mut scored: Vec<Scored> = among.into_par_iter().filter_map(score).collect();
+            scored.par_sort_unstable_by_key(best_first);
+            scored
+        }),
+        None => {
+            let mut scored: Vec<Scored> = among.into_iter().filter_map(score).collect();
+            scored.sort_unstable_by_key(best_first);
+            scored
+        }
+    };
     scored.into_iter().map(|(_, k, r)| Line::Row(k, r)).collect()
+}
+
+fn ranked_entries(dir: &Location, entries: Entries, query: &str, before: Ranked) -> Ranked {
+    let Ranked { mut rows, lines, listing } = before;
+    let known = listing.filter(|l| l.dir == *dir && entries.is(&l.snap, &l.order));
+    let among = match &known {
+        Some(l) if !l.query.is_empty() && query.starts_with(&l.query) => lines.into_iter().filter_map(|l| if let Line::Row(k, _) = l { Some(k) } else { None }).filter(|&k| k < l.order.len()).collect(),
+        _ => (0..entries.len()).collect(),
+    };
+    if let Some(l) = &known {
+        rows.truncate(l.order.len());
+    } else {
+        rows = entry_rows(dir, &entries);
+    }
+    let lines = ranked_among(query, &rows, among);
+    let (snap, order) = entries.source();
+    Ranked { rows, lines, listing: Some(RankedFolder { dir: dir.clone(), snap, order, query: query.to_owned() }) }
 }
 
 fn place_row(it: Item) -> Row {
@@ -196,9 +258,9 @@ impl App {
         self.nav.palette.as_ref().is_some_and(|p| p.go.is_some())
     }
 
-    fn go_lines(&mut self, text: &str, collapsed: &[Section]) -> (Vec<Row>, Vec<Line>, Option<Location>) {
-        let mut rows: Vec<Row> = Vec::new();
-        let mut lines: Vec<Line> = Vec::new();
+    fn go_lines(&mut self, text: &str, collapsed: &[Section], before: Ranked) -> (Ranked, Option<Location>) {
+        let mut found = Ranked::default();
+        let Ranked { rows, lines, .. } = &mut found;
         let sb = &self.nav.sidebar;
         if text.is_empty() {
             for s in sb.prefs.order().into_iter().filter(|s| QUICK.contains(s)) {
@@ -214,7 +276,7 @@ impl App {
                     rows.push(place_row(it));
                 }
             }
-            return (rows, lines, None);
+            return (found, None);
         }
         let mut listed = None;
         let mut complete = false;
@@ -222,8 +284,7 @@ impl App {
             let (head, rest) = (&text[..=c], &text[c + 1..]);
             if let Some(dir) = self.resolve_typed(head) {
                 if let Listed::Found(entries) = self.listing(&dir) {
-                    rows.extend(entry_rows(&dir, &entries));
-                    lines = ranked(rest, &rows, 0);
+                    found = ranked_entries(&dir, entries, rest, before);
                     complete = rest.is_empty();
                 }
                 listed = Some(dir);
@@ -239,52 +300,57 @@ impl App {
                     }
                 }
             }
-            lines = ranked(text, &rows, 0);
+            *lines = ranked(text, rows, 0);
         }
         let suggested = if complete { Vec::new() } else { self.suggest(text) };
         if suggested.is_empty() {
-            return (rows, lines, listed);
+            return (found, listed);
         }
-        let known: Vec<String> = lines.iter().filter_map(|l| if let Line::Row(k, _) = l { rows[*k].loc().map(|l| place_key(&l.address_text())) } else { None }).collect();
-        for (t, typed) in suggested {
-            if known.contains(&place_key(&t)) {
+        let Ranked { rows, lines, .. } = &mut found;
+        let keys: Vec<String> = suggested.iter().map(|(t, _)| place_key(t)).collect();
+        let shown = lines.iter().filter_map(|l| if let Line::Row(k, _) = l { Some(&rows[*k]) } else { None });
+        let known: Vec<String> = shown.filter(|row| keys.iter().any(|key| row.may_have_key(key))).filter_map(|row| row.loc().map(|l| place_key(&l.address_text()))).collect();
+        for ((t, typed), key) in suggested.into_iter().zip(keys) {
+            if known.contains(&key) {
                 continue;
             }
             lines.push(Line::Row(rows.len(), Vec::new()));
             rows.push(Row { label: t.clone(), path: String::new(), kind: if typed { Kind::Typed(t) } else { Kind::Suggested(t) } });
         }
-        (rows, lines, listed)
+        (found, listed)
     }
 
-    fn crumb_lines(&mut self, i: usize, text: &str) -> (Vec<Row>, Vec<Line>, Option<Location>, Option<Vec<u8>>) {
+    fn crumb_lines(&mut self, i: usize, text: &str, before: Ranked) -> (Ranked, Option<Location>, Option<Vec<u8>>) {
         let t = self.tab();
         let (Some(loc), mark) = (t.crumb(i).map(|c| c.1.clone()), t.crumb(i + 1).map(|c| c.1.file_name().to_vec())) else { return Default::default() };
-        let rows: Vec<Row> = match self.listing(&loc) {
-            Listed::Found(entries) => entry_rows(&loc, &entries),
-            _ => Vec::new(),
+        let found = match self.listing(&loc) {
+            Listed::Found(entries) => ranked_entries(&loc, entries, text.trim(), before),
+            _ => Ranked::default(),
         };
-        let lines = ranked(text.trim(), &rows, 0);
-        (rows, lines, Some(loc), mark)
+        (found, Some(loc), mark)
     }
 
     pub(super) fn go_refresh(&mut self) {
         let Some((text, crumb, collapsed)) = self.nav.palette.as_ref().and_then(|p| Some((p.field.text().to_owned(), p.go.as_ref()?.crumb, p.go.as_ref()?.collapsed.clone()))) else { return };
-        let (rows, lines, dir, mark) = match crumb {
-            Some(i) => self.crumb_lines(i, &text),
+        let Some(g) = self.nav.palette.as_mut().and_then(|p| p.go.as_mut()) else { return };
+        let was_empty = g.rows.is_empty();
+        let before = Ranked { rows: std::mem::take(&mut g.rows), lines: std::mem::take(&mut g.lines), listing: g.listing.take() };
+        let (Ranked { rows, lines, listing }, dir, mark) = match crumb {
+            Some(i) => self.crumb_lines(i, &text, before),
             None => {
-                let (r, l, d) = self.go_lines(&text, &collapsed);
-                (r, l, d, None)
+                let (found, dir) = self.go_lines(&text, &collapsed, before);
+                (found, dir, None)
             }
         };
         let Some(p) = self.nav.palette.as_mut() else { return };
-        let fresh = p.go.as_ref().is_none_or(|g| g.seen.as_deref() != Some(text.as_str()) || (g.rows.is_empty() && !rows.is_empty()));
+        let fresh = p.go.as_ref().is_none_or(|g| g.seen.as_deref() != Some(text.as_str()) || (was_empty && !rows.is_empty()));
         let first = lines.iter().position(|l| matches!(l, Line::Row(..)));
         let marked = mark.as_ref().and_then(|m| lines.iter().position(|l| matches!(l, Line::Row(k, _) if rows[*k].entry().is_some_and(|e| e.1 == m.as_slice()))));
         let count = rows.len();
         p.matches = (0..lines.len()).collect();
         p.marks = vec![Vec::new(); lines.len()];
         let Some(g) = p.go.as_mut() else { return };
-        (g.rows, g.lines, g.dir, g.mark, g.count) = (rows, lines, dir, mark, count);
+        (g.rows, g.lines, g.listing, g.dir, g.mark, g.count) = (rows, lines, listing, dir, mark, count);
         if fresh {
             g.seen = Some(text.clone());
             g.picked = (crumb.is_none() && text.is_empty() && first.is_some()) || marked.is_some();

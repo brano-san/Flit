@@ -7,7 +7,7 @@ function Test-FlitInstallerContract([string]$spec) {
         if (-not $spec.Contains($required)) { return $false }
     }
     $files = [regex]::Match($spec, '(?ims)^\[Files\]\s*(.*?)(?=^\[|\z)').Groups[1].Value
-    foreach ($source in @('target\dist\flit.exe','target\dist\flit-indexd.exe','LICENSE','README.md')) {
+    foreach ($source in @('target\dist\flit.exe','target\dist\flit-indexd.exe','LICENSE','THIRD-PARTY.md','packaging\licenses\UnRAR.txt','README.md')) {
         $path = [regex]::Escape("..\..\$source")
         if ($files -notmatch ('(?im)^Source:\s*"' + $path + '";\s*DestDir:\s*"\{app\}"(?:;|$)')) { return $false }
     }
@@ -15,8 +15,13 @@ function Test-FlitInstallerContract([string]$spec) {
 }
 if (-not (Test-FlitInstallerContract $recipe)) { throw 'Unexpected installation scope or payload' }
 $withoutApp = $recipe -replace '(?im)^Source: "[^"]*\\flit\.exe";.*$', ''
-foreach ($broken in @($withoutApp, $recipe.Replace('flit-indexd.exe','missing'), $recipe.Replace('lowest','admin'), $recipe.Replace('Flags: unchecked',''), ($recipe + "`n[Registry]"))) {
+foreach ($broken in @($withoutApp, $recipe.Replace('flit-indexd.exe','missing'), $recipe.Replace('UnRAR.txt','missing'), $recipe.Replace('lowest','admin'), $recipe.Replace('Flags: unchecked',''), ($recipe + "`n[Registry]"))) {
     if (Test-FlitInstallerContract $broken) { throw 'Invalid installer definition accepted' }
+}
+$archive = ($flow -split "`n" | Where-Object { $_ -match 'Compress-Archive' })
+$package = Get-Content -Raw -LiteralPath (Join-Path $root 'scripts/package-msix.ps1')
+foreach ($notice in @('LICENSE', 'THIRD-PARTY.md', 'packaging/licenses/UnRAR.txt')) {
+    if (-not "$archive".Contains($notice) -or -not $package.Contains("'$notice'")) { throw "The Windows ZIP or MSIX lacks $notice" }
 }
 if ($flow -notmatch 'flit\.iss' -or $flow -notmatch 'target/packages/flit-\*\.exe' -or $flow -notmatch 'target/packages/flit-\*\.zip') { throw 'Missing Windows release artifact' }
 $manifest = ($flow -split "`n" | Where-Object { $_ -match 'flit-sign -- manifest' })

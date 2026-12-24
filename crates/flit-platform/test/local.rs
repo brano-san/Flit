@@ -1600,6 +1600,45 @@ fn queued_turns_release_only_their_own_dependents() {
 }
 
 #[test]
+fn operations_queue_behind_a_change_to_what_they_read_or_write() {
+    let paths = |items: &[&str]| items.iter().map(|p| FsPath::parse(p).unwrap()).collect::<Vec<_>>();
+    let copy = |from: &str, to: &str| FileOp::Copy { items: paths(&[from]), dest: FsPath::parse(to).unwrap() };
+    let move_ = |from: &str, to: &str| FileOp::Move { items: paths(&[from]), dest: FsPath::parse(to).unwrap() };
+    let rename = |item: &str, name: &str| FileOp::Rename { item: FsPath::parse(item).unwrap(), name: name.as_bytes().to_vec() };
+    let delete = |item: &str| FileOp::Delete(paths(&[item]));
+    let cases = [
+        (copy("/src/a", "/out"), copy("/src/a", "/far"), false),
+        (copy("/src/a", "/out"), copy("/src/b", "/out"), true),
+        (copy("/src/a", "/out"), copy("/out/a", "/far"), true),
+        (copy("/src/a", "/out"), move_("/src/a", "/far"), true),
+        (copy("/src/a", "/out"), rename("/src/a", "b"), true),
+        (copy("/src/a", "/out"), delete("/src/a"), true),
+        (copy("/src/a", "/out"), delete("/src/a/part"), true),
+        (copy("/src/a", "/out"), delete("/src/b"), false),
+        (move_("/src/a", "/out"), delete("/src/b"), false),
+        (move_("/src/a", "/out"), delete("/out/x"), true),
+        (rename("/src/a", "b"), delete("/src/b"), true),
+        (rename("/src/a", "b"), copy("/new/x", "/src/b"), true),
+        (rename("/src/a", "b"), copy("/src/b", "/far"), true),
+        (rename("/src/a", "b"), rename("/src/c", "b"), true),
+        (rename("/src/a", "b"), rename("/src/c", "d"), false),
+    ];
+    let plain = |op: &FileOp| (op.clone(), Job::detached(flit_core::provider::Resolve::Skip));
+    let replayed = |op: &FileOp| {
+        let replay = flit_core::undo::Replay { steps: vec![op.clone()], checks: Vec::new(), recheck_tree: false, captured_ns: None };
+        (FileOp::Delete(Vec::new()), Job::new(OpCtl::checked(replay), Box::new(|_| {}), Box::new(|_| {})))
+    };
+    for (a, b, want) in &cases {
+        for (first, second) in [(plain(a), plain(b)), (plain(b), plain(a)), (replayed(a), plain(b)), (plain(b), replayed(a))] {
+            let queue = Arc::new(PathQueue::default());
+            let (_first, _) = queue.accept().reserve(&first.0, &first.1);
+            let (_second, blocked) = queue.accept().reserve(&second.0, &second.1);
+            assert_eq!(blocked, *want, "{a:?} and {b:?}, queued as {:?} then {:?}", first.0, second.0);
+        }
+    }
+}
+
+#[test]
 fn reserved_paths_follow_filesystem_case_roots_and_component_boundaries() {
     let queue = Arc::new(PathQueue::default());
     let job = Job::detached(flit_core::provider::Resolve::Skip);

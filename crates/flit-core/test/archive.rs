@@ -27,6 +27,12 @@ fn formats_come_from_extensions() {
     assert_eq!(format_of(b"a.msix"), Some(Format::Zip));
     assert_eq!(format_of(b"a.txt"), None);
     assert_eq!(stem(b"a.tar.gz"), b"a");
+    for (name, format) in [("a.tar.zst", Format::TarZst), ("a.TAR.XZ", Format::TarXz), ("a.tar.bz2", Format::TarBz2), ("a.Tar.Gz", Format::TarGz)] {
+        assert_eq!(browsable(name.as_bytes()), Some(format));
+        assert_eq!(stem(name.as_bytes()), b"a", "{name}");
+    }
+    assert_eq!(browsable(b".tar.xz"), Some(Format::Xz));
+    assert_eq!(stem(b".tar.xz"), b".tar");
     assert_eq!(stem(b"photos.2024.zip"), b"photos.2024");
     assert_eq!(stem(b".zip"), b".zip");
 }

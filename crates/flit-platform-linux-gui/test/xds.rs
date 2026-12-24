@@ -1,3 +1,4 @@
+use crate::skip::skip;
 use super::*;
 use crate::temp::Temp;
 use flit_core::provider::{FileOp, Resolve};
@@ -233,8 +234,7 @@ fn direct_save_without_other_types_fetches_nothing_and_ordinary_drops_fetch_as_b
 fn the_x11_link_reads_the_offered_name_and_writes_the_uri_on_the_source_window() {
     use x11rb::protocol::xproto::{CreateWindowAux, WindowClass};
     let Some(display) = std::env::var("FLIT_TEST_XVFB_DISPLAY").ok().filter(|d| !d.is_empty()) else {
-        eprintln!("no FLIT_TEST_XVFB_DISPLAY with a private Xvfb, skipped");
-        return;
+        return skip("no FLIT_TEST_XVFB_DISPLAY with a private Xvfb");
     };
     let display = std::ffi::CString::new(display).unwrap();
     let (source, screen) = XCBConnection::connect(Some(&display)).unwrap();

@@ -319,7 +319,7 @@ impl App {
             return None;
         }
         let single = items.len() == 1 && self.tab().view.as_ref().is_some_and(|v| !v.listing().entries[items[0] as usize].is_dir());
-        match (self.item_paths(&items), self.shell_dir()) {
+        match (self.item_roots(&items), self.shell_dir()) {
             (Ok(paths), Ok(dir)) => Some((paths, dir, single)),
             (Err(e), _) | (_, Err(e)) => {
                 self.status(e);

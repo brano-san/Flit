@@ -198,7 +198,7 @@ fn commands_are_found_by_words_of_their_descriptions() {
     assert!(ACTIONS.iter().all(|a| !super::super::describe::description(a.id).is_empty()), "every command has a description");
     assert_eq!(titles("split right")[0], "Split Right", "a title match ranks first");
     assert!(titles("current panel").contains(&"Split Right"));
-    assert!(titles("recycle bin").contains(&"Trash"));
+    assert!(titles("recycle bin").contains(&"Move to Recycle Bin"));
     assert!(titles("unzip").contains(&"Extract here"));
     assert!(titles("checksum").contains(&"Hashes…"));
     assert!(titles("trash qqq").is_empty(), "every word must match");
@@ -268,8 +268,8 @@ fn a_query_ranks_commands_fuzzily_and_marks_titles() {
 fn unavailable_commands_are_listed_gray_and_never_run() {
     let mut a = crate::ui::harness::app(&["a.txt"]);
     a.open_palette();
-    a.palette_insert("empty trash items");
-    assert_eq!(item_title(&a, 0), "Empty Trash Items");
+    a.palette_insert("empty recycle bin");
+    assert_eq!(item_title(&a, 0), "Empty Recycle Bin");
     let Line::Item(k, ..) = commands(&a).lines[0] else { unreachable!() };
     assert!(!commands(&a).live[k]);
     a.drain_effects().for_each(drop);
@@ -459,4 +459,18 @@ fn shift_delete_in_the_shortcut_and_layout_pickers_cuts_query_text_and_plain_del
     assert_eq!(a.layouts(), ["home", "work"]);
     a.set_layouts(vec!["work".into()]);
     assert_eq!(a.nav.palette.as_ref().unwrap().titles, ["work"]);
+}
+
+#[test]
+fn shortcuts_give_way_to_the_title_in_a_narrow_row() {
+    let a = crate::ui::harness::app(&[]);
+    let (font, small) = (a.ui_font(13.0), a.ui_font(12.0));
+    let mut g = Gfx::new(Mono, 1024);
+    let mut w = Paint::new(&mut g, &crate::theme::LIGHT, 1.0);
+    let caps = ["Ctrl+F", "Ctrl+E", "F3"].map(str::to_owned);
+    let title = "Filter this folder";
+    let all = w.keycaps_w(&caps, small);
+    assert_eq!(caps_beside(&mut w, &caps, title, 180.0 + all, (font, small)).len(), 3);
+    assert_eq!(caps_beside(&mut w, &caps, title, 179.0 + all, (font, small)).len(), 2, "the last shortcut goes first");
+    assert!(caps_beside(&mut w, &caps, title, 190.0, (font, small)).is_empty());
 }

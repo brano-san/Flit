@@ -308,7 +308,7 @@ fn the_palette_lists_only_commands_that_apply_here() {
     app.open_palette();
     let home = live(&app);
     assert!(on(&home, "Show or hide Recent files on the Home page"));
-    assert!(off(&home, "Copy") && off(&home, "Empty Trash Items"), "commands that do not apply here are listed gray");
+    assert!(off(&home, "Copy") && off(&home, "Empty Recycle Bin"), "commands that do not apply here are listed gray");
     let k = home.iter().position(|(t, _)| t == "Go to This PC").unwrap();
     let p = app.nav.palette.as_ref().unwrap();
     let row = p.commands.as_ref().unwrap().lines.iter().position(|l| matches!(l, crate::ui::palette::Line::Item(n, ..) if *n == k)).unwrap();
@@ -388,4 +388,67 @@ fn a_new_icon_epoch_asks_for_place_icons_again() {
     app.frame(&mut g, Instant::now());
     let again = asked(&mut app).expect("the icon theme changed, so the place icon is fetched anew");
     assert_ne!(again, key);
+}
+
+fn press(app: &mut App, key: crate::input::Key, ctrl: bool) {
+    app.on_event(&Event::Key { key, mods: crate::input::Mods { ctrl, ..Default::default() }, pressed: true }, Instant::now());
+}
+
+fn spoken(app: &mut App) -> crate::a11y::Node {
+    let t = app.accessibility();
+    t.nodes[t.focus.unwrap()].clone()
+}
+
+#[test]
+fn arrow_keys_walk_the_cards_by_rows_and_enter_opens_the_one_with_the_ring() {
+    use crate::a11y::Role;
+    use crate::input::Key;
+    let mut app = home_app();
+    assert_eq!(app.home_cursor(), None, "no ring until the keyboard is used");
+    press(&mut app, Key::Right, false);
+    assert_eq!(app.home_cursor(), Some(0));
+    let node = spoken(&mut app);
+    assert_eq!((node.role, node.name), (Role::ListItem, app.card_name(0).unwrap()));
+    press(&mut app, Key::Right, false);
+    assert_eq!(app.home_cursor(), Some(1));
+    let from = app.nav.home.cards[1].0;
+    press(&mut app, Key::Down, false);
+    let below = app.nav.home.cards[app.home_cursor().unwrap()].0;
+    assert!(below.y > from.y && app.nav.home.cards.iter().all(|(r, _)| r.y <= from.y || r.y >= below.y), "Down goes to the next row, not over it");
+    press(&mut app, Key::Up, false);
+    assert_eq!(app.nav.home.cards[app.home_cursor().unwrap()].0.y, from.y);
+    press(&mut app, Key::Home, false);
+    let target = app.card_location(0).unwrap();
+    press(&mut app, Key::Enter, false);
+    assert_eq!(app.current_location(), &target);
+}
+
+#[test]
+fn the_card_with_the_ring_is_scrolled_into_view() {
+    use crate::input::Key;
+    let mut app = home_app();
+    app.animations = false;
+    app.on_event(&Event::Resized { width: 500, height: 260 }, Instant::now());
+    let mut g = Gfx::new(Mono, 1024);
+    for (key, last) in [(Key::End, true), (Key::Home, false)] {
+        press(&mut app, key, false);
+        app.frame(&mut g, Instant::now());
+        app.frame(&mut g, Instant::now());
+        let h = &app.nav.home;
+        let r = if last { h.cards.last().unwrap().0 } else { h.cards[0].0 };
+        assert!(r.y >= h.area.y && r.bottom() <= h.area.bottom(), "{r:?} in {:?}", h.area);
+    }
+}
+
+#[test]
+fn a_screen_reader_focuses_cards_without_opening_them() {
+    let mut app = home_app();
+    let here = app.current_location().clone();
+    let tree = app.accessibility();
+    let name = app.card_name(1).unwrap();
+    let id = tree.nodes.iter().find(|n| n.role == crate::a11y::Role::ListItem && n.name == name).unwrap().id;
+    app.on_event(&Event::A11ySelect(id), Instant::now());
+    assert_eq!((app.home_cursor(), app.current_location()), (Some(1), &here));
+    app.on_event(&Event::Invoke(id), Instant::now());
+    assert_ne!(app.current_location(), &here);
 }

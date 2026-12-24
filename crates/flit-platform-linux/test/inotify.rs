@@ -258,3 +258,17 @@ fn dirty_batches_emit_the_same_keys_as_detailed_batches_without_records() {
         }
     }
 }
+
+#[test]
+fn a_folder_renamed_elsewhere_reports_changes_under_its_new_path() {
+    let t = Temp::new("notify-renamed");
+    std::fs::create_dir_all(t.path().join("p/a")).unwrap();
+    let (n, rx) = notify();
+    n.watch(1, &t.path().join("p/a")).unwrap();
+    std::fs::rename(t.path().join("p"), t.path().join("q")).unwrap();
+    n.watch(2, &t.path().join("q/a")).unwrap();
+    std::fs::write(t.path().join("q/a/new"), b"hello").unwrap();
+    let (changes, _) = settle(&rx, 2);
+    let change = &changes[&b"new"[..]];
+    assert_eq!((&change.kind, change.meta.map(|m| m.size)), (&ChangeKind::Added, Some(5)));
+}

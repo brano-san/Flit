@@ -496,7 +496,7 @@ impl App {
                         ("open", S::MenuOpen, "Enter"),
                         ("reveal", S::MenuOpenFileLocation, "Ctrl+Enter"),
                         ("reveal_tab", S::ActionsItemOpenContainingTab, ""),
-                        ("copy", S::MenuCopy, ""),
+                        ("copy", S::MenuCopy, "Ctrl+C"),
                         ("path", if a.caps.unix_paths { S::MenuCopyPath } else { S::MenuCopyAsPath }, "Ctrl+Shift+C"),
                         ("quoted", S::ActionsItemCopyQuotedPath, ""),
                         ("exclude", S::SearchExcludeAction, ""),

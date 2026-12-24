@@ -27,6 +27,10 @@ pub(super) struct Tabs {
 }
 
 impl Tabs {
+    pub(super) fn all_mut(&mut self) -> impl Iterator<Item = &mut Tab> {
+        self.items.iter_mut().chain(self.panels.list.iter_mut().flat_map(|p| &mut p.tabs))
+    }
+
     pub(super) fn new(tab_base: crate::provider::TabId) -> Self {
         Self { next_tab: tab_base + 1, ..Self::default() }
     }
@@ -355,7 +359,7 @@ impl App {
     }
 
     pub fn refresh_folder_labels(&mut self) {
-        for tab in self.tabs.items.iter_mut().chain(self.tabs.panels.list.iter_mut().flat_map(|p| &mut p.tabs)) {
+        for tab in self.tabs.all_mut() {
             self.dirty |= tab.relabel_crumbs();
         }
     }
@@ -408,6 +412,7 @@ impl App {
         let mut t = *moved.0;
         t.id = self.tabs.next_tab;
         self.tabs.next_tab += 1;
+        self.next_gen = self.next_gen.max(t.gen);
         self.tabs.items.push(t);
         self.tabs.cur = self.tabs.items.len() - 1;
         if let Some((x, _)) = at {
@@ -431,6 +436,7 @@ impl App {
         if self.tab().gen == 0 {
             self.load_tab(self.tabs.cur, None, Instant::now());
         }
+        self.reopen_tree(self.tabs.cur);
         self.wake_panels();
     }
 

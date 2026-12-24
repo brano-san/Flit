@@ -48,7 +48,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Windows distribution build failed' }
           $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"' | Select-Object -First 1).Matches[0].Groups[1].Value
           New-Item -ItemType Directory -Force target/packages | Out-Null
-          Compress-Archive -Path target/dist/flit.exe, target/dist/flit-indexd.exe, LICENSE, README.md -DestinationPath "target/packages/flit-$version-x86_64-windows.zip"
+          Compress-Archive -Path target/dist/flit.exe, target/dist/flit-indexd.exe, LICENSE, THIRD-PARTY.md, packaging/licenses/UnRAR.txt, README.md -DestinationPath "target/packages/flit-$version-x86_64-windows.zip"
+          $zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path "target/packages/flit-$version-x86_64-windows.zip"))
+          $missing = 'flit.exe', 'flit-indexd.exe', 'LICENSE', 'THIRD-PARTY.md', 'UnRAR.txt' | Where-Object { $_ -notin $zip.Entries.FullName }
+          $zip.Dispose()
+          if ($missing) { throw "The ZIP lacks $missing" }
           $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
           if (-not (Test-Path -LiteralPath $compiler)) {
             choco install innosetup --yes --no-progress
@@ -74,8 +78,9 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/master' }}
       - run: cargo check --workspace
       - run: sh scripts/test-install-linux.sh
+      - run: bash scripts/test-check-glibc.sh /bin/ls
       - name: Test portable and Linux crates
-        run: cargo test -p flit-core -p flit-search -p flit-platform -p flit-proto -p flit-platform-linux -p flit-indexd -p flit-archive
+        run: cargo test -p flit-core -p flit-search -p flit-platform -p flit-proto -p flit-platform-linux -p flit-indexd -p flit-archive -p flit-fileinfo
 
   linux-gui:
     runs-on: ubuntu-22.04
@@ -88,12 +93,16 @@ jobs:
         with:
           key: ci
           save-if: ${{ github.ref == 'refs/heads/master' }}
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libxkbcommon-x11-0 libegl1 libgles2 libgl1-mesa-dri xvfb weston imagemagick fonts-noto-cjk
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libxkbcommon-x11-0 libegl1 libgles2 libgl1-mesa-dri xvfb xauth weston imagemagick poppler-utils libturbojpeg fonts-noto-cjk dbus libglib2.0-bin libgdk-pixbuf2.0-bin shared-mime-info at-spi2-core gir1.2-atspi-2.0 python3-gi
       - name: Clippy with warnings denied
-        run: cargo clippy --profile ci --workspace --all-targets --features flit-platform-linux/agent -- -D warnings
-      - run: cargo test --profile ci -p flit -p flit-platform-linux -p flit-platform-linux-gui
+        run: cargo clippy --profile ci --workspace --all-targets --features flit-platform-linux/agent,flit-platform-linux/bench,flit/profile -- -D warnings
+      - name: Test with private X11 and Wayland displays
+        run: xvfb-run -a bash scripts/with-test-displays.sh cargo test --profile ci -p flit -p flit-platform-linux -p flit-platform-linux-gui
         env:
+          FLIT_TEST_REQUIRE: "1"
           LIBGL_ALWAYS_SOFTWARE: "1"
+      - name: Test index commits in an optimized build
+        run: cargo test --profile ci -p flit-search --lib index::tests
 
   linux-metrics:
     runs-on: ubuntu-22.04

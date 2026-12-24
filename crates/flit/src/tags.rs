@@ -2,7 +2,7 @@ use crossbeam_channel::{unbounded, Receiver, RecvTimeoutError, Sender};
 use flit_core::hash::FxHashMap;
 use flit_core::open::{self, Open};
 use flit_core::i18n::S;
-use flit_core::tags::{self, FileKey, TagCell, TagEvent, TagRequest, TagStore, Tagged, Tags, COLORS};
+use flit_core::tags::{self, FileKey, TagCell, TagEvent, TagRequest, TagStore, Tags, COLORS};
 use flit_core::ui::{SearchKey, SearchRow, SearchSort};
 use flit_core::{FsPath, Meta};
 use flit_platform::{FilePlatform, PlatformError, ProfilePlatform, Resolved, ShellPlatform, Wake, WindowId};
@@ -11,8 +11,9 @@ use flit_search::query::{Filter, Plain, Query};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::{fs, io};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const FILE_VERSION: u32 = 1;
 const MIGRATIONS: [crate::schema::Step; 0] = [];
@@ -51,18 +52,6 @@ pub struct Book {
     resolve: fn(&[(FileKey, &FsPath)]) -> Vec<Resolved>,
     unix: bool,
     sync: fn(&FsPath, &[String], &[String]),
-}
-
-fn moved_path(path: &FsPath, from: &FsPath, to: &FsPath) -> Option<FsPath> {
-    let same = |a: &[u8], b: &[u8]| if path.case_sensitive() { a == b } else { a.eq_ignore_ascii_case(b) };
-    let (p, f) = (path.as_bytes(), from.as_bytes());
-    if same(p, f) {
-        return Some(to.clone());
-    }
-    let sep = [path.sep()];
-    let (f, t) = (f.strip_suffix(&sep).unwrap_or(f), to.as_bytes().strip_suffix(&sep).unwrap_or(to.as_bytes()));
-    let rest = p.get(f.len()..).filter(|r| same(&p[..f.len()], f) && r.first() == Some(&sep[0]))?;
-    FsPath::parse_bytes(&[t, rest].concat())
 }
 
 impl Book {
@@ -236,20 +225,12 @@ impl Book {
     }
 
     fn moved(&mut self, pairs: Vec<(FsPath, FsPath)>, copy: bool, out: &mut Outcome) {
-        for (from, to) in pairs {
-            let hits: Vec<(FileKey, Tagged)> = self.store.files.iter().filter_map(|(k, t)| Some((*k, Tagged { mask: t.mask, path: moved_path(&t.path, &from, &to)? }))).collect();
-            out.changed |= !hits.is_empty();
-            for (key, t) in hits {
-                let now = (self.key_of)(&t.path);
-                if !copy && now != Some(key) {
-                    self.store.files.remove(&key);
-                    self.seen.remove(&key);
-                }
-                let Some(now) = now else { continue };
-                let mask = self.store.update(now, t.path.clone(), |m| m | t.mask);
-                out.files.push((t.path, mask));
-            }
+        let moved = self.store.move_files(&pairs, copy, self.key_of);
+        for key in &moved.left {
+            self.seen.remove(key);
         }
+        out.changed |= moved.any;
+        out.files.extend(moved.files);
     }
 
     pub fn apply(&mut self, req: TagRequest) -> Outcome {
@@ -389,6 +370,7 @@ pub struct TagWorker {
     tx: Sender<(Option<WindowId>, TagRequest)>,
     pub events: Receiver<(Option<WindowId>, TagEvent)>,
     cell: TagCell,
+    unsaved: Arc<AtomicUsize>,
 }
 
 impl TagWorker {
@@ -410,11 +392,16 @@ impl TagWorker {
     }
 
     pub fn start<P: FilePlatform + ProfilePlatform>(cell: TagCell, wake: Wake) -> Result<Self, PlatformError> {
-        let mut book = Book::persistent::<P>();
+        Self::with_book(Book::persistent::<P>(), cell, wake)
+    }
+
+    fn with_book(mut book: Book, cell: TagCell, wake: Wake) -> Result<Self, PlatformError> {
         cell.set(book.publish());
         let (tx, rx) = unbounded::<(Option<WindowId>, TagRequest)>();
         let (out, events) = unbounded();
         let shared = cell.clone();
+        let unsaved = Arc::new(AtomicUsize::new(0));
+        let left = unsaved.clone();
         let run = move || {
             let publish = |book: &mut Book, files: Vec<(FsPath, u32)>, dropped: Option<usize>| {
                 let tags = book.publish();
@@ -425,7 +412,11 @@ impl TagWorker {
             let mut request = None;
             loop {
                 let (window, o) = match request {
-                    Some((window, req)) => (window, book.apply(req)),
+                    Some((window, req)) => {
+                        let outcome = book.apply(req);
+                        left.fetch_sub(1, Ordering::Release);
+                        (window, outcome)
+                    }
                     None => (None, Self::recheck(&mut book, &mut last_error)),
                 };
                 let notify = o.changed || o.status.is_some();
@@ -448,11 +439,21 @@ impl TagWorker {
             }
         };
         std::thread::Builder::new().name("flit-tags".into()).spawn(run).map_err(|e| PlatformError::new(-1, format!("cannot start flit-tags: {e}")))?;
-        Ok(Self { tx, events, cell })
+        Ok(Self { tx, events, cell, unsaved })
     }
 
     pub fn submit(&self, window: Option<WindowId>, req: TagRequest) {
-        let _ = self.tx.send((window, req));
+        self.unsaved.fetch_add(1, Ordering::Relaxed);
+        if self.tx.send((window, req)).is_err() {
+            self.unsaved.store(0, Ordering::Relaxed);
+        }
+    }
+
+    pub fn wait_saved(&self, limit: Duration) {
+        let end = Instant::now() + limit;
+        while self.unsaved.load(Ordering::Acquire) > 0 && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     pub fn current(&self) -> Arc<Tags> {

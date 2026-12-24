@@ -1,3 +1,4 @@
+use crate::skip::skip;
 use super::*;
 
 #[test]
@@ -19,7 +20,7 @@ fn the_comment_without_a_language_names_the_type() {
 #[test]
 fn installed_types_have_names_when_shared_mime_info_is_present() {
     if !std::path::Path::new("/usr/share/mime/globs2").exists() {
-        return;
+        return skip("shared-mime-info is missing");
     }
     assert_eq!(type_name(b"PNG").as_deref(), Some("PNG image"));
     assert_eq!(type_name(b"no-such-extension-here"), None);
@@ -200,7 +201,7 @@ fn extensionless_png_and_replaced_content_choose_their_mime_icons_but_programs_d
     use crate::temp::Temp;
     use std::os::unix::fs::PermissionsExt;
     if content_api().is_none() {
-        return;
+        return skip("GIO is missing");
     }
     let temp = Temp::new("content-icons");
     let path = temp.path().join("image");

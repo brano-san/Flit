@@ -46,7 +46,7 @@ fn sample() -> Vec<u8> {
 fn request(path: &Path, px: u32) -> PreviewRequest {
     let cancel = GenToken::default();
     cancel.set(7);
-    PreviewRequest { gen: 7, cancel, path: FsPath::parse(path.to_str().unwrap()).unwrap(), kind: Kind::Other, size: 0, details: false, px }
+    PreviewRequest { gen: 7, cancel, path: FsPath::parse(path.to_str().unwrap()).unwrap(), kind: Kind::Other, size: 0, details: false, px, style: Default::default() }
 }
 
 fn approx(size: Option<pdf::Size>, width: f32, height: f32) -> bool {

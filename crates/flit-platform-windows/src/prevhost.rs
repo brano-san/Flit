@@ -109,6 +109,7 @@ static RELEASED: Mutex<u64> = Mutex::new(0);
 static SETTLED: Condvar = Condvar::new();
 static WATCHED: Mutex<Vec<Watched>> = Mutex::new(Vec::new());
 static CALL: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+static WATCHDOG: OnceLock<std::thread::Thread> = OnceLock::new();
 
 thread_local! {
     static HOSTS: RefCell<HashMap<isize, (HWND, Registration)>> = RefCell::default();
@@ -243,7 +244,9 @@ fn watch() {
     if crate::apartment::enter(crate::apartment::Model::Mta).is_err() {
         return;
     }
+    let _ = WATCHDOG.set(std::thread::current());
     loop {
+        wait_for_work();
         std::thread::sleep(WATCH_EVERY);
         cancel_stuck_call();
         for (parent, gen, clsid, pids) in silent_handlers(Instant::now()) {
@@ -255,6 +258,22 @@ fn watch() {
         for (parent, gen) in reopens(Instant::now()) {
             send(Job::Reopen { parent, gen });
         }
+    }
+}
+
+fn watching() -> bool {
+    CALL.lock().unwrap_or_else(|e| e.into_inner()).is_some() || !WATCHED.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+}
+
+fn wait_for_work() {
+    while !watching() {
+        std::thread::park();
+    }
+}
+
+fn wake_watchdog() {
+    if let Some(watchdog) = WATCHDOG.get() {
+        watchdog.unpark();
     }
 }
 
@@ -338,6 +357,7 @@ fn cancel_stuck_call() {
 
 fn calling<T>(call: impl FnOnce() -> windows::core::Result<T>) -> windows::core::Result<T> {
     *CALL.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), false));
+    wake_watchdog();
     let result = call();
     *CALL.lock().unwrap_or_else(|e| e.into_inner()) = None;
     result
@@ -839,6 +859,7 @@ unsafe fn show(parent: Registration, host: HWND, gen: u64, what: Hosted, path: &
             post(parent, HostEvent::Ready { gen, ms: t.elapsed().as_millis() as u32 });
             if let Content::Handler(Handler { clsid, .. }) = &content {
                 WATCHED.lock().unwrap_or_else(|e| e.into_inner()).push(Watched { parent, gen, host: host.0 as isize, clsid: clsid.clone(), silent_since: None, hidden_since: None, reported: false });
+                wake_watchdog();
             }
             SESSIONS.with(|s| s.borrow_mut().insert(parent, Session { host, gen, path: path.clone(), bg, content, shown: (-1.0, -1.0, false) }));
         }

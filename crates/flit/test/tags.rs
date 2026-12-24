@@ -215,7 +215,7 @@ fn moves_and_copies_keep_tags_and_rechecks_follow_the_disk() {
     assert_eq!(masks(&b), want.map(|p| (p.to_owned(), 1)));
     remove(r"c:\t\gone.txt");
     rename(r"c:\t\two.txt", r"c:\t\renamed.txt");
-    b.store.files.insert(FileKey { volume: 9, id: 1 }, Tagged { mask: 1, path: path(r"c:\offline\x") });
+    b.store.files.insert(FileKey { volume: 9, id: 1 }, tags::Tagged { mask: 1, path: path(r"c:\offline\x") });
     assert!(b.recheck().unwrap());
     assert!(!b.recheck().unwrap(), "nothing changed since");
     let want = [r"c:\offline\x", r"c:\t\moved", r"c:\t\moved\in.txt", r"c:\t\renamed.txt", r"d:\one.txt"];
@@ -302,20 +302,6 @@ fn bench_tag_queries_over_10k_files() {
         eprintln!("BENCH {:<44} median {:>9.3} ms   max {:>9.3} ms", format!("{text} over 10k tagged files"), times[7].as_secs_f64() * 1e3, times[14].as_secs_f64() * 1e3);
         assert!(times[7] < std::time::Duration::from_millis(10), "{text} took {:?}", times[7]);
     }
-}
-
-#[test]
-fn moves_out_of_a_drive_root_keep_the_rest_of_the_path() {
-    assert_eq!(moved_path(&path(r"c:\a\b.txt"), &path(r"c:\"), &path(r"d:\x")), Some(path(r"d:\x\a\b.txt")));
-    assert_eq!(moved_path(&path(r"c:\a\b.txt"), &path(r"c:\a"), &path(r"d:\")), Some(path(r"d:\b.txt")));
-    assert_eq!(moved_path(&path(r"c:\ab"), &path(r"c:\a"), &path(r"d:\x")), None);
-}
-
-#[test]
-fn unix_moves_match_paths_by_exact_case() {
-    assert_eq!(moved_path(&path("/h/Foo/a"), &path("/h/foo"), &path("/x")), None);
-    assert_eq!(moved_path(&path("/h/foo/a"), &path("/h/foo"), &path("/x/bar")), Some(path("/x/bar/a")));
-    assert_eq!(moved_path(&path("/h/a"), &path("/"), &path("/x")), Some(path("/x/h/a")));
 }
 
 fn unix_key(p: &FsPath) -> Option<FileKey> {
@@ -444,4 +430,25 @@ fn failed_tag_publication_rolls_back_and_a_retry_persists() {
     let request = TagRequest::Create { name: "project".into(), color: 2, assign: vec![] };
     assert!(b.apply(request).changed);
     assert_eq!(book(Some(f.0.clone())).store, b.store);
+}
+
+#[test]
+fn waiting_for_tags_returns_only_after_queued_changes_are_on_disk() {
+    fn slow_key(path: &FsPath) -> Option<FileKey> {
+        std::thread::sleep(Duration::from_millis(100));
+        Some(FileKey { volume: 3, id: path.display().bytes().last()?.into() })
+    }
+    fn offline(keys: &[(FileKey, &FsPath)]) -> Vec<Resolved> {
+        keys.iter().map(|_| Resolved::Unavailable).collect()
+    }
+    let f = TempFile::new("wait-saved");
+    let worker = TagWorker::with_book(Book::load(Some(f.0.clone()), slow_key, offline), TagCell::default(), Arc::new(|| {})).unwrap();
+    for name in ["a", "b", "c"] {
+        worker.submit(None, TagRequest::Command { name: "Important".into(), items: vec![path(&format!(r"c:\{name}"))] });
+    }
+    worker.wait_saved(Duration::from_secs(20));
+    assert_eq!(Book::load(Some(f.0.clone()), slow_key, offline).store.files.len(), 3);
+    let started = Instant::now();
+    worker.wait_saved(Duration::from_secs(20));
+    assert!(started.elapsed() < Duration::from_secs(10));
 }

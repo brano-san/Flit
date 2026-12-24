@@ -21,6 +21,7 @@ fn all_messages() -> Vec<Message> {
             ],
         },
         Message::Error { gen: 1, message: "bad query".into() },
+        Message::Close,
     ]
 }
 

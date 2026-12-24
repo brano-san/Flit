@@ -6,6 +6,7 @@ sidebar = "Navigation pane"
 files = "Files"
 columns = "Columns"
 preview = "Preview"
+search = "Search"
 
 [button]
 main_menu = "Main menu"

@@ -45,7 +45,18 @@ impl Tab {
         let loc = self.location();
         self.git = self.git.as_ref().and_then(|g| {
             let root = g.root.as_ref().filter(|r| loc.path().is_inside(r) || loc.path().same(r))?;
-            Some(Arc::new(GitInfo { root: Some(root.clone()), branch: g.branch.clone(), upstream: g.upstream.clone(), ahead: g.ahead, behind: g.behind, insertions: g.insertions, deletions: g.deletions, stashes: g.stashes.clone(), ..Default::default() }))
+            Some(Arc::new(GitInfo {
+                root: Some(root.clone()),
+                branch: g.branch.clone(),
+                upstream: g.upstream.clone(),
+                ahead: g.ahead,
+                behind: g.behind,
+                insertions: g.insertions,
+                deletions: g.deletions,
+                stashes: g.stashes.clone(),
+                unavailable: g.unavailable,
+                ..Default::default()
+            }))
         });
     }
 
@@ -106,7 +117,7 @@ impl App {
         self.close_filter();
         let t = self.tab_mut();
         if let (Some(g), Some(v)) = (&t.git, &mut t.view) {
-            let conflicts: Vec<_> = v.rows().iter().copied().filter(|i| g.status.get(v.listing().name(*i)) == Some(&GitStatus::Conflict)).collect();
+            let conflicts: Vec<_> = v.rows().iter().copied().filter(|&i| v.listing().is_root(i) && g.status.get(v.listing().name(i)) == Some(&GitStatus::Conflict)).collect();
             v.clear_selection();
             for &i in &conflicts {
                 v.set_selected(i, true);
@@ -205,6 +216,9 @@ impl App {
         use std::fmt::Write;
         let g = self.git_info().filter(|g| g.root.is_some() && !g.branch.is_empty())?;
         let mut label = g.branch.clone();
+        if g.unavailable {
+            let _ = write!(label, "  {}", S::GitStateUnavailable.t());
+        }
         if g.ahead != 0 || g.behind != 0 {
             let _ = write!(label, "  ↑{} ↓{}", g.ahead, g.behind);
         }
@@ -229,7 +243,8 @@ impl App {
         }
         let g = t.git.as_ref().filter(|g| g.root.is_some())?;
         let v = t.view.as_ref().filter(|v| v.selected_count() == 1)?;
-        let name = v.listing().name(v.selected().next()?);
+        let i = v.selected().next().filter(|&i| v.listing().is_root(i))?;
+        let name = v.listing().name(i);
         g.commits.get(name).map(|c| c.hash.as_str()).filter(|s| !s.is_empty())
     }
 

@@ -154,8 +154,8 @@ fn large_bodies_are_skipped_quickly() {
 fn other_xml_and_damaged_files_never_panic() {
     assert!(read_stream(Cursor::new(b"<html><body/></html>".to_vec())).is_none());
     assert!(read_stream(Cursor::new(Vec::new())).is_none());
-    assert!(base64(b"!!").is_none());
-    assert_eq!(base64(b"aGk=").as_deref(), Some(&b"hi"[..]));
+    assert!(crate::base64(b"!!").is_none());
+    assert_eq!(crate::base64(b"aGk=").as_deref(), Some(&b"hi"[..]));
     let valid = cp1251(&fb2(3, true));
     mangled(&valid, |bytes| {
         let _ = read_stream(Cursor::new(bytes));

@@ -77,7 +77,7 @@ fn bench_size(c: &mut Criterion, n: usize, label: &str) {
         let name = if refresh { "refresh" } else { "repeat" };
         let label = format!("{label}/session_facets_{name}");
         let latest = Arc::new(AtomicU64::new(1));
-        let mut session = Session::new(shared.clone(), 0).with_facets(latest.clone());
+        let mut session = Session::new(shared.clone(), || 0).with_facets(latest.clone());
         let mut ready = false;
         c.bench_function(&label, |b| {
             if !ready {
@@ -111,6 +111,42 @@ fn bench_size(c: &mut Criterion, n: usize, label: &str) {
     if n == 10_000_000 {
         bench_moves(c, &shared.read().volumes[0], "index_10m");
     }
+}
+
+fn bench_compaction(c: &mut Criterion) {
+    const LIVE: usize = 100_000;
+    const CHURNED: u64 = 1_000_000;
+    let shared = SharedIndex::new();
+    let ((), _, _, grown, _) = allocations::sample(|| {
+        let mut v = synthetic(LIVE);
+        let first = 1 << 40;
+        let parent = v.parent_id(v.len() as u32 - 1);
+        for start in (first..first + CHURNED).step_by(10_000) {
+            let ids = start..start + 10_000;
+            for id in ids.clone() {
+                v.upsert(&IndexRecord { id, parent, name: format!("report-{id}.tmp").as_bytes(), size: id, modified: 0, attrs: 0 });
+            }
+            v.commit();
+            ids.for_each(|id| v.remove(id));
+            v.commit();
+        }
+        shared.write().volumes.push(v);
+    });
+    let search = |c: &mut Criterion, name: &str| {
+        let engine = shared.read();
+        let query = parse("report ext:pdf", Clock { now: NOW, utc_offset_min: 0 }).unwrap_or_else(|_| failed("invalid query"));
+        c.bench_function(name, |b| b.iter(|| engine.search(black_box(&query), Sort { key: SortKey::Name, descending: false }, &|| false)));
+    };
+    let slots = shared.read().volumes[0].len();
+    search(c, "compaction/search_churned");
+    let started = Instant::now();
+    let (done, _, _, freed, peak) = allocations::sample(|| {
+        let id = shared.read().volumes[0].id.clone();
+        shared.compact(&id)
+    });
+    assert!(done);
+    eprintln!("compaction: {slots} -> {} slots in {:?}, held before {grown} B, change {freed} B, peak above start {peak} B", shared.read().volumes[0].len(), started.elapsed());
+    search(c, "compaction/search_compacted");
 }
 
 fn bench_moves(c: &mut Criterion, v: &VolumeIndex, label: &str) {
@@ -444,6 +480,7 @@ fn benches(c: &mut Criterion) {
         shared.write().volumes.push(synthetic(500_000));
         b.iter_custom(|n| (0..n).map(|_| snapshot_wait(&shared)).sum());
     });
+    bench_compaction(c);
     bench_paging(c);
     bench_summary_edges(c);
     grouped(c);

@@ -2,8 +2,10 @@ use crate::hash::FxHashMap;
 use crate::i18n::S;
 use crate::listing::Meta;
 use crate::path::FsPath;
+use crate::path_index::PathIndex;
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
+use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 
 pub const MAX_TAGS: usize = 32;
@@ -123,7 +125,62 @@ pub fn has_tag_term(text: &str) -> bool {
     words.iter().any(|w| w.trim_start_matches('!').split_once(':').is_some_and(|(key, _)| key.eq_ignore_ascii_case("tag") || key.eq_ignore_ascii_case("portable-tag")))
 }
 
+#[derive(Default)]
+pub struct Moved {
+    pub files: Vec<(FsPath, u32)>,
+    pub left: Vec<FileKey>,
+    pub any: bool,
+}
+
+fn moved_path(path: &FsPath, from: &FsPath, to: &FsPath) -> Option<FsPath> {
+    let same = |a: &[u8], b: &[u8]| if path.case_sensitive() { a == b } else { a.eq_ignore_ascii_case(b) };
+    let (p, f) = (path.as_bytes(), from.as_bytes());
+    if same(p, f) {
+        return Some(to.clone());
+    }
+    let sep = [path.sep()];
+    let (f, t) = (f.strip_suffix(&sep).unwrap_or(f), to.as_bytes().strip_suffix(&sep).unwrap_or(to.as_bytes()));
+    let rest = p.get(f.len()..).filter(|r| same(&p[..f.len()], f) && r.first() == Some(&sep[0]))?;
+    FsPath::parse_bytes(&[t, rest].concat())
+}
+
 impl TagStore {
+    pub fn move_files(&mut self, pairs: &[(FsPath, FsPath)], copy: bool, key_of: impl Fn(&FsPath) -> Option<FileKey>) -> Moved {
+        let mut sources = PathIndex::default();
+        for (n, (from, _)) in pairs.iter().enumerate() {
+            sources.at(from).push(n);
+        }
+        let mut due = BTreeMap::<usize, Vec<FileKey>>::new();
+        let follow = |due: &mut BTreeMap<usize, Vec<FileKey>>, key: FileKey, path: &FsPath, next: usize| {
+            for n in sources.equal(path).chain(sources.above(path)).filter(|&n| n >= next) {
+                due.entry(n).or_default().push(key);
+            }
+        };
+        for (key, file) in &self.files {
+            follow(&mut due, *key, &file.path, 0);
+        }
+        let mut out = Moved::default();
+        while let Some((n, mut keys)) = due.pop_first() {
+            keys.sort_unstable_by_key(|k| (k.volume, k.id));
+            keys.dedup();
+            let (from, to) = &pairs[n];
+            let hits: Vec<(FileKey, Tagged)> = keys.into_iter().filter_map(|key| self.files.get(&key).and_then(|t| Some((key, Tagged { mask: t.mask, path: moved_path(&t.path, from, to)? })))).collect();
+            out.any |= !hits.is_empty();
+            for (key, file) in hits {
+                let now = key_of(&file.path);
+                if !copy && now != Some(key) {
+                    self.files.remove(&key);
+                    out.left.push(key);
+                }
+                let Some(now) = now else { continue };
+                let mask = self.update(now, file.path.clone(), |m| m | file.mask);
+                follow(&mut due, now, &file.path, n + 1);
+                out.files.push((file.path, mask));
+            }
+        }
+        out
+    }
+
     pub fn add(&mut self, name: &str, color: u32) -> Result<usize, &'static str> {
         let name = validate_name(&self.tags, name, None)?;
         if self.tags.len() >= MAX_TAGS {

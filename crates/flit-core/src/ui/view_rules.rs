@@ -1,4 +1,4 @@
-use super::{layouts, App, Effect, LayoutMode};
+use super::{App, Effect, LayoutMode};
 use crate::listing::{attr, DirSnapshot, Listing};
 use crate::path::{FsPath, PathKind};
 use crate::provider::{GenToken, TabId};
@@ -46,7 +46,7 @@ pub fn count_pictures(listing: &Listing, current: &GenToken, ask: u64) -> Option
         if !entry.is_dir() && entry.attrs & attr::STREAM == 0 {
             share.files += 1;
             let ext = listing.ext(i as u32);
-            share.pictures += usize::from(layouts::is_picture(ext) || crate::preview::IMAGES.iter().any(|s| ext.eq_ignore_ascii_case(s.as_bytes())));
+            share.pictures += usize::from(crate::preview::is_picture(ext));
         }
     }
     current.is_current(ask).then_some(share)

@@ -706,3 +706,10 @@ fn requested_icon_check(a: &mut App) -> (u64, FsPath) {
         })
         .expect("asynchronous image validation")
 }
+
+#[test]
+fn menu_categories_agree_with_what_the_inspector_shows() {
+    for (ext, expected) in [("jpg", "image"), ("dng", "image"), ("svg", "image"), ("cr3", "image"), ("oga", "audio"), ("m2ts", "video"), ("ts", "text"), ("zip", "other")] {
+        assert_eq!(category(false, ext), expected, "{ext}");
+    }
+}

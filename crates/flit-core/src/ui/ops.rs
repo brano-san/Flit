@@ -2,6 +2,7 @@ mod rename;
 mod drag;
 
 use super::edit::{EditAction, Grab, LineEdit};
+use super::entry::{key_under, Entries};
 use super::menu::{Cmd, Mark};
 use super::palette::{Palette, Pick};
 use super::sidebar::Section;
@@ -11,7 +12,7 @@ use crate::library;
 use crate::hash::FxHashSet;
 use crate::open::OpenTarget;
 use crate::input::{CursorIcon, Event, Key, Mods, MouseButton};
-use crate::listing::{attr, ChangeKind, DirChange};
+use crate::listing::{attr, ChangeKind, DirChange, EntryKey};
 use crate::location::{Location, ProviderId};
 use crate::i18n::{P, S};
 use crate::path::{FsPath, PathKind};
@@ -41,9 +42,6 @@ const REVEAL_FOR: Duration = Duration::from_secs(10);
 const SECTION_SPRING_DELAY: Duration = Duration::from_millis(500);
 const DRAG_START: f32 = 4.0;
 const MAX_NAME_UNITS: usize = 255;
-const RESERVED: [&str; 4] = ["CON", "PRN", "AUX", "NUL"];
-const BAD_CHARS: &str = r#"<>:"/\|?*"#;
-const WINDOWS_FS: [&str; 9] = ["vfat", "msdos", "exfat", "ntfs", "ntfs3", "fuseblk", "cifs", "smb3", "smbfs"];
 const WINDOWS_PROGRAMS: [&[u8]; 5] = [b"exe", b"com", b"bat", b"cmd", b"ps1"];
 const G_WARNING: &str = "\u{E7BA}";
 const HINT_GAP: f32 = 4.0;
@@ -147,6 +145,9 @@ fn selected_directory(dir: &FsPath, listing: &crate::listing::Listing, items: &[
         if selected.is_empty() {
             break;
         }
+        if entry.attrs & attr::NESTED != 0 {
+            continue;
+        }
         let name = listing.name(i as u32);
         let key = if sensitive {
             name
@@ -171,6 +172,7 @@ struct Pending {
     ctl: OpCtl,
     provider: ProviderId,
     optimistic_removal: bool,
+    intent: Option<u64>,
 }
 
 struct Slow {
@@ -182,14 +184,16 @@ struct Slow {
 
 struct Cut {
     dir: Location,
-    names: FxHashSet<Vec<u8>>,
+    names: FxHashSet<EntryKey>,
     seq: Option<u32>,
 }
 
 struct Reveal {
     tab: TabId,
     dir: Location,
-    names: Vec<Vec<u8>>,
+    names: Vec<EntryKey>,
+    intent: Option<u64>,
+    scanned: Option<(u64, usize)>,
     rename: bool,
     started: bool,
     until: Instant,
@@ -214,12 +218,13 @@ struct Retry {
     id: OpId,
     tab: TabId,
     dir: Location,
-    old: Vec<u8>,
+    old: EntryKey,
     text: String,
 }
 
 struct Press {
     row: usize,
+    entry: Option<(u64, u32)>,
     x: f32,
     y: f32,
     deferred: bool,
@@ -326,9 +331,7 @@ pub fn validate_name(text: &str, windows: bool) -> Result<String, &'static str> 
         if name.chars().any(|c| bad_name_char(c, true)) {
             return Err(S::UiOpsNameBadChars.t());
         }
-        let stem = name.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
-        let port = |n: &str| (n.len() == 1 && n.as_bytes()[0].is_ascii_digit()) || matches!(n, "¹" | "²" | "³");
-        if RESERVED.contains(&stem.as_str()) || ["COM", "LPT"].iter().any(|p| stem.strip_prefix(p).is_some_and(port)) {
+        if crate::limits::reserved(name.as_bytes()) {
             return Err(S::UiOpsNameReserved.t());
         }
     } else if name.contains(['/', '\0']) {
@@ -342,7 +345,7 @@ pub fn validate_name(text: &str, windows: bool) -> Result<String, &'static str> 
 
 pub fn bad_name_char(c: char, windows: bool) -> bool {
     if windows {
-        c.is_control() || BAD_CHARS.contains(c)
+        c.is_control() || u8::try_from(c).is_ok_and(crate::limits::forbidden)
     } else {
         c == '/' || c == '\0'
     }
@@ -353,11 +356,12 @@ pub fn windows_names(dir: &FsPath, drives: &[super::Drive]) -> bool {
         return true;
     }
     let mount = drives.iter().filter(|d| !d.unmounted && d.path.kind() == PathKind::Unix && (dir.same(&d.path) || dir.is_inside(&d.path))).max_by_key(|d| d.path.as_bytes().len());
-    mount.is_some_and(|d| WINDOWS_FS.iter().any(|f| d.file_system.eq_ignore_ascii_case(f)) || d.remote.as_deref().is_some_and(|r| r.starts_with("smb-share:")))
+    mount.is_some_and(|d| crate::limits::windows_names(&d.file_system) || d.remote.as_deref().is_some_and(|r| r.starts_with("smb-share:")))
 }
 
-fn selected_paths(l: &crate::listing::Listing, dir: &FsPath, items: &[u32], focus: Option<u32>) -> (Vec<FsPath>, Option<FsPath>) {
-    let path = |i: u32| (l.entries[i as usize].attrs & attr::STREAM == 0).then(|| dir.join(l.name(i)));
+fn selected_paths(l: &crate::listing::Listing, at: &Location, items: &[u32], focus: Option<u32>) -> (Vec<FsPath>, Option<FsPath>) {
+    let mut entries = Entries::new(l, at);
+    let mut path = |i: u32| if l.entries[i as usize].attrs & attr::STREAM == 0 { entries.windows(i) } else { None };
     let paths = items.iter().map(|&i| path(i)).collect::<Option<Vec<_>>>().unwrap_or_default();
     (paths, focus.and_then(path))
 }
@@ -492,6 +496,18 @@ fn in_distro(op: &FileOp) -> Option<(String, FileOp)> {
     Some((distro.into_inner()?, linux))
 }
 
+fn whole_items(op: FileOp) -> FileOp {
+    use crate::path::outermost;
+    match op {
+        FileOp::Copy { items, dest } => FileOp::Copy { items: outermost(items), dest },
+        FileOp::Move { items, dest } => FileOp::Move { items: outermost(items), dest },
+        FileOp::Trash(items) => FileOp::Trash(outermost(items)),
+        FileOp::Delete(items) => FileOp::Delete(outermost(items)),
+        FileOp::Flatten(items) => FileOp::Flatten(outermost(items)),
+        op => op,
+    }
+}
+
 pub fn route(provider: ProviderId, op: FileOp, unix_local: bool) -> Option<(ProviderId, FileOp)> {
     let unix = |p: &FsPath| p.kind() == PathKind::Unix;
     if let (ProviderId::Wsl(distro), false) = (&provider, unix_local) {
@@ -516,6 +532,22 @@ fn same_location(a: &Location, b: &Location) -> bool {
     } else {
         x.eq_ignore_ascii_case(&y)
     }
+}
+
+fn changes_source(op: &FileOp) -> bool {
+    matches!(op, FileOp::Move { .. } | FileOp::MoveTo(_) | FileOp::Rename { .. } | FileOp::Trash(_) | FileOp::Delete(_) | FileOp::Restore(_) | FileOp::Flatten(_))
+}
+
+fn child_towards(root: &FsPath, path: &FsPath) -> Option<FsPath> {
+    let mut child = path.clone();
+    while child.is_inside(root) {
+        let parent = child.parent()?;
+        if parent.same(root) {
+            return Some(child);
+        }
+        child = parent;
+    }
+    None
 }
 
 fn removal_count(op: &FileOp) -> usize {
@@ -603,14 +635,13 @@ impl App {
         if t.view.as_ref().is_some_and(|v| items.iter().any(|&i| v.listing().entries[i as usize].attrs & attr::STREAM != 0)) {
             return Err(STREAMS_VIEW_ONLY.t());
         }
-        let plain = match (&t.view, &t.view_loc) {
-            (Some(v), Location::Local(dir)) if !t.view_loc.is_recycle_bin() && !library::is_library(dir) && !matches!(dir.kind(), PathKind::Home | PathKind::Computer) => Some((v.listing(), dir)),
-            _ => None,
-        };
-        match plain {
-            Some((l, dir)) => Ok(items.iter().map(|&i| dir.join(l.name(i))).collect()),
-            None => items.iter().map(|&i| t.entry_location(i)?.to_windows()).collect::<Option<Vec<_>>>().ok_or(S::UiOpsNamesNotShell.t()),
-        }
+        let Some(v) = &t.view else { return Ok(Vec::new()) };
+        let mut entries = Entries::new(v.listing(), &t.view_loc);
+        items.iter().map(|&i| entries.windows(i)).collect::<Option<Vec<_>>>().ok_or(S::UiOpsNamesNotShell.t())
+    }
+
+    pub(super) fn item_roots(&self, items: &[u32]) -> Result<Vec<FsPath>, &'static str> {
+        self.item_paths(items).map(crate::path::outermost)
     }
 
     pub fn selection_key(&self) -> (TabId, u64, u64, Option<u32>) {
@@ -621,21 +652,15 @@ impl App {
 
     pub fn selection_source(&self) -> std::sync::Arc<dyn Fn() -> (Vec<FsPath>, Option<FsPath>) + Send + Sync> {
         let t = self.tab();
-        let plain = match (&t.view, &t.view_loc) {
-            (Some(v), Location::Local(dir)) if !self.in_bin() && !library::is_library(dir) && !matches!(dir.kind(), PathKind::Home | PathKind::Computer) => Some((v.snap().clone(), dir.clone(), v.focus)),
-            _ => None,
-        };
-        let Some((snap, dir, focus)) = plain else {
-            let picked = self.selection_paths();
-            return std::sync::Arc::new(move || picked.clone());
-        };
+        let Some(v) = t.view.as_ref().filter(|_| !self.in_bin()) else { return std::sync::Arc::new(Default::default) };
+        let (snap, at, focus) = (v.snap().clone(), t.view_loc.clone(), v.focus);
         const RESOLVED_NOW: usize = 4096;
         let items = self.selected_items();
         if items.len() <= RESOLVED_NOW {
-            let picked = selected_paths(&snap.listing, &dir, &items, focus);
+            let picked = selected_paths(&snap.listing, &at, &items, focus);
             return std::sync::Arc::new(move || picked.clone());
         }
-        std::sync::Arc::new(move || selected_paths(&snap.listing, &dir, &items, focus))
+        std::sync::Arc::new(move || selected_paths(&snap.listing, &at, &items, focus))
     }
 
     pub fn selection_paths(&self) -> (Vec<FsPath>, Option<FsPath>) {
@@ -646,7 +671,8 @@ impl App {
     pub(super) fn selected_items(&self) -> Vec<u32> {
         let t = self.tab();
         match &t.view {
-            Some(v) if t.view_loc.path().kind() != PathKind::Computer => v.selected().collect(),
+            Some(v) if t.view_loc.path().kind() == PathKind::Computer => v.selected().filter(|&i| !v.listing().is_root(i)).collect(),
+            Some(v) => v.selected().collect(),
             _ => Vec::new(),
         }
     }
@@ -667,7 +693,7 @@ impl App {
         if let Some(t) = self.tabs.items.iter_mut().find(|t| t.id == tab) {
             t.undo = None;
         }
-        let routed = if ctl.replay().is_some() { Some((provider, op)) } else { route(self.admin_route(provider, tab), op, self.caps.unix_paths) };
+        let routed = if ctl.replay().is_some() { Some((provider, op)) } else { route(self.admin_route(provider, tab), whole_items(op), self.caps.unix_paths) };
         let Some((provider, op)) = routed else { return self.status_error(MIXED_PATHS.t()) };
         let id = self.allocate_op_id();
         if self.settings.hide_companions
@@ -688,7 +714,8 @@ impl App {
                 }),
                 _ => false,
             };
-        self.ops.pending.push(Pending { id, tab, origin, then, ctl: ctl.clone(), provider: provider.clone(), optimistic_removal });
+        let intent = self.tabs.items.iter().find(|t| t.id == tab).and_then(|t| Some(t.view.as_ref()?.intent()));
+        self.ops.pending.push(Pending { id, tab, origin, then, ctl: ctl.clone(), provider: provider.clone(), optimistic_removal, intent });
         if optimistic_removal {
             let sources = match &op {
                 FileOp::Trash(items) | FileOp::Delete(items) => items,
@@ -767,7 +794,8 @@ impl App {
         let paths = match &t.view_loc {
             Location::Wsl { .. } | Location::Admin(_) => items.iter().map(|&i| t.entry_location(i).map(|item| item.path().clone())).collect::<Option<Vec<_>>>().map(|paths| (t.view_loc.provider(), paths)).ok_or(S::UiOpsNamesNotShell.t()),
             _ => self.item_paths(&items).map(|p| (ProviderId::Local, p)),
-        };
+        }
+        .map(|(provider, paths)| (provider, crate::path::outermost(paths)));
         let permanent = permanent || t.view_loc.is_admin();
         match paths {
             Ok((provider, paths)) if permanent => self.delete_or_ask(provider, FileOp::Delete(paths)),
@@ -792,7 +820,7 @@ impl App {
         if items.is_empty() {
             return self.status(S::UiOpsSelectFlatten.t());
         }
-        match self.item_paths(&items) {
+        match self.item_roots(&items) {
             Ok(dirs) => self.start_op(FileOp::Flatten(dirs), Origin::Fresh, Then::Nothing),
             Err(e) => self.status(e),
         }
@@ -890,7 +918,7 @@ impl App {
             return self.status(crate::i18n::S::ErrorsArchiveInside.t());
         }
         if self.archive_view().is_some() {
-            return match (self.item_paths(&items), unpacked_copies()) {
+            return match (self.item_roots(&items), unpacked_copies()) {
                 (Ok(items), Some(dest)) => self.start_op(FileOp::Copy { items, dest }, Origin::Fresh, Then::Clipboard),
                 (Err(e), _) => self.status(e),
                 (_, None) => self.status(S::ErrorsArchiveInside.t()),
@@ -898,12 +926,12 @@ impl App {
         }
         let paths = match cut && self.shell_bin() {
             true => Ok(self.recycled_paths(&items)),
-            false => self.item_paths(&items),
+            false => self.item_roots(&items),
         };
         match paths {
             Ok(paths) => {
                 let t = self.tab();
-                self.ops.cut = t.view.as_ref().filter(|_| cut).map(|v| Cut { dir: t.view_loc.clone(), names: items.iter().map(|&i| v.listing().name(i).to_vec()).collect(), seq: None });
+                self.ops.cut = t.view.as_ref().filter(|_| cut).map(|v| Cut { dir: t.view_loc.clone(), names: items.iter().map(|&i| v.listing().key(i)).collect(), seq: None });
                 self.effects.push(Effect::SetClipboardFiles { paths, cut });
                 self.dirty = true;
             }
@@ -931,12 +959,12 @@ impl App {
         }
     }
 
-    pub(super) fn cut_names(&self) -> Option<&FxHashSet<Vec<u8>>> {
+    pub(super) fn cut_names(&self) -> Option<&FxHashSet<EntryKey>> {
         self.ops.cut.as_ref().filter(|c| c.dir == self.tab().view_loc).map(|c| &c.names)
     }
 
     pub fn is_cut(&self, name: &[u8]) -> bool {
-        self.cut_names().is_some_and(|n| n.contains(name))
+        self.cut_names().is_some_and(|n| n.contains(&EntryKey::root(name.to_vec())))
     }
 
     pub fn copy_selection(&mut self) {
@@ -1026,7 +1054,7 @@ impl App {
         let taken: FxHashSet<Vec<u8>> = match &self.tab().view {
             Some(v) => {
                 let l = v.listing();
-                (0..l.len() as u32).filter(|&i| l.entries[i as usize].attrs & attr::DELETED == 0).map(|i| l.name(i).to_ascii_lowercase()).filter(|n| n.starts_with(&prefix)).collect()
+                (0..l.len() as u32).filter(|&i| l.entries[i as usize].attrs & (attr::DELETED | attr::NESTED) == 0).map(|i| l.name(i).to_ascii_lowercase()).filter(|n| n.starts_with(&prefix)).collect()
             }
             None => FxHashSet::default(),
         };
@@ -1055,7 +1083,7 @@ impl App {
         if items.is_empty() {
             return;
         }
-        match (self.item_paths(&items), self.shell_dir()) {
+        match (self.item_roots(&items), self.shell_dir()) {
             (Ok(items), Ok(dest)) => self.start_op(FileOp::Copy { items, dest }, Origin::Fresh, Then::Select),
             (Err(e), _) | (_, Err(e)) => self.status(e),
         }
@@ -1071,7 +1099,7 @@ impl App {
         let at = order.iter().position(|&id| id == self.tabs.panels.active).unwrap_or(0);
         let target = order[if back { (at + n - 1) % n } else { (at + 1) % n }];
         let dest = self.visit(target, |a| a.shell_dir());
-        match (self.item_paths(&items), dest) {
+        match (self.item_roots(&items), dest) {
             (Ok(items), Ok(dest)) => {
                 let op = if moving { FileOp::Move { items, dest } } else { FileOp::Copy { items, dest } };
                 self.start_op(op, Origin::Fresh, Then::Nothing);
@@ -1090,7 +1118,7 @@ impl App {
         if items.is_empty() {
             return self.status(S::UiOpsSelectNewFolder.t());
         }
-        let (paths, dir) = match (self.item_paths(&items), self.shell_dir()) {
+        let (paths, dir) = match (self.item_roots(&items), self.shell_dir()) {
             (Ok(p), Ok(d)) => (p, d),
             (Err(e), _) | (_, Err(e)) => return self.status(e),
         };
@@ -1306,10 +1334,9 @@ impl App {
             let journal = &a.ops.journal;
             for (origin, label) in [(Origin::Undo, S::UiOpsUndoHistoryUndo), (Origin::Redo, S::UiOpsUndoHistoryRedo)] {
                 menu.separator();
-                for entry in journal.entries(origin).iter().rev() {
+                for (entry, blocked) in journal.entries(origin).iter().zip(journal.all_blockers(origin)).rev() {
                     let operation = entry.label();
                     let label = crate::tr!(label, operation = operation);
-                    let blocked = journal.blockers(origin, entry.id);
                     let command = Cmd::UndoHistory(entry.id, origin, false);
                     if let Some(last) = blocked.first().and_then(|id| journal.entries(origin).iter().find(|e| e.id == *id)) {
                         let operation = last.label();
@@ -1482,6 +1509,7 @@ impl App {
                 self.drop_gone(k, &p.provider, &report);
             }
         }
+        self.settle_nested(&p.provider, &report, now);
         if !matches!(p.then, Then::Clipboard | Then::Drag) {
             self.ops.journal.record(p.origin, p.provider.clone(), &report);
         }
@@ -1492,6 +1520,9 @@ impl App {
                 self.ops.undo_remaining.clear();
             }
         }
+        let sources = report.items.iter().map(|(from, _)| from).filter(|_| changes_source(&report.op));
+        let changed: Vec<&FsPath> = report.items.iter().map(|(_, to)| to).chain(sources).collect();
+        let folders: Vec<(FsPath, &[&FsPath])> = changed.chunk_by(|a, b| a.beside(b)).filter_map(|items| Some((items[0].parent()?, items))).collect();
         self.each_pane(|a, k| {
             let t = &mut a.tabs.items[k];
             if t.view_loc.provider() != p.provider {
@@ -1499,23 +1530,17 @@ impl App {
             }
             let root = t.view_loc.path().clone();
             let Some(v) = &mut t.view else { return };
-            let changes_source = matches!(report.op, FileOp::Move { .. } | FileOp::MoveTo(_) | FileOp::Rename { .. } | FileOp::Trash(_) | FileOp::Delete(_) | FileOp::Restore(_) | FileOp::Flatten(_));
-            let mut stale = smallvec::SmallVec::<[u32; 4]>::new();
-            for path in report.items.iter().flat_map(|(from, to)| std::iter::once(to).chain(changes_source.then_some(from))) {
-                let mut child = path.clone();
-                while let Some(parent) = child.parent() {
-                    if parent.same(&root) {
-                        if let Some(i) = v.find(child.file_name()).filter(|&i| v.listing().entries[i as usize].is_dir() && stale.last() != Some(&i)) {
-                            stale.push(i);
-                        }
-                        break;
-                    }
-                    if !parent.is_inside(&root) {
-                        break;
-                    }
-                    child = parent;
+            let mut stale = Vec::new();
+            for (folder, items) in &folders {
+                if folder.same(&root) {
+                    stale.extend(items.iter().filter_map(|item| v.find(item.file_name())));
+                } else if let Some(child) = child_towards(&root, folder) {
+                    stale.extend(v.find(child.file_name()));
                 }
             }
+            stale.retain(|&i| v.listing().entries[i as usize].is_dir());
+            stale.sort_unstable();
+            stale.dedup();
             v.invalidate_dir_stats_many(stale);
         });
         self.compute_dir_sizes();
@@ -1542,16 +1567,68 @@ impl App {
         }
         let Some(k) = k.filter(|_| p.then != Then::Nothing && !matches!(report.op, FileOp::Trash(_))) else { return };
         let dir = self.tabs.items[k].view_loc.clone();
-        let names: Vec<Vec<u8>> = match &p.then {
-            Then::Reveal(name) => vec![name.clone()],
-            _ => report.items.iter().map(|(_, to)| Location::on(&p.provider, to.clone())).filter(|to| to.parent().is_some_and(|p| same_location(&p, &dir))).map(|to| to.file_name().to_vec()).collect(),
+        let names: Vec<EntryKey> = match &p.then {
+            Then::Reveal(name) => vec![EntryKey::root(name.clone())],
+            _ if dir.provider() != p.provider => Vec::new(),
+            _ => report.items.iter().filter_map(|(_, to)| key_under(dir.path(), to)).filter(|key| !key.is_nested() || self.tabs.items[k].holds_folder(&key.scope)).collect(),
         };
         if !names.is_empty() {
             self.ops.reveal.retain(|r| r.tab != tab);
             let rename = matches!(p.then, Then::Rename | Then::Reveal(_));
-            self.ops.reveal.push(Reveal { tab, dir, names, rename, started: false, until: now + REVEAL_FOR });
+            self.ops.reveal.push(Reveal { tab, dir, names, intent: p.intent, scanned: None, rename, started: false, until: now + REVEAL_FOR });
             self.dirty |= k == self.tabs.cur;
         }
+    }
+
+    fn settle_nested(&mut self, provider: &ProviderId, report: &OpReport, now: Instant) {
+        let removal = matches!(report.op, FileOp::Trash(_) | FileOp::Delete(_));
+        let in_place = matches!(report.op, FileOp::Rename { .. } | FileOp::MoveTo(_));
+        let sources = changes_source(&report.op);
+        self.each_pane(|a, k| {
+            let t = &mut a.tabs.items[k];
+            let Some(v) = t.view.as_ref().filter(|v| v.listing().nested > 0 && v.snap().done && t.view_loc.provider() == *provider) else { return };
+            let root = t.view_loc.path();
+            if library::is_library(root) || root.kind() == PathKind::Computer {
+                if t.loading.is_none() && t.branch_touched(&report.items) {
+                    a.reload(k, now);
+                }
+                return;
+            }
+            let (mut gone, mut names, mut taken) = (Vec::new(), Vec::new(), Vec::new());
+            let mut stale = false;
+            for (from, to) in &report.items {
+                let source = key_under(root, from).filter(|key| sources && key.is_nested());
+                let target = key_under(root, to).filter(|key| !removal && key.is_nested() && t.holds_folder(&key.scope));
+                let renamed = in_place && source.as_ref().zip(target.as_ref()).is_some_and(|(from, to)| from.scope == to.scope);
+                stale |= target.is_some() && !renamed;
+                if let Some(source) = source {
+                    gone.push(source);
+                    names.push(target.as_ref().filter(|_| renamed).map(|to| to.name.clone()));
+                }
+                taken.extend(target.filter(|_| renamed));
+            }
+            stale |= v.locate_live(&taken).iter().any(Option::is_some);
+            let in_view = !stale && t.loading.is_none();
+            let found = v.locate_live(&gone);
+            let (sep, l) = (v.separator(), v.listing());
+            let mut folders = FxHashSet::default();
+            for &i in found.iter().flatten().filter(|&&i| l.entries[i as usize].is_dir()) {
+                let mut path = Vec::new();
+                crate::view::rel_path(l, i, sep, &mut path);
+                folders.insert(path);
+            }
+            let rows: Vec<_> = found.into_iter().zip(names).filter_map(|(i, name)| Some((i?, name.filter(|_| in_view)))).collect();
+            if !folders.is_empty() {
+                t.forget_branches(&folders);
+            }
+            if let Some(v) = t.view.as_mut().filter(|_| !rows.is_empty()) {
+                t.reveal_pending |= v.replace_nested(rows);
+                a.dirty |= k == a.tabs.cur;
+            }
+            if stale && a.tabs.items[k].loading.is_none() {
+                a.reload(k, now);
+            }
+        });
     }
 
     fn drop_gone(&mut self, k: usize, provider: &ProviderId, report: &OpReport) {
@@ -1586,21 +1663,28 @@ impl App {
             return;
         }
         let Some(v) = t.view.as_mut() else { return };
+        if ops.rename.is_some() || r.intent.is_some_and(|intent| intent != v.intent()) {
+            ops.reveal.swap_remove(k);
+            return;
+        }
+        let size = Some((v.snap().gen, v.listing().len()));
+        let searched = std::mem::replace(&mut r.scanned, size) == size;
+        let nested: Vec<EntryKey> = if searched { Vec::new() } else { r.names.iter().filter(|key| key.is_nested()).cloned().collect() };
+        let mut nested = v.locate(&nested).into_iter();
         let mut found = Vec::new();
-        r.names.retain(|n| match v.find(n).filter(|&i| v.is_visible(i)) {
-            Some(i) => {
-                found.push(i);
-                false
-            }
-            None => true,
+        r.names.retain(|key| {
+            let row = if key.is_nested() { nested.next().flatten() } else { v.find(&key.name).filter(|&i| v.is_visible(i)) };
+            found.extend(row);
+            row.is_none()
         });
         let Some(&first) = found.first() else { return };
         if !r.started {
-            v.clear_selection();
+            v.unmark();
+            t.tree.awaited = None;
             r.started = true;
         }
         for &i in &found {
-            v.set_selected(i, true);
+            v.mark(i, true);
         }
         v.focus = Some(first);
         v.anchor = Some(first);

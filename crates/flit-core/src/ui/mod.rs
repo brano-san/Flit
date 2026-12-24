@@ -13,6 +13,7 @@ mod archive;
 mod batch_rename;
 mod columns;
 mod details;
+mod entry;
 mod ops;
 mod ops_extra;
 mod search;
@@ -633,7 +634,7 @@ enum Hit {
     Eject,
     GrantAccess,
     ListingRefresh,
-    DropdownItem(usize),
+    MenuEntry(usize),
     PickerFilter,
     PickerChoice(usize),
     Settings(settings_page::SHit),
@@ -641,6 +642,7 @@ enum Hit {
     QuickToggle,
     PanelSep(usize),
     Bottom(bottom::BottomHit),
+    StatusText,
     SearchField,
     SearchRow(u64),
     NetworkSettings,
@@ -693,6 +695,7 @@ struct Layout {
     hmax: f32,
     status: Rect,
     bar: Vec<(bottom::BottomHit, Rect)>,
+    status_text: Rect,
     bar_pieces: [Rect; 2],
     encoding: Rect,
     branch: Rect,
@@ -995,7 +998,7 @@ impl App {
     }
 
     pub fn shutdown(&mut self) {
-        for t in self.tabs.items.iter_mut().chain(self.tabs.panels.list.iter_mut().flat_map(|p| p.tabs.iter_mut())) {
+        for t in self.tabs.all_mut() {
             t.shutdown(&mut self.effects);
         }
         self.cancel_ops();

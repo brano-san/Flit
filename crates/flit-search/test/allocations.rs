@@ -114,7 +114,7 @@ fn unchanged_index_status_needs_no_volume_copies() {
     for letter in 'C'..='J' {
         index.set_volume(VolumeInfo { id: format!("{letter}:"), label: "Data".into(), file_system: "NTFS".into(), files: 1, state: VolumeState::Ready });
     }
-    let mut session = Session::new(index, 0);
+    let mut session = Session::new(index, || 0);
     let latest = std::sync::atomic::AtomicU64::new(1);
     let mut sent = 0;
     session.tick(&latest, &mut |_| sent += 1);

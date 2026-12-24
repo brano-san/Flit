@@ -1,3 +1,4 @@
+use crate::skip::skip;
 use super::*;
 use crate::dbus::Api;
 use flit_core::provider::{wipe, Password, ProviderEvent, ASK_PASSWORD, ASK_SAVING};
@@ -313,7 +314,7 @@ fn nas() -> Spec {
 
 #[test]
 fn a_password_typed_in_the_form_reaches_gvfs_and_the_share_is_mounted() {
-    let Some(bus) = private_bus() else { return };
+    let Some(bus) = private_bus() else { return skip("dbus-daemon is missing") };
     let (seen, daemon) = fake_gvfs(&bus.address, Script::Password, "s3cret");
     let (prompt, asker) = answering(Box::new(|_| Some((Duration::ZERO, login("s3cret", true)))));
     let outcome = mount(&bus.address, "nas", &nas(), &prompt, Duration::from_secs(10));
@@ -333,7 +334,7 @@ fn a_password_typed_in_the_form_reaches_gvfs_and_the_share_is_mounted() {
 
 #[test]
 fn cancelling_the_password_form_aborts_the_mount_without_an_error() {
-    let Some(bus) = private_bus() else { return };
+    let Some(bus) = private_bus() else { return skip("dbus-daemon is missing") };
     let (seen, daemon) = fake_gvfs(&bus.address, Script::Password, "s3cret");
     let (prompt, asker) = answering(Box::new(|_| Some((Duration::ZERO, MountReply::Cancel))));
     let outcome = mount(&bus.address, "nas", &nas(), &prompt, Duration::from_secs(10));
@@ -346,7 +347,7 @@ fn cancelling_the_password_form_aborts_the_mount_without_an_error() {
 
 #[test]
 fn a_form_dropped_without_an_answer_aborts_and_says_a_login_is_needed() {
-    let Some(bus) = private_bus() else { return };
+    let Some(bus) = private_bus() else { return skip("dbus-daemon is missing") };
     let (seen, daemon) = fake_gvfs(&bus.address, Script::Password, "s3cret");
     let (prompt, asker) = answering(Box::new(|_| None));
     let outcome = mount(&bus.address, "nas", &nas(), &prompt, Duration::from_secs(10));
@@ -359,7 +360,7 @@ fn a_form_dropped_without_an_answer_aborts_and_says_a_login_is_needed() {
 
 #[test]
 fn a_wrong_password_is_reported_as_the_server_error() {
-    let Some(bus) = private_bus() else { return };
+    let Some(bus) = private_bus() else { return skip("dbus-daemon is missing") };
     let (_seen, daemon) = fake_gvfs(&bus.address, Script::Password, "s3cret");
     let (prompt, asker) = answering(Box::new(|_| Some((Duration::ZERO, login("guess", false)))));
     let outcome = mount(&bus.address, "nas", &nas(), &prompt, Duration::from_secs(10));
@@ -371,7 +372,7 @@ fn a_wrong_password_is_reported_as_the_server_error() {
 
 #[test]
 fn the_wait_is_paused_while_the_password_form_is_open() {
-    let Some(bus) = private_bus() else { return };
+    let Some(bus) = private_bus() else { return skip("dbus-daemon is missing") };
     let (_seen, daemon) = fake_gvfs(&bus.address, Script::Password, "s3cret");
     let (prompt, asker) = answering(Box::new(|_| Some((Duration::from_millis(1500), login("s3cret", false)))));
     let outcome = mount(&bus.address, "nas", &nas(), &prompt, Duration::from_millis(600));
@@ -383,7 +384,7 @@ fn the_wait_is_paused_while_the_password_form_is_open() {
 
 #[test]
 fn a_server_that_never_answers_times_out_after_the_wait() {
-    let Some(bus) = private_bus() else { return };
+    let Some(bus) = private_bus() else { return skip("dbus-daemon is missing") };
     let (_seen, daemon) = fake_gvfs(&bus.address, Script::Silent, "");
     let (prompt, asker) = answering(Box::new(|_| panic!("nothing is asked")));
     let started = Instant::now();
@@ -409,7 +410,7 @@ fn without_gvfs_on_the_bus_the_mount_is_left_to_gio() {
 
 #[test]
 fn a_host_key_question_shows_the_choices_and_returns_the_picked_one() {
-    let Some(bus) = private_bus() else { return };
+    let Some(bus) = private_bus() else { return skip("dbus-daemon is missing") };
     let (seen, daemon) = fake_gvfs(&bus.address, Script::Question, "");
     let (prompt, asker) = answering(Box::new(|_| Some((Duration::ZERO, MountReply::Choice(0)))));
     let outcome = mount(&bus.address, "host", &spec("sftp://host/").unwrap(), &prompt, Duration::from_secs(10));
@@ -423,7 +424,7 @@ fn a_host_key_question_shows_the_choices_and_returns_the_picked_one() {
 
 #[test]
 fn gvfs_giving_up_closes_the_open_form() {
-    let Some(bus) = private_bus() else { return };
+    let Some(bus) = private_bus() else { return skip("dbus-daemon is missing") };
     let (seen, daemon) = fake_gvfs(&bus.address, Script::AbortWhileAsking, "");
     let (prompt, asker) = answering(Box::new(|_| Some((Duration::from_secs(4), MountReply::Choice(0)))));
     let outcome = mount(&bus.address, "nas", &nas(), &prompt, Duration::from_secs(10));

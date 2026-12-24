@@ -167,8 +167,26 @@ pub fn set(root: &Root, on: bool, exe: &str) -> Result<bool, PlatformError> {
     if !key_exists(root.hive, &backup)? {
         return Ok(false);
     }
-    restore(root, &plan, &backup)?;
+    let mut ours = Vec::new();
+    for entry in plan {
+        if still_ours(root, &entry, exe)? {
+            ours.push(entry);
+        }
+    }
+    restore(root, &ours, &backup)?;
     Ok(true)
+}
+
+fn still_ours(root: &Root, (key, name, data): &Entry, exe: &str) -> Result<bool, PlatformError> {
+    let command = if key.ends_with(r"\command") { key.clone() } else { format!(r"{key}\open\command") };
+    let command = read_value(root.hive, &root.class(&command), "")?;
+    if command.is_some_and(|(_, d)| !runs(&strings(&d).concat(), exe)) {
+        return Ok(false);
+    }
+    if name.is_empty() && key.ends_with(r"\command") {
+        return Ok(true);
+    }
+    Ok(read_value(root.hive, &root.class(key), name)?.is_none_or(|current| current == (REG_SZ.0, sz(data))))
 }
 
 fn save(root: &Root, plan: &[Entry], backup: &str) -> Result<(), PlatformError> {
@@ -230,11 +248,20 @@ fn prune_backup(root: &Root) {
     }
 }
 
+fn quoted_program(command: &str) -> Option<(&str, &str)> {
+    command.strip_prefix('"')?.split_once('"')
+}
+
+fn is_flit(program: &str) -> bool {
+    program.rsplit(['\\', '/']).next().is_some_and(|file| file.eq_ignore_ascii_case("flit.exe"))
+}
+
+fn runs(command: &str, exe: &str) -> bool {
+    quoted_program(command).is_some_and(|(program, _)| program.eq_ignore_ascii_case(exe) || is_flit(program))
+}
+
 fn launches_flit(command: &str) -> bool {
-    let Some(rest) = command.strip_prefix('"') else { return false };
-    let Some((exe, args)) = rest.split_once('"') else { return false };
-    let file = exe.rsplit(['\\', '/']).next().unwrap_or_default();
-    file.eq_ignore_ascii_case("flit.exe") && args.trim() == "\"%V\""
+    quoted_program(command).is_some_and(|(program, args)| is_flit(program) && args.trim() == "\"%V\"")
 }
 
 fn old_verb_entries() -> Vec<Entry> {

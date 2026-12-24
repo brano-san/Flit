@@ -176,3 +176,19 @@ fn repository_urls_come_from_the_native_link_format() {
     assert_eq!(flit_core::git::dropped_repo_url(&url), Some("https://github.com/owner/repo"));
     assert!(read_drop_url(&url_data(&format!("https://example.org/{}.git", "a".repeat(MAX_REPO_URL)))).is_none());
 }
+
+#[test]
+fn a_cancelled_or_failed_save_leaves_no_partial_file() {
+    let dir = temp("partial");
+    std::fs::create_dir_all(&dir).unwrap();
+    let target = dir.join("saved.bin");
+    let stream = unsafe { windows::Win32::UI::Shell::SHCreateMemStream(Some(b"contents")) }.unwrap();
+    let job = Job::detached(flit_core::provider::Resolve::Skip);
+    job.ctl().cancel();
+    assert!(write_new(&target, |file| pump(&stream, file, &job)).is_err());
+    assert!(!target.exists());
+    std::fs::write(&target, b"foreign").unwrap();
+    assert!(write_new(&target, |file| pump(&stream, file, &Job::detached(flit_core::provider::Resolve::Skip))).is_err());
+    assert_eq!(std::fs::read(&target).unwrap(), b"foreign");
+    std::fs::remove_dir_all(dir).unwrap();
+}

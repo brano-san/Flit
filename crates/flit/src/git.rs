@@ -1,10 +1,11 @@
 use crossbeam_channel::{unbounded, Receiver, Sender};
 use flit_core::git::{self, Commit, GitEvent, GitIndexLock, GitInfo, GitJob, GitOp, GitRequest, GitResult, GithubLogin, LogParser, Stash, SwitchChoice};
-use flit_core::hash::FxHashMap;
+use flit_core::hash::{FxHashMap, FxHashSet};
 use flit_core::i18n::S;
 use flit_core::provider::{OpCtl, TabId};
 use flit_core::FsPath;
 use flit_platform::{PlatformError, Wake};
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, BufRead, BufReader};
@@ -88,11 +89,62 @@ pub fn command(dir: &Path) -> Command {
 }
 
 fn output(dir: &Path, args: &[&str]) -> Result<Output, String> {
-    let out = command(dir).args(args).stdout(Stdio::piped()).stderr(Stdio::piped()).output().map_err(|e| spawn_error(&e))?;
+    finish(command(dir).args(args))
+}
+
+fn finish(command: &mut Command) -> Result<Output, String> {
+    let out = command.stdout(Stdio::piped()).stderr(Stdio::piped()).output().map_err(|e| spawn_error(&e))?;
     if out.status.success() {
         return Ok(out);
     }
     Err(output_error(&String::from_utf8_lossy(&out.stderr)))
+}
+
+fn automatic(dir: &Path) -> Command {
+    let mut c = command(dir);
+    c.env("GIT_NO_LAZY_FETCH", "1").env("GIT_ALLOW_PROTOCOL", "none");
+    c.args(["-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null", "-c", "diff.autoRefreshIndex=false"]);
+    c
+}
+
+fn inert_filters(listing: &str) -> Option<Vec<String>> {
+    let fields: Vec<&str> = listing.split('\0').collect();
+    let mut keys: BTreeMap<&str, (bool, &str)> = BTreeMap::new();
+    for [scope, entry] in fields.as_chunks::<2>().0 {
+        let (key, value) = entry.split_once('\n').unwrap_or((entry, "true"));
+        let (local, trusted) = keys.entry(key).or_default();
+        if matches!(*scope, "system" | "global" | "command") {
+            *trusted = value;
+        } else {
+            *local = true;
+        }
+    }
+    keys.into_iter().filter(|(_, (local, _))| *local).map(|(key, (_, trusted))| (!key.contains('=')).then(|| format!("{key}={trusted}"))).collect()
+}
+
+struct WorktreeReader<'a> {
+    dir: &'a Path,
+    filters: Vec<String>,
+}
+
+impl<'a> WorktreeReader<'a> {
+    fn new(dir: &'a Path) -> Result<Self, String> {
+        let out = automatic(dir).args(["config", "--null", "--show-scope", "--get-regexp", r"^filter\."]).output().map_err(|e| spawn_error(&e))?;
+        let filters = match out.status.code() {
+            Some(0) => std::str::from_utf8(&out.stdout).ok().and_then(inert_filters).ok_or("a filter of this repository cannot be turned off")?,
+            Some(1) => Vec::new(),
+            _ => return Err(output_error(&String::from_utf8_lossy(&out.stderr))),
+        };
+        Ok(Self { dir, filters })
+    }
+
+    fn output(&self, args: &[&str]) -> Result<Vec<u8>, String> {
+        let mut c = automatic(self.dir);
+        for filter in &self.filters {
+            c.args(["-c", filter]);
+        }
+        finish(c.args(args)).map(|out| out.stdout)
+    }
 }
 
 fn output_error(stderr: &str) -> String {
@@ -137,22 +189,23 @@ fn prefix(root: &Path, dir: &Path) -> Vec<u8> {
     p
 }
 
-fn children(dir: &Path) -> usize {
-    std::fs::read_dir(dir).map_or(0, |r| r.filter_map(Result::ok).filter(|e| e.file_name() != ".git").count())
+fn children(dir: &Path) -> Vec<Vec<u8>> {
+    let names = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.file_name());
+    names.filter(|name| name != ".git").map(|name| name.to_string_lossy().into_owned().into_bytes()).collect()
 }
 
 pub fn last_commits(dir: &Path) -> Commits {
     let mut commits = Commits::default();
     let want = children(dir);
-    let Ok(mut child) = command(dir).args(["-c", "core.quotePath=false", "log", LogParser::FORMAT, "--abbrev=7", "--name-only", "-z", "--relative", "--", "."]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else {
+    let Ok(mut child) = automatic(dir).args(["-c", "core.quotePath=false", "log", LogParser::FORMAT, "--no-show-signature", "--abbrev=7", "--name-only", "--no-renames", "-z", "--relative", "--", "."]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else {
         return commits;
     };
-    let started = Instant::now();
+    let mut started = None;
     if let Some(out) = child.stdout.take() {
         let mut parser = LogParser::new();
         for field in BufReader::new(out).split(0).map_while(Result::ok) {
             parser.feed(&field, &mut commits);
-            if commits.len() >= want || started.elapsed() > LOG_BUDGET {
+            if (commits.len() >= want.len() && want.iter().all(|name| commits.contains_key(&name[..]))) || started.get_or_insert_with(Instant::now).elapsed() > LOG_BUDGET {
                 break;
             }
         }
@@ -183,6 +236,7 @@ struct StashCache {
 pub struct Cache {
     commits: Vec<(HeadKey, Commits)>,
     stashes: FxHashMap<PathBuf, StashCache>,
+    unavailable: FxHashSet<PathBuf>,
 }
 
 impl Cache {
@@ -234,29 +288,51 @@ fn sequence(gitdir: &Path) -> Option<git::Sequence> {
     }
 }
 
+struct Worktree<'a> {
+    reader: WorktreeReader<'a>,
+    porcelain: Vec<u8>,
+    scoped: Option<Vec<u8>>,
+}
+
+fn read_worktree<'a>(root: &'a Path, dir: &Path, prefix: &[u8]) -> Result<Worktree<'a>, String> {
+    let args = ["status", "--porcelain=v1", "--branch", "--ahead-behind", "--ignore-submodules=dirty", "-z", "--", "."];
+    let reader = WorktreeReader::new(root)?;
+    let porcelain = reader.output(&args)?;
+    let inside_untracked = !prefix.is_empty() && git::status_entries(&porcelain).any(|(x, _, path)| x == b'?' && path.ends_with(b"/") && prefix.starts_with(path));
+    let scoped = inside_untracked.then(|| WorktreeReader::new(dir)?.output(&args)).transpose()?;
+    Ok(Worktree { reader, porcelain, scoped })
+}
+
 pub fn status(dir: &Path, commits: bool, cache: &mut Cache) -> Option<GitInfo> {
     let (root, gitdir) = discover(dir)?;
     let branch = std::fs::read(gitdir.join("HEAD")).ok().and_then(|h| git::head_branch(&h)).unwrap_or_default();
-    let args = ["status", "--porcelain=v1", "--branch", "--ahead-behind", "-z", "--", "."];
-    let porcelain = output(&root, &args).map(|o| o.stdout).unwrap_or_default();
     let prefix = prefix(&root, dir);
-    let scoped = (!prefix.is_empty() && git::status_entries(&porcelain).any(|(x, _, path)| x == b'?' && path.ends_with(b"/") && prefix.starts_with(path))).then(|| output(dir, &args).map(|o| o.stdout).unwrap_or_default());
+    let Worktree { reader, porcelain, scoped } = match read_worktree(&root, dir, &prefix) {
+        Ok(worktree) => worktree,
+        Err(error) => {
+            if cache.unavailable.insert(root.clone()) {
+                tracing::warn!("cannot read the git status of {}: {error}", root.display());
+            }
+            return Some(GitInfo { root: FsPath::parse(&root.to_string_lossy()), branch, unavailable: true, ..GitInfo::default() });
+        }
+    };
+    cache.unavailable.remove(&root);
     let status = git::parse_status(scoped.as_deref().unwrap_or(&porcelain), &prefix);
     let commits = if commits { cache.commits(dir, &gitdir) } else { Commits::default() };
     let (upstream, ahead, behind) = git::parse_tracking(&porcelain);
     let (insertions, deletions) = if git::status_entries(&porcelain).any(|(x, _, _)| !matches!(x, b'?' | b'!')) {
-        let mut args = vec!["diff", "--shortstat", "--no-ext-diff", "--no-textconv"];
+        let mut args = vec!["diff", "--shortstat", "--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty"];
         if !porcelain.starts_with(b"## No commits yet on ") && !porcelain.starts_with(b"## Initial commit on ") {
             args.extend(["HEAD", "--"]);
         }
-        output(&root, &args).map(|o| git::parse_shortstat(&o.stdout)).unwrap_or_default()
+        reader.output(&args).map(|out| git::parse_shortstat(&out)).unwrap_or_default()
     } else {
         (0, 0)
     };
     let sequence = sequence(&gitdir);
-    let conflicts = if sequence.is_some() { output(&root, &["diff", "--name-only", "--diff-filter=U", "-z"]).map(|o| o.stdout.split(|b| *b == 0).filter(|p| !p.is_empty()).count()).unwrap_or(0) } else { 0 };
+    let conflicts = if sequence.is_some() { reader.output(&["diff", "--name-only", "--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty", "--diff-filter=U", "-z"]).map(|out| out.split(|b| *b == 0).filter(|p| !p.is_empty()).count()).unwrap_or(0) } else { 0 };
     let stashes = cache.stashes(&root, &gitdir);
-    Some(GitInfo { root: FsPath::parse(&root.to_string_lossy()), branch, upstream, ahead, behind, insertions, deletions, status, commits, sequence, conflicts, stashes })
+    Some(GitInfo { root: FsPath::parse(&root.to_string_lossy()), branch, upstream, ahead, behind, insertions, deletions, status, commits, sequence, conflicts, stashes, unavailable: false })
 }
 
 fn stashes(dir: &Path) -> Vec<(Stash, String)> {
@@ -264,7 +340,7 @@ fn stashes(dir: &Path) -> Vec<(Stash, String)> {
 }
 
 fn read_stashes(dir: &Path) -> Result<Vec<(Stash, String)>, String> {
-    let out = output(dir, &["stash", "list", "-z", "--format=%H%x00%gd%x00%gs"])?;
+    let out = finish(automatic(dir).args(["stash", "list", "-z", "--no-show-signature", "--format=%H%x00%gd%x00%gs"]))?;
     let fields: Vec<_> = out.stdout.split(|b| *b == 0).collect();
     Ok(fields
         .as_chunks::<3>()

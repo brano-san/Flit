@@ -49,7 +49,7 @@ fn req(dir: &Dir, name: &str, details: bool) -> PreviewRequest {
     let kind = if p.is_dir() { Kind::Folder } else { preview::kind(p.extension().map_or(b"", |e| e.as_encoded_bytes())) };
     let cancel = GenToken::default();
     cancel.set(7);
-    PreviewRequest { gen: 7, cancel, path, kind, size, details, px: 512 }
+    PreviewRequest { gen: 7, cancel, path, kind, size, details, px: 512, style: Default::default() }
 }
 
 #[test]
@@ -543,7 +543,7 @@ fn every_sample_file_gets_a_preview() {
         let cancel = GenToken::default();
         cancel.set(7);
         let kind = preview::kind_of(path.file_name());
-        let req = PreviewRequest { gen: 7, cancel, path, kind, size, details: false, px: 512 };
+        let req = PreviewRequest { gen: 7, cancel, path, kind, size, details: false, px: 512, style: Default::default() };
         let shown = match load(&mut shell, &req) {
             Some(PreviewData::Doc(d)) => format!("doc mono={} html={} archive={} lines={}", d.mono, d.html.is_some(), d.archive.is_some(), d.paras.len()),
             Some(PreviewData::Json(_)) => "json".into(),
@@ -615,4 +615,15 @@ fn mail_and_notebooks_are_rendered_and_their_source_stays_one_click_away() {
     assert!(matches!(load(&mut Fake, &source), Some(PreviewData::Json(_) | PreviewData::Doc(_))));
     let source = PreviewRequest { kind: Kind::Source, ..req(&dir, "letter.eml", false) };
     assert!(matches!(load(&mut Fake, &source), Some(PreviewData::Doc(d)) if d.text.starts_with("From: a@example.invalid")));
+}
+
+#[test]
+fn files_that_cannot_be_read_get_an_answer_unless_the_request_is_stale() {
+    let dir = temp();
+    for name in ["gone.txt", "gone.md", "gone.rs", "gone.rtf", "gone.eml", "gone.unknown", "gone.json", "gone.html"] {
+        let request = req(&dir, name, false);
+        assert!(matches!(load(&mut Fake, &request), Some(PreviewData::Basic { poster: None, note: Some(Note::Message(_)) })), "{name}");
+        request.cancel.set(8);
+        assert!(load(&mut Fake, &request).is_none(), "{name}");
+    }
 }

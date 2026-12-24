@@ -86,7 +86,7 @@ fn shared() -> Arc<SharedIndex> {
 fn start() -> (MemPipe, std::thread::JoinHandle<Result<(), ProtoError>>) {
     let (client, server) = pair();
     let sh = shared();
-    (client, std::thread::spawn(move || serve(server, sh, 0)))
+    (client, std::thread::spawn(move || serve(server, sh, || 0)))
 }
 
 const SORT: Sort = Sort { key: SortKey::Name, descending: false };
@@ -164,7 +164,7 @@ fn a_client_that_stops_reading_cannot_grow_the_request_queue() {
     let mut c = MemPipe::new(client_rx, to_server);
     let server = MemPipe::new(server_rx, server_tx);
     let sh = shared();
-    let handle = std::thread::spawn(move || serve(server, sh, 0));
+    let handle = std::thread::spawn(move || serve(server, sh, || 0));
     handshake(&mut c, &Hello::new(Protocol::Index, VERSION)).unwrap();
     write_frame(&mut c, &Message::Query { gen: 1, text: "report".into(), conditions: Vec::new(), sort: SORT, paths: Default::default() }).unwrap();
     const FLOOD: usize = 200;
@@ -183,7 +183,7 @@ fn a_broken_reply_stream_releases_the_session_without_another_request() {
     let (mut client, server) = pair();
     let index = shared();
     let held = Arc::downgrade(&index);
-    let task = std::thread::spawn(move || serve(server, index, 0));
+    let task = std::thread::spawn(move || serve(server, index, || 0));
     handshake(&mut client, &Hello::new(Protocol::Index, VERSION)).unwrap();
     client.rx = unbounded().1;
     write_frame(&mut client, &Message::Query { gen: 1, text: "report".into(), conditions: Vec::new(), sort: SORT, paths: Default::default() }).unwrap();
@@ -196,4 +196,29 @@ fn a_broken_reply_stream_releases_the_session_without_another_request() {
     assert_eq!(held.strong_count(), 0);
     drop(client);
     assert!(matches!(result, Err(ProtoError::Io(e)) if e.kind() == io::ErrorKind::BrokenPipe));
+}
+
+#[test]
+fn a_closed_search_keeps_the_connection_and_stops_answering() {
+    let (mut client, server) = pair();
+    let index = shared();
+    let task = std::thread::spawn({
+        let index = index.clone();
+        move || serve(server, index, || 0)
+    });
+    handshake(&mut client, &Hello::new(Protocol::Index, VERSION)).unwrap();
+    client.set_read_timeout(Some(Duration::from_secs(10)));
+    let query = |gen| Message::Query { gen, text: "report".into(), conditions: Vec::new(), sort: SORT, paths: Default::default() };
+    let mut buf = Vec::new();
+    write_frame(&mut client, &query(1)).unwrap();
+    while !matches!(read_frame::<_, Message>(&mut client, &mut buf).unwrap(), Message::Rows { gen: 1, .. }) {}
+    write_frame(&mut client, &Message::Close).unwrap();
+    std::thread::sleep(TICK * 2);
+    index.write().version += 1;
+    std::thread::sleep(Duration::from_millis(1500));
+    write_frame(&mut client, &query(2)).unwrap();
+    assert!(matches!(read_frame::<_, Message>(&mut client, &mut buf).unwrap(), Message::QueryDone { gen: 2, total: 10, version: 2 }), "nothing arrives for the closed query");
+    while !matches!(read_frame::<_, Message>(&mut client, &mut buf).unwrap(), Message::Rows { gen: 2, .. }) {}
+    drop(client);
+    assert!(task.join().unwrap().is_ok());
 }

@@ -9,6 +9,7 @@ export XDG_CONFIG_HOME="$test_root/config"
 fake=$test_root/fake-bin
 export SYSTEMCTL_LOG="$test_root/systemctl.log"
 export RESTORE_LOG="$test_root/restore.log"
+export UNREGISTER_LOG="$test_root/unregister.log"
 mkdir -p "$fake"
 printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "$SYSTEMCTL_LOG"\n' > "$fake/systemctl"
 chmod +x "$fake/systemctl"
@@ -19,6 +20,10 @@ cat > "$stage/bin/flit" <<'EOF'
 if [ "$*" = --restore-file-chooser ]; then
     printf '%s\n' "$*" >> "$RESTORE_LOG"
     exit "${RESTORE_STATUS:-0}"
+fi
+if [ "$*" = --unregister ]; then
+    printf '%s\n' "$*" >> "$UNREGISTER_LOG"
+    exit "${UNREGISTER_STATUS:-0}"
 fi
 printf 'flit fixture\n'
 EOF
@@ -71,8 +76,10 @@ test ! -e "$PREFIX/share/systemd/user/flit-indexd.socket"
 grep -Fx -e "--user disable --now flit-indexd.socket flit-indexd.service" "$test_root/systemctl.log"
 test -f "$PREFIX/share/doc/other.txt"
 mkdir -p "$PREFIX/bin"
-cp -p "$stage/bin/flit" "$PREFIX/bin/flit"
-RESTORE_STATUS=1 sh "$stage/install.sh" --uninstall
+install -m 755 "$stage/bin/flit" "$PREFIX/bin/flit"
+test "$(wc -l < "$UNREGISTER_LOG")" -eq 1
+RESTORE_STATUS=1 UNREGISTER_STATUS=1 sh "$stage/install.sh" --uninstall
+test "$(wc -l < "$UNREGISTER_LOG")" -eq 2
 test ! -e "$PREFIX/bin/flit"
 test "$(wc -l < "$RESTORE_LOG")" -eq 2
 if sh "$stage/install.sh" --unknown; then exit 1; fi

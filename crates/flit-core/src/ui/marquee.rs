@@ -14,6 +14,7 @@ fn overlaps(a: Rect, b: Rect) -> bool {
 
 pub(super) struct Marquee {
     tab: TabId,
+    gen: Option<u64>,
     start: (f32, f32),
     last: (f32, f32),
     toggle: bool,
@@ -26,6 +27,10 @@ impl App {
         self.layout.mode == LayoutMode::Details && self.layout.cols.first().is_some_and(|c| x >= c.right())
     }
 
+    fn shown_gen(&self) -> Option<u64> {
+        self.tab().view.as_ref().map(|v| v.snap().gen)
+    }
+
     pub(super) fn marquee_base(&self) -> Vec<u32> {
         match &self.tab().view {
             Some(v) if self.mods.ctrl || self.mods.shift => v.selected().collect(),
@@ -35,7 +40,7 @@ impl App {
 
     pub(super) fn arm_marquee(&mut self, x: f32, y: f32, toggle: bool, base: Vec<u32>) {
         let start = self.to_content(x, y);
-        self.marquee = Some(Marquee { tab: self.tab().id, start, last: (x, y), toggle, base, active: false });
+        self.marquee = Some(Marquee { tab: self.tab().id, gen: self.shown_gen(), start, last: (x, y), toggle, base, active: false });
     }
 
     pub(super) fn marquee_move(&mut self, x: f32, y: f32) -> bool {
@@ -61,7 +66,7 @@ impl App {
     }
 
     fn update_marquee(&mut self) {
-        if self.marquee.as_ref().is_some_and(|m| m.tab != self.tab().id) {
+        if self.marquee.as_ref().is_some_and(|m| m.tab != self.tab().id || m.gen != self.shown_gen()) {
             self.marquee = None;
             return;
         }

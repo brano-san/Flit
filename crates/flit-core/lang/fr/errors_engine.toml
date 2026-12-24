@@ -45,3 +45,4 @@ admin_unsafe = "Les droits d’administrateur sont disponibles uniquement si Fli
 admin_tool = "{tool} n’est pas un programme système appartenant à root. Flit ne l’exécute donc pas en tant qu’administrateur"
 admin_not_started = "L’agent administrateur n’a pas pu démarrer : {why}"
 admin_unavailable = "Cette commande n’est pas disponible dans un onglet administrateur"
+same_item = "{path} : la source et la destination sont le même élément"

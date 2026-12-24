@@ -86,9 +86,12 @@ impl Tree {
         self.shape += old.is_none_or(|d| d.path != b.dir) as u64;
     }
 
-    fn forget<S: IndexSink>(&mut self, id: u64, sink: &mut S) {
+    fn forget<S: IndexSink>(&mut self, id: u64, seen: &HashSet<u64>, sink: &mut S) {
         let mut stack = vec![id];
         while let Some(id) = stack.pop() {
+            if seen.contains(&id) {
+                continue;
+            }
             sink.remove(id);
             if let Some(d) = self.dirs.remove(&id) {
                 self.shape += 1;
@@ -125,23 +128,21 @@ impl Tree {
                     queue.push(sub);
                 }
             }
-            if let Some(old) = self.dirs.get(&job.id) {
-                stale.extend(old.children.iter().copied());
-            }
-            self.take(batch, &mut seen, sink);
+            self.take(batch, &mut seen, &mut stale, sink);
         }
         while let Some(job) = queue.pop() {
             let batch = read_dir(&job, self.dev, &mut queue, &remote);
-            self.take(batch, &mut seen, sink);
+            self.take(batch, &mut seen, &mut stale, sink);
         }
         for id in stale {
-            if !seen.contains(&id) {
-                self.forget(id, sink);
-            }
+            self.forget(id, &seen, sink);
         }
     }
 
-    fn take<S: IndexSink>(&mut self, batch: Batch, seen: &mut HashSet<u64>, sink: &mut S) {
+    fn take<S: IndexSink>(&mut self, batch: Batch, seen: &mut HashSet<u64>, stale: &mut Vec<u64>, sink: &mut S) {
+        if let Some(old) = self.dirs.get(&batch.parent) {
+            stale.extend(&old.children);
+        }
         let mut start = 0;
         for &(id, end, size, modified, attrs) in &batch.items {
             sink.upsert(&IndexRecord { id, parent: batch.parent, name: &batch.names[start..end], size, modified, attrs });

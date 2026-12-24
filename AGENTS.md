@@ -11,8 +11,9 @@ Flit — нативный файловый менеджер на Rust для Win
 | Общие платформенные службы | `crates/flit-platform`: трейты ОС, локальный и WSL-провайдеры, диспетчеризация операций, обход дерева, запуск индексатора. `crates/flit-archive`: архивы как папки, упаковка и распаковка. |
 | Windows | `crates/flit-platform-windows`: Win32, D3D11 и DirectComposition, DirectWrite, NT API, Shell COM. |
 | Linux | `crates/flit-platform-linux`: файловая система, inotify, корзина, индексатор и WSL-агент. `crates/flit-platform-linux-gui`: Wayland/X11, EGL/GLES, текст, D-Bus и интеграция рабочего стола. |
+| Сведения о файлах | `crates/flit-fileinfo`: метаданные и обложки книг и комиксов, сведения о программах, подписях и сертификатах из недоверенных файлов. |
 | Точки входа | `crates/flit`: CLI, окна, эффекты, рабочие потоки, профиль и клиент поиска. `crates/flit-indexd`: служба индекса. |
-| Утилиты | `tools/flit-gen` генерирует наборы файлов для замеров. `tools/flit-sign` готовит подписи обновлений. |
+| Утилиты | `tools/flit-gen` генерирует наборы файлов для замеров. `tools/flit-sign` готовит подписи обновлений. `tools/xtask` проверяет слои крейтов и палитру. |
 
 `flit-core`, `flit-proto`, `flit-search` и `flit-platform` держите свободными от прямых и транзитивных зависимостей `windows*`. Выбирайте платформенный бэкенд по `cfg` в точке входа. Ядро получает события и выпускает эффекты, а вызовы ОС исполняет приложение через платформу.
 
@@ -27,8 +28,9 @@ Flit — нативный файловый менеджер на Rust для Win
 ## Проверки
 
 - Windows PowerShell — `.\scripts\check.ps1`.
-- Linux — `bash scripts/check.sh`. Графическим тестам, которым нужен дисплей, передайте тестовый Wayland/X11-сеанс.
-- Обе команды проверяют форматирование, Clippy со строгими предупреждениями и тесты рабочей области. Для узкой итерации используйте `cargo test -p flit-core i18n -- --test-threads=2` или `cargo clippy -p <крейт> --all-targets -- -D warnings`. Если для общей машины выданы обёртки сборки, запускайте проверки через них.
+- Linux — `bash scripts/check.sh`. Тесты, которым нужен дисплей или внешняя программа, без них пропускаются. Команда `xvfb-run -a bash scripts/with-test-displays.sh cargo test -p flit-platform-linux-gui` даёт им закрытые дисплеи X11 и Wayland (нужны Xvfb и Weston), а `FLIT_TEST_REQUIRE=1` превращает пропуск в ошибку, как в CI.
+- Обе команды проверяют форматирование, слои крейтов (`xtask`), Clippy со строгими предупреждениями и тесты рабочей области. Для узкой итерации используйте `cargo test -p flit-core i18n -- --test-threads=2` или `cargo clippy -p <крейт> --all-targets -- -D warnings`. Если для общей машины выданы обёртки сборки, запускайте проверки через них.
+- Бюджеты дисковых операций Windows проверяйте отдельно: `cargo test --profile ci -p flit-platform-windows everyday_disk_operations -- --ignored`.
 - [Методика замеров](docs/metrics.md) описывает подготовку данных, графические бэкенды и учёт памяти.
 
 ## Чек-лист задачи

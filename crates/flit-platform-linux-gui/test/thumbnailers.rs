@@ -1,3 +1,4 @@
+use crate::skip::skip;
 use super::*;
 use crate::temp::Temp;
 use std::os::unix::fs::PermissionsExt;
@@ -56,7 +57,8 @@ fn a_thumbnailer_writes_a_png_that_is_read_back_fitted_and_removed() {
     let t = Temp::new("thumbnailer-run");
     let src = t.path().join("photo.heic");
     png(&src, 300, 150);
-    let copy = script(t.path(), "copy", "cp \"$1\" \"$2\"");
+    let written = t.path().join("written");
+    let copy = script(t.path(), "copy", &format!("cp \"$1\" \"$2\" && printf '%s\\n' \"$2\" >> '{}'", written.display()));
     let ok = Thumbnailer { exec: format!("{} %i %o", copy.display()), mimes: vec!["image/heif".into()] };
     for attempt in 0..3 {
         match run(&ok, &src, 100) {
@@ -68,15 +70,15 @@ fn a_thumbnailer_writes_a_png_that_is_read_back_fitted_and_removed() {
             None => panic!("the thumbnailer produced nothing in every attempt"),
         }
     }
-    let leftovers = std::fs::read_dir(std::env::temp_dir()).unwrap().filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().starts_with(&format!("flit-thumb-{}-", std::process::id()))).count();
-    assert_eq!(leftovers, 0, "the output file is removed");
+    let written = std::fs::read_to_string(&written).unwrap();
+    assert!(!written.is_empty() && written.lines().all(|out| !Path::new(out).exists()), "the output file is removed: {written}");
     let fails = script(t.path(), "fails", "cp \"$1\" \"$2\"; exit 1");
     assert!(run(&Thumbnailer { exec: format!("{} %i %o", fails.display()), ..ok }, &src, 100).is_none(), "a failed run shows no picture");
 }
 
 #[test]
 fn the_installed_gdk_pixbuf_thumbnailer_draws_a_bmp() {
-    let Some(program) = crate::shell::on_path(std::ffi::OsStr::new("gdk-pixbuf-thumbnailer")) else { return };
+    let Some(program) = crate::shell::on_path(std::ffi::OsStr::new("gdk-pixbuf-thumbnailer")) else { return skip("gdk-pixbuf-thumbnailer is missing") };
     let t = Temp::new("thumbnailer-bmp");
     let src = t.path().join("p.bmp");
     let (w, h) = (64u32, 32u32);

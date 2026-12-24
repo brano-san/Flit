@@ -3,7 +3,7 @@ use crossbeam_channel::{unbounded, RecvTimeoutError};
 use flit_core::i18n::S;
 use flit_core::{tr_en, FsPath, Meta};
 use flit_platform::PlatformError;
-use flit_platform_linux::{percent_decode, stat_path};
+use flit_platform_linux::stat_path;
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::io::{BufRead, BufReader, Read};
@@ -113,10 +113,9 @@ fn plain(line: &[u8]) -> Vec<u8> {
 pub fn parse_line(line: &[u8]) -> Option<PathBuf> {
     let line = plain(line);
     let line = line.trim_ascii();
-    if let Some(uri) = line.strip_prefix(b"file://") {
-        let uri = uri.split(u8::is_ascii_whitespace).next().unwrap_or_default();
-        let path = percent_decode(uri.strip_prefix(b"localhost").unwrap_or(uri));
-        return path.starts_with(b"/").then(|| PathBuf::from(OsStr::from_bytes(&path)));
+    if line.starts_with(b"file://") {
+        let path = crate::uri::path_of_uri(line.split(u8::is_ascii_whitespace).next()?)?;
+        return Some(PathBuf::from(OsStr::from_bytes(&path)));
     }
     line.starts_with(b"/").then(|| PathBuf::from(OsStr::from_bytes(line)))
 }

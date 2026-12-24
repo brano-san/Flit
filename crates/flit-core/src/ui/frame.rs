@@ -1,3 +1,4 @@
+use super::entry::Entries;
 use super::*;
 
 impl App {
@@ -535,14 +536,24 @@ impl App {
         self.draw_column_move(g, t);
     }
 
-    fn draw_list_notice<B: TextBackend>(&self, g: &mut Gfx<B>, t: &Theme, tab: &Tab, v: &crate::view::DirView, font: FontStyle) {
+    fn empty_notice(&self, tab: &Tab) -> Option<S> {
+        let v = tab.view.as_ref()?;
+        let empty = v.rows().is_empty() && v.groups().is_empty() && v.snap().done && v.snap().gen == tab.gen;
+        empty.then(|| self.empty_text(&tab.view_loc, v.is_filtered()))
+    }
+
+    pub(super) fn list_notice(&self) -> Option<S> {
+        let tab = self.tab();
+        self.empty_notice(tab).filter(|_| self.discovery_warning().is_none() && tab.listing_error().is_none())
+    }
+
+    fn draw_list_notice<B: TextBackend>(&self, g: &mut Gfx<B>, t: &Theme, tab: &Tab, font: FontStyle) {
         let list = self.layout.list;
         if let Some(warning) = self.discovery_warning() {
             self.draw_discovery_warning(g, t, list, warning);
         } else if let Some(e) = tab.listing_error() {
             self.draw_unavailable(g, t, list, e);
-        } else if v.rows().is_empty() && v.groups().is_empty() && v.snap().done && v.snap().gen == tab.gen {
-            let msg = self.empty_text(&tab.view_loc, v.is_filtered());
+        } else if let Some(msg) = self.empty_notice(tab) {
             let y = list.y + self.cs(40.0);
             if matches!(msg, S::UiEmptyNetwork | S::UiEmptyNetworkConnect) {
                 self.draw_network_notice(g, Rect { y, ..list }, msg.t(), font, t.text_dim);
@@ -603,11 +614,12 @@ impl App {
         elided.clear();
         let want_thumbs = self.prefs.thumbnails && icon_px >= self.cs(THUMB_MIN_ICON) && !in_bin && (self.settings.opts.thumbs != options::Thumbs::Local || !self.network_place(&tab.view_loc));
         if let Some(v) = &tab.view {
-            self.draw_list_notice(g, t, tab, v, font);
+            self.draw_list_notice(g, t, tab, font);
             let mut images = ListImages {
                 app: self,
                 tab,
                 listing: v.listing(),
+                entries: Entries::new(v.listing(), &tab.view_loc),
                 shell_dir: tab.view_loc.to_windows(),
                 want_types: tab.view_loc.path().kind() != PathKind::Computer && (mode == LayoutMode::Cards || l.columns.contains(&Column::Type) || v.snap().view.group.field == GroupField::Type),
                 in_library: crate::library::is_library(tab.view_loc.path()),
@@ -660,7 +672,7 @@ impl App {
                 let corner = !mode.rows();
                 let replaces = boxed && !corner;
                 let name = listing.name(i);
-                let faded = e.attrs & attr::HIDDEN != 0 || (self.caps.unix_paths && name.starts_with(b".")) || cut.is_some_and(|c| c.contains(name));
+                let faded = e.attrs & attr::HIDDEN != 0 || (self.caps.unix_paths && name.starts_with(b".")) || cut.is_some_and(|c| c.contains(&listing.key(i)));
                 images.draw(g, t, row, i, p.icon, (!replaces).then_some(if faded { 0x70 } else { 0xFF }));
                 if boxed {
                     let from = g.dl.instances.len();
@@ -680,7 +692,7 @@ impl App {
                     (false, true) => t.text_dim,
                     (false, false) => t.name_ink(e.attrs),
                 };
-                if let Some(st) = tab.git_status(name) {
+                if let Some(st) = tab.git_status(name).filter(|_| listing.is_root(i)) {
                     let ir = p.icon;
                     let d = (ir.h * 0.42).max(self.cs(9.0)).round();
                     let br = Rect::new(ir.right() - d * 0.8, ir.bottom() - d * 0.8, d, d);
@@ -770,6 +782,7 @@ struct ListImages<'a> {
     app: &'a App,
     tab: &'a Tab,
     listing: &'a crate::listing::Listing,
+    entries: Entries<'a>,
     shell_dir: Option<FsPath>,
     want_types: bool,
     in_library: bool,
@@ -790,22 +803,18 @@ impl ListImages<'_> {
         let icon_px = app.layout.icon;
         let name = listing.name(i);
         let e = listing.entries[i as usize];
-        let row_dir = if self.in_library {
-            FsPath::parse_exact(crate::library::folder(listing, i))
-        } else if e.attrs & attr::NESTED != 0 {
-            self.shell_dir.as_ref().map(|d| d.join(listing.folder(i)))
-        } else {
-            None
-        };
+        let row_dir = if self.in_library || !listing.is_root(i) { self.entries.dir(i).and_then(|d| d.to_windows()) } else { None };
         let dir = row_dir.as_ref().or(self.shell_dir.as_ref());
         let dir_key = if self.in_bin { recycle::origin(listing, i) } else { dir.map_or(&b""[..], |d| d.as_bytes()) };
         let (key, kind) = icon_key(name, listing.ext(i), &e, icon_px as u32, dir_key, app.icon_epoch);
         app.file_icons.see(key, kind);
         let thumb = self.thumb_size.filter(|_| !e.is_dir() && has_thumbnail(listing.ext(i))).map(|size| (hash::hash(&("thumb", dir_key, name, e.modified, e.size, size)), size));
         let thumbed = thumb.is_some_and(|(k, _)| alpha.is_some_and(|a| g.thumb(k, ir, a)));
-        if let (Some((k, size)), false, Some(d)) = (thumb, thumbed, dir) {
+        if let (Some((k, size)), false) = (thumb, thumbed) {
             if !app.thumbs.contains_key(&k) && !self.requests.thumbnails.iter().any(|r| r.key == k) {
-                self.requests.thumbnails.push(IconRequest { key: k, kind: IconKind::Thumbnail, path: d.join(name), size, gen: self.tab.gen, row: row as u32 });
+                if let Some(path) = self.tab.entry_windows(i) {
+                    self.requests.thumbnails.push(IconRequest { key: k, kind: IconKind::Thumbnail, path, size, gen: self.tab.gen, row: row as u32 });
+                }
             }
         }
         let Some(alpha) = alpha else { return };
@@ -817,7 +826,7 @@ impl ListImages<'_> {
             let path = match (wanted, self.in_bin) {
                 (false, _) => None,
                 (true, true) => recycle::recycled(listing, i),
-                (true, false) => row_dir.as_ref().map_or_else(|| self.tab.view_loc.join(name).to_windows(), |d| Some(d.join(name))),
+                (true, false) => self.tab.entry_windows(i),
             };
             if let Some(path) = path {
                 self.requests.icons.push(IconRequest { key, kind, path, size: icon_px as u32, gen: self.tab.gen, row: row as u32 });

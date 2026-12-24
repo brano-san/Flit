@@ -1,3 +1,4 @@
+use super::entry::key_under;
 use super::layouts::Parts;
 use super::palette::{Palette, Pick};
 use super::{App, Effect, Route, MAX_OPEN};
@@ -121,7 +122,7 @@ impl App {
                 if defs_changed {
                     let clock = crate::query_attrs::Clock::system(self.utc_offset_min);
                     let tags = self.tags().clone();
-                    for tab in self.tabs.items.iter_mut().chain(self.tabs.panels.list.iter_mut().flat_map(|p| &mut p.tabs)) {
+                    for tab in self.tabs.all_mut() {
                         if tab.filter.as_ref().is_some_and(|f| crate::tags::has_tag_term(f.text())) {
                             tab.refilter_view(clock, &tags.defs);
                         }
@@ -324,15 +325,18 @@ impl App {
             FileOp::Move { .. } | FileOp::Rename { .. } | FileOp::MoveTo(_) | FileOp::Restore(_) | FileOp::Trash(_) | FileOp::Flatten(_) => false,
             _ => return,
         };
+        if copy && !self.tags_enabled() || !self.tags().any() {
+            return;
+        }
         let windows = |p: &FsPath| Location::on(provider, p.clone()).to_windows();
         let pairs: Vec<(FsPath, FsPath)> = r.items.iter().filter_map(|(a, b)| Some((windows(a)?, windows(b)?))).collect();
-        if (!copy || self.tags_enabled()) && self.tags().any() && !pairs.is_empty() {
+        if !pairs.is_empty() {
             self.effects.push(Effect::Tags(TagRequest::Moved { pairs, copy }));
         }
     }
 
     fn drop_tag_bit(&mut self, k: usize) {
-        for v in self.tabs.items.iter_mut().filter_map(|t| t.view.as_mut()) {
+        for v in self.tabs.all_mut().filter_map(|t| t.view.as_mut()) {
             let changes: Vec<(u32, u32)> = v.listing().entries.iter().enumerate().filter(|(_, e)| e.tags != 0).map(|(i, e)| (i as u32, tags::remove_bit(e.tags, k))).collect();
             v.set_tags(&changes);
         }
@@ -344,16 +348,32 @@ impl App {
         }
         let fixes = std::mem::take(&mut self.tag_fixes);
         let (mut open, mut found) = (vec![false; fixes.len()], vec![false; fixes.len()]);
-        for t in &mut self.tabs.items {
+        for t in self.tabs.all_mut() {
+            let expected: Vec<bool> = match &t.view_loc {
+                Location::Local(dir) => fixes.iter().map(|(path, ..)| key_under(dir, path).is_some_and(|key| key.is_nested() && t.expects_folder(&key.scope))).collect(),
+                _ => continue,
+            };
             let (Location::Local(dir), Some(v)) = (&t.view_loc, t.view.as_mut()) else { continue };
             let mut changes = Vec::new();
+            let (mut nested, mut keys) = (Vec::new(), Vec::new());
             for (k, (path, mask, _)) in fixes.iter().enumerate() {
-                if path.parent().is_some_and(|p| p.same(dir)) {
+                let Some(key) = key_under(dir, path) else { continue };
+                if !key.is_nested() {
                     open[k] = true;
-                    if let Some(i) = v.find(path.file_name()) {
+                    if let Some(i) = v.find(&key.name) {
                         changes.push((i, *mask));
                         found[k] = true;
                     }
+                } else if expected[k] {
+                    open[k] = true;
+                    nested.push(k);
+                    keys.push(key);
+                }
+            }
+            for (k, i) in nested.into_iter().zip(v.locate_live(&keys)) {
+                if let Some(i) = i {
+                    changes.push((i, fixes[k].1));
+                    found[k] = true;
                 }
             }
             self.dirty |= !changes.is_empty();

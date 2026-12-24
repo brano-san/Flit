@@ -37,7 +37,7 @@ fn the_bottom_bar_holds_the_filter_counters_order_layout_and_zoom() {
     let order: Vec<f32> = [BottomHit::Folders, BottomHit::Files, BottomHit::Order, BottomHit::Layout, BottomHit::Zoom].iter().map(|&b| bar(&app, b).unwrap().x).collect();
     assert!(order.windows(2).all(|w| w[0] < w[1]), "counters, order, layout and zoom run left to right");
     assert!(app.nav.filter.field.right() < bar(&app, BottomHit::Subfolders).unwrap().x);
-    assert_eq!(app.filter_placeholder(&Bump::new()), "Filter 3 files...");
+    assert_eq!(app.filter_placeholder(&Bump::new()), "Filter 3 items...");
     assert_eq!(app.hit(app.nav.filter.field.x + 30.0, app.nav.filter.field.y + 4.0), Hit::FilterField);
 }
 
@@ -262,4 +262,73 @@ fn other_watch_failures_offer_nothing_to_raise_and_a_cancelled_prompt_leaves_tab
     assert_eq!(app.tab().gen, gen, "a folder that failed for another reason is not reloaded");
     assert!(app.tab().status_text().is_none(), "a window that did not ask shows no message");
     assert!(bar(&app, BottomHit::LiveOff).is_some());
+}
+
+fn at_width(width: u32, sidebar: bool) -> App {
+    let mut app = harness::app(&["a.txt", "b.txt", "c.png"]);
+    if app.nav.sidebar.state.sidebar != sidebar {
+        app.run_action("quick_access.toggle", Instant::now());
+    }
+    app.animations = false;
+    app.on_event(&Event::Resized { width, height: 600 }, Instant::now());
+    harness::frame(&mut app);
+    app
+}
+
+fn message_width(app: &App) -> f32 {
+    let end = [BottomHit::Folders, BottomHit::Files, BottomHit::Order].iter().find_map(|&b| bar(app, b)).map_or(app.layout.status.right() - 6.0, |r| r.x);
+    end - app.layout.bar_pieces[1].x - 10.0
+}
+
+#[test]
+fn an_error_keeps_a_readable_width_in_narrow_windows_and_its_tooltip_has_the_whole_text() {
+    for width in [480, 700] {
+        let mut app = at_width(width, true);
+        let text = "Search is unavailable: the service did not answer in time";
+        app.status_error(text);
+        harness::frame(&mut app);
+        let shown = message_width(&app);
+        let alone = app.layout.bar.iter().all(|(b, _)| matches!(b, BottomHit::Subfolders | BottomHit::Retain));
+        assert!(shown >= 100.0 || alone, "{shown} px at {width}");
+        let r = app.layout.status_text;
+        assert_eq!(app.hit(r.x + 2.0, r.y + 4.0), Hit::StatusText);
+        assert_eq!(app.tip_text(Hit::StatusText).unwrap().line, text);
+        assert!(app.nav.filter.field.w >= super::super::filter::MIN_W.min(app.layout.status.w / 3.0));
+    }
+}
+
+#[test]
+fn undo_after_a_delete_stays_on_a_narrow_bar() {
+    let mut app = at_width(480, true);
+    app.tab_mut().undo = Some((3, Instant::now()));
+    harness::frame(&mut app);
+    let undo = bar(&app, BottomHit::Undo).expect("Undo is offered");
+    assert!(undo.x >= app.layout.bar_pieces[0].right());
+}
+
+#[test]
+fn bottom_bar_items_never_cover_each_other() {
+    for sidebar in [false, true] {
+        for width in (if sidebar { 480 } else { 300 }..=900).step_by(20) {
+            for message in [None, Some("The folder cannot be opened right now")] {
+                let mut app = at_width(width, sidebar);
+                if let Some(m) = message {
+                    app.status_error(m);
+                }
+                harness::frame(&mut app);
+                let mut items: Vec<(f32, f32)> = app.layout.bar.iter().map(|(_, r)| (r.x, r.right())).collect();
+                items.push((app.nav.filter.field.x, app.nav.filter.field.right()));
+                items.sort_by(|a, b| a.0.total_cmp(&b.0));
+                assert!(items.windows(2).all(|w| w[0].1 <= w[1].0), "sidebar {sidebar}, {width} px, {message:?}: {items:?}");
+                assert!(app.layout.bar_pieces[0].right() <= app.layout.bar_pieces[1].x, "sidebar {sidebar}, {width} px, {message:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_filter_shows_no_number_without_a_listing() {
+    let mut app = harness::app(&["a.txt"]);
+    app.go_home_page(false, Instant::now());
+    assert_eq!(app.filter_placeholder(&Bump::new()), "Filter...");
 }

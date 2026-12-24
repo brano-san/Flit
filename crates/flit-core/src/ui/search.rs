@@ -20,6 +20,7 @@ use crate::render::Rect;
 use crate::text::{FontFamily, FontStyle, Gfx, TextBackend};
 use crate::theme::Theme;
 use bumpalo::Bump;
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
@@ -264,7 +265,7 @@ pub(super) struct SearchView {
     similar: bool,
     similar_chips: Vec<(std::ops::Range<usize>, Rect)>,
     facets_open: bool,
-    requery_on_open: bool,
+    reset_on_open: bool,
     summary_stamp: Option<(u64, Option<u64>)>,
     facets: crate::query_attrs::Facets,
     facet_tags: Vec<(String, u64)>,
@@ -332,6 +333,10 @@ impl SearchView {
         self.requested.clear();
         self.started = None;
         self.phase = SearchPhase::Failed(message);
+    }
+
+    fn notice(&self) -> Option<Cow<'_, str>> {
+        (self.phase.finished() && self.total == 0).then(|| self.phase.error().map_or(Cow::Borrowed(S::SearchNoMatch.t()), i18n::localize))
     }
 
     fn grouped(&self) -> bool {
@@ -413,7 +418,7 @@ impl App {
         if self.search.active {
             self.search_query(Instant::now());
         } else {
-            self.search.requery_on_open = true;
+            self.search.reset_on_open = true;
         }
     }
 
@@ -451,9 +456,10 @@ impl App {
             self.search.home = within.clone();
         }
         let s = &mut self.search;
-        let requery = s.gen == 0 || s.within != within || s.requery_on_open;
-        s.within = within;
         let reopening = !s.active;
+        let requery = reopening || s.within != within;
+        let resume = reopening && s.within == within && !s.reset_on_open && s.phase.pageable();
+        s.within = within;
         if reopening {
             s.active = true;
             s.drag = SDrag::None;
@@ -462,15 +468,9 @@ impl App {
             self.marquee = None;
         }
         self.effects.push(Effect::Title(self.search_title()));
-        if reopening && !requery && self.search.phase.pageable() {
-            if self.search.facets_open {
-                self.effects.push(Effect::Search(SearchRequest::Facets { gen: self.search.gen, open: true }));
-            }
-            if self.search.folders_open {
-                self.effects.push(Effect::Search(SearchRequest::Folders { gen: self.search.gen }));
-            }
-        }
-        if requery {
+        if resume {
+            self.resume_query(Instant::now());
+        } else if requery {
             self.search_query(Instant::now());
         }
         self.search.edit.select_all();
@@ -487,10 +487,8 @@ impl App {
     pub fn close_search(&mut self) {
         if self.search.active {
             self.remember_query();
-            if self.search.facets_open {
-                self.effects.push(Effect::Search(SearchRequest::Facets { gen: self.search.gen, open: false }));
-            }
-            self.search.requery_on_open |= self.search.clear_facet_filters();
+            self.effects.push(Effect::Search(SearchRequest::Close));
+            self.search.reset_on_open |= self.search.clear_facet_filters();
             self.search.active = false;
             self.search.edit.primary_id = 0;
             self.search.drag = SDrag::None;
@@ -669,7 +667,8 @@ impl App {
         self.search.within_native = false;
         self.search.result_folder = None;
         self.search.edit.set(text);
-        let fresh = self.search.gen == 0 || self.search.within != within || self.search.requery_on_open;
+        let fresh = !self.search.active || self.search.within != within;
+        self.search.reset_on_open = true;
         self.open_scoped(within);
         if !fresh {
             self.search_query(Instant::now());
@@ -688,7 +687,7 @@ impl App {
             s.sort = SearchSort { key: SearchKey::Folder, descending: false };
         }
         if s.gen > 0 {
-            self.search_query(Instant::now());
+            self.invalidate_search();
         }
     }
 
@@ -868,10 +867,20 @@ impl App {
         }
     }
 
+    fn resume_query(&mut self, now: Instant) {
+        let s = &mut self.search;
+        let (total, scroll, focus, groups) = (s.total, s.scroll, s.focus, std::mem::take(&mut s.groups));
+        let mut rows = std::mem::take(&mut s.stale);
+        rows.extend(s.rows.drain());
+        self.search_query(now);
+        let s = &mut self.search;
+        (s.total, s.scroll, s.focus, s.groups, s.stale) = (total, scroll, focus, groups, rows);
+    }
+
     fn search_query(&mut self, now: Instant) {
         let scope = self.search_scope();
         let s = &mut self.search;
-        s.requery_on_open = false;
+        s.reset_on_open = false;
         s.summary_stamp = None;
         s.gen += 1;
         s.total = 0;

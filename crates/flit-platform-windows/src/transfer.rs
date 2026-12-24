@@ -238,8 +238,17 @@ unsafe fn copy_items(pidls: &[Vec<u8>], dest: &FsPath, moving: bool, job: &Job) 
     }
 }
 
-fn pump(stream: &IStream, target: &Path, job: &Job) -> Result<(), PlatformError> {
+fn write_new(target: &Path, write: impl FnOnce(&mut std::fs::File) -> Result<(), PlatformError>) -> Result<(), PlatformError> {
     let mut file = std::fs::File::create_new(target).map_err(io)?;
+    let written = write(&mut file);
+    drop(file);
+    if written.is_err() {
+        let _ = std::fs::remove_file(target);
+    }
+    written
+}
+
+fn pump(stream: &IStream, file: &mut std::fs::File, job: &Job) -> Result<(), PlatformError> {
     let mut buf = vec![0u8; CHUNK];
     loop {
         if job.cancelled() {
@@ -260,8 +269,12 @@ fn pump(stream: &IStream, target: &Path, job: &Job) -> Result<(), PlatformError>
 unsafe fn store(source: &IStorage, path: &FsPath) -> Result<(), PlatformError> {
     let wide = path.to_wide(false);
     let target = StgCreateDocfile(PCWSTR(wide.as_ptr()), STGM_FAILIFTHERE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, None).map_err(err)?;
-    source.CopyTo(None, None, &target).map_err(err)?;
-    target.Commit(STGC_DEFAULT.0 as u32).map_err(err)
+    let stored = source.CopyTo(None, None, &target).and_then(|()| target.Commit(STGC_DEFAULT.0 as u32)).map_err(err);
+    drop(target);
+    if stored.is_err() {
+        let _ = std::fs::remove_file(std_path(path));
+    }
+    stored
 }
 
 unsafe fn save(data: &IDataObject, index: usize, d: &Described, path: &FsPath, job: &Job) -> Result<(), PlatformError> {
@@ -280,7 +293,7 @@ unsafe fn save(data: &IDataObject, index: usize, d: &Described, path: &FsPath, j
                     b.truncate(n);
                 }
                 if job.pace_copy(b.len() as u64) {
-                    std::fs::File::create_new(&target).and_then(|mut f| f.write_all(&b)).map_err(io)
+                    write_new(&target, |file| file.write_all(&b).map_err(io))
                 } else {
                     Err(PlatformError::cancelled(-1, S::ErrorsEngineCancelled.en()))
                 }
@@ -288,7 +301,7 @@ unsafe fn save(data: &IDataObject, index: usize, d: &Described, path: &FsPath, j
             None => Err(nothing()),
         },
         t if t == TYMED_ISTREAM.0 as u32 => match medium.u.pstm.as_ref() {
-            Some(stream) => pump(stream, &target, job),
+            Some(stream) => write_new(&target, |file| pump(stream, file, job)),
             None => Err(nothing()),
         },
         t if t == TYMED_ISTORAGE.0 as u32 => match medium.u.pstg.as_ref() {

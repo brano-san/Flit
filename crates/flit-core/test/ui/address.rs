@@ -133,7 +133,7 @@ fn a_file_location_shows_its_folder_with_the_file_selected() {
     let mut app = app_at(r"C:\x\f.txt");
     deliver(&mut app, &[], Some(FsErrorKind::NotADirectory));
     assert_eq!(app.tab().location(), &loc(r"C:\x"));
-    assert_eq!(app.tab().loading.as_ref().and_then(|l| l.select.clone()), Some(b"f.txt".to_vec()));
+    assert_eq!(app.tab().loading.as_ref().and_then(|l| l.select.clone()), Some(crate::listing::EntryKey::root(b"f.txt".to_vec())));
     assert!(!app.drain_effects().any(|e| matches!(e, Effect::Provider { req: ProviderRequest::Open { .. } | ProviderRequest::Launch { .. }, .. })));
 }
 
@@ -780,4 +780,40 @@ fn continue_is_offered_only_for_a_denied_folder_on_this_computer() {
     drive.caps.unix_paths = true;
     deliver(&mut drive, &[], Some(FsErrorKind::AccessDenied));
     assert_eq!(drive.grant_rect(), None);
+}
+
+fn listed(app: &App) -> Vec<(String, Vec<std::ops::Range<usize>>, bool)> {
+    let g = go(app);
+    let row = |l: &GoLine| if let GoLine::Row(k, marks) = l { Some((g.rows[*k].label.clone(), marks.clone(), matches!(g.rows[*k].kind, GoKind::Entry { .. }))) } else { None };
+    g.lines.iter().filter_map(row).collect()
+}
+
+#[test]
+fn typing_an_address_letter_by_letter_lists_what_opening_it_at_once_does() {
+    let names: Vec<String> = (0..4500).map(|k| if k % 3 == 0 { format!("IMG {k:04}.jpg") } else { format!("Report {k:04} im.pdf") }).collect();
+    let full: Vec<(&str, bool)> = names.iter().map(|n| (n.as_str(), false)).chain([("images", true), ("Imagination", true), ("пример im", false)]).collect();
+    let fewer: Vec<(&str, bool)> = full.iter().copied().filter(|(n, _)| !n.starts_with("IMG 00")).collect();
+    let typed = Arc::new(Mutex::new(vec![r"C:\x\images\deep".to_owned(), r"C:\x\img 0003.jpg".into(), r"D:\im".into()]));
+    let window = |items: &[(&str, bool)]| {
+        let mut app = app_at(r"C:\x");
+        deliver(&mut app, items, None);
+        app.share_typed(typed.clone());
+        app
+    };
+    let mut app = window(&full);
+    key(&mut app, Key::Char('L'), CTRL);
+    let folder = [r"C:\x\", r"C:\x\i", r"C:\x\im", r"C:\x\img", r"C:\x\img 3", r"C:\x\img", r"C:\x\g", r"C:\x\", r"C:\x\i", r"C:\x", r"C:\x\im", r"c:\x\ima", "im", r"C:\x\imag"];
+    for (step, text) in folder.iter().chain(&folder).enumerate() {
+        let items = if step < folder.len() { &full } else { &fewer };
+        if step == folder.len() {
+            let i = app.tab_mut().view.as_mut().unwrap().find(b"images").unwrap();
+            app.tab_mut().view.as_mut().unwrap().set_dir_stats(i, Default::default());
+            deliver(&mut app, &fewer, None);
+        }
+        set_field(&mut app, text);
+        let mut once = window(items);
+        type_address(&mut once, text);
+        assert_eq!(listed(&app), listed(&once), "step {step}: {text}");
+        assert_eq!(go(&app).count, go(&once).count);
+    }
 }

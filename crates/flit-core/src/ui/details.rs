@@ -7,7 +7,7 @@ use super::menu::ColumnCmd;
 use crate::fmt as format;
 use crate::i18n::S;
 use crate::input::{CursorIcon, MouseButton};
-use crate::listing::{attr, FsError, FsErrorKind, Listing};
+use crate::listing::{attr, EntryKey, FsError, FsErrorKind, Listing};
 use crate::location::Location;
 use crate::path::PathKind;
 use crate::name;
@@ -613,10 +613,10 @@ impl App {
     }
 
     pub(super) fn load_tab(&mut self, k: usize, select: Option<Vec<u8>>, now: Instant) {
-        self.load_tab_restored(k, select, None, now);
+        self.load_tab_restored(k, select.map(EntryKey::root), None, now);
     }
 
-    pub(super) fn load_tab_restored(&mut self, k: usize, select: Option<Vec<u8>>, restore: Option<crate::nav::Restore>, now: Instant) {
+    pub(super) fn load_tab_restored(&mut self, k: usize, select: Option<EntryKey>, restore: Option<crate::nav::Restore>, now: Instant) {
         let gen = self.gen();
         let arriving = self.tabs.items[k].view_loc != *self.tabs.items[k].location();
         let fresh = arriving || self.tabs.items[k].view.is_none();
@@ -946,9 +946,11 @@ impl App {
     pub(super) fn toggle_streams(&mut self, now: Instant) {
         self.toggle_pref(|p| &mut p.show_streams);
         if self.prefs.show_streams {
-            for k in 0..self.tabs.items.len() {
-                self.reload(k, now);
-            }
+            self.each_pane(|a, k| {
+                if a.tabs.items[k].gen != 0 {
+                    a.reload(k, now);
+                }
+            });
         }
     }
 
@@ -1106,9 +1108,15 @@ impl App {
             Column::Created => format::datetime_in(&mut s, e.created, self.utc_offset_min, &self.style),
             Column::Origin => s.push_str(&name::display(recycle::origin(l, i))),
             Column::Tag => self.tag_text(&mut s, e.tags),
-            Column::GitStatus | Column::GitMessage | Column::GitAuthor | Column::GitDate | Column::GitHash => self.git_text(&mut s, l.name(i), col),
+            Column::GitStatus | Column::GitMessage | Column::GitAuthor | Column::GitDate | Column::GitHash => {
+                if l.is_root(i) {
+                    self.git_text(&mut s, l.name(i), col)
+                }
+            }
             Column::ImageSize | Column::Duration | Column::Artist | Column::Version | Column::DateTaken | Column::CameraModel | Column::Album | Column::Title | Column::Authors | Column::Company | Column::Rating | Column::Comment | Column::PortableTags => {
-                self.shell_prop_text(&mut s, l.name(i), col)
+                if l.is_root(i) {
+                    self.shell_prop_text(&mut s, l.name(i), col)
+                }
             }
             Column::Type => return self.type_text(arena, l, i),
             Column::Size => {

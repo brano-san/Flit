@@ -183,3 +183,43 @@ fn background_mode_starts_flit_at_sign_in_without_a_window_and_undo_restores_the
     assert!(desktop.lines().any(|l| l == r#"Exec="/opt/flit/flit" --background"#));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn undoing_everything_releases_the_default_manager_even_when_the_journal_fails() {
+    use flit_platform::PlatformError;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static RELEASED: AtomicUsize = AtomicUsize::new(0);
+    fn release(on: bool) -> Result<(), PlatformError> {
+        assert!(!on);
+        RELEASED.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+    let done = undo_all(Ok(()), release);
+    assert!(done.result.is_ok() && done.manager_released);
+    let failed = undo_all(Err(io::Error::other("journal")), release);
+    assert!(failed.manager_released);
+    assert_eq!(failed.result.unwrap_err().to_string(), "journal");
+    assert_eq!(RELEASED.load(Ordering::Relaxed), 2);
+    let kept = undo_all(Ok(()), |_| Err(PlatformError::new(5, "denied")));
+    assert!(!kept.manager_released && kept.result.unwrap_err().to_string().contains("denied"));
+}
+
+#[test]
+fn unregistering_turns_the_default_manager_setting_off_and_keeps_the_rest() {
+    let dir = std::env::temp_dir().join(format!("flit-unregister-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let file = dir.join("settings.json");
+    turn_off_default_manager(&file).unwrap();
+    assert!(!file.exists());
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(&file, r#"{"schema": 1, "advanced.default_manager": true, "from.the.future": [1, 2]}"#).unwrap();
+    turn_off_default_manager(&file).unwrap();
+    let read = || serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(read(), serde_json::json!({"schema": 1, "advanced.default_manager": false, "from.the.future": [1, 2]}));
+    for untouched in ["{ broken", r#"{"schema": 9999, "advanced.default_manager": true}"#] {
+        std::fs::write(&file, untouched).unwrap();
+        turn_off_default_manager(&file).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), untouched);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

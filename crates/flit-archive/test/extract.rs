@@ -10,8 +10,8 @@ fn out_of_range_unix_timestamps_are_reported_as_unknown() {
 #[test]
 fn extraction_rejects_an_unrepresentable_total_before_accessing_the_destination() {
     let path = FsPath::parse("/data.zip").unwrap();
-    let items = [u64::MAX, 1].into_iter().enumerate().map(|(ordinal, size)| Item { path: ordinal.to_string(), key: ordinal.to_string(), size, modified: 0, dir: false, mode: None, ordinal, stored_name: Vec::new() }).collect();
-    let index = Index { format: Format::Zip, by_parent: Default::default(), items, rejected: Vec::new(), declared: true, entries: 2, packed: 100, unpacked: u64::MAX, sevenz: None, links: Vec::new(), legacy: None };
+    let items = [u64::MAX, 1].into_iter().enumerate().map(|(ordinal, size)| Item { path: ordinal.to_string(), key: ordinal.to_string(), size, modified: 0, dir: false, mode: None, ordinal }).collect();
+    let index = Index { format: Format::Zip, by_parent: Default::default(), items, rejected: Vec::new(), declared: true, entries: 2, packed: 100, unpacked: u64::MAX, sevenz: None, links: Vec::new(), shadowed: false, legacy: None };
     let plan = Plan { archive: &path, index: &index, steps: vec![(0, "0".into()), (1, "1".into())], target: path.clone() };
     let env = Env { utc_offset: 0, free_space: &|_| panic!("unexpected disk access") };
     assert!(check(&plan, &env).is_err());
@@ -20,7 +20,7 @@ fn extraction_rejects_an_unrepresentable_total_before_accessing_the_destination(
 #[test]
 fn selection_preserves_overlapping_requests_and_the_first_error() {
     let archive = FsPath::parse("/folder.zip/data.zip").unwrap();
-    let members = ["Top/sub/A", "Top/sub/a", "Top/sub2/b"].into_iter().enumerate().map(|(ordinal, path)| Item { path: path.into(), key: fold(path), dir: false, size: 1, modified: 0, mode: None, ordinal, stored_name: Vec::new() }).collect::<Vec<_>>();
+    let members = ["Top/sub/A", "Top/sub/a", "Top/sub2/b"].into_iter().enumerate().map(|(ordinal, path)| Item { path: path.into(), key: fold(path), dir: false, size: 1, modified: 0, mode: None, ordinal }).collect::<Vec<_>>();
     let top = archive.join(b"top");
     let sub = top.join(b"SUB");
     let items = [sub.clone(), top.clone(), sub.join(b"a"), sub.clone()];

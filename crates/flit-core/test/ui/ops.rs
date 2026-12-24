@@ -1360,7 +1360,7 @@ fn f2_with_several_items_selected_renames_them_all_with_numbers() {
     assert_eq!(op, FileOp::MoveTo(pairs.iter().map(|&(a, b)| (p(a), p(b))).collect()));
     done(&mut app, id, op, &pairs);
     key(&mut app, Key::Char('Z'), CTRL);
-    assert_eq!(op_list(&mut app), [FileOp::MoveTo(pairs.iter().map(|&(a, b)| (p(b), p(a))).collect())], "one undo step brings all names back");
+    assert_eq!(op_list(&mut app), [FileOp::MoveTo(pairs.iter().rev().map(|&(a, b)| (p(b), p(a))).collect())], "one undo step brings all names back");
 }
 
 #[test]
@@ -1742,7 +1742,7 @@ fn a_new_folder_with_the_selection_takes_the_items_and_is_renamed() {
     assert_eq!(app.undo_depth(), (2, 0));
     key(&mut app, Key::Escape, NO);
     key(&mut app, Key::Char('Z'), CTRL);
-    assert_eq!(op_list(&mut app), [FileOp::MoveTo(vec![(p(r"C:\x\New folder (2)\a.txt"), p(r"C:\x\a.txt")), (p(r"C:\x\New folder (2)\b.txt"), p(r"C:\x\b.txt"))])]);
+    assert_eq!(op_list(&mut app), [FileOp::MoveTo(vec![(p(r"C:\x\New folder (2)\b.txt"), p(r"C:\x\b.txt")), (p(r"C:\x\New folder (2)\a.txt"), p(r"C:\x\a.txt"))])]);
 }
 
 #[test]
@@ -3065,4 +3065,154 @@ fn optimistic_removal_matches_the_first_name_with_the_directories_case_rules() {
     assert!(selected_directory(&p("/x"), &listing, &[p("/x/foo")]));
     assert!(!selected_directory(&p("/x"), &listing, &[p("/x/Foo"), p("/X/foo")]));
     assert!(!selected_directory(&p(r"C:\x"), &listing, &[p(r"C:\x\foo")]));
+}
+
+fn draw(app: &mut App) {
+    app.frame(&mut Gfx::new(Mono, 1024), t0());
+}
+
+const TRIO: [(&str, bool); 3] = [("a.txt", false), ("b.txt", false), ("c.txt", false)];
+
+#[test]
+fn a_late_result_does_not_take_the_selection_from_a_newer_choice() {
+    let mut app = app_at(r"C:\x");
+    deliver(&mut app, &TRIO);
+    select(&mut app, &["a.txt"]);
+    key(&mut app, Key::F(2), NO);
+    typed(&mut app, "q");
+    key(&mut app, Key::Enter, NO);
+    let (id, op) = ops(&mut app).remove(0);
+    draw(&mut app);
+    select(&mut app, &["c.txt"]);
+    done(&mut app, id, op, &[(r"C:\x\a.txt", r"C:\x\q.txt")]);
+    change(&mut app, ChangeKind::Removed, "a.txt", false);
+    change(&mut app, ChangeKind::Added, "q.txt", false);
+    assert_eq!(selected(&app), ["c.txt"]);
+}
+
+#[test]
+fn a_finished_rename_leaves_the_editor_of_the_next_item_alone() {
+    let mut app = app_at(r"C:\x");
+    deliver(&mut app, &TRIO);
+    select(&mut app, &["a.txt"]);
+    key(&mut app, Key::F(2), NO);
+    typed(&mut app, "q");
+    key(&mut app, Key::Tab, NO);
+    let (id, op) = ops(&mut app).remove(0);
+    draw(&mut app);
+    done(&mut app, id, op, &[(r"C:\x\a.txt", r"C:\x\q.txt")]);
+    change(&mut app, ChangeKind::Removed, "a.txt", false);
+    change(&mut app, ChangeKind::Added, "q.txt", false);
+    assert_eq!(app.rename_text(), Some("b.txt"));
+    assert_eq!(selected(&app), ["b.txt"]);
+}
+
+#[test]
+fn a_folder_created_while_another_item_is_renamed_does_not_replace_the_typed_text() {
+    let mut app = app_at(r"C:\x");
+    deliver(&mut app, &TRIO[..2]);
+    app.new_folder();
+    let (id, op) = ops(&mut app).remove(0);
+    select(&mut app, &["b.txt"]);
+    key(&mut app, Key::F(2), NO);
+    typed(&mut app, "typed");
+    let text = app.rename_text().map(str::to_owned);
+    done(&mut app, id, op, &[(r"C:\x\New folder", r"C:\x\New folder")]);
+    change(&mut app, ChangeKind::Added, "New folder", true);
+    assert_eq!(app.rename_text().map(str::to_owned), text);
+    assert_eq!(selected(&app), ["b.txt"]);
+}
+
+#[test]
+fn a_band_selection_ends_when_the_listing_is_replaced() {
+    let mut app = app_at(r"C:\x");
+    deliver(&mut app, &TRIO);
+    draw(&mut app);
+    select(&mut app, &["c.txt"]);
+    let l = app.layout.list;
+    press(&mut app, (l.x + l.w - 40.0, l.bottom() - 20.0), MouseButton::Left, CTRL);
+    app.on_event(&Event::MouseMove { x: l.x + l.w - 60.0, y: l.bottom() - 60.0 }, t0());
+    app.reload(0, t0());
+    deliver(&mut app, &[("c.txt", false), ("b.txt", false), ("a.txt", false)]);
+    app.on_event(&Event::MouseMove { x: l.x + l.w - 70.0, y: l.bottom() - 70.0 }, t0());
+    assert_eq!(selected(&app), ["c.txt"]);
+}
+
+#[test]
+fn a_release_over_another_file_that_took_the_row_does_nothing() {
+    let mut app = app_at(r"C:\x");
+    deliver(&mut app, &TRIO);
+    draw(&mut app);
+    select(&mut app, &["a.txt", "b.txt"]);
+    let at = row_xy(&app, 0);
+    press(&mut app, at, MouseButton::Left, NO);
+    change(&mut app, ChangeKind::Added, "0.txt", false);
+    release(&mut app, at, MouseButton::Left);
+    assert_eq!(selected(&app), ["a.txt", "b.txt"]);
+}
+
+#[test]
+fn typed_names_and_batch_names_follow_the_same_windows_rules() {
+    for name in ["COM0", "COM1", "com¹.txt", "LPT³", "CON", "nul.log", "CONSOLE", "a<b", "tab\tx", "report.txt", "COM¼"] {
+        let batch = crate::limits::bad_name(name.as_bytes()).is_none();
+        assert_eq!(validate_name(name, true).is_ok(), batch, "{name:?}");
+    }
+    assert!(crate::limits::bad_name("COM¹".as_bytes()).is_some());
+    let share = drive_fs("/mnt/nas", "smb2");
+    assert!(windows_names(&p("/mnt/nas/x"), &[share]));
+}
+
+#[test]
+fn a_finished_operation_forgets_folder_sizes_on_the_way_to_every_changed_path_in_every_tab() {
+    let mut app = app_at(r"C:\x");
+    let list = [("deep", true), ("made", true), ("other", true), ("Sub", true), ("sub.txt", false)];
+    deliver(&mut app, &list);
+    assert!(app.run_action("tab.duplicate", t0()));
+    deliver(&mut app, &list);
+    assert!(app.run_action("tab.duplicate", t0()));
+    app.navigate(Location::parse(r"C:\y").unwrap(), t0());
+    deliver(&mut app, &list);
+    let known = |app: &App| -> Vec<Vec<String>> {
+        let sized = |t: &crate::ui::Tab| {
+            let l = t.view.as_ref().unwrap().listing();
+            (0..l.len() as u32).filter(|&i| l.entries[i as usize].is_dir() && l.entries[i as usize].attrs & attr::SIZE_KNOWN != 0).map(|i| String::from_utf8(l.name(i).to_vec()).unwrap()).collect()
+        };
+        app.tabs.items.iter().map(sized).collect()
+    };
+    let all = ["deep", "made", "other", "Sub"].map(String::from).to_vec();
+    let without = |gone: &[&str]| all.iter().filter(|n| !gone.contains(&n.as_str())).cloned().collect::<Vec<_>>();
+    let moved = [(r"C:\x\sub\1\a.txt", r"D:\z\a.txt"), (r"c:\X\Sub\1\b.txt", r"D:\z\b.txt"), (r"C:\x\deep\1\2\c.txt", r"C:\x\made")];
+    let source = |copy: bool| if copy { FileOp::Copy { items: Vec::new(), dest: p(r"D:\z") } } else { FileOp::Move { items: Vec::new(), dest: p(r"D:\z") } };
+    for (copy, gone) in [(false, vec!["Sub", "deep", "made"]), (true, vec!["made"])] {
+        for t in &mut app.tabs.items {
+            let v = t.view.as_mut().unwrap();
+            for name in &all {
+                let i = v.find(name.as_bytes()).unwrap();
+                v.set_dir_stats(i, crate::listing::DirStats { size: 5, files: 1, ..Default::default() });
+            }
+        }
+        assert_eq!(known(&app), [all.clone(), all.clone(), all.clone()]);
+        app.select_tab(0);
+        let tab = app.tab().id;
+        app.start_op_with_ctl(ProviderId::Local, tab, source(copy), Origin::Fresh, Then::Nothing, OpCtl::default());
+        let id = ops(&mut app)[0].0;
+        done(&mut app, id, source(copy), &moved);
+        let exact = without(&gone);
+        assert_eq!(known(&app), [exact.clone(), exact, all.clone()], "copy {copy}");
+    }
+}
+
+#[test]
+fn a_drag_stays_home_only_when_every_path_is_from_the_folder() {
+    use drop_effect::*;
+    let mut app = app_at(r"C:\x");
+    deliver(&mut app, &[("sub", true), ("a.txt", false)]);
+    let (x, y) = (300.0, app.layout.list.y + 200.0);
+    for (paths, left, right) in [(vec![r"C:\x\a", r"C:\x\b", r"c:\X\c"], NONE, COPY), (vec![r"C:\x\a", r"C:\y\b"], MOVE, MOVE), (vec![r"C:\x\a", r"C:\x\sub\b", r"C:\x\c"], MOVE, MOVE), (vec![r"C:\y\a", r"C:\y\b"], MOVE, MOVE), (vec![r"C:\"], NONE, NONE)] {
+        for (right_button, effect) in [(false, left), (true, right)] {
+            let paths = paths.iter().map(|s| p(s)).collect();
+            assert_eq!(app.drag(&DragEvent::Enter { paths, x, y, mods: NO, allowed: COPY | MOVE, right: right_button }, t0()), effect, "right {right_button}");
+            app.drag(&DragEvent::Leave, t0());
+        }
+    }
 }

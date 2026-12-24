@@ -71,3 +71,29 @@ fn startup_moves_non_unicode_paths_and_servers_without_copying_their_bytes() {
     assert_eq!(initial.paths[0].as_ptr(), pointers.0);
     assert_eq!(queued[0].paths[0].as_ptr(), pointers.1);
 }
+
+#[test]
+fn a_link_received_without_windows_opens_an_ordinary_window_and_stays_queued() {
+    let folder = Open::location(&Location::parse("/tmp").unwrap(), OpenTarget::NewWindow);
+    let link = Open { paths: vec![b"flit:folder?path=tmp".to_vec()], ..Default::default() };
+    let mut queued = vec![folder.clone(), link.clone()];
+    assert_eq!(super::super::take_idle_open(&mut queued), folder);
+    assert_eq!(super::super::take_idle_open(&mut queued), Open::default());
+    assert_eq!(queued, [link]);
+}
+
+#[test]
+fn a_load_error_says_which_changes_are_lost_and_settings_come_first() {
+    assert_eq!(load_error(None, None), None);
+    assert!(load_error(None, Some("denied".into())).unwrap().contains("denied"));
+    let both = load_error(Some("settings".into()), Some("state".into())).unwrap();
+    assert!(both.contains("settings") && !both.contains("state"), "{both}");
+}
+
+#[test]
+fn an_update_restarts_only_when_no_window_has_running_file_operations() {
+    use super::super::preferences::restart_ready;
+    assert!(restart_ready([].into_iter()));
+    assert!(restart_ready([0, 0].into_iter()));
+    assert!(!restart_ready([0, 2].into_iter()));
+}

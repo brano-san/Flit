@@ -114,3 +114,76 @@ fn published_counts_follow_overlapping_masks_and_tag_removal() {
     assert_eq!(before.count(31), 3);
     assert_eq!(bits(u32::MAX).collect::<Vec<_>>(), (0..MAX_TAGS).collect::<Vec<_>>());
 }
+
+#[test]
+fn moves_out_of_a_drive_root_keep_the_rest_of_the_path() {
+    assert_eq!(moved_path(&p(r"c:\a\b.txt"), &p(r"c:\"), &p(r"d:\x")), Some(p(r"d:\x\a\b.txt")));
+    assert_eq!(moved_path(&p(r"c:\a\b.txt"), &p(r"c:\a"), &p(r"d:\")), Some(p(r"d:\b.txt")));
+    assert_eq!(moved_path(&p(r"c:\ab"), &p(r"c:\a"), &p(r"d:\x")), None);
+}
+
+#[test]
+fn unix_moves_match_paths_by_exact_case() {
+    assert_eq!(moved_path(&p("/h/Foo/a"), &p("/h/foo"), &p("/x")), None);
+    assert_eq!(moved_path(&p("/h/foo/a"), &p("/h/foo"), &p("/x/bar")), Some(p("/x/bar/a")));
+    assert_eq!(moved_path(&p("/h/a"), &p("/"), &p("/x")), Some(p("/x/h/a")));
+}
+
+fn path_file(path: &FsPath) -> u64 {
+    let spelled = if path.case_sensitive() { path.as_bytes().to_vec() } else { path.as_bytes().to_ascii_lowercase() };
+    crate::hash::hash(&spelled) >> 1
+}
+
+fn file_at(path: &FsPath) -> Option<FileKey> {
+    let id = path_file(path);
+    (!id.is_multiple_of(5)).then(|| key(id))
+}
+
+fn move_one_by_one(store: &mut TagStore, pairs: &[(FsPath, FsPath)], copy: bool) -> Moved {
+    let mut out = Moved::default();
+    for (from, to) in pairs {
+        let mut hits: Vec<(FileKey, Tagged)> = store.files.iter().filter_map(|(k, t)| Some((*k, Tagged { mask: t.mask, path: moved_path(&t.path, from, to)? }))).collect();
+        hits.sort_by_key(|(k, _)| (k.volume, k.id));
+        out.any |= !hits.is_empty();
+        for (key, t) in hits {
+            let now = file_at(&t.path);
+            if !copy && now != Some(key) {
+                store.files.remove(&key);
+                out.left.push(key);
+            }
+            let Some(now) = now else { continue };
+            let mask = store.update(now, t.path.clone(), |m| m | t.mask);
+            out.files.push((t.path, mask));
+        }
+    }
+    out
+}
+
+#[test]
+fn moving_many_files_at_once_tags_the_same_files_as_moving_them_one_by_one() {
+    let mut random = crate::path_index::tests::Random::new(3);
+    let mut chained = 0;
+    for round in 0..3000 {
+        let mut store = TagStore::default();
+        store.add("A", 0).unwrap();
+        store.add("B", 0).unwrap();
+        for n in 0..1 + random.below(12) {
+            let path = random.path();
+            let id = if random.below(2) == 0 { path_file(&path) } else { n as u64 };
+            store.files.insert(key(id), Tagged { mask: 1 + random.below(7) as u32, path });
+        }
+        let mut pairs: Vec<(FsPath, FsPath)> = Vec::new();
+        for _ in 0..1 + random.below(8) {
+            let from = pairs.last().filter(|_| random.below(2) == 0).map_or_else(|| random.path(), |(_, to)| to.clone());
+            pairs.push((from, random.path()));
+        }
+        let (before, copy) = (store.files.clone(), random.below(2) == 0);
+        let mut expected_store = TagStore { tags: store.tags.clone(), files: before.clone() };
+        let expected = move_one_by_one(&mut expected_store, &pairs, copy);
+        let moved = store.move_files(&pairs, copy, file_at);
+        assert_eq!((moved.files, moved.left, moved.any), (expected.files.clone(), expected.left, expected.any), "round {round}: {before:?} {pairs:?} copy {copy}");
+        assert_eq!(store.files, expected_store.files, "round {round}: {before:?} {pairs:?} copy {copy}");
+        chained += usize::from(expected.files.len() > before.len());
+    }
+    assert!(chained > 100, "files must move more than once: {chained}");
+}

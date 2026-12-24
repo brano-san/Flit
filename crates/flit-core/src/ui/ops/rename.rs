@@ -170,8 +170,7 @@ impl App {
         let Some(v) = &t.view else { return false };
         let l = v.listing();
         let folded = nocase.then(|| crate::name::display(name).to_lowercase());
-        let dir = t.entry_dir(idx);
-        (0..l.len() as u32).filter(|&i| i != idx && l.entries[i as usize].attrs & attr::DELETED == 0 && l.folder(i) == l.folder(idx)).any(|i| same_name(l.name(i), name, folded.as_deref()) && t.entry_dir(i) == dir)
+        (0..l.len() as u32).filter(|&i| i != idx && l.entries[i as usize].attrs & attr::DELETED == 0 && l.scope(i) == l.scope(idx)).any(|i| same_name(l.name(i), name, folded.as_deref()))
     }
 
     pub(super) fn commit_rename(&mut self) -> bool {
@@ -179,7 +178,7 @@ impl App {
         let windows = self.names_like_windows();
         let t = self.tab();
         let Some(v) = t.view.as_ref().filter(|v| t.id == r.tab && v.snap().gen == r.gen) else { return true };
-        let old = v.listing().name(r.idx).to_vec();
+        let (old, key) = (v.listing().name(r.idx).to_vec(), v.listing().key(r.idx));
         if let Some(volume) = r.volume.take() {
             let drive = FsPath::parse_bytes(&[old.as_slice(), b"\\"].concat());
             if let Some(drive) = drive.filter(|_| r.edit.text != volume) {
@@ -216,17 +215,17 @@ impl App {
             return false;
         }
         let dir = t.entry_dir(r.idx);
-        let (item, target) = (op_path(&dir.join(&old)), op_path(&dir.join(name.as_bytes())));
-        let (Some(item), Some(target)) = (item, target) else {
+        let paths = dir.as_ref().and_then(|dir| Some((op_path(&dir.join(&old))?, op_path(&dir.join(name.as_bytes()))?, dir.provider())));
+        let Some((item, target, provider)) = paths else {
             self.status(S::UiOpsNameNotShell.t());
             return true;
         };
         self.tab_mut().status = None;
         let (tab, before) = (self.tab().id, self.ops.next_id);
-        self.start_op_on(dir.provider(), tab, FileOp::Rename { item, name: target.file_name().to_vec() }, Origin::Fresh, Then::Select);
+        self.start_op_on(provider, tab, FileOp::Rename { item, name: target.file_name().to_vec() }, Origin::Fresh, Then::Select);
         if self.ops.next_id != before {
             let dir = self.tab().view_loc.clone();
-            self.ops.retry = Some(Retry { id: self.ops.next_id, tab, dir, old, text: r.edit.text });
+            self.ops.retry = Some(Retry { id: self.ops.next_id, tab, dir, old: key, text: r.edit.text });
         }
         true
     }
@@ -245,7 +244,7 @@ impl App {
             return false;
         }
         let Some(v) = self.tab_mut().view.as_mut() else { return false };
-        let Some(i) = v.find(&retry.old).filter(|&i| v.is_visible(i)) else { return false };
+        let Some(i) = v.locate(std::slice::from_ref(&retry.old))[0] else { return false };
         let dir = v.listing().entries[i as usize].is_dir();
         self.begin_rename(i, false);
         let Some(r) = self.ops.rename.as_mut() else { return false };
@@ -264,7 +263,9 @@ impl App {
         let taken: FxHashSet<Vec<u8>> = (0..l.len() as u32).filter(live).filter(|&i| !v.is_selected(i)).map(|i| l.name(i).to_ascii_lowercase()).collect();
         let items: Vec<(&[u8], bool)> = v.rows().iter().filter(|&&i| v.is_selected(i)).map(|&i| (l.name(i), l.entries[i as usize].is_dir())).collect();
         let names = batch_names(base, &items, |n| taken.contains(n));
-        let dirs: Vec<Location> = v.rows().iter().filter(|&&i| v.is_selected(i)).map(|&i| t.entry_dir(i)).collect();
+        let mut entries = Entries::new(l, &t.view_loc);
+        let dirs: Option<Vec<Location>> = v.rows().iter().filter(|&&i| v.is_selected(i)).map(|&i| entries.dir(i).cloned()).collect();
+        let Some(dirs) = dirs else { return self.status(S::UiOpsNamesNotShell.t()) };
         let renamed = items.iter().zip(&names).zip(&dirs).filter(|(((old, _), new), _)| *old != new.as_slice());
         let pairs: Option<Vec<(FsPath, FsPath)>> = renamed.map(|(((old, _), new), dir)| Some((op_path(&dir.join(old))?, op_path(&dir.join(new))?))).collect();
         let (provider, tab) = (dirs.first().map_or(ProviderId::Local, Location::provider), t.id);

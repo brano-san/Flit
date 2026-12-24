@@ -2,7 +2,7 @@ use super::edit::EditAction;
 use super::field::{is_menu_key, Field, FieldKey, TextCmd};
 use super::fuzzy::fuzzy;
 use super::menu::{paint_command_icon, Mark, MenuImage, MenuItem};
-use super::popup::MenuOutcome;
+use super::popup::{clip_row, submenu_key, Entry, MenuOutcome};
 use super::widgets::{baseline, Button, Edge, Paint, Unfold};
 use crate::i18n::S;
 use crate::input::{Key, Mods, Preedit};
@@ -554,6 +554,48 @@ impl ContextMenu {
                 Rect::new(self.list.x, y - h, rw, h)
             })
             .collect();
+    }
+
+    fn key_of(&self, row: usize) -> Option<usize> {
+        let Row::Node { node, .. } = self.rows.get(row)? else { return None };
+        match self.nodes[*node].what {
+            What::Command { id, .. } => Some(id),
+            What::Submenu { .. } => Some(submenu_key(*node)),
+            What::Header | What::Separator => None,
+        }
+    }
+
+    pub(super) fn list_rect(&self) -> Rect {
+        self.list
+    }
+
+    pub(super) fn entries(&self) -> impl Iterator<Item = Entry<'_>> + '_ {
+        self.rows.iter().zip(&self.rects).enumerate().filter_map(|(k, (row, r))| {
+            let Row::Node { node, path, .. } = row else { return None };
+            let n = &self.nodes[*node];
+            let (checked, disabled) = match n.what {
+                What::Command { checked, disabled, .. } => (checked, disabled),
+                _ => (false, false),
+            };
+            Some(Entry {
+                key: self.key_of(k)?,
+                name: if *path { &n.path } else { &n.label },
+                keys: &n.keys,
+                rect: clip_row(*r, self.list)?,
+                depth: if *path { 0 } else { n.depth },
+                checked,
+                disabled,
+                hot: self.hot == Some(k),
+                expanded: matches!(n.what, What::Submenu { .. }).then(|| self.open.contains(node)),
+            })
+        })
+    }
+
+    pub(super) fn point(&mut self, key: usize, invoke: bool) -> Option<MenuOutcome> {
+        let row = (0..self.rows.len()).find(|&k| self.key_of(k) == Some(key))?;
+        self.hot = Some(row);
+        self.reveal();
+        Some(if invoke { self.activate(row) } else { MenuOutcome::Open })
     }
 
     fn selectable(&self) -> Vec<usize> {

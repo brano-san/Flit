@@ -1,6 +1,7 @@
-files = ["{n} Datei filtern...", "{n} Dateien filtern..."]
+files = ["{n} Element filtern...", "{n} Elemente filtern..."]
 seconds = "{n} s"
 toggle_all = "Alle einblenden"
 untoggle_all = "Alle ausblenden"
 no_saved = "Keine gespeicherten Filter"
 completions = "Tab · {choices}"
+idle = "Filtern..."

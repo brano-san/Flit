@@ -4,3 +4,4 @@ value = "La valeur de {key} est incorrecte dans le fichier de paramètres. La va
 is_folder = "{path} est un dossier"
 
 write_failed = "Impossible d’enregistrer les paramètres : {error}"
+session_unsaved = "Flit n’a pas pu lire son état enregistré. Les modifications de cette session ne seront pas conservées : {error}"

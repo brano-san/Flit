@@ -4,7 +4,6 @@ use flit_core::open::OpenTarget;
 use flit_core::path::RECYCLE_BIN_SHELL;
 use flit_core::Open;
 use flit_platform::{Instance, OpenSink, PlatformError, SingleInstance, Wake};
-use flit_platform_linux::percent_decode;
 use flit_proto::instance;
 use flit_proto::ProtoError;
 use std::fs::{File, OpenOptions};
@@ -19,6 +18,7 @@ use std::time::{Duration, Instant};
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
 const ANSWER_WAIT: Duration = Duration::from_millis(1500);
+const ACCEPT_RETRY: Duration = Duration::from_millis(100);
 const MAX_CLIENTS: usize = 4;
 pub const SHUTDOWN_SIGNALS: [libc::c_int; 3] = [libc::SIGTERM, libc::SIGHUP, libc::SIGINT];
 
@@ -164,7 +164,10 @@ impl SingleInstance for SocketInstance {
             let _lock = self._lock;
             let (taken, freed) = bounded::<()>(MAX_CLIENTS);
             for conn in self.listener.incoming() {
-                let Ok(s) = conn else { continue };
+                let Ok(s) = conn else {
+                    std::thread::sleep(ACCEPT_RETRY);
+                    continue;
+                };
                 if taken.send(()).is_err() {
                     return;
                 }
@@ -188,23 +191,7 @@ pub(crate) fn decode_uri(arg: &[u8]) -> Option<Vec<u8>> {
     if arg.starts_with(b"computer:") {
         return Some(b"shell:MyComputerFolder".to_vec());
     }
-    let rest = arg.strip_prefix(b"file://")?;
-    let slash = rest.iter().position(|&b| b == b'/')?;
-    let host = &rest[..slash];
-    if !host.is_empty() && host != b"localhost" && host != hostname().as_slice() {
-        return None;
-    }
-    let path = &rest[slash..];
-    let path = &path[..path.iter().position(|&b| b == b'?' || b == b'#').unwrap_or(path.len())];
-    Some(percent_decode(path))
-}
-
-fn hostname() -> Vec<u8> {
-    let mut buf = [0u8; 256];
-    if unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } != 0 {
-        return Vec::new();
-    }
-    buf[..buf.iter().position(|&b| b == 0).unwrap_or(buf.len())].to_vec()
+    crate::uri::path_of_uri(arg)
 }
 
 fn location_arg(arg: &[u8]) -> Vec<u8> {

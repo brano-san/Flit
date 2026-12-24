@@ -1,3 +1,4 @@
+use crate::skip::skip;
 use super::*;
 use crate::fs::LinuxFs;
 use crate::temp::Temp;
@@ -45,7 +46,7 @@ fn keys_follow_renames_and_moves_and_resolve_back_to_paths() {
     let t = Temp::new("tags-keys");
     let a = t.file("a.txt", 3);
     std::fs::create_dir(t.path().join("sub")).unwrap();
-    let Some(key) = file_key(&fs_path(&a)) else { return eprintln!("{SKIP}") };
+    let Some(key) = file_key(&fs_path(&a)) else { return skip(SKIP) };
     let dir = file_key(&fs_path(&t.path().join("sub"))).unwrap();
     let other = file_key(&fs_path(&t.file("other.txt", 1))).unwrap();
     symlink(&a, t.path().join("link")).unwrap();
@@ -78,9 +79,9 @@ fn keys_follow_renames_and_moves_and_resolve_back_to_paths() {
 fn a_new_file_on_a_reused_inode_does_not_inherit_tags() {
     let t = Temp::new("tags-reuse");
     let p = t.file("a.txt", 1);
-    let Some(key) = file_key(&fs_path(&p)) else { return eprintln!("{SKIP}") };
+    let Some(key) = file_key(&fs_path(&p)) else { return skip(SKIP) };
     if node(&p, false).unwrap().btime == 0 {
-        return eprintln!("the temp file system records no birth times");
+        return skip("the temp file system records no birth times");
     }
     let first = std::fs::symlink_metadata(&p).unwrap().ino();
     let mut reused = false;
@@ -106,7 +107,7 @@ fn listings_carry_tags_across_renames() {
         t.file(n, 1);
     }
     let b = fs_path(&t.path().join("b.txt"));
-    let Some(key) = file_key(&b) else { return eprintln!("{SKIP}") };
+    let Some(key) = file_key(&b) else { return skip(SKIP) };
     let mut store = TagStore::default();
     store.add("Work", 0).unwrap();
     store.update(key, b, |_| 0b10);

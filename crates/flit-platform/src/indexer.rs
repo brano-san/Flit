@@ -7,13 +7,19 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-const POLL: Duration = Duration::from_millis(500);
 const RETRY: Duration = Duration::from_secs(30);
 const FLUSH_MIN: Duration = Duration::from_millis(250);
 const FLUSH_COST_FACTOR: u32 = 4;
 const CHECK_EVERY: usize = 4096;
 const SAVE_EVERY: Duration = Duration::from_secs(300);
-const VOLUMES_EVERY: Duration = Duration::from_secs(5);
+const DEAD_FLOOR: usize = if cfg!(test) { 1 << 6 } else { 1 << 16 };
+
+struct Pace {
+    poll: Duration,
+    volumes: Duration,
+}
+
+const PACE: Pace = Pace { poll: Duration::from_millis(500), volumes: Duration::from_secs(5) };
 
 pub fn root_of(id: &str) -> (Vec<u8>, u8) {
     let b = id.as_bytes();
@@ -115,7 +121,7 @@ impl IndexSink for Feed<'_> {
 }
 
 pub fn start_indexer<S: IndexSource + 'static>(source: S, shared: Arc<SharedIndex>, snapshots: Option<PathBuf>) -> Result<(), PlatformError> {
-    std::thread::Builder::new().name("flit-indexer".into()).spawn(move || run(source, shared, snapshots)).map(drop).map_err(|e| PlatformError::new(-1, format!("cannot start the indexer: {e}")))
+    std::thread::Builder::new().name("flit-indexer".into()).spawn(move || run(source, shared, snapshots, PACE)).map(drop).map_err(|e| PlatformError::new(-1, format!("cannot start the indexer: {e}")))
 }
 
 fn scan<S: IndexSource>(source: &mut S, shared: &SharedIndex, info: &VolumeInfo) -> Option<Checkpoint> {
@@ -152,6 +158,10 @@ fn scan<S: IndexSource>(source: &mut S, shared: &SharedIndex, info: &VolumeInfo)
             None
         }
     }
+}
+
+fn sparse(shared: &SharedIndex, id: &str) -> bool {
+    shared.read().volumes.iter().find(|v| v.id == id).is_some_and(|v| v.len() - v.live() > v.live().max(DEAD_FLOOR))
 }
 
 fn load_snapshot(dir: &Path, id: &str, key: &str) -> Option<(VolumeIndex, Checkpoint)> {
@@ -228,6 +238,9 @@ impl Slot {
                         self.point = next;
                         feed.flush(VolumeState::Ready);
                         self.dirty |= feed.dirty;
+                        if feed.dirty && sparse(shared, &self.info.id) {
+                            shared.compact(&self.info.id);
+                        }
                     }
                     Err(e) => {
                         self.point = None;
@@ -299,7 +312,7 @@ fn follow<S: IndexSource>(source: &S, shared: &SharedIndex, snapshots: Option<&P
     }
 }
 
-fn run<S: IndexSource>(mut source: S, owner: Arc<SharedIndex>, snapshots: Option<PathBuf>) {
+fn run<S: IndexSource>(mut source: S, owner: Arc<SharedIndex>, snapshots: Option<PathBuf>, pace: Pace) {
     let shared = &*owner;
     let snapshots = snapshots.as_deref();
     let volumes = match source.volumes() {
@@ -312,7 +325,7 @@ fn run<S: IndexSource>(mut source: S, owner: Arc<SharedIndex>, snapshots: Option
     let mut slots = adopt(&source, shared, snapshots, volumes);
     let mut checked = Instant::now();
     while Arc::strong_count(&owner) > 1 {
-        if checked.elapsed() >= VOLUMES_EVERY {
+        if checked.elapsed() >= pace.volumes {
             checked = Instant::now();
             if source.refresh() {
                 if let Ok(now) = source.volumes() {
@@ -323,7 +336,7 @@ fn run<S: IndexSource>(mut source: S, owner: Arc<SharedIndex>, snapshots: Option
         for slot in &mut slots {
             slot.step(&mut source, shared, snapshots);
         }
-        std::thread::sleep(POLL);
+        std::thread::sleep(pace.poll);
     }
 }
 
