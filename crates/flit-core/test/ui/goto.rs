@@ -56,7 +56,7 @@ fn a_typed_folder_row_asks_for_the_folder_icon() {
 #[test]
 fn a_row_never_rules_out_the_key_of_its_own_address() {
     let names: [&[u8]; 15] = [b"a.TXT", b"Folder", b"trail ", b"vt\x0b", b"dot.", "é".as_bytes(), "İ".as_bytes(), "ΑΣ".as_bytes(), "ΑΣ.txt".as_bytes(), "x\u{a0}".as_bytes(), b"password=secret", b"back\\slash", b"\xff\xfe.txt", b"K", "\u{212a}m".as_bytes()];
-    for dir in [r"C:\", r"C:\Some Dir", r"\\srv\share\d", "/home/u", r"\\wsl.localhost\Ubuntu\home", "ftp://host/dir"] {
+    for dir in [r"C:\", r"C:\Some Dir", r"\\srv\share\d", "/home/u", "wsl://Ubuntu/home", "ftp://host/dir"] {
         let parent = Arc::new(Location::parse(dir).unwrap());
         for name in names {
             let shown = name::display(name);

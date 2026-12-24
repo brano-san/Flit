@@ -218,6 +218,7 @@ fn a_closed_search_keeps_the_connection_and_stops_answering() {
     std::thread::sleep(Duration::from_millis(1500));
     write_frame(&mut client, &query(2)).unwrap();
     assert!(matches!(read_frame::<_, Message>(&mut client, &mut buf).unwrap(), Message::QueryDone { gen: 2, total: 10, version: 2 }), "nothing arrives for the closed query");
+    while !matches!(read_frame::<_, Message>(&mut client, &mut buf).unwrap(), Message::Rows { gen: 2, .. }) {}
     drop(client);
     assert!(task.join().unwrap().is_ok());
 }

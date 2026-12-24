@@ -57,7 +57,8 @@ fn a_thumbnailer_writes_a_png_that_is_read_back_fitted_and_removed() {
     let t = Temp::new("thumbnailer-run");
     let src = t.path().join("photo.heic");
     png(&src, 300, 150);
-    let copy = script(t.path(), "copy", "cp \"$1\" \"$2\"");
+    let written = t.path().join("written");
+    let copy = script(t.path(), "copy", &format!("cp \"$1\" \"$2\" && printf '%s\\n' \"$2\" >> '{}'", written.display()));
     let ok = Thumbnailer { exec: format!("{} %i %o", copy.display()), mimes: vec!["image/heif".into()] };
     for attempt in 0..3 {
         match run(&ok, &src, 100) {
@@ -69,8 +70,8 @@ fn a_thumbnailer_writes_a_png_that_is_read_back_fitted_and_removed() {
             None => panic!("the thumbnailer produced nothing in every attempt"),
         }
     }
-    let leftovers = std::fs::read_dir(std::env::temp_dir()).unwrap().filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().starts_with(&format!("flit-thumb-{}-", std::process::id()))).count();
-    assert_eq!(leftovers, 0, "the output file is removed");
+    let written = std::fs::read_to_string(&written).unwrap();
+    assert!(!written.is_empty() && written.lines().all(|out| !Path::new(out).exists()), "the output file is removed: {written}");
     let fails = script(t.path(), "fails", "cp \"$1\" \"$2\"; exit 1");
     assert!(run(&Thumbnailer { exec: format!("{} %i %o", fails.display()), ..ok }, &src, 100).is_none(), "a failed run shows no picture");
 }
