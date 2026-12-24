@@ -741,3 +741,109 @@ fn sevenz_archives_keep_empty_files_and_folders_as_ordinary_entries() {
     assert!(extract(&archive, &t.fs("out"), Place::Here).error.is_none());
     assert!(t.path("out/empty.txt").is_file() && t.path("out/folder").is_dir() && t.path("out/new.txt").is_file());
 }
+
+fn pack(t: &Temp, items: Vec<FsPath>, format: Format, ext: &str, adding: bool) -> (FsPath, Vec<FsPath>) {
+    let archive = t.fs(&format!("packed-{adding}.{ext}"));
+    let (out, failed) = if adding {
+        t.write("seed.txt", b"seed");
+        compress(vec![t.fs("seed.txt")], archive.clone(), format, None);
+        skipping_failures(FileOp::Copy { items, dest: archive.clone() })
+    } else {
+        compress_skipping_failures(items, archive.clone(), format)
+    };
+    assert!(out.error.is_none(), "{ext} {adding}: {:?}", out.error);
+    assert!(extract(&archive, &t.fs(&format!("out-{adding}")), Place::Here).error.is_none(), "{ext} {adding}");
+    assert_eq!(t.path(&format!("out-{adding}/seed.txt")).exists(), adding, "{ext}");
+    (archive, failed)
+}
+
+#[test]
+fn a_folder_reached_through_a_link_is_stored_with_its_contents() {
+    for (format, ext) in ALL_FORMATS {
+        for adding in [false, true] {
+            let t = Temp::new("folder-link");
+            t.write("real/deep/data.txt", b"data");
+            t.write("docs/own.txt", b"own");
+            folder_link(&t.path("real"), &t.path("chosen"));
+            folder_link(&t.path("real"), &t.path("docs/nested"));
+            let (_, failed) = pack(&t, vec![t.fs("chosen"), t.fs("docs")], format, ext, adding);
+            assert_eq!(failed, [], "{ext} {adding}");
+            assert_eq!(t.read(&format!("out-{adding}/chosen/deep/data.txt")), b"data", "{ext} {adding}");
+            assert_eq!(t.read(&format!("out-{adding}/docs/nested/deep/data.txt")), b"data", "{ext} {adding}");
+            assert_eq!(t.read(&format!("out-{adding}/docs/own.txt")), b"own", "{ext} {adding}");
+        }
+    }
+}
+
+#[test]
+fn links_back_into_the_added_folders_are_reported_and_the_rest_is_stored() {
+    for (format, ext) in ALL_FORMATS {
+        for adding in [false, true] {
+            let t = Temp::new("link-cycle");
+            t.write("docs/sub/a.txt", b"good");
+            t.write("other/b.txt", b"other");
+            folder_link(&t.path("docs"), &t.path("docs/loop"));
+            folder_link(&t.path("docs/sub"), &t.path("docs/twin"));
+            folder_link(&t.path(""), &t.path("docs/up"));
+            folder_link(&t.path("other"), &t.path("docs/away"));
+            folder_link(&t.path("other"), &t.path("other/again"));
+            let (archive, mut failed) = pack(&t, vec![t.fs("docs")], format, ext, adding);
+            failed.sort_by_key(|p| p.as_bytes().to_vec());
+            assert_eq!(failed, [t.fs("docs/away/again"), t.fs("docs/loop"), t.fs("docs/twin"), t.fs("docs/up")], "{ext} {adding}");
+            assert_eq!(t.read(&format!("out-{adding}/docs/sub/a.txt")), b"good", "{ext} {adding}");
+            assert_eq!(t.read(&format!("out-{adding}/docs/away/b.txt")), b"other", "{ext} {adding}");
+            let stored: Vec<String> = names(&archive.join(b"docs")).unwrap().into_iter().map(|(name, ..)| name).collect();
+            assert_eq!(stored, ["away", "sub"], "{ext} {adding}");
+        }
+    }
+}
+
+#[test]
+fn a_chosen_link_to_the_folder_that_holds_it_is_followed_once() {
+    let t = Temp::new("link-to-parent");
+    t.write("docs/a.txt", b"good");
+    folder_link(&t.path("docs"), &t.path("docs/self"));
+    let (archive, failed) = pack(&t, vec![t.fs("docs/self")], Format::Zip, "zip", false);
+    assert_eq!(failed, [t.fs("docs/self/self")]);
+    assert_eq!(names(&archive.join(b"self")).unwrap(), [("a.txt".to_owned(), 4, false)]);
+}
+
+#[test]
+fn a_link_that_cannot_be_followed_fails_a_job_that_cannot_ask() {
+    let t = Temp::new("link-no-ask");
+    t.write("docs/a.txt", b"good");
+    folder_link(&t.path("docs"), &t.path("docs/loop"));
+    let options = Compression { format: Format::Zip, level: 1, ..Compression::default() };
+    let out = run(FileOp::Archive(ArchiveOp::Compress { items: vec![t.fs("docs")], archive: t.fs("a.zip"), options }), Resolve::Replace);
+    assert_eq!(out.error.unwrap().message, flit_core::i18n::S::ErrorsArchiveLinkLoop.en());
+    assert!(!t.path("a.zip").exists());
+}
+
+#[test]
+fn replacing_a_zip_folder_removes_the_links_stored_in_it() {
+    for policy in [Resolve::Replace, Resolve::KeepBoth] {
+        let t = Temp::new("zip-links");
+        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default();
+        writer.add_directory("Folder", options).unwrap();
+        writer.start_file("Folder/old.txt", options).unwrap();
+        writer.write_all(b"old").unwrap();
+        writer.add_symlink("Folder/link", "../elsewhere", options).unwrap();
+        writer.add_symlink("Folder/sub/deep", "../elsewhere", options).unwrap();
+        writer.add_symlink("Folder2/link", "../elsewhere", options).unwrap();
+        writer.add_symlink("link", "elsewhere", options).unwrap();
+        let archive = t.fs("a.zip");
+        fs::write(std_path(&archive), writer.finish().unwrap().into_inner()).unwrap();
+        t.write("folder/new.txt", b"new");
+        let out = add(&t, &archive, &["folder"], policy);
+        assert!(out.error.is_none(), "{policy:?}: {:?}", out.error);
+        let zip = zip::ZipArchive::new(fs::File::open(std_path(&archive)).unwrap()).unwrap();
+        let mut stored: Vec<String> = zip.file_names().map(|name| name.unwrap().into_owned()).collect();
+        stored.sort();
+        let expected: &[&str] = match policy {
+            Resolve::Replace => &["Folder2/link", "folder/", "folder/new.txt", "link"],
+            _ => &["Folder/", "Folder/link", "Folder/old.txt", "Folder/sub/deep", "Folder2/link", "folder (2)/", "folder (2)/new.txt", "link"],
+        };
+        assert_eq!(stored, expected, "{policy:?}");
+    }
+}

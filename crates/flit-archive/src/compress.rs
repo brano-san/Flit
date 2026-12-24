@@ -31,7 +31,8 @@ fn collect(items: &[FsPath], prefix: &str, whole_roots: bool, job: &Job) -> Resu
     for item in items {
         let name = flit_core::name::display(item.file_name()).into_owned();
         let before = out.len();
-        while let Err((path, error)) = walk(std_path(item), item.clone(), format!("{prefix}{name}"), !whole_roots, job, &mut out) {
+        let root = std_path(item);
+        while let Err((path, error)) = walk(root.clone(), item.clone(), format!("{prefix}{name}"), !whole_roots, &mut Followed::new(&root), job, &mut out) {
             if !whole_roots {
                 return Err(error);
             }
@@ -61,16 +62,53 @@ fn children(entries: io::Result<impl Iterator<Item = io::Result<fs::DirEntry>>>)
     entries?.map(|entry| entry.map(|e| e.file_name())).collect()
 }
 
-fn walk(path: PathBuf, from: FsPath, name: String, skip_alone: bool, job: &Job, out: &mut Vec<Source>) -> Result<(), (FsPath, PlatformError)> {
+struct Followed<'a> {
+    root: &'a Path,
+    folders: Vec<PathBuf>,
+}
+
+impl<'a> Followed<'a> {
+    fn new(root: &'a Path) -> Self {
+        Self { root, folders: Vec::new() }
+    }
+
+    fn target(&mut self, link: &Path) -> Result<PathBuf, Missed> {
+        let target = fs::canonicalize(link)?;
+        if link == self.root {
+            return Ok(target);
+        }
+        if self.folders.is_empty() {
+            self.folders.push(fs::canonicalize(self.root)?);
+        }
+        if self.folders.iter().any(|f| target.starts_with(f) || f.starts_with(&target)) {
+            return Err(Missed::LinkLoop);
+        }
+        Ok(target)
+    }
+}
+
+enum Missed {
+    LinkLoop,
+    Unreadable(io::Error),
+}
+
+impl From<io::Error> for Missed {
+    fn from(e: io::Error) -> Self {
+        Self::Unreadable(e)
+    }
+}
+
+fn walk(path: PathBuf, from: FsPath, name: String, skip_alone: bool, followed: &mut Followed<'_>, job: &Job, out: &mut Vec<Source>) -> Result<(), (FsPath, PlatformError)> {
     let children = loop {
         if job.cancelled() {
             return Err((from, cancelled()));
         }
-        let error = match visit(&path, &from, &name, out) {
+        let (error, skippable) = match visit(&path, &from, &name, followed, out) {
             Ok(children) => break children,
-            Err(e) => io_error(e),
+            Err(Missed::LinkLoop) => (PlatformError::new(-1, flit_core::i18n::S::ErrorsArchiveLinkLoop.en()), true),
+            Err(Missed::Unreadable(e)) => (io_error(e), skip_alone),
         };
-        if !skip_alone {
+        if !skippable {
             return Err((from, error));
         }
         if !retry(from.clone(), error, job).map_err(|e| (from.clone(), e))? {
@@ -79,20 +117,22 @@ fn walk(path: PathBuf, from: FsPath, name: String, skip_alone: bool, job: &Job, 
     };
     for c in children {
         let text = c.to_string_lossy().into_owned();
-        walk(path.join(&c), from.join(text.as_bytes()), format!("{name}/{text}"), skip_alone, job, out)?;
+        walk(path.join(&c), from.join(text.as_bytes()), format!("{name}/{text}"), skip_alone, followed, job, out)?;
     }
     Ok(())
 }
 
-fn visit(path: &Path, from: &FsPath, name: &str, out: &mut Vec<Source>) -> io::Result<Vec<std::ffi::OsString>> {
+fn visit(path: &Path, from: &FsPath, name: &str, followed: &mut Followed<'_>, out: &mut Vec<Source>) -> Result<Vec<std::ffi::OsString>, Missed> {
     let link = fs::symlink_metadata(path)?;
     let symlink = link.file_type().is_symlink();
     let meta = if symlink { fs::metadata(path)? } else { link };
     let dir = meta.is_dir();
     if !dir && !meta.is_file() {
-        return Err(io::Error::new(io::ErrorKind::Unsupported, flit_core::i18n::S::ErrorsArchiveSpecialFile.en()));
+        return Err(io::Error::new(io::ErrorKind::Unsupported, flit_core::i18n::S::ErrorsArchiveSpecialFile.en()).into());
     }
-    let mut inner = if dir && !symlink { children(fs::read_dir(path))? } else { Vec::new() };
+    let target = if dir && symlink { Some(followed.target(path)?) } else { None };
+    let mut inner = if dir { children(fs::read_dir(path))? } else { Vec::new() };
+    followed.folders.extend(target);
     inner.sort();
     out.push(Source { path: path.to_owned(), from: from.clone(), name: name.to_owned(), dir, size: if dir { 0 } else { meta.len() }, modified: meta.modified().map_or(0, ticks), required: false });
     Ok(inner)
@@ -712,11 +752,12 @@ pub fn add(items: &[FsPath], archive: &FsPath, inner: &str, job: &Job, env: &Env
             return Err(corrupt("The ZIP central directory is damaged"));
         }
         let by_ordinal: HashMap<usize, &index::Item> = index.items.iter().map(|i| (i.ordinal, i)).collect();
+        let dropped_links: HashSet<usize> = index.link_ordinals.iter().zip(&links).filter(|(_, key)| dropped(key)).map(|(&ordinal, _)| ordinal).collect();
         let mut z = zip::ZipWriter::new(BufWriter::new(file));
         z.set_raw_comment(src.comment().into()).map_err(|e| corrupt(&e.to_string()))?;
         for k in 0..src.len() {
             let item = by_ordinal.get(&k).copied();
-            if item.is_some_and(|i| dropped(&i.key)) {
+            if item.is_some_and(|i| dropped(&i.key)) || dropped_links.contains(&k) {
                 continue;
             }
             let f = src.by_index_raw(k).map_err(|e| corrupt(&e.to_string()))?;

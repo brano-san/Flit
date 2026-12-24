@@ -1161,16 +1161,25 @@ fn zip_unicode_names_links_and_rejections_preserve_raw_names_and_ordinals() {
     assert_eq!((t.read("out/本.txt"), t.read("out/plain")), (b"one".to_vec(), b"two".to_vec()));
 }
 
-fn dangling_folder_link(target: &Path, link: &Path) {
-    fs::create_dir_all(target).unwrap();
+fn folder_link(target: &Path, link: &Path) {
     #[cfg(unix)]
     std::os::unix::fs::symlink(target, link).unwrap();
     #[cfg(windows)]
-    assert!(std::process::Command::new("cmd").arg("/c").arg("mklink").arg("/J").arg(link).arg(target).output().unwrap().status.success());
+    assert!(std::process::Command::new("cmd").arg("/c").arg("mklink").arg("/J").args([link, target].map(|p| p.components().collect::<PathBuf>())).output().unwrap().status.success());
+}
+
+fn dangling_folder_link(target: &Path, link: &Path) {
+    fs::create_dir_all(target).unwrap();
+    folder_link(target, link);
     fs::remove_dir(target).unwrap();
 }
 
 fn compress_skipping_failures(items: Vec<FsPath>, archive: FsPath, format: Format) -> (OpOutcome, Vec<FsPath>) {
+    let options = Compression { format, level: 1, ..Compression::default() };
+    skipping_failures(FileOp::Archive(ArchiveOp::Compress { items, archive, options }))
+}
+
+fn skipping_failures(op: FileOp) -> (OpOutcome, Vec<FsPath>) {
     use flit_core::provider::{OpCtl, Recover};
     let ctl = OpCtl::new(Some(Resolve::Replace));
     let failed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -1184,8 +1193,7 @@ fn compress_skipping_failures(items: Vec<FsPath>, archive: FsPath, format: Forma
             ctl.answer_failure(Recover::Skip, false);
         }),
     );
-    let options = Compression { format, level: 1, ..Compression::default() };
-    let out = file_op(&FileOp::Archive(ArchiveOp::Compress { items, archive, options }), &job, &env()).unwrap();
+    let out = file_op(&op, &job, &env()).unwrap();
     let failed = failed.lock().unwrap().clone();
     (out, failed)
 }

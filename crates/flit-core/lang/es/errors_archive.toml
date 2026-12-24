@@ -6,5 +6,6 @@ encrypted_add = "Se requiere una contraseña. Flit no admite añadir archivos a 
 hard_linked = "Este archivo comprimido tiene otros enlaces duros. Si añade archivos, esos enlaces seguirán apuntando a la versión anterior. Haga primero una copia independiente"
 password_kept = "Flit guarda la contraseña en memoria hasta que se cierra"
 special_file = "No se pueden añadir tuberías, sockets ni dispositivos a un archivo comprimido"
+link_loop = "Este enlace lleva a una carpeta que ya se está añadiendo o que lo contiene, por lo que no se puede añadir al archivo comprimido"
 duplicate_names = "Este ZIP tiene varias entradas con el mismo nombre. Si añade archivos, se perderán las más antiguas. Extráigalo y cree un archivo comprimido nuevo"
 links_skipped = "{path}: los enlaces y archivos especiales no se extraen: {names}"

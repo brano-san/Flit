@@ -6,5 +6,6 @@ encrypted_add = "A password is required; adding files to encrypted 7z archives i
 hard_linked = "This archive has other hard links; adding files would split it from them. Make a separate copy first"
 password_kept = "Flit keeps the password in memory until it closes"
 special_file = "Pipes, sockets and devices cannot be added to an archive"
+link_loop = "This link leads to a folder that is already being added or that contains it, so it cannot be added to the archive"
 duplicate_names = "This ZIP archive has several entries with the same name; adding files would lose the older ones. Extract it and create a new archive"
 links_skipped = "{path}: links and special files are not extracted: {names}"

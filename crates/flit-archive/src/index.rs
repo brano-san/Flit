@@ -39,6 +39,7 @@ pub struct Index {
     pub unpacked: u64,
     pub sevenz: Option<sevenz_rust2::Archive>,
     pub links: Vec<String>,
+    pub link_ordinals: Vec<usize>,
     pub shadowed: bool,
     pub legacy: Option<Encoding>,
 }
@@ -525,13 +526,17 @@ fn build(archive: &FsPath, path: &Path, len: u64, offset_min: i32) -> Result<Ind
         unpacked,
         sevenz,
         links: Vec::new(),
+        link_ordinals: Vec::new(),
         shadowed,
         legacy,
     };
     for (ordinal, r) in raws.into_iter().enumerate() {
         let text = entry_text(&r.name, r.utf8, legacy);
         match names::safe_path(&text) {
-            Some(path) if r.link => index.links.push(path),
+            Some(path) if r.link => {
+                index.links.push(path);
+                index.link_ordinals.push(ordinal);
+            }
             Some(path) => {
                 let key = fold(&path);
                 index.items.push(Item { path, key, size: if r.dir { 0 } else { r.size }, modified: r.modified, dir: r.dir, mode: r.mode, ordinal });
