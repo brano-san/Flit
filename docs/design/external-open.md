@@ -217,6 +217,8 @@ flit --current-tab \\wsl$\Ubuntu-22.04\home   → текущая вкладка 
 
 ### 8.4 Интерфейс
 
+Флаги `--register-default` и `--unregister-default` из этого плана не реализованы. Деинсталляторы вызывают `flit --unregister`.
+
 Переключатель в настройках и `flit --register-default` / `--unregister-default` (обрабатываются в `main` до `acquire`; второй нужен деинсталлятору). Признак «Flit по умолчанию»: HKCR `Folder\shell\open\command` и `Directory\shell\open\command` содержат путь текущего `flit.exe`.
 
 ### 8.5 Отличия от Files
