@@ -1,5 +1,5 @@
 pkgname=flit
-pkgver=0.17.0
+pkgver=0.18.0
 pkgrel=1
 pkgdesc="Fast GPU-drawn file manager"
 arch=('x86_64' 'aarch64')

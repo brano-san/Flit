@@ -784,7 +784,7 @@ dependencies = [
 
 [[package]]
 name = "flit"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "criterion",
  "crossbeam-channel",
@@ -820,7 +820,7 @@ dependencies = [
 
 [[package]]
 name = "flit-archive"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "bzip2",
  "crc32fast",
@@ -842,7 +842,7 @@ dependencies = [
 
 [[package]]
 name = "flit-core"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "arc-swap",
  "bumpalo",
@@ -865,7 +865,7 @@ dependencies = [
 
 [[package]]
 name = "flit-fileinfo"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "criterion",
  "encoding_rs",
@@ -886,11 +886,11 @@ dependencies = [
 
 [[package]]
 name = "flit-gen"
-version = "0.17.0"
+version = "0.18.0"
 
 [[package]]
 name = "flit-indexd"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "crossbeam-channel",
  "flit-core",
@@ -903,7 +903,7 @@ dependencies = [
 
 [[package]]
 name = "flit-platform"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "crc32fast",
  "criterion",
@@ -920,7 +920,7 @@ dependencies = [
 
 [[package]]
 name = "flit-platform-linux"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "criterion",
  "crossbeam-channel",
@@ -934,7 +934,7 @@ dependencies = [
 
 [[package]]
 name = "flit-platform-linux-gui"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "bytemuck",
  "crossbeam-channel",
@@ -970,7 +970,7 @@ dependencies = [
 
 [[package]]
 name = "flit-platform-windows"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "crc32fast",
  "criterion",
@@ -990,7 +990,7 @@ dependencies = [
 
 [[package]]
 name = "flit-proto"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "criterion",
  "flit-core",
@@ -1001,7 +1001,7 @@ dependencies = [
 
 [[package]]
 name = "flit-search"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "criterion",
  "flit-core",
@@ -1016,7 +1016,7 @@ dependencies = [
 
 [[package]]
 name = "flit-sign"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "ed25519-compact",
  "flit-core",
@@ -3747,7 +3747,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "proc-macro2",
  "serde",
