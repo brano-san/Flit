@@ -467,7 +467,7 @@ impl Drop for Source {
         let _ = self.conn.ungrab_keyboard(CURRENT_TIME);
         let _ = self.conn.destroy_window(self.window);
         let _ = self.conn.destroy_window(self.ghost);
-        let _ = self.conn.flush();
+        let _ = self.conn.sync();
     }
 }
 
