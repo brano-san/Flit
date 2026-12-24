@@ -3161,3 +3161,58 @@ fn typed_names_and_batch_names_follow_the_same_windows_rules() {
     let share = drive_fs("/mnt/nas", "smb2");
     assert!(windows_names(&p("/mnt/nas/x"), &[share]));
 }
+
+#[test]
+fn a_finished_operation_forgets_folder_sizes_on_the_way_to_every_changed_path_in_every_tab() {
+    let mut app = app_at(r"C:\x");
+    let list = [("deep", true), ("made", true), ("other", true), ("Sub", true), ("sub.txt", false)];
+    deliver(&mut app, &list);
+    assert!(app.run_action("tab.duplicate", t0()));
+    deliver(&mut app, &list);
+    assert!(app.run_action("tab.duplicate", t0()));
+    app.navigate(Location::parse(r"C:\y").unwrap(), t0());
+    deliver(&mut app, &list);
+    let known = |app: &App| -> Vec<Vec<String>> {
+        let sized = |t: &crate::ui::Tab| {
+            let l = t.view.as_ref().unwrap().listing();
+            (0..l.len() as u32).filter(|&i| l.entries[i as usize].is_dir() && l.entries[i as usize].attrs & attr::SIZE_KNOWN != 0).map(|i| String::from_utf8(l.name(i).to_vec()).unwrap()).collect()
+        };
+        app.tabs.items.iter().map(sized).collect()
+    };
+    let all = ["deep", "made", "other", "Sub"].map(String::from).to_vec();
+    let without = |gone: &[&str]| all.iter().filter(|n| !gone.contains(&n.as_str())).cloned().collect::<Vec<_>>();
+    let moved = [(r"C:\x\sub\1\a.txt", r"D:\z\a.txt"), (r"c:\X\Sub\1\b.txt", r"D:\z\b.txt"), (r"C:\x\deep\1\2\c.txt", r"C:\x\made")];
+    let source = |copy: bool| if copy { FileOp::Copy { items: Vec::new(), dest: p(r"D:\z") } } else { FileOp::Move { items: Vec::new(), dest: p(r"D:\z") } };
+    for (copy, gone) in [(false, vec!["Sub", "deep", "made"]), (true, vec!["made"])] {
+        for t in &mut app.tabs.items {
+            let v = t.view.as_mut().unwrap();
+            for name in &all {
+                let i = v.find(name.as_bytes()).unwrap();
+                v.set_dir_stats(i, crate::listing::DirStats { size: 5, files: 1, ..Default::default() });
+            }
+        }
+        assert_eq!(known(&app), [all.clone(), all.clone(), all.clone()]);
+        app.select_tab(0);
+        let tab = app.tab().id;
+        app.start_op_with_ctl(ProviderId::Local, tab, source(copy), Origin::Fresh, Then::Nothing, OpCtl::default());
+        let id = ops(&mut app)[0].0;
+        done(&mut app, id, source(copy), &moved);
+        let exact = without(&gone);
+        assert_eq!(known(&app), [exact.clone(), exact, all.clone()], "copy {copy}");
+    }
+}
+
+#[test]
+fn a_drag_stays_home_only_when_every_path_is_from_the_folder() {
+    use drop_effect::*;
+    let mut app = app_at(r"C:\x");
+    deliver(&mut app, &[("sub", true), ("a.txt", false)]);
+    let (x, y) = (300.0, app.layout.list.y + 200.0);
+    for (paths, left, right) in [(vec![r"C:\x\a", r"C:\x\b", r"c:\X\c"], NONE, COPY), (vec![r"C:\x\a", r"C:\y\b"], MOVE, MOVE), (vec![r"C:\x\a", r"C:\x\sub\b", r"C:\x\c"], MOVE, MOVE), (vec![r"C:\y\a", r"C:\y\b"], MOVE, MOVE), (vec![r"C:\"], NONE, NONE)] {
+        for (right_button, effect) in [(false, left), (true, right)] {
+            let paths = paths.iter().map(|s| p(s)).collect();
+            assert_eq!(app.drag(&DragEvent::Enter { paths, x, y, mods: NO, allowed: COPY | MOVE, right: right_button }, t0()), effect, "right {right_button}");
+            app.drag(&DragEvent::Leave, t0());
+        }
+    }
+}

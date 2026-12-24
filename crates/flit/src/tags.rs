@@ -54,18 +54,6 @@ pub struct Book {
     sync: fn(&FsPath, &[String], &[String]),
 }
 
-fn moved_path(path: &FsPath, from: &FsPath, to: &FsPath) -> Option<FsPath> {
-    let same = |a: &[u8], b: &[u8]| if path.case_sensitive() { a == b } else { a.eq_ignore_ascii_case(b) };
-    let (p, f) = (path.as_bytes(), from.as_bytes());
-    if same(p, f) {
-        return Some(to.clone());
-    }
-    let sep = [path.sep()];
-    let (f, t) = (f.strip_suffix(&sep).unwrap_or(f), to.as_bytes().strip_suffix(&sep).unwrap_or(to.as_bytes()));
-    let rest = p.get(f.len()..).filter(|r| same(&p[..f.len()], f) && r.first() == Some(&sep[0]))?;
-    FsPath::parse_bytes(&[t, rest].concat())
-}
-
 impl Book {
     pub fn load(file: Option<PathBuf>, key_of: fn(&FsPath) -> Option<FileKey>, resolve: fn(&[(FileKey, &FsPath)]) -> Vec<Resolved>) -> Self {
         let (store, unavailable) = match file.as_deref().map(Self::locked_store).transpose() {
@@ -237,20 +225,12 @@ impl Book {
     }
 
     fn moved(&mut self, pairs: Vec<(FsPath, FsPath)>, copy: bool, out: &mut Outcome) {
-        for (from, to) in pairs {
-            let hits: Vec<(FileKey, Tagged)> = self.store.files.iter().filter_map(|(k, t)| Some((*k, Tagged { mask: t.mask, path: moved_path(&t.path, &from, &to)? }))).collect();
-            out.changed |= !hits.is_empty();
-            for (key, t) in hits {
-                let now = (self.key_of)(&t.path);
-                if !copy && now != Some(key) {
-                    self.store.files.remove(&key);
-                    self.seen.remove(&key);
-                }
-                let Some(now) = now else { continue };
-                let mask = self.store.update(now, t.path.clone(), |m| m | t.mask);
-                out.files.push((t.path, mask));
-            }
+        let moved = self.store.move_files(&pairs, copy, self.key_of);
+        for key in &moved.left {
+            self.seen.remove(key);
         }
+        out.changed |= moved.any;
+        out.files.extend(moved.files);
     }
 
     pub fn apply(&mut self, req: TagRequest) -> Outcome {

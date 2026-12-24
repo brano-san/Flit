@@ -2,6 +2,7 @@ use crate::archive::ArchiveOp;
 use crate::i18n::S;
 use crate::location::ProviderId;
 use crate::path::{FsPath, PathKind};
+use crate::path_index::PathIndex;
 use crate::provider::{AccessChange, FileOp, OpReport};
 use std::collections::{HashMap, HashSet};
 
@@ -187,7 +188,14 @@ pub struct Entry {
     label: S,
     pub example: FsPath,
     pub step: Step,
-    paths: Vec<FsPath>,
+    paths: Paths,
+}
+
+#[derive(Clone, Debug)]
+enum Paths {
+    InStep,
+    TargetsInStep { sources: Vec<FsPath> },
+    Own(Vec<FsPath>),
 }
 
 #[derive(Default, Debug)]
@@ -207,7 +215,7 @@ impl Journal {
                 let paths = remaining.iter().map(|b| b.target.clone()).chain([keep.clone()]).collect();
                 let example = remaining[0].target.clone();
                 let step = Step::Run(FileOp::RestoreDedup { keep: keep.clone(), backups: remaining });
-                self.undo.push(Entry { id: self.id, provider: provider.clone(), label: operation_label(&report.op), example, step, paths });
+                self.undo.push(Entry { id: self.id, provider: provider.clone(), label: operation_label(&report.op), example, step, paths: Paths::Own(paths) });
             }
         }
         let Some(step) = inverse(report) else {
@@ -216,19 +224,17 @@ impl Journal {
             }
             return;
         };
-        let entry = if origin != Origin::Fresh {
-            self.current.take().map(|(_, _, mut entry)| {
-                entry.step = step.clone();
+        let entry = match self.current.take_if(|_| origin != Origin::Fresh) {
+            Some((_, _, mut entry)) => {
+                entry.replace_step(step);
                 entry
-            })
-        } else {
-            None
+            }
+            None => {
+                self.id += 1;
+                let paths = Paths::of(&report.items, &step);
+                Entry { id: self.id, provider, label: operation_label(&report.op), example: report.items[0].0.clone(), step, paths }
+            }
         };
-        let entry = entry.unwrap_or_else(|| {
-            self.id += 1;
-            let paths = report.items.iter().flat_map(|(a, b)| [a.clone(), b.clone()]).collect();
-            Entry { id: self.id, provider, label: operation_label(&report.op), example: report.items[0].0.clone(), step, paths }
-        });
         let stack = match origin {
             Origin::Fresh => {
                 self.redo.clear();
@@ -258,13 +264,13 @@ impl Journal {
     pub fn blockers(&self, origin: Origin, id: u64) -> Vec<u64> {
         let entries = self.entries(origin);
         let Some(at) = entries.iter().position(|entry| entry.id == id) else { return Vec::new() };
-        let mut affected = vec![&entries[at]];
-        for entry in &entries[at + 1..] {
-            if affected.iter().any(|earlier| earlier.overlaps(entry)) {
-                affected.push(entry);
-            }
-        }
-        affected[1..].iter().rev().map(|entry| entry.id).collect()
+        blockers_of(&entries[at..], &overlaps(&entries[at..]), 0)
+    }
+
+    pub fn all_blockers(&self, origin: Origin) -> Vec<Vec<u64>> {
+        let entries = self.entries(origin);
+        let met = overlaps(entries);
+        (0..entries.len()).map(|at| blockers_of(entries, &met, at)).collect()
     }
 
     pub fn begin(&mut self, origin: Origin, id: Option<u64>) -> Option<(ProviderId, Step)> {
@@ -319,9 +325,108 @@ impl Entry {
         format!("{} · {}", self.label.t(), self.example.display())
     }
 
-    fn overlaps(&self, other: &Self) -> bool {
-        self.provider == other.provider && self.paths.iter().any(|a| other.paths.iter().any(|b| a.same(b) || a.is_inside(b) || b.is_inside(a)))
+    fn paths(&self) -> impl Iterator<Item = &FsPath> {
+        let (own, targets, pairs) = match &self.paths {
+            Paths::InStep => (&[][..], &[][..], pairs_in(&self.step)),
+            Paths::TargetsInStep { sources } => (&sources[..], removed_by(&self.step), &[][..]),
+            Paths::Own(paths) => (&paths[..], &[][..], &[][..]),
+        };
+        own.iter().chain(targets).chain(pairs.iter().map(|(a, _)| a)).chain(pairs.iter().map(|(_, b)| b))
     }
+
+    fn replace_step(&mut self, step: Step) {
+        let kept = match &self.paths {
+            Paths::InStep => same_pairs(pairs_in(&self.step), pairs_in(&step)),
+            Paths::TargetsInStep { .. } => false,
+            Paths::Own(_) => true,
+        };
+        if !kept {
+            self.paths = Paths::Own(self.paths().cloned().collect());
+        }
+        self.step = step;
+    }
+}
+
+impl Paths {
+    fn of(items: &[(FsPath, FsPath)], step: &Step) -> Self {
+        if same_pairs(items, pairs_in(step)) {
+            return Self::InStep;
+        }
+        let sources = items.iter().map(|(from, _)| from.clone());
+        if items.iter().map(|(_, to)| to).eq(removed_by(step)) {
+            return Self::TargetsInStep { sources: sources.collect() };
+        }
+        Self::Own(sources.chain(items.iter().map(|(_, to)| to.clone())).collect())
+    }
+}
+
+fn first_op(step: &Step) -> Option<&FileOp> {
+    match step {
+        Step::Run(op) => Some(op),
+        Step::Checked(replay) => replay.steps.first(),
+        Step::Refuse(_) => None,
+    }
+}
+
+fn pairs_in(step: &Step) -> &[(FsPath, FsPath)] {
+    match first_op(step) {
+        Some(FileOp::MoveTo(pairs) | FileOp::Restore(pairs)) => pairs,
+        _ => &[],
+    }
+}
+
+fn removed_by(step: &Step) -> &[FsPath] {
+    match first_op(step) {
+        Some(FileOp::Trash(paths) | FileOp::Delete(paths)) => paths,
+        _ => &[],
+    }
+}
+
+fn same_pairs(a: &[(FsPath, FsPath)], b: &[(FsPath, FsPath)]) -> bool {
+    let swapped = |((a, b), (c, d)): (&(FsPath, FsPath), &(FsPath, FsPath))| a == d && b == c;
+    a.len() == b.len() && (a.iter().zip(b.iter().rev()).all(swapped) || a.iter().zip(b).all(swapped))
+}
+
+fn overlaps(entries: &[Entry]) -> Vec<Vec<bool>> {
+    let mut met: Vec<_> = (0..entries.len()).map(|later| vec![false; later]).collect();
+    if entries.len() < 2 {
+        return met;
+    }
+    let mut mark = |a: usize, b: usize| {
+        if a != b && entries[a].provider == entries[b].provider {
+            met[a.max(b)][a.min(b)] = true;
+        }
+    };
+    let mut index = PathIndex::default();
+    for (n, entry) in entries.iter().enumerate() {
+        for path in entry.paths() {
+            let holders = index.at(path);
+            if holders.last() != Some(&n) {
+                holders.iter().for_each(|&earlier| mark(earlier, n));
+                holders.push(n);
+            }
+        }
+    }
+    for (n, entry) in entries.iter().enumerate() {
+        let mut last: Option<&FsPath> = None;
+        for path in entry.paths() {
+            if !last.is_some_and(|last| last.beside(path)) {
+                index.above(path).for_each(|holder| mark(holder, n));
+                last = Some(path);
+            }
+        }
+    }
+    met
+}
+
+fn blockers_of(entries: &[Entry], met: &[Vec<bool>], at: usize) -> Vec<u64> {
+    let mut affected = vec![at];
+    for (later, met) in met.iter().enumerate().skip(at + 1) {
+        if affected.iter().any(|&earlier| met[earlier]) {
+            affected.push(later);
+        }
+    }
+    affected[1..].iter().rev().map(|&n| entries[n].id).collect()
 }
 
 fn operation_label(op: &FileOp) -> S {

@@ -538,6 +538,18 @@ fn changes_source(op: &FileOp) -> bool {
     matches!(op, FileOp::Move { .. } | FileOp::MoveTo(_) | FileOp::Rename { .. } | FileOp::Trash(_) | FileOp::Delete(_) | FileOp::Restore(_) | FileOp::Flatten(_))
 }
 
+fn child_towards(root: &FsPath, path: &FsPath) -> Option<FsPath> {
+    let mut child = path.clone();
+    while child.is_inside(root) {
+        let parent = child.parent()?;
+        if parent.same(root) {
+            return Some(child);
+        }
+        child = parent;
+    }
+    None
+}
+
 fn removal_count(op: &FileOp) -> usize {
     match op {
         FileOp::Trash(items) | FileOp::Delete(items) => items.len(),
@@ -1322,10 +1334,9 @@ impl App {
             let journal = &a.ops.journal;
             for (origin, label) in [(Origin::Undo, S::UiOpsUndoHistoryUndo), (Origin::Redo, S::UiOpsUndoHistoryRedo)] {
                 menu.separator();
-                for entry in journal.entries(origin).iter().rev() {
+                for (entry, blocked) in journal.entries(origin).iter().zip(journal.all_blockers(origin)).rev() {
                     let operation = entry.label();
                     let label = crate::tr!(label, operation = operation);
-                    let blocked = journal.blockers(origin, entry.id);
                     let command = Cmd::UndoHistory(entry.id, origin, false);
                     if let Some(last) = blocked.first().and_then(|id| journal.entries(origin).iter().find(|e| e.id == *id)) {
                         let operation = last.label();
@@ -1509,6 +1520,9 @@ impl App {
                 self.ops.undo_remaining.clear();
             }
         }
+        let sources = report.items.iter().map(|(from, _)| from).filter(|_| changes_source(&report.op));
+        let changed: Vec<&FsPath> = report.items.iter().map(|(_, to)| to).chain(sources).collect();
+        let folders: Vec<(FsPath, &[&FsPath])> = changed.chunk_by(|a, b| a.beside(b)).filter_map(|items| Some((items[0].parent()?, items))).collect();
         self.each_pane(|a, k| {
             let t = &mut a.tabs.items[k];
             if t.view_loc.provider() != p.provider {
@@ -1516,23 +1530,17 @@ impl App {
             }
             let root = t.view_loc.path().clone();
             let Some(v) = &mut t.view else { return };
-            let changes_source = changes_source(&report.op);
-            let mut stale = smallvec::SmallVec::<[u32; 4]>::new();
-            for path in report.items.iter().flat_map(|(from, to)| std::iter::once(to).chain(changes_source.then_some(from))) {
-                let mut child = path.clone();
-                while let Some(parent) = child.parent() {
-                    if parent.same(&root) {
-                        if let Some(i) = v.find(child.file_name()).filter(|&i| v.listing().entries[i as usize].is_dir() && stale.last() != Some(&i)) {
-                            stale.push(i);
-                        }
-                        break;
-                    }
-                    if !parent.is_inside(&root) {
-                        break;
-                    }
-                    child = parent;
+            let mut stale = Vec::new();
+            for (folder, items) in &folders {
+                if folder.same(&root) {
+                    stale.extend(items.iter().filter_map(|item| v.find(item.file_name())));
+                } else if let Some(child) = child_towards(&root, folder) {
+                    stale.extend(v.find(child.file_name()));
                 }
             }
+            stale.retain(|&i| v.listing().entries[i as usize].is_dir());
+            stale.sort_unstable();
+            stale.dedup();
             v.invalidate_dir_stats_many(stale);
         });
         self.compute_dir_sizes();

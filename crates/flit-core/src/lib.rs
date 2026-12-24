@@ -22,6 +22,7 @@ pub mod nav;
 pub mod open;
 pub mod pick;
 pub mod path;
+mod path_index;
 pub mod preview;
 pub mod provider;
 pub mod quick_sync;

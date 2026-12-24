@@ -392,6 +392,11 @@ impl FsPath {
         Some(Self { s: self.s[..cut].into(), root: self.root, kind: self.kind })
     }
 
+    pub(crate) fn beside(&self, other: &Self) -> bool {
+        let folder = |p: &Self| Self::parent_len(&p.s, p.root, p.sep());
+        self.kind == other.kind && !self.is_root() && !other.is_root() && self.s[..folder(self)] == other.s[..folder(other)]
+    }
+
     pub fn parent(&self) -> Option<Self> {
         match self.kind {
             PathKind::Computer | PathKind::RecycleBin | PathKind::Home => None,
