@@ -2,7 +2,7 @@ use crossbeam_channel::{unbounded, Receiver, RecvTimeoutError, Sender};
 use flit_core::hash::FxHashMap;
 use flit_core::open::{self, Open};
 use flit_core::i18n::S;
-use flit_core::tags::{self, FileKey, TagCell, TagEvent, TagRequest, TagStore, Tagged, Tags, COLORS};
+use flit_core::tags::{self, FileKey, TagCell, TagEvent, TagRequest, TagStore, Tags, COLORS};
 use flit_core::ui::{SearchKey, SearchRow, SearchSort};
 use flit_core::{FsPath, Meta};
 use flit_platform::{FilePlatform, PlatformError, ProfilePlatform, Resolved, ShellPlatform, Wake, WindowId};
