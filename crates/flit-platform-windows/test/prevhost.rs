@@ -368,3 +368,22 @@ fn installed_handlers_open_or_are_kept_out() {
         }
     }
 }
+
+#[test]
+fn a_handler_call_wakes_the_idle_watchdog() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let idle = std::thread::spawn(move || {
+        let ours = WATCHDOG.set(std::thread::current()).is_ok();
+        let _ = tx.send(ours);
+        wait_for_work();
+        let _ = tx.send(ours);
+    });
+    assert_eq!(rx.recv(), Ok(true), "no other test may start the preview worker");
+    std::thread::sleep(Duration::from_millis(50));
+    let woken = calling(|| {
+        assert!(watching());
+        Ok(rx.recv_timeout(Duration::from_secs(10)))
+    });
+    assert_eq!(woken.unwrap(), Ok(true));
+    idle.join().unwrap();
+}

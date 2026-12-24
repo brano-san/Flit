@@ -1,5 +1,6 @@
 use super::*;
 use crate::path::FsPath;
+use crate::path_index::tests::Random;
 
 fn p(s: &str) -> FsPath {
     FsPath::parse(s).unwrap()
@@ -275,7 +276,7 @@ fn replayed(random: &mut Random, step: &Step) -> OpReport {
     };
     match random.below(4) {
         0 => items.truncate(1),
-        1 => items.truncate(0),
+        1 => items.clear(),
         _ => {}
     }
     let report = OpReport::new(op, items);
@@ -341,7 +342,7 @@ fn random_histories_keep_the_order_dependencies_and_depth_of_a_plain_list() {
                 }
                 if turn % 32 == 0 {
                     let expected: Vec<_> = (0..stack.len()).map(|at| model.blockers(origin, at)).collect();
-                    assert_eq!(journal.entries(origin).iter().map(|e| journal.blockers(origin, e.id)).collect::<Vec<_>>(), expected, "seed {seed} turn {turn} {origin:?}");
+                    assert_eq!(journal.all_blockers(origin), expected, "seed {seed} turn {turn} {origin:?}");
                 }
             }
         }
@@ -364,27 +365,28 @@ fn undoing_part_of_a_deduplication_keeps_the_rest_undoable() {
     assert_eq!(rest.example, p("/files/c"));
 }
 
-struct Random(u64);
-
-impl Random {
-    fn new(seed: u64) -> Self {
-        Self(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
+#[test]
+fn only_paths_the_undo_step_does_not_hold_are_stored_again() {
+    let own = |journal: &Journal, origin| match &journal.entries(origin)[0].paths {
+        Paths::InStep => 0,
+        Paths::TargetsInStep { sources } => sources.len(),
+        Paths::Own(paths) => paths.len(),
+    };
+    let items = [("/a/x", "/b/x"), ("/a/y", "/b/y")];
+    let sources = || vec![p("/a/x"), p("/a/y")];
+    for (op, stored) in [(FileOp::Move { items: sources(), dest: p("/b") }, 0), (FileOp::Trash(sources()), 0), (FileOp::Copy { items: sources(), dest: p("/b") }, 2)] {
+        let mut journal = Journal::default();
+        journal.record(Origin::Fresh, ProviderId::Local, &checked(report(op, &items)));
+        assert_eq!(own(&journal, Origin::Undo), stored);
     }
-
-    fn below(&mut self, n: usize) -> usize {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        ((self.0 >> 33) as usize) % n
+    let mut journal = Journal::default();
+    journal.record(Origin::Fresh, ProviderId::Local, &report(FileOp::Move { items: sources(), dest: p("/b") }, &items));
+    for (origin, back) in [(Origin::Undo, Origin::Redo), (Origin::Redo, Origin::Undo)] {
+        let Some((provider, Step::Run(FileOp::MoveTo(pairs)))) = journal.begin(origin, None) else { panic!("a move is undone by a move") };
+        journal.record(origin, provider, &OpReport::new(FileOp::MoveTo(pairs.clone()), pairs));
+        assert_eq!(own(&journal, back), 0, "a complete replay needs no copy");
     }
-
-    fn path(&mut self) -> FsPath {
-        const ROOTS: [&str; 6] = [r"C:\", r"D:\", r"\\srv\share\", r"\\SRV\share\", "/", r"C:\"];
-        const NAMES: [&str; 9] = ["a", "A", "ab", "b", "B c", "d", "e", "é", "f.txt"];
-        let mut path = FsPath::parse(ROOTS[self.below(ROOTS.len())]).unwrap();
-        for _ in 0..self.below(4) {
-            path = path.join(NAMES[self.below(NAMES.len())].as_bytes());
-        }
-        path
-    }
+    let Some((provider, Step::Run(FileOp::MoveTo(pairs)))) = journal.begin(Origin::Undo, None) else { panic!("a move is undone by a move") };
+    journal.record(Origin::Undo, provider, &OpReport::new(FileOp::MoveTo(pairs.clone()), pairs[..1].to_vec()));
+    assert_eq!(own(&journal, Origin::Redo), 4, "a partial undo still depends on every path of the operation");
 }

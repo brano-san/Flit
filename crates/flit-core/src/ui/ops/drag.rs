@@ -1,5 +1,9 @@
 use super::*;
 
+fn all_in(paths: &[FsPath], folder: &FsPath) -> bool {
+    paths.chunk_by(|a, b| a.beside(b)).all(|run| run[0].parent().is_some_and(|parent| parent.same(folder)))
+}
+
 impl App {
     pub(in crate::ui) fn ops_mouse_down(&mut self, x: f32, y: f32, button: MouseButton, clicks: u8, now: Instant) -> bool {
         self.ops.press = None;
@@ -391,7 +395,7 @@ impl App {
                     allowed & COPY
                 } else {
                     let e = choose_effect(allowed, m, d.paths.iter().all(|p| same_volume(p, dest, &self.nav.sidebar.places.drives)));
-                    let all_here = d.paths.iter().all(|p| p.parent().is_some_and(|q| q.same(dest)));
+                    let all_here = all_in(&d.paths, dest);
                     if d.right {
                         let choices = self.drop_choices(&d.paths, d.ours, dest, allowed);
                         [e, COPY, MOVE, LINK].into_iter().find(|c| choices & c != 0).unwrap_or(NONE)
@@ -417,7 +421,7 @@ impl App {
         if archive::split(dest).is_some() {
             choices &= COPY;
         }
-        if paths.iter().all(|p| p.parent().is_some_and(|q| q.same(dest))) {
+        if all_in(paths, dest) {
             choices &= !MOVE;
         }
         if !self.caps.supports("file.shortcut") {

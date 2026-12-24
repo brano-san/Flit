@@ -12,7 +12,7 @@ use crate::render::Rect;
 use crate::text::{Gfx, TextBackend};
 use crate::theme::Theme;
 use crate::view::DirView;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 pub type Typed = Arc<Mutex<Vec<String>>>;
@@ -100,6 +100,18 @@ pub(super) struct Entries {
 }
 
 impl Entries {
+    pub(super) fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    pub(super) fn is(&self, snap: &Weak<DirSnapshot>, rows: &[u32]) -> bool {
+        snap.as_ptr() == Arc::as_ptr(&self.snap) && self.rows == rows
+    }
+
+    pub(super) fn source(self) -> (Weak<DirSnapshot>, Vec<u32>) {
+        (Arc::downgrade(&self.snap), self.rows)
+    }
+
     pub(super) fn iter(&self) -> impl Iterator<Item = (&[u8], bool)> {
         let l = &self.snap.listing;
         self.rows.iter().map(move |&i| (l.name(i), l.entries[i as usize].is_dir()))
