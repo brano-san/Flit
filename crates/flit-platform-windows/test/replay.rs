@@ -106,7 +106,7 @@ impl FileOps for TransferFixture {
     fn clear_clipboard(&mut self) {}
 
     fn undo_fs(&self) -> Option<replay::FileSystem> {
-        Some(replay::FileSystem { stamp: undo_stamp, children: undo_children })
+        Some(undo_fs())
     }
 
     fn can_restore(&self, backup: &FsPath, original: &FsPath) -> bool {
@@ -697,7 +697,7 @@ fn reporting_a_large_directory_does_not_enumerate_descendants_and_trash_can_be_u
     let original = t.path(r"source\large");
     std::fs::create_dir(crate::fileops::std_path(&original)).unwrap();
     let backup = t.put_in_bin(&original).unwrap();
-    let fs = replay::FileSystem { stamp: undo_stamp, children: |_| panic!("reporting and restoring a recycled directory require only the selected root") };
+    let fs = replay::FileSystem { stamp: undo_stamp, children: |_| panic!("reporting and restoring a recycled directory require only the selected root"), ..undo_fs() };
     let job = Job::detached(Resolve::Replace);
     let report = replay::report(FileOp::Trash(vec![original.clone()]), vec![(original.clone(), backup)], Some(fs), &job);
     let Some(Step::Checked(plan)) = flit_core::undo::inverse(&report) else { panic!("expected checked restore") };
@@ -754,7 +754,7 @@ fn undo_reports_when_the_file_identity_cannot_be_read() {
     let t = TransferFixture::new();
     let from = t.path(r"source\file");
     let to = t.path(r"destination\file");
-    let fs = replay::FileSystem { stamp: |_| Err(std::io::Error::from(std::io::ErrorKind::Unsupported)), children: |_| unreachable!() };
+    let fs = replay::FileSystem { stamp: |_| Err(std::io::Error::from(std::io::ErrorKind::Unsupported)), children: |_| unreachable!(), ..undo_fs() };
     let job = Job::detached(Resolve::Replace);
     let op = FileOp::MoveTo(vec![(from.clone(), to.clone())]);
     let report = replay::report(op, vec![(from, to)], Some(fs), &job);
@@ -1045,7 +1045,7 @@ fn an_unfinished_record_is_kept_while_its_drive_is_not_connected() {
 }
 
 fn without_ids() -> replay::FileSystem {
-    replay::FileSystem { stamp: |_| Err(std::io::ErrorKind::Unsupported.into()), children: undo_children }
+    replay::FileSystem { stamp: |_| Err(std::io::ErrorKind::Unsupported.into()), ..undo_fs() }
 }
 
 fn renumbered_by_name() -> replay::FileSystem {
@@ -1054,7 +1054,7 @@ fn renumbered_by_name() -> replay::FileSystem {
         let file = if flit_platform::pending::is_delete_name(path.file_name()) { stamp.file ^ 1 } else { stamp.file };
         Ok((flit_core::undo::Stamp { file, ..stamp }, directory))
     };
-    replay::FileSystem { stamp, children: undo_children }
+    replay::FileSystem { stamp, ..undo_fs() }
 }
 
 #[test]
@@ -1172,7 +1172,7 @@ fn a_target_changed_after_placement_is_not_taken_away_by_the_rollback() {
         undo_stamp(path)
     };
     let job = Job::detached(Resolve::Replace);
-    let mut engine = Engine { recycle: &t, files: replay::FileSystem { stamp, children: undo_children }, pending_state: Some(t.dir.join("state")), ..Engine::new(&job) };
+    let mut engine = Engine { recycle: &t, files: replay::FileSystem { stamp, ..undo_fs() }, pending_state: Some(t.dir.join("state")), ..Engine::new(&job) };
     assert!(engine.replace_file(&from, &to, 8, Mode::Across).is_err());
     drop(source);
     let backup = job.take_replaced().remove(0).1.unwrap();

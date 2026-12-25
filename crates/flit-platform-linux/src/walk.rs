@@ -1,14 +1,15 @@
-use crate::fs::{dents, filetime, node_at, open_dir, stat_path, DENTS_BUFFER};
+use crate::fs::{dents, device_numbers, filetime, node_at, open_dir, stat_path, DENTS_BUFFER};
 use crate::inotify::Notify;
 use crate::mounts::{self, Mount};
 use flit_core::attr;
+use flit_core::hash::FxHashSet;
 use flit_platform::walk::{Media, Throttle};
 use flit_platform::{IndexSource, PlatformError};
 use flit_search::index::{Checkpoint, IndexRecord, IndexSink};
 use flit_search::proto::{VolumeInfo, VolumeState};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -86,18 +87,25 @@ impl Tree {
         self.shape += old.is_none_or(|d| d.path != b.dir) as u64;
     }
 
-    fn forget<S: IndexSink>(&mut self, id: u64, seen: &HashSet<u64>, sink: &mut S) {
-        let mut stack = vec![id];
+    fn unseen(&self, stale: &[u64], seen: &HashSet<u64>) -> FxHashSet<u64> {
+        let mut gone = FxHashSet::default();
+        let mut stack = stale.to_vec();
         while let Some(id) = stack.pop() {
-            if seen.contains(&id) {
+            if seen.contains(&id) || !gone.insert(id) {
                 continue;
             }
-            sink.remove(id);
-            if let Some(d) = self.dirs.remove(&id) {
-                self.shape += 1;
-                stack.extend(d.children);
+            if let Some(d) = self.dirs.get(&id) {
+                stack.extend(&d.children);
             }
         }
+        gone
+    }
+
+    fn folders_listing(&self, gone: &FxHashSet<u64>) -> Vec<Job> {
+        if gone.is_empty() {
+            return Vec::new();
+        }
+        self.dirs.iter().filter(|(id, d)| !gone.contains(id) && d.children.iter().any(|child| gone.contains(child))).filter_map(|(&id, d)| job_at(id, &d.path, false)).collect()
     }
 
     fn sweep<S: IndexSink>(&mut self, sink: &mut S) -> usize {
@@ -115,27 +123,35 @@ impl Tree {
         read
     }
 
-    fn reread<S: IndexSink>(&mut self, changed: Vec<Job>, sink: &mut S) {
+    fn reread<S: IndexSink>(&mut self, mut changed: Vec<Job>, sink: &mut S) {
         let remote = mounts::read_remote_points();
         let mut seen = HashSet::new();
         let mut stale = Vec::new();
         let mut queue = Vec::new();
         let mut subdirs = Vec::new();
-        for job in changed {
-            let batch = read_dir(&job, self.dev, &mut subdirs, &remote);
-            for sub in subdirs.drain(..) {
-                if self.dirs.get(&sub.id).is_none_or(|d| d.path != sub.dir) {
-                    queue.push(sub);
+        loop {
+            for job in changed {
+                let batch = read_dir(&job, self.dev, &mut subdirs, &remote);
+                for sub in subdirs.drain(..) {
+                    if self.dirs.get(&sub.id).is_none_or(|d| d.path != sub.dir) {
+                        queue.push(sub);
+                    }
                 }
+                self.take(batch, &mut seen, &mut stale, sink);
             }
-            self.take(batch, &mut seen, &mut stale, sink);
-        }
-        while let Some(job) = queue.pop() {
-            let batch = read_dir(&job, self.dev, &mut queue, &remote);
-            self.take(batch, &mut seen, &mut stale, sink);
-        }
-        for id in stale {
-            self.forget(id, &seen, sink);
+            while let Some(job) = queue.pop() {
+                let batch = read_dir(&job, self.dev, &mut queue, &remote);
+                self.take(batch, &mut seen, &mut stale, sink);
+            }
+            let gone = self.unseen(&stale, &seen);
+            changed = self.folders_listing(&gone);
+            if changed.is_empty() {
+                for id in gone {
+                    sink.remove(id);
+                    self.shape += self.dirs.remove(&id).is_some() as u64;
+                }
+                return;
+            }
         }
     }
 
@@ -181,6 +197,10 @@ fn indexable(node: &crate::fs::Node, dev: u64, parent: u64) -> bool {
     node.dev == dev && !node.mounted_on(dev) && node.ino != parent
 }
 
+fn behind_a_link(fd: BorrowedFd<'_>, job: &Job) -> bool {
+    node_at(fd, c".", false).map_or(true, |node| node.ino != job.id) && job.dir.canonicalize().map_or(true, |real| real != job.dir)
+}
+
 fn read_dir(job: &Job, dev: u64, subdirs: &mut Vec<Job>, remote: &[PathBuf]) -> Batch {
     let mut batch = Batch { parent: job.id, dir: job.dir.clone(), modified: job.modified, ..Default::default() };
     if remote.iter().any(|p| job.dir.starts_with(p)) {
@@ -189,6 +209,9 @@ fn read_dir(job: &Job, dev: u64, subdirs: &mut Vec<Job>, remote: &[PathBuf]) -> 
     let children = mounts::remote_children(&job.dir, remote);
     let Ok(dir) = open_dir(&job.dir) else { return batch };
     let fd = dir.as_fd();
+    if behind_a_link(fd, job) {
+        return batch;
+    }
     let _ = dents(fd, |name, _| {
         if children.contains(&name.to_bytes()) {
             return true;
@@ -225,7 +248,7 @@ fn walk_with<S: IndexSink>(root: &Path, sink: &mut S, tree: &mut Tree, throttle:
     let first = Job { dir: root.to_path_buf(), id: top.ino, modified: top.meta(b".").modified };
     let remote = mounts::read_remote_points();
     let list = |job: &Job, subdirs: &mut Vec<Job>| read_dir(job, top.dev, subdirs, &remote);
-    let throttle = throttle.unwrap_or_else(|| Throttle::new(media(Path::new(SYS_BLOCK), top.dev), DENTS_BUFFER));
+    let throttle = throttle.unwrap_or_else(|| Throttle::new(media(Path::new(SYS_BLOCK), device_numbers(top.dev)), DENTS_BUFFER));
     flit_platform::walk::walk(first, throttle, list, |batch, done, total| {
         let mut start = 0;
         for &(id, end, size, modified, attrs) in &batch.items {
@@ -239,8 +262,8 @@ fn walk_with<S: IndexSink>(root: &Path, sink: &mut S, tree: &mut Tree, throttle:
     Ok(top.ino)
 }
 
-pub(crate) fn media(sys_block: &Path, dev: u64) -> Media {
-    let block = sys_block.join(format!("{}:{}", libc::major(dev), libc::minor(dev)));
+pub(crate) fn media(sys_block: &Path, (major, minor): (u32, u32)) -> Media {
+    let block = sys_block.join(format!("{major}:{minor}"));
     block_media(&block, 0)
 }
 

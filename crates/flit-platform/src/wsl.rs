@@ -957,7 +957,7 @@ impl Ctl {
                     o.ctl.answer_failure(Recover::Skip, false);
                     self.emit(ProviderEvent::OpDone { tab: o.tab, id: o.op, error: Some(lost.clone().into()), report: None });
                 }
-                Pending::Sizes { .. } => {}
+                Pending::Sizes { tab, gen, wanted, .. } => self.emit(ProviderEvent::SizesSkipped { tab, gen, items: wanted.into_iter().collect() }),
             }
         }
         self.clears.clear();

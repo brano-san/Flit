@@ -1,4 +1,4 @@
-use crate::fs::{cstring, host, names, node_at, open_at, open_dir, open_dir_at, Node};
+use crate::fs::{cstring, device_numbers, host, names, node_at, open_at, open_dir, open_dir_at, Node};
 use crate::mounts::Mount;
 use crate::trash::Trash;
 use flit_core::i18n::{Lang, S};
@@ -15,7 +15,7 @@ use rustix::process::{self, Gid, Uid};
 use std::cell::{OnceCell, RefCell};
 use std::ffi::{CStr, CString};
 use std::io::{self, Write};
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, IntoRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::rc::Rc;
@@ -150,6 +150,17 @@ fn errno(code: i32) -> io::Error {
 
 fn unlink_at(dir: BorrowedFd<'_>, name: &CStr, folder: bool) -> io::Result<()> {
     Ok(fs::unlinkat(dir, name, if folder { AtFlags::REMOVEDIR } else { AtFlags::empty() })?)
+}
+
+fn close(file: OwnedFd) -> io::Result<()> {
+    #[cfg(test)]
+    if tests::REFUSED.get() == tests::Refused::Close {
+        return Err(Errno::DQUOT.into());
+    }
+    if unsafe { libc::close(file.into_raw_fd()) } == 0 {
+        return Ok(());
+    }
+    Err(io::Error::last_os_error())
 }
 
 fn no_exclusive_rename() -> io::Error {
@@ -350,7 +361,11 @@ fn fs_path(p: &Path) -> Option<FsPath> {
 }
 
 pub fn undo_fs() -> flit_platform::replay::FileSystem {
-    flit_platform::replay::FileSystem { stamp: undo_stamp, children: undo_children }
+    flit_platform::replay::FileSystem { stamp: undo_stamp, children: undo_children, mounted: |path, _| is_mount_point(path) }
+}
+
+fn is_mount_point(path: &FsPath) -> io::Result<bool> {
+    top(path).map(|item| item.node.mounted_on(item.parent_dev))
 }
 
 fn undo_stamp(path: &FsPath) -> io::Result<(flit_core::undo::Stamp, bool)> {
@@ -437,11 +452,11 @@ fn batch_top(p: &FsPath, last: &mut LastParent) -> io::Result<Top> {
 }
 
 fn file_system(mounts: &[Mount], dev: u64) -> Option<String> {
-    mounts.iter().rev().find(|m| m.dev == ((dev >> 32) as u32, dev as u32)).map(|m| m.fstype.clone())
+    mounts.iter().rev().find(|m| m.dev == device_numbers(dev)).map(|m| m.fstype.clone())
 }
 
 fn deletable_instead(item: &FsPath, e: &io::Error) -> bool {
-    !matches!(e.raw_os_error(), Some(libc::ENOENT | libc::EINVAL | libc::EROFS)) && top(item).is_ok_and(|t| !t.node.mounted_on(t.parent_dev))
+    !matches!(e.raw_os_error(), Some(libc::ENOENT | libc::EINVAL | libc::EROFS)) && is_mount_point(item).is_ok_and(|mounted| !mounted)
 }
 
 fn open_parent(to: &FsPath, create: bool) -> io::Result<Rc<Parent>> {
@@ -966,10 +981,10 @@ impl<'a> Engine<'a> {
                 }
                 Ok(dev.filter(|_| writeback == writeback::CopyMode::Deferred))
             })();
-            if r.is_ok() {
+            let r = r.and_then(|deferred| {
                 keep_meta(src.as_fd(), dst.as_fd(), node, mode);
-            }
-            drop(dst);
+                close(dst).map(|()| deferred)
+            });
             if r.is_err() {
                 let _ = unlink_at(ddir, dname, false);
             }
@@ -1399,7 +1414,7 @@ impl<'a> Engine<'a> {
                 (_, Some(mut src)) => io::copy(&mut src, &mut &file).map(drop),
                 _ => Ok(()),
             };
-            match written {
+            match written.and_then(|()| close(file.into())) {
                 Ok(()) => self.done.push((to.clone(), to)),
                 Err(e) => self.fail(&to, &e),
             }
@@ -1530,7 +1545,8 @@ impl<'a> Engine<'a> {
     }
 
     fn delete_at(&mut self, dir: BorrowedFd<'_>, name: &CStr, path: &FsPath, node: &Node, inventory: Option<&flit_platform::pending::Inventory>) -> bool {
-        if inventory.is_some_and(|list| !list.contains(path, libc::makedev((node.dev >> 32) as u32, node.dev as u32), node.ino)) {
+        let (major, minor) = device_numbers(node.dev);
+        if inventory.is_some_and(|list| !list.contains(path, libc::makedev(major, minor), node.ino)) {
             self.fail(path, &errno(libc::EBUSY));
             return false;
         }

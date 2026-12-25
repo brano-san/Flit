@@ -1,3 +1,4 @@
+use crate::fs::device_numbers;
 use crate::mounts::Mount;
 use flit_core::FsPath;
 use flit_platform::walk::Media;
@@ -7,7 +8,7 @@ use std::io;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 const MIB: usize = 1 << 20;
@@ -51,8 +52,11 @@ pub(super) struct Volumes {
     devices: HashMap<u64, Device>,
 }
 
-fn device_numbers(dev: u64) -> (u32, u32) {
-    ((dev >> 32) as u32, dev as u32)
+fn mounted_device(mounts: &[Mount], dev: (u32, u32), dir: impl FnOnce() -> io::Result<PathBuf>) -> (u32, u32) {
+    if mounts.iter().any(|m| m.dev == dev) {
+        return dev;
+    }
+    dir().ok().and_then(|dir| crate::mounts::enclosing(&dir, mounts).map(|m| m.dev)).unwrap_or(dev)
 }
 
 fn slow(mounts: &[Mount], dev: (u32, u32), probe: impl Fn((u32, u32), Option<&Mount>) -> bool) -> bool {
@@ -67,7 +71,7 @@ fn slow(mounts: &[Mount], dev: (u32, u32), probe: impl Fn((u32, u32), Option<&Mo
 fn block_slow(sys: &Path, dev: (u32, u32)) -> bool {
     let block = sys.join(format!("{}:{}", dev.0, dev.1));
     let removable = ["removable", "../removable"].iter().any(|p| std::fs::read_to_string(block.join(p)).is_ok_and(|t| t.trim() == "1"));
-    removable || crate::walk::media(sys, libc::makedev(dev.0, dev.1)) == Media::Spinning
+    removable || crate::walk::media(sys, dev) == Media::Spinning
 }
 
 fn probe(dev: (u32, u32), mount: Option<&Mount>) -> bool {
@@ -94,7 +98,10 @@ impl Volumes {
 
     pub fn open(&mut self, dev: u64, dir: BorrowedFd<'_>, dest: &FsPath, bytes: u64) -> io::Result<CopyMode> {
         let (mounts, device) = self.device(dev);
-        let through = *device.through.get_or_insert_with(|| slow(mounts, device_numbers(dev), probe));
+        let through = *device.through.get_or_insert_with(|| {
+            let path = || std::fs::read_link(format!("/proc/self/fd/{}", dir.as_raw_fd()));
+            slow(mounts, mounted_device(mounts, device_numbers(dev), path), probe)
+        });
         if !through {
             return Ok(CopyMode::Buffered);
         }

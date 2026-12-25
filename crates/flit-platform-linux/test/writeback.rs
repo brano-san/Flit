@@ -35,6 +35,39 @@ fn internal_ssd_and_network_mounts_keep_normal_writes() {
 }
 
 #[test]
+fn a_btrfs_subvolume_uses_the_mount_that_holds_the_destination() {
+    let mounts = crate::mounts::parse(b"20 1 0:30 / / rw - btrfs /dev/nvme0n1p2 rw\n21 20 0:50 / /run/media/ann/Stick rw - btrfs /dev/sdb1 rw\n22 20 8:3 / /data rw - ext4 /dev/sda3 rw\n");
+    let device = |dev, dir: &str| mounted_device(&mounts, dev, || Ok(dir.into()));
+    let probed = |_, mount: Option<&Mount>| mount.is_none_or(|m| m.source != b"/dev/nvme0n1p2");
+    let stick = device((0, 57), "/run/media/ann/Stick/sub/photos");
+    assert_eq!(stick, (0, 50));
+    assert!(slow(&mounts, stick, |_, _| false));
+    let root = device((0, 31), "/home/ann");
+    assert_eq!(root, (0, 30));
+    assert!(!slow(&mounts, root, probed));
+    assert_eq!(mounted_device(&mounts, (8, 3), || unreachable!()), (8, 3));
+    assert_eq!(mounted_device(&mounts, (0, 57), || Err(io::ErrorKind::NotFound.into())), (0, 57));
+}
+
+#[test]
+fn a_destination_whose_device_is_not_in_the_mount_table_is_found_by_its_real_path() {
+    let temp = crate::temp::Temp::new("writeback-device");
+    std::fs::create_dir(temp.path().join("stick")).unwrap();
+    std::os::unix::fs::symlink("stick", temp.path().join("alias")).unwrap();
+    let point = temp.path().join("stick").canonicalize().unwrap();
+    let source = format!("20 1 0:1 / {} rw - btrfs /dev/none rw\n", point.display());
+    let mut mounts = crate::mounts::parse(source.as_bytes());
+    mounts[0].point = point.as_os_str().as_bytes().to_vec();
+    let removable = Mount { dev: (0, 2), point: b"/run/media/ann/Stick".to_vec(), ..mounts[0].clone() };
+    let fd = std::fs::File::open(temp.path().join("alias")).unwrap();
+    let dest = FsPath::parse("/alias").unwrap();
+    for (table, mode) in [(vec![Mount { dev: (0, 2), ..mounts[0].clone() }, removable], CopyMode::Deferred), (mounts, CopyMode::Buffered)] {
+        let mut volumes = Volumes { mounts: Some(table), ..Default::default() };
+        assert_eq!(volumes.open(57, fd.as_fd(), &dest, 16).unwrap(), mode);
+    }
+}
+
+#[test]
 fn unsupported_ranges_fall_back_to_a_single_volume_flush() {
     let mut ranges = Ranges::new(4 * MIB);
     ranges.add(15, 64);

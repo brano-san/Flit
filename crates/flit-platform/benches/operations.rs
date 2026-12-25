@@ -157,7 +157,7 @@ fn undo(c: &mut Criterion) {
             (source.join(name.as_bytes()), dest.join(name.as_bytes()))
         })
         .collect();
-    let fs = replay::FileSystem { stamp: |_| Ok((Stamp { size: 1, modified: 0, device: 1, file: 1, access: None }, false)), children: |_| Ok(Vec::new()) };
+    let fs = replay::FileSystem { stamp: |_| Ok((Stamp { size: 1, modified: 0, device: 1, file: 1, access: None }, false)), children: |_| Ok(Vec::new()), mounted: |_, same_device| Ok(!same_device) };
     for count in [0, 1024] {
         let prepare = || {
             let job = Job::detached(Resolve::Replace);

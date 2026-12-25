@@ -356,6 +356,26 @@ fn hostile_names_drop_the_connection() {
 }
 
 #[test]
+fn sizes_an_agent_never_answered_are_skipped_when_it_stops() {
+    let fake = Fake::new(|req| {
+        Some(match req {
+            Request::DirSizes { id, .. } => vec![Event::DirSize { id: *id, idx: 3, stats: DirStats { size: 5, ..Default::default() } }],
+            Request::List { .. } => return None,
+            _ => Vec::new(),
+        })
+    });
+    let s = setup(fake, Timing::default());
+    let token = GenToken::default();
+    token.set(1);
+    s.wsl.submit(ProviderRequest::DirSizes { tab: 2, gen: 1, dir: unix("/"), items: vec![(3, b"usr".to_vec()), (4, b"var".to_vec())], cancel: token, allowed: [true; 3] });
+    assert_eq!(event(&s.events, |e| if let ProviderEvent::DirSize { idx, .. } = e { Some(idx) } else { None }), 3);
+    finished(&list(&s.wsl, 1, 1, "/"));
+    let skipped = event(&s.events, |e| if let ProviderEvent::SizesSkipped { tab, gen, items } = e { Some((tab, gen, items)) } else { None });
+    assert_eq!(skipped, (2, 1, vec![4]));
+    assert_eq!(s.fake.launches.load(Ordering::SeqCst), 1);
+}
+
+#[test]
 fn crashes_never_restart_by_themselves_and_three_fall_back() {
     let fake = Fake::new(|req| if matches!(req, Request::List { .. }) { None } else { Some(Vec::new()) });
     let s = setup(fake, Timing::default());

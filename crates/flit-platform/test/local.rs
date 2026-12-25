@@ -1275,7 +1275,7 @@ fn undoing_a_deduplication_keeps_its_own_identity_checks() {
     use flit_core::tags::FileKey;
     use flit_core::undo::{self, Step};
     let job = Job::detached(flit_core::provider::Resolve::Skip);
-    let fs = crate::replay::FileSystem { stamp: |_| Err(std::io::ErrorKind::NotFound.into()), children: |_| Ok(Vec::new()) };
+    let fs = crate::replay::FileSystem { stamp: |_| Err(std::io::ErrorKind::NotFound.into()), children: |_| Ok(Vec::new()), mounted: |_, same_device| Ok(!same_device) };
     let (keep, target, trash) = (FsPath::parse("/data/keep.bin").unwrap(), FsPath::parse("/data/copy.bin").unwrap(), FsPath::parse("/trash/files/copy.bin").unwrap());
     let backup = DedupBackup { target: target.clone(), trash, linked: FileKey { volume: 1, id: 2 }, saved: FileKey { volume: 1, id: 3 } };
     let op = FileOp::Dedup { keep: keep.clone(), candidates: vec![target.clone()], backups: vec![backup.clone()] };

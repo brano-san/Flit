@@ -119,6 +119,10 @@ fn dev_of(major: u32, minor: u32) -> u64 {
     (major as u64) << 32 | minor as u64
 }
 
+pub(crate) fn device_numbers(dev: u64) -> (u32, u32) {
+    ((dev >> 32) as u32, dev as u32)
+}
+
 pub fn node_at(dir: BorrowedFd<'_>, name: &CStr, follow: bool) -> io::Result<Node> {
     let nofollow = if follow { AtFlags::empty() } else { AtFlags::SYMLINK_NOFOLLOW };
     if !NO_STATX.load(Ordering::Relaxed) {
@@ -537,6 +541,9 @@ pub fn read_deep(root: &Path, b: &mut ListingBuilder<'_>, walls: &HashMap<Vec<u8
             if b.listing.len() >= limit {
                 return false;
             }
+            if flit_platform::pending::is_stage_name(name.to_bytes()) {
+                return true;
+            }
             let (mut meta, accessed) = if matches!(d_type, DT_DIR | 0) && walls.get(&joined(&abs, name.to_bytes())) == Some(&true) { (mount_meta(name.to_bytes()), 0) } else { entry_meta_at(fd.as_fd(), name, d_type) };
             mark_listed_hidden(&mut meta, name.to_bytes(), &hidden);
             b.push_nested(name.to_bytes(), meta, accessed, &rel);
@@ -568,6 +575,9 @@ impl Fs for LinuxFs {
         let children = crate::mounts::remote_children(path, &points);
         let launchers = out.wants_labels().then(|| (crate::desktop::data_dirs(), flit_core::i18n::lang().code(), std::env::var("LANG").unwrap_or_default()));
         dents(fd.as_fd(), |name, d_type| {
+            if flit_platform::pending::is_stage_name(name.to_bytes()) {
+                return true;
+            }
             let (mut meta, accessed, node) = if children.contains(&name.to_bytes()) { (mount_meta(name.to_bytes()), 0, None) } else { entry_at(fd.as_fd(), name, d_type) };
             mark_listed_hidden(&mut meta, name.to_bytes(), &hidden);
             let candidate = |n: &Node| tagged.as_ref().is_some_and(|(dev, (tags, volume))| *dev == n.dev && tags.may_tag(*volume, n.ino as u32));
@@ -594,12 +604,12 @@ impl Fs for LinuxFs {
         use std::os::unix::fs::MetadataExt;
         let path = host(path)?;
         let dev = std::fs::metadata(path).ok()?.dev();
-        let mut media = crate::walk::media(Path::new("/sys/dev/block"), dev);
+        let mut media = crate::walk::media(Path::new("/sys/dev/block"), (libc::major(dev), libc::minor(dev)));
         if media == flit_platform::walk::Media::Unknown {
             if let Some(mount) = crate::mounts::read().ok()?.iter().filter(|m| path.starts_with(m.path())).max_by_key(|m| m.point.len()) {
                 if mount.source.starts_with(b"/dev/") {
                     if let Ok(meta) = std::fs::metadata(OsStr::from_bytes(&mount.source)) {
-                        media = crate::walk::media(Path::new("/sys/dev/block"), meta.rdev());
+                        media = crate::walk::media(Path::new("/sys/dev/block"), (libc::major(meta.rdev()), libc::minor(meta.rdev())));
                     }
                 }
             }
