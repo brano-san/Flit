@@ -681,6 +681,32 @@ fn hidden_tag_queries_stay_in_history_without_breaking_recent_selection() {
 }
 
 #[test]
+fn every_edit_of_the_search_history_is_offered_to_other_windows() {
+    fn sent(app: &mut App) -> Vec<Vec<String>> {
+        app.drain_effects().filter_map(|e| if let Effect::SearchHistory(h) = e { Some(h) } else { None }).collect()
+    }
+    let mut app = app();
+    app.set_search_history(vec!["old".into(), "older".into()]);
+    assert!(sent(&mut app).is_empty(), "a received history is not sent back");
+    app.open_search();
+    frame(&mut app);
+    key(&mut app, Key::Up, NO);
+    key(&mut app, Key::Delete, Mods { shift: true, ..NO });
+    assert_eq!(sent(&mut app), [["old"]]);
+    assert_eq!(app.search.recent_sel, Some(0));
+    app.set_search_history(vec!["elsewhere".into()]);
+    assert_eq!(app.search.recent_sel, None, "the selection does not outlive the list it pointed into");
+    key(&mut app, Key::Delete, Mods { shift: true, ..NO });
+    app.on_event(&Event::Char('q'), t0());
+    app.close_search();
+    app.open_search();
+    app.close_search();
+    assert_eq!(sent(&mut app), [["q", "elsewhere"]], "closing the search again changes nothing");
+    app.clear_search_history();
+    assert_eq!(sent(&mut app), [Vec::<String>::new()]);
+}
+
+#[test]
 fn past_queries_are_offered_while_the_field_is_empty() {
     let mut app = app();
     app.set_search_history(vec!["old".into(), String::new(), "  ".into()]);

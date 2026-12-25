@@ -451,6 +451,8 @@ pub enum Effect {
     PinnedCleared,
     SavedServer(ServerChange),
     PinnedFiles(Vec<Location>),
+    SidebarContents(Box<NavPrefs>),
+    SearchHistory(Vec<String>),
     PinFolders(Vec<FsPath>),
     CheckPlaces(Vec<FsPath>),
     Library(crate::library::LibraryOp),
