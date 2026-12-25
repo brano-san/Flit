@@ -242,8 +242,7 @@ impl App {
         let kind = t.view_loc.path().kind();
         let refusal = match kind {
             _ if self.archive_view().is_some() => Some(S::ErrorsArchiveInside),
-            PathKind::Computer => Some(S::UiOpsNotInComputer),
-            PathKind::RecycleBin => Some(S::UiOpsNotInBin),
+            PathKind::Computer | PathKind::RecycleBin => Some(S::BatchRenameNotHere),
             _ => picked.is_empty().then_some(S::BatchRenameSelect),
         };
         if let Some(refusal) = refusal {

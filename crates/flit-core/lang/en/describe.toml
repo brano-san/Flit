@@ -50,7 +50,7 @@
 "nav.address" = "Open current folder path in the GoTo window."
 "view.columns.fit" = "Size all header columns to fit their contents."
 "view.filter" = "Start filtering current folder's contents."
-"search.folder" = "Filter the files of the current folder and all its subfolders in the field at the bottom. Drive roots and very large folders open the search window instead."
+"search.folder" = "Filter the files of the current folder and all its subfolders in the field at the bottom. Drive roots, very large folders, libraries, archives, the Tree layout, and WSL and administrator folders open the search window instead."
 "folder.refresh_stats" = "Refresh total child size and item count for the selected folders."
 "nav.refresh" = "Reload current folder's contents."
 "nav.back" = "Open previous folder in the undo stack."

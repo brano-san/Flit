@@ -50,7 +50,7 @@
 "nav.address" = "Den Pfad des aktuellen Ordners im GoTo-Fenster öffnen."
 "view.columns.fit" = "Die Breite aller Spalten an ihren Inhalt anpassen."
 "view.filter" = "Den Inhalt des aktuellen Ordners filtern."
-"search.folder" = "Filtert die Dateien des aktuellen Ordners und aller Unterordner im Feld unten. Laufwerksstämme und sehr große Ordner öffnen stattdessen das Suchfenster."
+"search.folder" = "Filtert die Dateien des aktuellen Ordners und aller Unterordner im Feld unten. Laufwerksstämme, sehr große Ordner, Bibliotheken, Archive, die Baumansicht sowie WSL-Ordner und als Administrator geöffnete Ordner öffnen stattdessen das Suchfenster."
 "folder.refresh_stats" = "Gesamtgröße und Elementanzahl der ausgewählten Ordner aktualisieren."
 "nav.refresh" = "Den Inhalt des aktuellen Ordners neu laden."
 "nav.back" = "Den vorherigen Ordner im Verlauf öffnen."

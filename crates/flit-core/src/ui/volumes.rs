@@ -99,7 +99,7 @@ impl App {
 
     pub(super) fn submit_unlock(&mut self, mut f: Form) -> Option<Form> {
         if f.text(1).is_empty() {
-            f.say(S::ErrorsFsWrongPassphrase.t(), true);
+            f.say(S::SidebarDrivePassphraseEnter.t(), true);
             return Some(f);
         }
         let passphrase = Secret(f.text(1).to_owned());

@@ -245,7 +245,10 @@ impl App {
                 if v.try_merge_order(order, view, base_len).is_err() {
                     return self.resort(k);
                 }
-                self.dirty |= k == self.tabs.cur;
+                if k == self.tabs.cur {
+                    self.compute_dir_sizes();
+                    self.dirty = true;
+                }
             }
         }
     }

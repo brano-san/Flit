@@ -945,7 +945,7 @@ fn list_with_publish<F: Fs + ?Sized>(fs: &F, gen: u64, path: &FsPath, view: View
     if let Err(e) = &result {
         tracing::warn!("cannot list {}: {e}", path.display());
     }
-    if view.deep && result.is_ok() && matches!(path.kind(), PathKind::Drive | PathKind::Unc | PathKind::Verbatim | PathKind::Unix) {
+    if view.deep && result.is_ok() && path.is_file_system() {
         fs.read_deep(path, &mut b, &view, &|| cancel.is_current(gen));
     }
     let mut listing = std::mem::take(&mut b.listing);

@@ -395,7 +395,7 @@ fn states(t: &Tree, k: usize) -> [u32; 2] {
         (state::EDITABLE, n.role == Role::Edit),
         (state::SINGLE_LINE, n.role == Role::Edit),
         (state::READ_ONLY, n.role == Role::Text),
-        (state::MULTISELECTABLE, matches!(n.role, Role::List | Role::DataGrid)),
+        (state::MULTISELECTABLE, n.multiple),
         (state::MODAL, n.role == Role::Dialog),
     ];
     let bits = flags.iter().filter(|f| f.1).fold(0u64, |b, f| b | 1 << f.0);
@@ -429,7 +429,7 @@ impl Act {
 fn actions(role: Role) -> &'static [Act] {
     match role {
         Role::CheckBox => &[Act::Toggle],
-        Role::Tab | Role::TreeItem | Role::ListItem | Role::DataItem => &[Act::Click, Act::Select],
+        role if role.selectable() => &[Act::Click, Act::Select],
         Role::Button | Role::ComboBox | Role::HeaderItem | Role::Link => &[Act::Click],
         _ => &[],
     }

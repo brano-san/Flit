@@ -640,3 +640,26 @@ fn a_foreign_command_named_like_one_of_flit_is_hidden_on_its_own() {
     assert!(shown.iter().any(|l| l == S::MenuRename.t()), "the command of Flit stays: {shown:?}");
     assert!(!shown.iter().any(|l| l == S::MenuRename.in_lang(crate::i18n::Lang::Ru)), "{shown:?}");
 }
+
+#[test]
+fn an_old_pin_and_hidden_label_keep_their_effect_on_commands_from_outside() {
+    let mut app = file_list(!cfg!(windows));
+    let (own, of_flit) = if cfg!(windows) { (S::MenuCopyPath, S::MenuCopyAsPath) } else { (S::MenuCopyAsPath, S::MenuCopyPath) };
+    let old = serde_json::json!({
+        "general.language": "en",
+        "menu.custom": [{ "name": own.t(), "command": "copier {path}" }],
+        "menu.pins_file": [own.t()],
+        "menu.hidden_file": [S::ActionsFilePrint.t(), S::MenuRename.t()]
+    });
+    app.apply_doc(&crate::ui::settings::parse(&old.to_string()));
+    let print = |rows: &[String]| rows.iter().filter(|l| *l == S::ActionsFilePrint.t()).count();
+    let editor = |app: &App| app.menu_rows().iter().map(|r| r.label().to_owned()).collect::<Vec<_>>();
+    assert_eq!(print(&editor(&app)), 1, "an entry for a shell command that was not met has no row");
+    let click = row_for(&app, b"file.txt");
+    let menu = right_click(&mut app, click);
+    let shown = show_context(&mut app, menu, vec![cmd(S::ActionsFilePrint.t()), cmd("Scan")]);
+    assert_eq!(shown[0], format!("* {}", own.t()));
+    assert!(shown.iter().any(|l| l == of_flit.t()), "the command of Flit is not pinned: {shown:?}");
+    assert!(print(&shown) == 0 && shown.iter().any(|l| l == "Scan"), "{shown:?}");
+    assert!(!editor(&app).iter().any(|l| l.contains('@')));
+}

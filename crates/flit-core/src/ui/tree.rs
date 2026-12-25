@@ -180,6 +180,7 @@ impl Tab {
 impl App {
     pub(super) fn shape_view(&mut self) {
         self.tab_mut().apply_shape();
+        self.compute_dir_sizes();
         self.layout();
         self.dirty = true;
     }
@@ -565,6 +566,7 @@ impl App {
             }
         }
         if changed {
+            self.compute_dir_sizes();
             self.layout();
             let parent = self.tab_mut().motion.fold_parent.take();
             self.fold_tree(parent, before);
@@ -574,6 +576,9 @@ impl App {
 
     pub(super) fn toggle_subfolders(&mut self) {
         if !self.tab().lists_subfolders() {
+            if self.current_location().path().is_file_system() {
+                self.open_folder_search();
+            }
             return;
         }
         let on = !self.tab().deep();

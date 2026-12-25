@@ -1012,6 +1012,10 @@ impl DirView {
         self.stale_sizes.remove(&i);
     }
 
+    pub(crate) fn recount_later(&mut self, i: u32) {
+        self.stale_sizes.insert(i);
+    }
+
     pub(crate) fn recount_cancelled(&mut self, rows: impl IntoIterator<Item = u32>) {
         let l = &self.snap.listing;
         self.stale_sizes.extend(rows.into_iter().filter(|&i| l.entries[i as usize].attrs & attr::SIZE_KNOWN != 0));
@@ -1042,7 +1046,7 @@ impl DirView {
         let mut old_row = None;
         let mut changed = false;
         for (i, stats) in items {
-            let Some(e) = self.listing().entries.get(i as usize) else { continue };
+            let Some(e) = self.listing().entries.get(i as usize).copied() else { continue };
             if e.attrs & attr::DELETED != 0 {
                 continue;
             }
@@ -1051,12 +1055,12 @@ impl DirView {
                 meta.size = stats.size;
                 meta.attrs |= attr::SIZE_KNOWN;
             } else {
+                self.stale_sizes.remove(&i);
                 if !e.is_dir() || e.attrs & attr::VOLUME != 0 || (e.attrs & attr::SIZE_KNOWN == 0 && e.size == 0 && self.listing().stats(i).is_none()) {
                     continue;
                 }
                 meta.size = 0;
                 meta.attrs &= !attr::SIZE_KNOWN;
-                self.stale_sizes.remove(&i);
             }
             if reorder {
                 if touched.is_empty() && sort::incremental(&view) && sort::visible(self.listing(), i, &view) {

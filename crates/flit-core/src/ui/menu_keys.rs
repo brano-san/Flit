@@ -1,6 +1,7 @@
 use super::context::PATH_SEP;
 use super::menu::{Cmd, BIN_GROUPS, COMPUTER_GROUPS, FOLDERS, GROUPS, SHELL_GROUPS};
 use super::{Column, BIN_COLUMNS, COMPUTER_COLUMNS, REPO_COLUMNS, SHELL_COLUMNS};
+use crate::hash::FxHashMap;
 use crate::i18n::{self, Lang, S};
 use serde_json::{Map, Value as Json};
 
@@ -12,7 +13,8 @@ const OPEN_WITH: &str = "@menu.open_with";
 const SCRIPTS: &str = "@menu.scripts";
 const EXTRACT: &str = "@menu.extract";
 const COMPRESS: &str = "@menu.compress";
-const NAMED: &str = "@=";
+pub(super) const NAMED: &str = "@=";
+const OF_OTHER_SYSTEM: [S; 3] = if cfg!(windows) { [S::MenuCopyPath, S::MenuCreateLink, S::MenuLink] } else { [S::MenuCopyAsPath, S::MenuCreateShortcut, S::MenuShortcut] };
 const FROM_PLATFORM: [S; 3] = [S::MenuOpenWith, S::MenuScripts, S::OpenWithOther];
 const OPENING: [&str; 5] = ["@item.open", "@item.open_tab", "@item.open_window", "@panel.open_right", "@panel.open_bottom"];
 
@@ -208,11 +210,31 @@ pub(super) fn label_of(path: &str) -> Option<&str> {
     labels(parent).find(|(k, _)| *k == id).map(|(_, s)| s).or_else(action).map(S::t)
 }
 
-fn stable_paths(entry: &str, first: Lang) -> Vec<String> {
+type OwnKeys = FxHashMap<String, String>;
+
+fn own_keys(entries: Option<&Json>, parent: (&str, &str), out: &mut OwnKeys) {
+    for entry in entries.and_then(Json::as_array).into_iter().flatten() {
+        let Some(name) = entry.get("name").and_then(Json::as_str) else { continue };
+        let (label, key) = (join(parent.0, name), join(parent.1, &named_outside(parent.1, name)));
+        own_keys(entry.get("items"), (&label, &key), out);
+        out.insert(label, key);
+    }
+}
+
+fn shown_by_flit(label: &str, l: Lang) -> bool {
+    labels("").any(|(_, s)| s.in_lang(l) == label && !OF_OTHER_SYSTEM.contains(&s))
+}
+
+fn stable_paths(entry: &str, first: Lang, own: &OwnKeys) -> Vec<String> {
     let (parent, part) = match entry.rsplit_once(PATH_SEP) {
-        Some((submenu, part)) => (stable_paths(submenu, first).into_iter().next().unwrap_or_default(), part),
+        Some((submenu, part)) => (stable_paths(submenu, first, own).into_iter().next().unwrap_or_default(), part),
         None => (String::new(), entry),
     };
+    if let Some(key) = own.get(entry).filter(|_| !entry.starts_with('@')) {
+        let both = parent.is_empty() && shown_by_flit(part, first);
+        let flit = known("", part, first).into_iter().filter(|_| both).map(|id| format!("@{id}"));
+        return flit.chain([key.clone()]).collect();
+    }
     if part.starts_with('@') {
         let old_name = !entry.starts_with('@') && !part.starts_with(NAMED);
         return vec![join(&parent, &if old_name { format!("{NAMED}{part}") } else { part.to_owned() })];
@@ -224,7 +246,7 @@ fn stable_paths(entry: &str, first: Lang) -> Vec<String> {
     ids.iter().map(|id| join(&parent, &format!("@{id}"))).collect()
 }
 
-fn stable_list(list: &[Json], first: Lang, folder: bool, name: &str) -> Vec<Json> {
+fn stable_list(list: &[Json], first: Lang, own: &OwnKeys, folder: bool, name: &str) -> Vec<Json> {
     let mut out: Vec<Json> = Vec::new();
     let mut add = |path: String| {
         let path = Json::String(path);
@@ -234,9 +256,14 @@ fn stable_list(list: &[Json], first: Lang, folder: bool, name: &str) -> Vec<Json
     };
     for entry in list {
         let Some(entry) = entry.as_str() else { return list.to_vec() };
-        for path in stable_paths(entry, first) {
+        for path in stable_paths(entry, first, own) {
             if !folder || entry.starts_with('@') || !OPENING.contains(&path.as_str()) {
+                let from_shell = name == "hidden" || name == "pins" && folder && path == "@app.terminal";
+                let old_name = !entry.starts_with('@') && !entry.contains(PATH_SEP) && path.starts_with('@');
                 add(path);
+                if from_shell && old_name {
+                    add(format!("{NAMED}{entry}"));
+                }
                 continue;
             }
             if matches!(name, "order" | "seen") {
@@ -252,10 +279,12 @@ fn stable_list(list: &[Json], first: Lang, folder: bool, name: &str) -> Vec<Json
 
 pub(super) fn stabilise(settings: &mut Map<String, Json>) {
     let first = settings.get(super::settings::LANGUAGE).and_then(Json::as_str).and_then(Lang::from_code).unwrap_or_else(i18n::lang);
+    let mut own = OwnKeys::default();
+    own_keys(settings.get("menu.custom"), ("", ""), &mut own);
     for kind in ["file", "folder", "background"] {
         for name in ["pins", "hidden", "order", "seen"] {
             if let Some(Json::Array(list)) = settings.get_mut(&format!("menu.{name}_{kind}")) {
-                *list = stable_list(list, first, kind == "folder", name);
+                *list = stable_list(list, first, &own, kind == "folder", name);
             }
         }
     }

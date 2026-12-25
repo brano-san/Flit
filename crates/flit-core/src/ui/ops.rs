@@ -173,6 +173,7 @@ struct Pending {
     provider: ProviderId,
     optimistic_removal: bool,
     intent: Option<u64>,
+    waiting: bool,
 }
 
 struct Slow {
@@ -726,7 +727,7 @@ impl App {
                 _ => false,
             };
         let intent = self.tabs.items.iter().find(|t| t.id == tab).and_then(|t| Some(t.view.as_ref()?.intent()));
-        self.ops.pending.push(Pending { id, tab, origin, then, ctl: ctl.clone(), provider: provider.clone(), optimistic_removal, intent });
+        self.ops.pending.push(Pending { id, tab, origin, then, ctl: ctl.clone(), provider: provider.clone(), optimistic_removal, intent, waiting: false });
         if optimistic_removal {
             let sources = match &op {
                 FileOp::Trash(items) | FileOp::Delete(items) => items,
@@ -765,10 +766,24 @@ impl App {
         }
     }
 
-    pub(super) fn op_waits(&mut self, id: OpId) {
-        let Some(tab) = self.ops.pending.iter().find(|p| p.id == id).map(|p| p.tab) else { return };
+    pub(super) fn op_waits(&mut self, id: OpId, waiting: bool) {
+        let Some(p) = self.ops.pending.iter_mut().find(|p| p.id == id && p.waiting != waiting) else { return };
+        p.waiting = waiting;
+        let tab = p.tab;
+        if !waiting {
+            return self.settle_waiting(tab);
+        }
         if let Some(t) = self.tabs.items.iter_mut().find(|t| t.id == tab) {
-            t.notice(S::UiJobWaitingDrive.t());
+            t.waiting_notice();
+        }
+    }
+
+    fn settle_waiting(&mut self, tab: TabId) {
+        if self.ops.pending.iter().any(|p| p.tab == tab && p.waiting) {
+            return;
+        }
+        if let Some(t) = self.tabs.items.iter_mut().find(|t| t.id == tab) {
+            self.dirty |= t.status.take_if(|status| status.waiting).is_some();
         }
     }
 
@@ -1516,9 +1531,7 @@ impl App {
             let provider = pending.as_ref().map_or(ProviderId::Local, |p| p.provider.clone());
             self.tags_moved(&provider, r);
         }
-        if let Some(t) = k.map(|k| &mut self.tabs.items[k]) {
-            self.dirty |= t.status.take_if(|status| status.text == S::UiJobWaitingDrive.t()).is_some();
-        }
+        self.settle_waiting(tab);
         let Some(p) = pending else { return };
         let Some(report) = report else {
             if p.origin != Origin::Fresh {
@@ -1574,7 +1587,8 @@ impl App {
             stale.retain(|&i| v.listing().entries[i as usize].is_dir());
             stale.sort_unstable();
             stale.dedup();
-            v.invalidate_dir_stats_many(stale);
+            v.invalidate_dir_stats_many(stale.iter().copied());
+            t.count_again(&stale);
         });
         self.compute_dir_sizes();
         if self.archive_then(tab, &p.then, &report, error_kind, now) {

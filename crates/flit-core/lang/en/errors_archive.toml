@@ -1,5 +1,5 @@
 password_needed = "The archive is encrypted: enter its password"
-wrong_password = "The password is wrong"
+wrong_password = "The password is wrong or the archive is damaged"
 inside = "This cannot be done inside an archive"
 no_add = "Files can be added only to ZIP, 7z, TAR and TAR.GZ archives"
 encrypted_add = "A password is required; adding files to encrypted 7z archives is not supported"
