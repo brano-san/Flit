@@ -98,7 +98,9 @@ jobs:
       - name: Test as root that a rewritten archive keeps its owner
         env:
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo -E
-        run: cargo test -p flit-archive --lib the_owner_is_given_to_the_temporary_archive_before_anything_is_written
+          FLIT_TEST_REQUIRE: "1"
+        shell: bash
+        run: cargo test -p flit-archive --lib the_owner_is_given_to_the_temporary_archive_before_anything_is_written | tee /dev/stderr | grep 'ok\. 1 passed'
 
   linux-gui:
     runs-on: ubuntu-22.04
@@ -186,6 +188,7 @@ jobs:
         run: bash scripts/gui-a11y.sh target/ci/flit
       - name: Golden screenshots
         continue-on-error: true
+        timeout-minutes: 15
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         env:
           FLIT_SNAPSHOT_OUTPUT: ${{ runner.temp }}/flit-gui-snapshots
