@@ -97,7 +97,9 @@ impl App {
         g.dl.set_clip(None);
         let p = &mut self.preview;
         p.extent = extent;
-        p.scroll = p.scroll.clamp(0.0, (extent - r.body.h).max(0.0));
+        let bottom = (extent - r.body.h).max(0.0);
+        self.motion |= p.scroll > bottom;
+        p.scroll = p.scroll.clamp(0.0, bottom);
         p.hscroll = p.hscroll.clamp(0.0, p.hmax);
     }
 

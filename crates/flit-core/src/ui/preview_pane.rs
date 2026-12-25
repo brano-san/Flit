@@ -188,6 +188,10 @@ struct Subject {
 }
 
 impl Subject {
+    fn same_item(&self, other: &Subject) -> bool {
+        self.many.is_none() && other.many.is_none() && self.path.is_some() && self.path == other.path && self.kind == other.kind
+    }
+
     fn key(&self) -> u64 {
         let e = self.entry.map(|e| (e.size, e.modified, e.attrs));
         hash::hash(&(&self.title, self.path.as_ref().map(|p| p.as_bytes()), self.kind, e, self.many, self.drive, self.listing_gen))
@@ -354,6 +358,7 @@ pub(super) struct PreviewPane {
     subject: Option<Subject>,
     content: Content,
     scroll: f32,
+    kept_scroll: Option<(f32, f32)>,
     extent: f32,
     folder_shown: usize,
     folder_filter: FolderFilter,
@@ -427,6 +432,12 @@ impl PreviewPane {
     }
 
     fn previous_size(&self) -> Option<usize> {
+    fn restore_scroll(&mut self) {
+        if let Some(kept) = self.kept_scroll.take() {
+            (self.scroll, self.hscroll) = kept;
+        }
+    }
+
         let content = match &self.content {
             Content::Doc(d) => doc_capacity(d),
             Content::Json(v) => v.retained_bytes(),

@@ -2756,3 +2756,92 @@ fn a_folder_longer_than_its_preview_says_so() {
         assert!(drawn(&mut a).iter().any(|s| s == S::SearchNoMatch.t()));
     }
 }
+
+fn rewrite(a: &mut App, name: &str, size: u64) {
+    let t = a.tab();
+    let snap = t.view.as_ref().unwrap().snap().clone();
+    let mut listing = Listing::default();
+    let mut keys = SortKeys::new(CaseMode::Insensitive);
+    for (i, e) in snap.listing.entries.iter().enumerate() {
+        let n = snap.listing.name(i as u32);
+        let size = if n == name.as_bytes() { size } else { e.size };
+        let i = listing.push(n, Meta { attrs: e.attrs, size, modified: e.modified, ..Default::default() });
+        keys.push(listing.name(i));
+    }
+    t.slot.publish(Arc::new(DirSnapshot { gen: snap.gen, path: snap.path.clone(), listing, keys, order: snap.order.clone(), view: snap.view, done: true, error: None, elapsed: Duration::from_millis(1) }));
+    a.poll();
+    select(a, name);
+}
+
+#[test]
+fn a_file_written_while_it_is_shown_keeps_its_place_and_its_source_view() {
+    let long = (0..500).map(|i| format!("line {i}\n")).collect::<String>();
+    let mut a = fixture((1200, 700), "notes.md", 1.0);
+    a.set_pane_state(PaneState { visible: true, ..Default::default() });
+    select(&mut a, "notes.md");
+    frame(&mut a);
+    a.preview.source_override = Some(true);
+    frame(&mut a);
+    let answer = |a: &mut App, text: &str| {
+        let gen = requests(a).pop().expect("a new version is read again").gen;
+        a.on_preview(gen, PreviewData::Doc(preview::text_doc(text, None)));
+        frame(a);
+    };
+    answer(&mut a, &long);
+    a.preview.scroll = 700.0;
+    frame(&mut a);
+    rewrite(&mut a, "notes.md", 200);
+    frame(&mut a);
+    answer(&mut a, &long);
+    assert_eq!((a.preview.scroll, a.preview.source), (700.0, true));
+    rewrite(&mut a, "notes.md", 300);
+    a.frame(&mut Gfx::new(Mono, 2048), Instant::now() + Duration::from_secs(2));
+    assert!(matches!(a.preview.content, Content::Loading));
+    a.drain_effects().for_each(drop);
+    rewrite(&mut a, "notes.md", 400);
+    frame(&mut a);
+    answer(&mut a, &long);
+    assert_eq!(a.preview.scroll, 700.0, "two writes before an answer keep the place too");
+    rewrite(&mut a, "notes.md", 10);
+    frame(&mut a);
+    let gen = requests(&mut a).pop().unwrap().gen;
+    a.on_preview(gen, PreviewData::Doc(preview::text_doc("short", None)));
+    assert!(a.frame(&mut Gfx::new(Mono, 2048), Instant::now()), "a shorter text needs one more frame to come into sight");
+    assert_eq!(a.preview.scroll, 0.0);
+    a.preview_click(PaneHit::Source);
+    frame(&mut a);
+    answer(&mut a, &long);
+    a.preview.scroll = 300.0;
+    a.preview_click(PaneHit::Source);
+    frame(&mut a);
+    assert_eq!(a.preview.scroll, 0.0, "another view starts at its top");
+    for _ in 0..2 {
+        a.reload_preview();
+        frame(&mut a);
+        answer(&mut a, &long);
+        assert_eq!(a.preview.scroll, 0.0, "a preview replaced on request starts at its top");
+        a.preview.scroll = 300.0;
+    }
+    select(&mut a, "b.png");
+    frame(&mut a);
+    assert_eq!(a.preview.source_override, None);
+}
+
+#[test]
+fn a_picture_or_pdf_written_while_it_is_shown_keeps_its_place() {
+    for pdf in [false, true] {
+        let mut a = canvas_fixture(pdf, 1.0, (1200, 700), InspectorAt::Right);
+        a.inspector_toggle(PaneTool::Scale(Scale::Original));
+        (a.preview.scroll, a.preview.hscroll) = (900.0, 40.0);
+        frame(&mut a);
+        assert_eq!((a.preview.scroll, a.preview.hscroll), (900.0, 40.0));
+        rewrite(&mut a, if pdf { "document.pdf" } else { "a.jpg" }, 200);
+        a.drain_effects().for_each(drop);
+        frame(&mut a);
+        let gen = requests(&mut a).pop().unwrap().gen;
+        let data = if pdf { PreviewData::Pdf(preview::pdf::Document { pages: vec![Some(preview::pdf::Size { width: 612.0, height: 792.0 }); 4], ..Default::default() }) } else { PreviewData::Image(Bitmap { width: 1439, height: 7435, rgba: vec![] }) };
+        a.on_preview(gen, data);
+        frame(&mut a);
+        assert_eq!((a.preview.scroll, a.preview.hscroll), (900.0, 40.0), "{pdf}");
+    }
+}
