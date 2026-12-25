@@ -14,7 +14,7 @@ Folder size, nested-folder count and nested-file count have independent switches
 
 The two count switches live in an appended state record. Older preferences initialize both from the former shared size switch, preserving the user's previous choice. The size switch keeps its existing shortcut and menu command.
 
-Watcher changes and completed file operations invalidate affected directories. Other calculated directories retain their cached statistics. New and invalidated rows enter the existing loading animation. Repeated requests do not duplicate pending walks; Alt+R explicitly invalidates cached statistics for the current view.
+Completed file operations invalidate affected directories. A watcher change keeps the known size of the directory on screen and schedules a recount after a pause ([ARCHITECTURE.md](../../ARCHITECTURE.md#модель-данных-и-загрузка-папки)). Other calculated directories retain their cached statistics. New and invalidated rows enter the existing loading animation. Repeated requests do not duplicate pending walks; Alt+R explicitly invalidates cached statistics for the current view.
 
 The provider checks SSD, HDD and network preferences before walking each requested directory, including directories that are themselves mount points. Linux reads the block device's rotational flag, follows partitions to the whole disk, and inspects backing devices for device-mapper and RAID. Filesystems with a virtual device number can fall back to their mounted block-device source. Mixed backing devices containing an HDD are treated as HDDs. Unknown local storage follows the SSD preference.
 
