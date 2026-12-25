@@ -100,3 +100,12 @@ fn a_body_without_a_charset_is_read_in_its_own_encoding() {
     mail.extend_from_slice(&encoding_rs::WINDOWS_1251.encode("Добрый день, высылаю договор.").0);
     assert_eq!(parse(&mail).text.as_deref(), Some("Добрый день, высылаю договор."));
 }
+
+#[test]
+fn a_body_without_a_charset_keeps_its_last_letter() {
+    for (encoding, letter) in [("8bit", &b"\xE9"[..]), ("quoted-printable", b"=E9")] {
+        let head = format!("Subject: x\nContent-Type: multipart/mixed; boundary=b\n\n--b\nContent-Type: text/plain\nContent-Transfer-Encoding: {encoding}\n\nMeet me at the caf");
+        let mail = [head.as_bytes(), letter, b"\n--b--\n"].concat();
+        assert_eq!(parse(&mail).text.as_deref(), Some("Meet me at the caf\u{E9}"), "{encoding}");
+    }
+}

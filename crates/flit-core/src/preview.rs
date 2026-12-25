@@ -477,17 +477,17 @@ pub fn limit_chars(s: &mut String, max: usize) -> bool {
     }
 }
 
-fn utf8(b: &[u8]) -> Option<Cow<'_, str>> {
+fn utf8(b: &[u8], cut: bool) -> Option<Cow<'_, str>> {
     match std::str::from_utf8(b) {
         Ok(s) => Some(Cow::Borrowed(s)),
-        Err(e) if e.error_len().is_none() => Some(String::from_utf8_lossy(&b[..e.valid_up_to()])),
+        Err(e) if e.error_len().is_none() && (cut || !b[..e.valid_up_to()].is_ascii()) => Some(String::from_utf8_lossy(&b[..e.valid_up_to()])),
         Err(_) => None,
     }
 }
 
 fn damaged_utf8(b: &[u8]) -> bool {
     let (letters, damage) = b.utf8_chunks().fold((0, 0), |(letters, damage), c| (letters + c.valid().chars().filter(|c| !c.is_ascii()).count(), damage + usize::from(!c.invalid().is_empty())));
-    letters > 0 && letters >= damage
+    letters > damage
 }
 
 fn utf16(b: &[u8], unit: fn([u8; 2]) -> u16) -> String {
@@ -498,17 +498,18 @@ pub fn decode(b: &[u8]) -> (Cow<'_, str>, &'static str) {
     match b {
         [0xFF, 0xFE, r @ ..] => return (utf16(r, u16::from_le_bytes).into(), "UTF-16 LE"),
         [0xFE, 0xFF, r @ ..] => return (utf16(r, u16::from_be_bytes).into(), "UTF-16 BE"),
-        [0xEF, 0xBB, 0xBF, r @ ..] => return (utf8(r).unwrap_or_else(|| String::from_utf8_lossy(r)), "UTF-8 BOM"),
+        [0xEF, 0xBB, 0xBF, r @ ..] => return (utf8(r, true).unwrap_or_else(|| String::from_utf8_lossy(r)), "UTF-8 BOM"),
         _ => {}
     }
-    if let Some(text) = utf8(b) {
+    let cut = b.len() == TEXT_BYTES;
+    if let Some(text) = utf8(b, cut) {
         return (text, "UTF-8");
     }
     if damaged_utf8(b) {
         return (String::from_utf8_lossy(b), "");
     }
     let mut detector = EncodingDetector::new(Iso2022JpDetection::Deny);
-    detector.feed(b, false);
+    detector.feed(b, !cut);
     let encoding = detector.guess(None, Utf8Detection::Deny);
     (encoding.decode_without_bom_handling(b).0, encoding.name())
 }

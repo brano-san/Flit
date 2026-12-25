@@ -64,7 +64,9 @@ fn decodes_boms_and_cut_utf8() {
     let s = "привет".as_bytes();
     assert_eq!(decode(&s[..s.len() - 1]), ("приве".into(), "UTF-8"));
     assert_eq!(decode("я\u{E9}\u{E9}".as_bytes()).1, "UTF-8");
-    assert_eq!(decode(b"\xD1\x8F a\xFFb"), ("я a\u{FFFD}b".into(), ""));
+    assert_eq!(decode(b"\xD1\x8F\xD1\x8F a\xFFb"), ("яя a\u{FFFD}b".into(), ""));
+    let cut = [&vec![b'a'; TEXT_BYTES - 1][..], b"\xD0"].concat();
+    assert_eq!(decode(&cut), ("a".repeat(TEXT_BYTES - 1).into(), "UTF-8"), "the read limit can cut the first letter of a text");
 }
 
 #[test]
@@ -349,10 +351,27 @@ fn legacy_text_is_read_in_its_own_encoding_and_named() {
             assert_eq!(doc.encoding, name);
         }
     }
-    let cut = encoded(&"これは日本語のテキストです。".repeat(20), encoding_rs::SHIFT_JIS);
-    assert_eq!(build(Kind::Text, &cut[..cut.len() - 1]).encoding, "Shift_JIS", "a character cut by the read limit does not change the guess");
+    let long = encoded(&format!("a{}", "これは日本語のテキストです。".repeat(TEXT_BYTES / 28 + 1)), encoding_rs::SHIFT_JIS);
+    let (cut, rest) = long.split_at(TEXT_BYTES);
+    assert!(encoding_rs::SHIFT_JIS.decode_without_bom_handling(cut).1 && !rest.is_empty(), "the limit falls inside a character");
+    assert_eq!(build(Kind::Text, cut).encoding, "Shift_JIS", "a character cut by the read limit does not change the guess");
     let csv = build_file(Kind::Text, b"csv", &encoded("имя;город\nАнна;Москва\n", encoding_rs::WINDOWS_1251));
     assert_eq!((csv.text.as_str(), csv.tables.len(), csv.encoding), ("имя\tгород\nАнна\tМосква", 1, "windows-1251"));
+}
+
+#[test]
+fn the_last_word_of_a_legacy_file_counts_without_a_newline() {
+    for (text, encoding, name) in [
+        ("Привет", encoding_rs::WINDOWS_1251, "windows-1251"),
+        ("Меню", encoding_rs::WINDOWS_1251, "windows-1251"),
+        ("Всё", encoding_rs::WINDOWS_1251, "windows-1251"),
+        ("ВСЁ", encoding_rs::WINDOWS_1251, "windows-1251"),
+        ("Привет", encoding_rs::IBM866, "IBM866"),
+        ("Meet me at the caf\u{E9}", encoding_rs::WINDOWS_1252, "windows-1252"),
+    ] {
+        let doc = build(Kind::Text, &encoded(text, encoding));
+        assert_eq!((doc.encoding, doc.text.as_str()), (name, text));
+    }
 }
 
 #[test]
