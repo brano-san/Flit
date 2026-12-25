@@ -83,6 +83,17 @@ impl FilterMemo<'_> {
     }
 }
 
+struct UntilCancelled<'a> {
+    access: &'a dyn Visibility,
+    cancel: Cancel<'a>,
+}
+
+impl Visibility for UntilCancelled<'_> {
+    fn can_list(&self, v: &VolumeIndex, dir: u32) -> bool {
+        !(self.cancel)() && self.access.can_list(v, dir)
+    }
+}
+
 enum Parent {
     Any,
     Root,
@@ -582,6 +593,8 @@ fn depth(v: &VolumeIndex, mut i: u32) -> u32 {
 }
 
 fn scan(v: &VolumeIndex, p: &Prepared<'_>, scope: &PathScope, access: Option<&dyn Visibility>, cancel: Cancel<'_>) -> Option<Vec<Vec<u32>>> {
+    let access = access.map(|access| UntilCancelled { access, cancel });
+    let access = access.as_ref().map(|access| access as &dyn Visibility);
     let visible = |i: u32| access.is_none_or(|a| v.anchored(i) && a.can_list(v, v.parents[i as usize]));
     let paths = p.path_memo(v, cancel)?;
     let children = if p.query.uses(&|f| matches!(f, Filter::Children(..))) { Some(v.child_counts(cancel)?) } else { None };
