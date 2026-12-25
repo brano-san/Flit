@@ -207,7 +207,7 @@ fn start_watcher<W: Watcher>(events: Sender<ProviderEvent>, wake: Wake) -> Resul
     spawn("flit-watch-ctl".into(), move || {
         let mut deadline = None;
         let mut generation = 0;
-        let mut slow = HashSet::new();
+        let mut slow = HashMap::new();
         loop {
             let cmd = if let Some(at) = deadline {
                 if Instant::now() >= at {
@@ -245,7 +245,7 @@ fn start_watcher<W: Watcher>(events: Sender<ProviderEvent>, wake: Wake) -> Resul
                         slow.remove(&tab);
                         true
                     } else {
-                        slow.insert(tab)
+                        slow.insert(tab, path.clone()) != Some(path)
                     };
                     let listed_first = armed.is_some_and(|armed| armed.send(()).is_err());
                     if listed_first && reload && cancel.is_current(gen) {

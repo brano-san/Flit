@@ -1839,14 +1839,14 @@ fn a_blocked_watch_delays_only_the_watching_of_other_folders() {
     RELEASE.0.send(String::new()).unwrap();
     assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(ProviderEvent::Rescan { tab: 2, gen: 1 }));
     assert_eq!(ASKED.1.recv_timeout(Duration::from_secs(5)).unwrap(), r"2 1 C:\here");
-    let show_slow = || {
-        assert_eq!(wait_for(&show(3, r"C:\slow")).listing.len(), 1);
+    let show_slow = |path: &str| {
+        assert_eq!(wait_for(&show(3, path)).listing.len(), 1);
         RELEASE.0.send(String::new()).unwrap();
         assert_eq!(ASKED.1.recv_timeout(Duration::from_secs(5)).unwrap(), r"3 1 C:\slow");
     };
-    show_slow();
+    show_slow(r"C:\slow");
     assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(ProviderEvent::Rescan { tab: 3, gen: 1 }), "changes made before the slow watch was set must appear");
-    show_slow();
+    show_slow(r"C:\slow");
     assert_eq!(wait_for(&show(4, r"C:\next")).listing.len(), 1);
     assert_eq!(ASKED.1.recv_timeout(Duration::from_secs(5)).unwrap(), r"4 1 C:\next");
     assert!(!rx.try_iter().any(|e| matches!(e, ProviderEvent::Rescan { tab: 3, .. })), "a folder that is slow by itself must not reload forever");
@@ -1861,6 +1861,8 @@ fn a_network_folder_is_watched_unless_its_share_fails() {
         }
         fn seek_penalty(&self, _: &FsPath) -> Option<bool> {
             None
+    show_slow(r"C:\other\slow");
+    assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(ProviderEvent::Rescan { tab: 3, gen: 1 }), "another slow folder in the same tab is read again too");
         }
     }
     let answers = [(None, true), (Some(FsErrorKind::NotFound), true), (Some(FsErrorKind::AccessDenied), true), (Some(FsErrorKind::NotADirectory), true), (Some(FsErrorKind::Unavailable), false), (Some(FsErrorKind::Other), false)];
