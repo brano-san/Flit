@@ -1252,6 +1252,10 @@ impl DirView {
         self.prune();
     }
 
+    pub(crate) fn filter_invalid(&self) -> bool {
+        self.filter.as_ref().is_some_and(NameFilter::invalid)
+    }
+
     pub fn is_filtered(&self) -> bool {
         self.filter.is_some()
     }

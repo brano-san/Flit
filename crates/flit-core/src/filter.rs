@@ -320,6 +320,10 @@ impl NameFilter {
         }
     }
 
+    pub(crate) fn invalid(&self) -> bool {
+        self.invalid
+    }
+
     pub fn needle(&self) -> Option<&str> {
         match self.include.as_slice() {
             [p] if !p.glob && self.exclude.is_empty() && self.attributes.is_empty() && !self.invalid => Some(&p.needle),

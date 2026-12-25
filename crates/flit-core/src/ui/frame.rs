@@ -539,7 +539,7 @@ impl App {
     fn empty_notice(&self, tab: &Tab) -> Option<S> {
         let v = tab.view.as_ref()?;
         let empty = v.rows().is_empty() && v.groups().is_empty() && v.snap().done && v.snap().gen == tab.gen;
-        empty.then(|| self.empty_text(&tab.view_loc, v.is_filtered()))
+        empty.then(|| if v.filter_invalid() { S::FilterInvalid } else { self.empty_text(&tab.view_loc, v.is_filtered()) })
     }
 
     pub(super) fn list_notice(&self) -> Option<S> {
