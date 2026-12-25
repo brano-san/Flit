@@ -128,6 +128,7 @@ impl App {
         let props_key = if wants_props { key } else { 0 };
         if props_key != self.preview.props_key {
             self.preview.props_key = props_key;
+            self.preview.props_cancel.set(0);
             self.preview.props.clear();
             self.preview.props_loading = false;
             let path = subject.as_ref().filter(|s| s.many.is_none() && s.entry.is_some()).and_then(|s| s.path.clone());
@@ -136,13 +137,13 @@ impl App {
                 let p = &mut self.preview;
                 p.props_gen = gen;
                 p.props_loading = true;
-                let cancel = GenToken::default();
-                cancel.set(gen);
-                let req = PreviewRequest { gen, cancel, path, kind: s.kind, size: 0, details: true, px: 0, style: self.style.clone() };
+                p.props_cancel.set(gen);
+                let req = PreviewRequest { gen, cancel: p.props_cancel.clone(), path, kind: s.kind, size: 0, details: true, px: 0, style: self.style.clone() };
                 self.effects.push(Effect::Preview(req));
             }
         }
-        if key != self.preview.key {
+        let same_item = subject.as_ref().zip(self.preview.subject.as_ref()).is_some_and(|(new, old)| new.same_item(old));
+        if !same_item {
             self.preview.source_override = None;
         }
         let source = self.preview.source_override.unwrap_or(self.settings.opts.inspector_source) && subject.as_ref().is_some_and(|s| preview::has_source(s.kind, &s.ext));
@@ -154,6 +155,7 @@ impl App {
         let (types, dirs, files) = if subject.as_ref().is_some_and(|s| s.many.is_some()) { self.selection_types() } else { (Vec::new(), 0, 0) };
         let p = &mut self.preview;
         p.restore_cover();
+        p.kept_scroll = (same_item && p.key != 0 && source == p.source).then(|| p.kept_scroll.take().unwrap_or((p.scroll, p.hscroll)));
         p.fields = Default::default();
         let mut previous = p.previous.take().filter(|v| v.until > now);
         let cached = if previous.as_ref().is_some_and(|v| v.reusable && v.key == key && v.source == source) { previous.take() } else { None };
@@ -248,6 +250,7 @@ impl App {
             p.image = cached.image;
             p.image_px = cached.px;
             p.pretty = cached.pretty;
+            p.restore_scroll();
             if p.image.is_some() {
                 p.image_rev += 1;
             }
@@ -314,6 +317,7 @@ impl App {
             PreviewData::Facts { .. } => return,
         };
         p.content = content;
+        p.restore_scroll();
         p.doc = None;
         p.pick = Pick::default();
         if let Some(b) = bitmap {

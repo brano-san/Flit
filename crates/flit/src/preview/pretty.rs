@@ -1,7 +1,6 @@
 use flit_core::preview::{self, Doc, PrettyError, PrettyFormat, PreviewRequest, PRETTY_FILE_LIMIT};
 use quick_xml::events::Event;
 use serde::Deserialize;
-use std::borrow::Cow;
 use std::ffi::OsStr;
 use std::io::{Read, Write};
 use std::path::Path;
@@ -50,8 +49,7 @@ pub(super) fn format_file(path: &Path) -> Result<String, PrettyError> {
     if bytes.len() as u64 > PRETTY_FILE_LIMIT {
         return Err(PrettyError::TooLarge);
     }
-    let utf8 = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
-    let text = std::str::from_utf8(utf8).map_or_else(|_| Cow::Owned(preview::decode(&bytes)), Cow::Borrowed);
+    let text = preview::decode(&bytes).0;
     let formatted = match format {
         PrettyFormat::Json => json(&text),
         PrettyFormat::Yaml => pretty_yaml::format_text(&text, &Default::default()).map_err(|_| PrettyError::Invalid),

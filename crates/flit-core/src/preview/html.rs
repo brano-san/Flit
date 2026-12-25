@@ -1,4 +1,4 @@
-use super::{decode, encoding_of, expand_tabs, limit_chars, syntax, text_doc, Alignment, Block, Doc, Table, Tone, TEXT_BYTES, TEXT_CHARS};
+use super::{decode, expand_tabs, limit_chars, syntax, text_doc, Alignment, Block, Doc, Table, Tone, TEXT_BYTES, TEXT_CHARS};
 use crate::i18n::S;
 use encoding_rs::Encoding;
 use quick_xml::escape::resolve_html5_entity;
@@ -64,7 +64,7 @@ impl<'a> Tag<'a> {
                 key.trim().eq_ignore_ascii_case("charset").then(|| value.trim().trim_matches(['\'', '"']))
             })
         })?;
-        Encoding::for_label(label.as_bytes())
+        Encoding::for_label(label.as_bytes()).map(Encoding::output_encoding)
     }
 }
 
@@ -202,11 +202,8 @@ fn decoded(bytes: &[u8]) -> (Cow<'_, str>, &'static str) {
                 }
             }
         }
-        if let Ok(text) = std::str::from_utf8(bytes) {
-            return (Cow::Borrowed(text), encoding_of(bytes));
-        }
     }
-    (Cow::Owned(decode(bytes)), encoding_of(bytes))
+    decode(bytes)
 }
 
 #[derive(Clone, Copy, Default)]
@@ -227,6 +224,7 @@ struct Element<'a> {
 struct Grid {
     table: Table,
     cell: Option<(u32, usize)>,
+    split: bool,
 }
 
 impl Grid {
@@ -236,9 +234,11 @@ impl Grid {
         }
         let width = tag.attr("colspan").and_then(|v| v.parse::<usize>().ok()).unwrap_or(1).clamp(1, 24);
         self.cell = Some((doc.runs.len() as u32, width));
+        self.split = false;
     }
 
     fn finish(&mut self, doc: &Doc) {
+        self.split = false;
         let (Some((start, width)), Some(row)) = (self.cell.take(), self.table.rows.last_mut()) else { return };
         let end = doc.runs.len() as u32;
         if row.len() == 24 {
@@ -324,6 +324,12 @@ impl<'a> Reader<'a> {
     }
 
     fn space(&mut self) {
+        if self.grid.as_mut().is_some_and(|g| std::mem::take(&mut g.split)) {
+            self.pending_space = false;
+            if !self.doc.text.ends_with('\n') {
+                self.write("\n", Tone::Plain);
+            }
+        }
         if std::mem::take(&mut self.pending_space) && self.used < TEXT_CHARS && self.doc.open_start() < self.doc.runs.len() as u32 && !self.doc.text.ends_with(['\t', '\n', ' ']) {
             self.doc.run(" ", Tone::Plain, false, false);
             self.used += 1;
@@ -337,6 +343,7 @@ impl<'a> Reader<'a> {
         let mut content = std::mem::take(&mut self.content);
         content.clear();
         if self.style.block == Some(Block::Code) {
+            self.space();
             expand_tabs(text, &mut content);
         } else {
             for ch in text.chars() {
@@ -372,7 +379,10 @@ impl<'a> Reader<'a> {
 
     fn paragraph(&mut self) {
         self.pending_space = false;
-        if self.grid.is_none() && self.doc.open_start() < self.doc.runs.len() as u32 {
+        let end = self.doc.runs.len() as u32;
+        if let Some(grid) = &mut self.grid {
+            grid.split |= grid.cell.is_some_and(|(start, _)| start < end);
+        } else if self.doc.open_start() < end {
             let block = self.style.block.unwrap_or(if self.style.quotes > 0 { Block::Quote } else { Block::Body });
             self.doc.para_with_quote_depth(block, self.style.quotes);
         }
@@ -562,7 +572,7 @@ impl<'a> Reader<'a> {
             }
             "table" => {
                 self.summary.tables += 1;
-                self.grid = Some(Grid { table: Table { align: Vec::new(), rows: Vec::new() }, cell: None });
+                self.grid = Some(Grid { table: Table { align: Vec::new(), rows: Vec::new() }, cell: None, split: false });
             }
             "tr" | "td" | "th" => {
                 if let Some(grid) = &mut self.grid {

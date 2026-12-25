@@ -97,7 +97,9 @@ impl App {
         g.dl.set_clip(None);
         let p = &mut self.preview;
         p.extent = extent;
-        p.scroll = p.scroll.clamp(0.0, (extent - r.body.h).max(0.0));
+        let bottom = (extent - r.body.h).max(0.0);
+        self.motion |= p.scroll > bottom;
+        p.scroll = p.scroll.clamp(0.0, bottom);
         p.hscroll = p.hscroll.clamp(0.0, p.hmax);
     }
 
@@ -744,6 +746,14 @@ impl App {
         }
         if file.is_some() && matches!(self.preview.content, Content::Basic(_) | Content::Handler) {
             self.tag_row(g, &s, &mut y, t);
+            let p = &mut self.preview;
+            if !p.look.card {
+                p.buttons.extend(p.chips.drain(..).filter_map(|(r, hit)| {
+                    let top = r.y.max(b.y);
+                    let seen = Rect { y: top, h: r.bottom().min(b.bottom()) - top, ..r };
+                    (seen.h > 0.0).then_some((seen, hit))
+                }));
+            }
             self.draw_facts(g, t, &mut y);
         }
         if let Some(n) = note {
@@ -883,7 +893,11 @@ impl App {
         g.dl.rect(Rect::new(b.x, head.bottom() - 1.0, b.w, 1.0), t.separator);
         self.preview.folder_shown = shown;
         if shown == 0 {
-            self.text_line(g, &mut y, S::PreviewFolderEmpty.t(), font, t.text_dim);
+            let note = if f.entries.is_empty() { S::PreviewFolderEmpty } else { S::SearchNoMatch };
+            self.text_line(g, &mut y, note.t(), font, t.text_dim);
+        }
+        if !f.complete || f.dirs + f.files > f.entries.len() as u64 {
+            self.text_line(g, &mut y, S::PreviewSummaryPartial.t(), font, t.text_dim);
         }
         y
     }
@@ -1137,20 +1151,14 @@ impl App {
             g.dl.set_clip(Some(b));
         }
         let mut h = lay.height;
-        if d.truncated || columns.is_some() && lay.shown == 0 {
-            let note = if columns.is_some() {
-                if d.truncated {
-                    S::PreviewSummaryPartial
-                } else if d.paras.is_empty() {
-                    S::PreviewSummaryEmpty
-                } else {
-                    S::SearchNoMatch
-                }
-                .t()
-                .to_owned()
-            } else {
-                crate::trn!(P::PreviewTruncated, preview::TEXT_CHARS)
-            };
+        let missing = match columns {
+            _ if lay.shown > 0 => None,
+            Some(_) if d.paras.is_empty() => (!d.truncated).then_some(S::PreviewSummaryEmpty),
+            Some(_) => Some(S::SearchNoMatch),
+            None => (!query.is_empty()).then_some(S::PreviewFilterNoMatch),
+        };
+        let cut = d.truncated.then(|| if columns.is_some() { S::PreviewSummaryPartial.t().to_owned() } else { crate::trn!(P::PreviewTruncated, preview::TEXT_CHARS) });
+        for note in missing.map(|s| s.t().to_owned()).into_iter().chain(cut) {
             let m = g.metrics(note_font);
             let top = b.y + h - scroll + (8.0 * sc).round();
             g.text(b.x, top + m.ascent, &note, note_font, t.text_dim, b.w);

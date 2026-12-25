@@ -319,7 +319,7 @@ impl App {
             summary.draw(g, t, body, &s.title, icon);
         }
         if v.rows().is_empty() {
-            g.text(b.x, body.y + v.top + m.ascent, S::PreviewSummaryEmpty.t(), font, t.text_dim, b.w);
+            g.text(b.x, body.y + v.top + m.ascent, S::PreviewFilterNoMatch.t(), font, t.text_dim, b.w);
         }
         let first = ((p.scroll - v.top) / h).floor() as usize;
         let end = (((p.scroll + b.h - v.top) / h).ceil() as usize).min(v.rows().len());

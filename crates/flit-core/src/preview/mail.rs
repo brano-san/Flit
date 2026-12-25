@@ -156,34 +156,58 @@ fn base64_len(bytes: &[u8]) -> u64 {
     bytes.iter().filter(|&&b| sextet(b).is_some()).count() as u64 * 3 / 4
 }
 
+#[derive(Default)]
+struct Joined {
+    text: String,
+    encoding: Option<&'static Encoding>,
+    bytes: Vec<u8>,
+}
+
+impl Joined {
+    fn push(&mut self, encoding: &'static Encoding, bytes: &[u8]) {
+        if self.encoding != Some(encoding) || !encoding.is_ascii_compatible() {
+            self.flush();
+            self.encoding = Some(encoding);
+        }
+        self.bytes.extend_from_slice(bytes);
+    }
+
+    fn flush(&mut self) {
+        if let Some(encoding) = self.encoding.take() {
+            self.text.push_str(&encoding.decode_without_bom_handling(&self.bytes).0);
+            self.bytes.clear();
+        }
+    }
+}
+
 fn words(value: &str) -> String {
-    let mut out = String::new();
+    let mut out = Joined::default();
     let mut rest = value;
     let mut after_word = false;
     while let Some(start) = rest.find("=?") {
-        let decoded = encoded_word(&rest[start..]);
         let before = &rest[..start];
-        match decoded {
-            Some((text, len)) => {
+        match encoded_word(&rest[start..]) {
+            Some((encoding, bytes, len)) => {
                 if !(after_word && before.chars().all(char::is_whitespace)) {
-                    out.push_str(before);
+                    out.push(UTF_8, before.as_bytes());
                 }
-                out.push_str(&text);
+                out.push(encoding, &bytes);
                 rest = &rest[start + len..];
                 after_word = true;
             }
             None => {
-                out.push_str(&rest[..start + 2]);
+                out.push(UTF_8, &rest.as_bytes()[..start + 2]);
                 rest = &rest[start + 2..];
                 after_word = false;
             }
         }
     }
-    out.push_str(rest);
-    out
+    out.push(UTF_8, rest.as_bytes());
+    out.flush();
+    out.text
 }
 
-fn encoded_word(s: &str) -> Option<(String, usize)> {
+fn encoded_word(s: &str) -> Option<(&'static Encoding, Vec<u8>, usize)> {
     let body = s.strip_prefix("=?")?;
     let (label, rest) = body.split_once('?')?;
     let (mode, rest) = rest.split_once('?')?;
@@ -199,7 +223,7 @@ fn encoded_word(s: &str) -> Option<(String, usize)> {
     };
     let len = 2 + label.len() + 1 + mode.len() + 1 + end + 2;
     let label = label.split('*').next().unwrap_or(label);
-    Some((charset(label).decode_without_bom_handling(&bytes).0.into_owned(), len))
+    Some((charset(label), bytes, len))
 }
 
 fn params(value: &str) -> (String, Vec<(String, String)>) {
@@ -220,7 +244,7 @@ fn params(value: &str) -> (String, Vec<(String, String)>) {
     parts.push(current);
     let kind = parts.first().map(|p| p.trim().to_ascii_lowercase()).unwrap_or_default();
     let mut found: Vec<(String, String)> = Vec::new();
-    let mut continued: Vec<(String, usize, String)> = Vec::new();
+    let mut continued: Vec<(String, usize, bool, String)> = Vec::new();
     for part in parts.iter().skip(1) {
         let Some((key, value)) = part.split_once('=') else { continue };
         let key = key.trim().to_ascii_lowercase();
@@ -229,31 +253,36 @@ fn params(value: &str) -> (String, Vec<(String, String)>) {
             Some(base) => (base.to_owned(), true),
             None => (key.clone(), false),
         };
-        let value = if extended { extended_value(&value) } else { value };
         match base.rsplit_once('*').and_then(|(name, n)| Some((name.to_owned(), n.parse::<usize>().ok()?))) {
-            Some((name, n)) => continued.push((name, n, value)),
-            None => found.push((base, value)),
+            Some((name, n)) => continued.push((name, n, extended, value)),
+            None => found.push((base, joined_value([(extended, value.as_str())]))),
         }
     }
-    continued.sort_by(|a, b| (&a.0, a.1).cmp(&(&b.0, b.1)));
-    for (name, _, value) in continued {
-        match found.iter_mut().find(|(n, _)| *n == name) {
-            Some((_, v)) => v.push_str(&value),
-            None => found.push((name, value)),
-        }
+    continued.sort();
+    for pieces in continued.chunk_by(|a, b| a.0 == b.0) {
+        found.push((pieces[0].0.clone(), joined_value(pieces.iter().map(|(_, _, extended, value)| (*extended, value.as_str())))));
     }
     (kind, found)
 }
 
-fn extended_value(value: &str) -> String {
-    let mut pieces = value.splitn(3, '\'');
-    let (Some(label), Some(_), Some(text)) = (pieces.next(), pieces.next(), pieces.next()) else { return percent(value, UTF_8) };
-    percent(text, if label.is_empty() { UTF_8 } else { charset(label) })
+fn joined_value<'v>(pieces: impl IntoIterator<Item = (bool, &'v str)>) -> String {
+    let mut encoding = UTF_8;
+    let mut out = Vec::new();
+    for (i, (extended, value)) in pieces.into_iter().enumerate() {
+        if !extended {
+            out.extend_from_slice(value.as_bytes());
+        } else if let Some((label, text)) = value.split_once('\'').and_then(|(label, rest)| Some((label, rest.split_once('\'')?.1))).filter(|_| i == 0) {
+            encoding = charset(label);
+            percent(text, &mut out);
+        } else {
+            percent(value, &mut out);
+        }
+    }
+    encoding.decode_without_bom_handling(&out).0.into_owned()
 }
 
-fn percent(text: &str, encoding: &'static Encoding) -> String {
+fn percent(text: &str, out: &mut Vec<u8>) {
     let b = text.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
         match (b[i], b.get(i + 1).copied().and_then(hex), b.get(i + 2).copied().and_then(hex)) {
@@ -267,7 +296,6 @@ fn percent(text: &str, encoding: &'static Encoding) -> String {
             }
         }
     }
-    encoding.decode_without_bom_handling(&out).0.into_owned()
 }
 
 fn param<'p>(params: &'p [(String, String)], name: &str) -> Option<&'p str> {
@@ -317,10 +345,7 @@ fn decoded(body: &[u8], encoding: &str) -> Vec<u8> {
 fn text_of(bytes: &[u8], label: Option<&str>) -> String {
     match label {
         Some(label) => charset(label).decode(bytes).0.into_owned(),
-        None => match std::str::from_utf8(bytes) {
-            Ok(s) => s.to_owned(),
-            Err(_) => WINDOWS_1252.decode(bytes).0.into_owned(),
-        },
+        None => super::decode(bytes).0.into_owned(),
     }
 }
 
