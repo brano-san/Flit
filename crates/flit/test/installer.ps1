@@ -24,7 +24,22 @@ foreach ($notice in @('LICENSE', 'THIRD-PARTY.md', 'packaging/licenses/UnRAR.txt
     if (-not "$archive".Contains($notice) -or -not $package.Contains("'$notice'")) { throw "The Windows ZIP or MSIX lacks $notice" }
 }
 if ($flow -notmatch 'flit\.iss' -or $flow -notmatch 'target/packages/flit-\*\.exe' -or $flow -notmatch 'target/packages/flit-\*\.zip') { throw 'Missing Windows release artifact' }
-$manifest = ($flow -split "`n" | Where-Object { $_ -match 'flit-sign -- manifest' })
+$manifest = ($flow -split "`n" | Where-Object { $_ -match 'flit-sign manifest' })
 if (-not $manifest -or $manifest -match '\.exe' -or $manifest -notmatch '\*\.zip \*\.tar\.gz') { throw 'Unexpected auto-update payload' }
 if (($flow -split "`n" | Where-Object { $_ -match 'gh release (upload|create)' -and $_ -match '\*\.exe' } | Measure-Object).Count -ne 2) { throw 'Missing installer upload' }
+function Test-FlitReleaseContract([string]$workflow) {
+    $release = [regex]::Match($workflow, '(?ms)^  release:\s.*').Value
+    $steps = $release -split '(?m)^      - '
+    $signing = @($steps | Where-Object { $_.Contains('secrets.FLIT_UPDATE_KEY') })
+    $create = @($release -split "`n" | Where-Object { $_.Contains('gh release create') })
+    $mutable = @([regex]::Matches($workflow, '(?m)uses:\s*(\S+)') | ForEach-Object { $_.Groups[1].Value } | Where-Object { $_ -notmatch '^actions/|@[0-9a-f]{40}$' })
+    $publish = $release.IndexOf('gh release edit "$GITHUB_REF_NAME" --draft=false')
+    return $signing.Count -eq 1 -and $signing[0] -notmatch '(?m)\bcargo\b|exit 0' -and $signing[0].Contains('gh release upload "$GITHUB_REF_NAME" latest.json') -and
+        $release.Contains('persist-credentials: false') -and $create.Count -eq 1 -and $create[0].Contains('--draft ') -and
+        $publish -gt $release.IndexOf($signing[0]) -and $mutable.Count -eq 0
+}
+if (-not (Test-FlitReleaseContract $flow)) { throw 'The release job can expose the update key, publish before the update manifest, or run an unpinned action' }
+foreach ($broken in @($flow.Replace(' --draft ', ' '), $flow.Replace('target/ci/flit-sign manifest', 'cargo run -p flit-sign -- manifest'), $flow.Replace('persist-credentials: false', 'persist-credentials: true'), $flow.Replace('--draft=false', ''), ($flow -replace 'rust-cache@[0-9a-f]{40}', 'rust-cache@v2'))) {
+    if (Test-FlitReleaseContract $broken) { throw 'Invalid release job accepted' }
+}
 'Installer contract OK'
