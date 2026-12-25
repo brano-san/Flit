@@ -6,8 +6,12 @@ use crate::view::DirView;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-fn hit(pattern: &str, name: &str) -> bool {
-    NameFilter::new(pattern).unwrap().matches_name(name.as_bytes(), &mut String::new())
+fn hit(pattern: &str, name: impl AsRef<[u8]>) -> bool {
+    let mut listing = Listing::default();
+    listing.push(name.as_ref(), Meta::default());
+    let mut filter = NameFilter::new(pattern).unwrap();
+    filter.sync(&listing, &[0]);
+    filter.rows() == [0]
 }
 
 fn snap(names: &[&str]) -> Arc<DirSnapshot> {
@@ -108,8 +112,8 @@ fn fuzzy_match_ignores_case_in_any_script() {
     assert!(!hit("д", "plain ascii"));
     assert!(hit("a\u{FFFD}b", "a\u{FFFD}b"));
     let invalid = [b'x', 0xED, 0xA0, 0x80, b'y'];
-    assert!(!NameFilter::new("yx").unwrap().matches_name(&invalid, &mut String::new()));
-    assert!(NameFilter::new("x\u{FFFD}").unwrap().matches_name(&invalid, &mut String::new()));
+    assert!(!hit("yx", invalid));
+    assert!(hit("x\u{FFFD}", invalid));
 }
 
 #[test]
