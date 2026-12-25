@@ -85,6 +85,10 @@ jobs:
       - run: bash scripts/test-check-glibc.sh /bin/ls
       - name: Test portable and Linux crates
         run: cargo test -p flit-core -p flit-search -p flit-platform -p flit-proto -p flit-platform-linux -p flit-indexd -p flit-archive -p flit-fileinfo
+      - name: Test as root that a rewritten archive keeps its owner
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo -E
+        run: cargo test -p flit-archive --lib the_owner_is_given_to_the_temporary_archive_before_anything_is_written
 
   linux-gui:
     runs-on: ubuntu-22.04
