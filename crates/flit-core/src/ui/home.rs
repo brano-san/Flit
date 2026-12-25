@@ -393,6 +393,8 @@ impl App {
 
     fn home_page_menu(&mut self, x: f32, y: f32) {
         let menu = self.collect(|a, m| {
+            m.action("nav.refresh", S::MenuRefresh.t());
+            m.separator();
             a.here_pane_items(m);
             for w in Widget::ALL.into_iter().filter(|&w| w != Widget::Tags || a.tags_enabled()) {
                 m.place(w.title(), PlaceCmd::Widget(w), a.widget_shown(w));

@@ -165,7 +165,7 @@ fn widgets_toggle_from_the_page_menu_and_are_remembered() {
     click(empty, &mut app, MouseButton::Right);
     let menu = menu_of(&mut app);
     assert!(!menu.shell);
-    assert_eq!(labels(&menu.menu), ["Split Right", "Split Bottom", "Quick access *", "Storage *", "Tags *", "Recent files *", "Clear recent files"]);
+    assert_eq!(labels(&menu.menu), ["Refresh", "Split Right", "Split Bottom", "Quick access *", "Storage *", "Tags *", "Recent files *", "Clear recent files"]);
     run(&mut app, &menu, "Storage");
     assert!(!cards(&app).iter().any(|c| c.starts_with("drive")));
     assert_eq!(app.nav_prefs().widgets_off, ["drives"]);
@@ -175,6 +175,17 @@ fn widgets_toggle_from_the_page_menu_and_are_remembered() {
     assert!(!cards(&other).iter().any(|c| c.starts_with("drive")));
     assert!(other.run_action("home.drives", Instant::now()));
     assert!(cards(&other).iter().any(|c| c.starts_with("drive")));
+}
+
+#[test]
+fn the_page_menu_refreshes_drives_and_recent_files() {
+    let mut app = home_app();
+    let empty = Rect::new(app.nav.home.area.right() - 30.0, app.nav.home.area.bottom() - 30.0, 4.0, 4.0);
+    click(empty, &mut app, MouseButton::Right);
+    let menu = menu_of(&mut app);
+    run(&mut app, &menu, "Refresh");
+    assert_eq!(app.drain_effects().filter(|e| matches!(e, Effect::RefreshPlaces)).count(), 1);
+    assert!(app.on_home());
 }
 
 #[test]
