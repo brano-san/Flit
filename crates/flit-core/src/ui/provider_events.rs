@@ -21,7 +21,7 @@ impl App {
             if !self.tabs.items[k].apply_diffs() {
                 continue;
             }
-            if !self.ops_pending() && self.tabs.items[k].view.as_ref().is_some_and(|v| v.listing().mostly_dead()) {
+            if !self.ops_pending() && !self.is_renaming() && self.tabs.items[k].view.as_ref().is_some_and(|v| v.listing().mostly_dead()) {
                 self.reload(k, self.clock());
             } else if k == self.tabs.cur {
                 self.compute_dir_sizes();

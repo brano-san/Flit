@@ -548,7 +548,13 @@ fn a_folder_whose_entries_were_mostly_replaced_is_listed_again() {
     let id = app.tab().id;
     remove(&mut app, &names[..64]);
     assert_eq!(listed(&mut app), [], "a small number of removed entries stays");
-    remove(&mut app, &names[64..70]);
+    app.tab_mut().view.as_mut().unwrap().focus = Some(99);
+    app.rename_focused();
+    assert!(app.is_renaming());
+    remove(&mut app, &names[64..67]);
+    assert_eq!(listed(&mut app), [], "a name being typed is not thrown away");
+    app.on_event(&crate::input::Event::Key { key: crate::input::Key::Escape, mods: Default::default(), pressed: true }, t0());
+    remove(&mut app, &names[67..70]);
     assert_eq!(listed(&mut app), [(id, loc(r"C:\a"))]);
     deliver(&mut app, &items[70..]);
     remove(&mut app, &names[70..80]);
