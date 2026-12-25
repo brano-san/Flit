@@ -202,6 +202,26 @@ fn passwords_protect_zip_and_7z() {
     }
 }
 
+#[test]
+fn a_wrong_password_for_a_7z_with_visible_names_is_not_reported_as_damage() {
+    let t = Temp::new("visible");
+    let items = sample(&t);
+    let archive = t.fs("a.7z");
+    let options = Compression { format: Format::SevenZ, level: 1, password: Some(Secret("correct horse".into())), encrypt_names: false, ..Compression::default() };
+    assert!(run(FileOp::Archive(ArchiveOp::Compress { items, archive: archive.clone(), options }), Resolve::Replace).error.is_none());
+    assert_eq!(names(&archive).unwrap().len(), 3);
+    let copy = || run(FileOp::Copy { items: vec![archive.join(b"readme.md")], dest: t.fs("one") }, Resolve::Replace).error;
+    let kinds = || (extract(&archive, &t.fs("all"), Place::Here).error.map(|e| (e.code, e.kind)), copy().map(|e| (e.code, e.kind)));
+    let needed = Some((PASSWORD_CODE, PlatformErrorKind::PasswordNeeded));
+    assert_eq!(kinds(), (needed, needed));
+    archive::set_password(&archive, Some(Secret("wrong".into())));
+    let wrong = Some((PASSWORD_CODE, PlatformErrorKind::WrongPassword));
+    assert_eq!(kinds(), (wrong, wrong));
+    archive::set_password(&archive, Some(Secret("correct horse".into())));
+    assert_eq!(kinds(), (None, None));
+    assert_eq!((t.read("all/readme.md"), t.read("one/readme.md")), (b"hello archive".to_vec(), b"hello archive".to_vec()));
+}
+
 pub fn raw_zip(entries: &[(&[u8], &[u8], u16)]) -> Vec<u8> {
     let (mut out, mut cd) = (Vec::new(), Vec::new());
     for &(name, data, flags) in entries {

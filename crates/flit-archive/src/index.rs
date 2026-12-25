@@ -252,6 +252,10 @@ pub(crate) fn sevenz_index(path: &Path, password: Option<&Secret>) -> Result<(Ve
     Ok((raws, a))
 }
 
+pub(crate) fn sevenz_encrypted(block: &sevenz_rust2::Block) -> bool {
+    block.coders.iter().any(|c| c.encoder_method_id() == sevenz_rust2::EncoderMethod::ID_AES256_SHA256)
+}
+
 pub fn sevenz_error(e: sevenz_rust2::Error, had_password: bool) -> PlatformError {
     match e {
         sevenz_rust2::Error::PasswordRequired => password_error(had_password),

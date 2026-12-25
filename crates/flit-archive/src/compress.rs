@@ -680,7 +680,7 @@ pub fn add(items: &[FsPath], archive: &FsPath, inner: &str, job: &Job, env: &Env
         return Err(fail(PlatformError::new(-1, flit_core::i18n::S::ErrorsArchiveNoAdd.en())));
     }
     let index = index::open(archive, env.utc_offset).map_err(|e| fail(if format == Format::SevenZ && e.code == archive::PASSWORD_CODE { encrypted_add() } else { e }))?;
-    if index.sevenz.as_ref().is_some_and(|a| a.blocks.iter().flat_map(|b| &b.coders).any(|c| c.encoder_method_id() == sevenz_rust2::EncoderMethod::ID_AES256_SHA256)) {
+    if index.sevenz.as_ref().is_some_and(|a| a.blocks.iter().any(index::sevenz_encrypted)) {
         return Err(fail(encrypted_add()));
     }
     if index.shadowed {

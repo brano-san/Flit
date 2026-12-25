@@ -313,14 +313,15 @@ fn stream(plan: &Plan<'_>, out: &mut Out<'_>, password: Option<&Secret>) -> Resu
     let open = || File::open(&path).map_err(io_error).map(BufReader::new);
     let by_ordinal: HashMap<usize, (usize, &str)> = plan.steps.iter().map(|(i, rel)| (plan.index.items[*i].ordinal, (*i, rel.as_str()))).collect();
     let last = by_ordinal.keys().copied().max().unwrap_or(0);
-    let put = |out: &mut Out<'_>, i: usize, rel: &str, reader: &mut dyn Read| {
+    let put_or = |out: &mut Out<'_>, i: usize, rel: &str, reader: &mut dyn Read, read_failure: fn(io::Error) -> PlatformError| {
         let item = &plan.index.items[i];
         if item.dir {
             out.dir(rel)
         } else {
-            out.file(item, rel, plan.index.declared, reader, read_error)
+            out.file(item, rel, plan.index.declared, reader, read_failure)
         }
     };
+    let put = |out: &mut Out<'_>, i: usize, rel: &str, reader: &mut dyn Read| put_or(out, i, rel, reader, read_error);
     match plan.index.format {
         Format::Zip => {
             let mut zip = zip::ZipArchive::new(crate::member::ArchiveReader::new(open()?)).map_err(|e| zip_error(e, false))?;
@@ -355,12 +356,13 @@ fn stream(plan: &Plan<'_>, out: &mut Out<'_>, password: Option<&Secret>) -> Resu
             let mut failure: Option<PlatformError> = None;
             for b in blocks {
                 let mut o = a.stream_map.block_first_file_index[b];
+                let read_failure: fn(io::Error) -> PlatformError = if index::sevenz_encrypted(&a.blocks[b]) { |_| password_error(true) } else { read_error };
                 let decoder = sevenz_rust2::BlockDecoder::new_with_memory_limit(threads, crate::index::SEVENZ_UNLIMITED_KB, b, a, &pw, &mut src);
                 let result = decoder.for_each_entries(&mut |_, reader| {
                     let cur = o;
                     o += 1;
                     if let Some(&(i, rel)) = by_ordinal.get(&cur) {
-                        if let Err(e) = put(out, i, rel, reader) {
+                        if let Err(e) = put_or(out, i, rel, reader, read_failure) {
                             failure = Some(e);
                             return Ok(false);
                         }
