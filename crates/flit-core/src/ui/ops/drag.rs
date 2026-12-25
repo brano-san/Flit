@@ -11,6 +11,10 @@ impl App {
         self.ops.right_drag = None;
         let Some(r) = &self.ops.rename else { return false };
         if !r.rect.contains(x, y) {
+            if !self.follow_rename() {
+                self.ops.rename = None;
+                return false;
+            }
             return !self.commit_rename();
         }
         match button {

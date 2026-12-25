@@ -3267,9 +3267,16 @@ fn a_reload_keeps_the_open_editor_on_its_file() {
     deliver_part(&mut app, &["q.txt"], false);
     draw(&mut app);
     assert_eq!(app.rename_text(), Some("typed.txt"), "the rest of the folder is still on its way");
+    let at = app.rename_ime_area().unwrap();
+    let mut g = Gfx::new(Mono, 1024);
+    app.frame(&mut g, t0());
+    assert!(g.dl.instances.iter().any(|i| i.border > 0.0 && i.rect[..2] == [at.x, at.y]), "the editor stays on screen meanwhile");
     key(&mut app, Key::Enter, NO);
     assert!(app.is_renaming() && ops(&mut app).is_empty());
+    assert_eq!(app.rename_hint(), Some("Loading…"));
     deliver_part(&mut app, &["q.txt", "c.txt", "b.txt"], true);
+    draw(&mut app);
+    assert_eq!(app.rename_hint(), None);
     key(&mut app, Key::Enter, NO);
     let [(_, op)] = ops(&mut app).try_into().unwrap();
     assert_eq!(op, FileOp::Rename { item: p(r"\\server\share\b.txt"), name: b"typed.txt".to_vec() });
@@ -3283,6 +3290,48 @@ fn a_reload_without_the_edited_file_closes_its_editor() {
     draw(&mut app);
     assert!(!app.is_renaming());
     assert!(ops(&mut app).is_empty());
+}
+
+#[test]
+fn keys_that_look_up_the_edited_row_wait_for_it_after_a_reload() {
+    let mut app = tab_rename_on_a_share();
+    deliver_part(&mut app, &["q.txt"], false);
+    for (pressed, mods) in [(Key::F(10), SHIFT), (Key::Apps, NO), (Key::Tab, NO), (Key::Tab, SHIFT)] {
+        app.drain_effects().for_each(drop);
+        key(&mut app, pressed, mods);
+        assert_eq!(app.rename_text(), Some("typed.txt"), "{pressed:?}");
+        let menu = app.drain_effects().any(|e| matches!(e, Effect::ShellMenu(_)));
+        assert_eq!(menu, pressed != Key::Tab, "{pressed:?}");
+    }
+}
+
+#[test]
+fn a_click_while_the_edited_file_is_awaited_drops_the_editor_and_reaches_the_row() {
+    let mut app = tab_rename_on_a_share();
+    draw(&mut app);
+    deliver_part(&mut app, &["q.txt"], false);
+    draw(&mut app);
+    let at = row_xy(&app, 0);
+    press(&mut app, at, MouseButton::Left, NO);
+    release(&mut app, at, MouseButton::Left);
+    assert!(!app.is_renaming() && ops(&mut app).is_empty());
+    assert_eq!(selected(&app), ["q.txt"]);
+}
+
+#[test]
+fn a_reload_closes_the_editor_of_several_items_instead_of_renaming_some_of_them() {
+    for whole in [false, true] {
+        let mut app = app_at(r"\\server\share");
+        deliver(&mut app, &TRIO);
+        select(&mut app, &["a.txt", "c.txt", "b.txt"]);
+        key(&mut app, Key::F(2), NO);
+        typed(&mut app, "Trip");
+        app.reload(0, t0());
+        deliver_part(&mut app, if whole { &["a.txt", "b.txt", "c.txt"] } else { &["b.txt"] }, whole);
+        key(&mut app, Key::Enter, NO);
+        assert!(ops(&mut app).is_empty(), "{whole}");
+        assert!(!app.is_renaming(), "{whole}");
+    }
 }
 
 #[test]

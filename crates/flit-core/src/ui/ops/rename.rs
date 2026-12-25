@@ -75,12 +75,13 @@ impl App {
         let view = t.view.as_ref().filter(|_| t.id == r.tab && same_location(&t.view_loc, &r.dir));
         let found = view.and_then(|v| {
             if v.snap().gen != r.gen {
-                r.idx = v.locate(std::slice::from_ref(&r.key))[0]?;
-                r.gen = v.snap().gen;
+                let idx = v.locate(std::slice::from_ref(&r.key))[0].filter(|_| !r.batch)?;
+                (r.idx, r.gen, r.hint) = (idx, v.snap().gen, None);
             }
             Some(v.is_visible(r.idx))
         });
-        if !found.unwrap_or_else(|| view.is_some_and(|v| !v.snap().done)) {
+        let coming = || !r.batch && view.is_some_and(|v| !v.snap().done || t.tree.awaits_folder(&r.key.scope, v.separator()));
+        if !found.unwrap_or_else(coming) {
             self.ops.rename = None;
         }
         found == Some(true)
@@ -192,10 +193,11 @@ impl App {
     }
 
     pub(super) fn commit_rename(&mut self) -> bool {
-        if !self.follow_rename() {
-            return self.ops.rename.is_none();
-        }
+        let ready = self.follow_rename();
         let Some(mut r) = self.ops.rename.take() else { return true };
+        if !ready {
+            return self.keep_renaming(r, S::UiStatusLoading.t());
+        }
         let windows = self.names_like_windows();
         let t = self.tab();
         let Some(v) = &t.view else { return true };
@@ -316,7 +318,7 @@ impl App {
             return true;
         }
         if let Some(r) = self.ops.rename.as_ref().filter(|_| key == Key::Apps || (key == Key::F(10) && m.shift && !m.ctrl && !m.alt)) {
-            let row = self.tab().view.as_ref().and_then(|v| v.row_of(r.idx));
+            let row = self.tab().view.as_ref().filter(|v| v.snap().gen == r.gen).and_then(|v| v.row_of(r.idx));
             let rect = row.and_then(|row| self.row_rect(row)).map_or(r.rect, |c| self.name_edit_rect(c));
             self.rename_menu(rect.x, rect.bottom());
             return true;
@@ -340,8 +342,8 @@ impl App {
     }
 
     fn rename_step(&mut self, back: bool) {
-        self.follow_rename();
-        let Some(idx) = self.ops.rename.as_ref().filter(|r| !r.batch).map(|r| r.idx) else {
+        let ready = self.follow_rename();
+        let Some(idx) = self.ops.rename.as_ref().filter(|r| ready && !r.batch).map(|r| r.idx) else {
             self.commit_rename();
             return;
         };
@@ -393,15 +395,16 @@ impl App {
     }
 
     pub(super) fn draw_rename<B: TextBackend>(&mut self, g: &mut Gfx<B>, th: &Theme) {
-        let Some(row) = self.ops.rename.as_ref().and_then(|r| {
-            let t = self.tab();
-            t.view.as_ref().filter(|v| t.id == r.tab && v.snap().gen == r.gen).and_then(|v| v.row_of(r.idx))
-        }) else {
+        let t = self.tab();
+        let Some(r) = self.ops.rename.as_ref().filter(|r| r.tab == t.id) else { return };
+        let current = t.view.as_ref().filter(|v| v.snap().gen == r.gen);
+        let cell = current.and_then(|v| self.row_rect(v.row_of(r.idx)?));
+        if current.is_some() && cell.is_none() {
             return;
-        };
+        }
         let list = self.layout.list;
-        let Some(rect) = self.row_rect(row).map(|c| self.name_edit_rect(c)) else { return };
-        if let Some(cell) = self.row_rect(row) {
+        let rect = cell.map_or(r.rect, |c| self.name_edit_rect(c));
+        if let Some(cell) = cell {
             let veil = self.look.palette.area(crate::theme::Area::Files).bg.alpha(RENAME_VEIL);
             g.dl.set_clip(Some(list));
             g.dl.rect(Rect::new(list.x, list.y, list.w, (cell.y - list.y).max(0.0)), veil);

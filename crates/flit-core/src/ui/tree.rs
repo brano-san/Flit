@@ -53,6 +53,10 @@ impl TreeState {
         self.drop_probes();
     }
 
+    pub(super) fn awaits_folder(&self, rel: &[u8], sep: u8) -> bool {
+        self.probes.iter().any(|p| rel.strip_prefix(p.rel.as_slice()).is_some_and(|rest| rest.first().is_none_or(|&b| b == sep)))
+    }
+
     pub(super) fn drop_probes(&mut self) {
         for p in self.probes.drain(..) {
             p.cancel.set(u64::MAX);
