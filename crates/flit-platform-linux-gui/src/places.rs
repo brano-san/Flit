@@ -893,24 +893,6 @@ pub fn kde_places_edit(xbel: &str, add: &[Vec<u8>], remove: &[Vec<u8>], now_secs
     changed.then_some(out)
 }
 
-fn write_over(file: &Path, text: &str) -> std::io::Result<()> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let target = std::fs::canonicalize(file)?;
-    let perms = std::fs::metadata(&target)?.permissions();
-    let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let temp = target.with_file_name(format!(".{name}.flit-{}", std::process::id()));
-    let _ = std::fs::remove_file(&temp);
-    let mut out = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temp)?;
-    let written = out.write_all(text.as_bytes()).and_then(|_| out.sync_all()).and_then(|_| std::fs::set_permissions(&temp, perms));
-    drop(out);
-    if let Err(e) = written.and_then(|_| std::fs::rename(&temp, &target)) {
-        let _ = std::fs::remove_file(&temp);
-        return Err(e);
-    }
-    Ok(())
-}
-
 fn edit_existing(file: &Path, edit: impl FnOnce(&str) -> Option<String>) -> std::io::Result<bool> {
     let old = match std::fs::read(file) {
         Ok(bytes) => bytes,
@@ -919,7 +901,7 @@ fn edit_existing(file: &Path, edit: impl FnOnce(&str) -> Option<String>) -> std:
     };
     let Ok(old) = String::from_utf8(old) else { return Ok(false) };
     let Some(new) = edit(&old) else { return Ok(false) };
-    write_over(file, &new)?;
+    crate::text_file::write(file, &new)?;
     Ok(true)
 }
 

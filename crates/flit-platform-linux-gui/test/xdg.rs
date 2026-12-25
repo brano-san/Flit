@@ -149,9 +149,23 @@ fn turning_the_default_manager_on_and_off_restores_the_test_home() {
     default_manager(true).unwrap();
     let text = std::fs::read_to_string(&list).unwrap();
     assert!(text.contains("inode/directory=flit.desktop") && text.contains("x-directory/normal=flit.desktop"), "{text}");
+    let written = |p: &Path| std::fs::metadata(p).map(|m| (std::os::unix::fs::MetadataExt::ino(&m), m.modified().unwrap())).unwrap();
+    let before = written(&list);
+    default_manager(true).unwrap();
+    assert_eq!(written(&list), before, "the next start has nothing to change");
     default_manager(false).unwrap();
     assert_eq!(std::fs::read_to_string(&list).unwrap(), original);
-    let _ = std::fs::remove_file(&list);
+    let saved = config_dir().unwrap().join("default-manager.backup");
+    let foreign = b"[Default Applications]\ntext/plain=caf\xE9.desktop\n";
+    std::fs::write(&list, foreign).unwrap();
+    assert!(default_manager(true).is_err());
+    assert!(!saved.exists(), "a list Flit cannot read must not be saved as a missing one");
+    std::fs::create_dir_all(saved.parent().unwrap()).unwrap();
+    std::fs::write(&saved, flit_core::mimeapps::backup(Some(original))).unwrap();
+    assert!(default_manager(false).is_err());
+    assert_eq!(std::fs::read(&list).unwrap(), foreign);
+    std::fs::remove_file(&saved).unwrap();
+    std::fs::remove_file(&list).unwrap();
 }
 
 #[test]

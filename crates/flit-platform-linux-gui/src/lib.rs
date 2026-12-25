@@ -29,6 +29,7 @@ mod props;
 pub use flit_platform_linux::{portable_metadata, space_entries};
 mod svg;
 mod symbols;
+mod text_file;
 pub mod instance;
 pub mod places;
 pub mod shell;
