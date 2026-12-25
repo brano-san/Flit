@@ -206,7 +206,7 @@ impl Tab {
     }
 
     pub(super) fn lists_subfolders(&self) -> bool {
-        self.location().provider() == ProviderId::Local
+        self.location().provider() == ProviderId::Local || crate::archive::split(self.location().path()).is_some()
     }
 
     pub(super) fn deep(&self) -> bool {

@@ -1009,6 +1009,20 @@ fn folders_served_by_an_agent_search_in_the_window_and_load_branches_one_by_one(
 }
 
 #[test]
+fn an_archive_inside_wsl_still_lists_its_subfolders() {
+    let mut saved = Persisted { path: Location::parse("wsl://Ubuntu/home/u/project.zip").unwrap(), ..Default::default() };
+    saved.prefs.defaults.subfolders = true;
+    let mut app = App::new(saved, Vec::new(), 0, false, 1.0, (1000, 600), Instant::now());
+    assert_eq!(listed_deep(&mut app), Some(true), "archives are read by Flit itself, not by the agent");
+    deliver(&mut app, &["alpha", "z.txt"], &[("alpha", "a.txt")]);
+    assert!(app.available("subfolders.toggle") && app.tab().title().ends_with(" [...]"));
+    app.run_action("subfolders.toggle", Instant::now());
+    assert!(!app.tab().deep());
+    search_subfolders(&mut app);
+    assert!(app.search_active());
+}
+
+#[test]
 fn suggestions_and_parent_columns_never_list_subfolders() {
     let mut app = app();
     deliver(&mut app, &["alpha", "z.txt"], &[]);
