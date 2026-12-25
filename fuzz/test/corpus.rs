@@ -106,7 +106,7 @@ fn seeds_reach_the_parsers_past_their_headers() {
     let gz = include_bytes!("../corpus/archive_headers/gzip");
     assert_eq!(flit_archive::fuzz_archive_headers(gz).unwrap(), (Format::Gz, vec![b"note.txt".to_vec()]));
     let tar = include_bytes!("../corpus/archive_headers/tar");
-    assert_eq!(flit_archive::fuzz_archive_headers(tar).unwrap().0, Format::Tar);
+    assert_eq!(flit_archive::fuzz_archive_headers(tar).unwrap(), (Format::Tar, vec![b"note.txt".to_vec()]));
 
     let tiff = include_bytes!("../corpus/raw_tiff/preview");
     assert_eq!(tiff::locations(&mut Cursor::new(tiff), tiff.len() as u64, || true), Some((6, vec![(50, 4)])));
@@ -121,6 +121,26 @@ fn seeds_reach_the_parsers_past_their_headers() {
     assert_eq!(changed.get(b"notes.txt".as_slice()), Some(&GitStatus::Untracked));
     let uri = include_str!("../corpus/flit_link/folder");
     assert_eq!(link::parse(uri, false, &|p| p == Path::new("/home/Documents")), FsPath::parse("/home/Documents").map(link::Link::Folder));
+}
+
+#[test]
+fn changed_snapshots_reach_the_index_once_their_checksum_is_repaired() {
+    use flit_search::snapshot::load;
+    let seed = include_bytes!("../corpus/snapshot/legacy");
+    let mut changed = seed.to_vec();
+    let at = seed.windows(10).position(|part| part == b"report.txt").unwrap();
+    changed[at] = b'R';
+    assert!(load(&changed).is_err_and(|e| e.contains("checksum")));
+    let (volume, _) = load(&with_valid_checksum(&changed).unwrap()).unwrap();
+    assert_eq!(volume.name(volume.lookup(2).unwrap()), b"Report.txt");
+    assert_eq!(with_valid_checksum(seed).unwrap(), seed);
+
+    let (volume, cp) = load(seed).unwrap();
+    let mut current = Vec::new();
+    flit_search::snapshot::try_save(&volume, cp, &mut current).unwrap();
+    assert_eq!(current[8..12], 2u32.to_le_bytes());
+    assert_eq!(load(&with_valid_checksum(&current).unwrap()).unwrap().0.live(), volume.live());
+    assert!(with_valid_checksum(&seed[..19]).is_none());
 }
 
 #[test]
