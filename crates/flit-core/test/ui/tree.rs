@@ -1031,6 +1031,30 @@ fn suggestions_and_parent_columns_never_list_subfolders() {
 }
 
 #[test]
+fn turning_hidden_items_on_reads_a_listing_with_subfolders_again() {
+    let mut app = app();
+    deliver(&mut app, &["alpha"], &[]);
+    app.drain_effects().for_each(drop);
+    app.run_action("view.hidden", Instant::now());
+    assert_eq!(listed_deep(&mut app), None, "a plain listing already holds its hidden items");
+    app.run_action("view.hidden", Instant::now());
+    resort(&mut app);
+    app.run_action("subfolders.toggle", Instant::now());
+    deliver(&mut app, &["alpha"], &[("alpha", "a.txt")]);
+    app.drain_effects().for_each(drop);
+    app.run_action("view.hidden", Instant::now());
+    assert_eq!(listed_deep(&mut app), Some(true), "folders hidden before were not read");
+    deliver(&mut app, &["alpha"], &[("alpha", "a.txt")]);
+    app.run_action("view.hidden", Instant::now());
+    assert_eq!(listed_deep(&mut app), None, "hiding needs no reading");
+    resort(&mut app);
+    app.run_action("view.dotfiles", Instant::now());
+    resort(&mut app);
+    app.run_action("view.dotfiles", Instant::now());
+    assert_eq!(listed_deep(&mut app), Some(true));
+}
+
+#[test]
 fn every_subfolder_search_reads_the_subfolders_again() {
     let mut app = app();
     deliver(&mut app, &["alpha", "z.txt"], &[]);

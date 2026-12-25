@@ -927,7 +927,7 @@ fn list_with_publish<F: Fs + ?Sized>(fs: &F, gen: u64, path: &FsPath, view: View
         tracing::warn!("cannot list {}: {e}", path.display());
     }
     if view.deep && result.is_ok() && matches!(path.kind(), PathKind::Drive | PathKind::Unc | PathKind::Verbatim | PathKind::Unix) {
-        fs.read_deep(path, &mut b, &|| cancel.is_current(gen));
+        fs.read_deep(path, &mut b, &view, &|| cancel.is_current(gen));
     }
     let mut listing = std::mem::take(&mut b.listing);
     let mut keys = std::mem::replace(&mut b.keys, SortKeys::new(case));
@@ -1029,17 +1029,24 @@ pub fn measure<F: Fs + ?Sized>(fs: &F, items: &[(FsPath, Option<u64>)], keep_goi
     t
 }
 
-pub fn read_deep<F: Fs + ?Sized>(fs: &F, root: &FsPath, b: &mut ListingBuilder<'_>, keep_going: &dyn Fn() -> bool) {
+pub fn descends(attrs: u32, name: &[u8], view: &ViewSpec) -> bool {
+    attrs & (attr::DIR | attr::LINK) == attr::DIR && !flit_core::sort::concealed(attrs, name, view)
+}
+
+pub fn folders_to_read(listing: &Listing, view: &ViewSpec) -> Vec<Vec<u8>> {
+    let folders = (0..listing.len() as u32).filter(|&i| listing.is_root(i) && descends(listing.entries[i as usize].attrs, listing.name(i), view));
+    folders.map(|i| listing.name(i).to_vec()).collect()
+}
+
+pub fn read_deep<F: Fs + ?Sized>(fs: &F, root: &FsPath, b: &mut ListingBuilder<'_>, view: &ViewSpec, keep_going: &dyn Fn() -> bool) {
     let sep = flit_core::view::separator(root.kind());
-    let case = b.keys.case();
-    let l = &b.listing;
-    let mut stack: Vec<Vec<u8>> = (0..l.len() as u32).filter(|&i| l.entries[i as usize].attrs & (attr::DIR | attr::LINK | attr::NESTED) == attr::DIR).map(|i| l.name(i).to_vec()).collect();
+    let mut stack = folders_to_read(&b.listing, view);
     while let Some(rel) = stack.pop() {
         if !keep_going() {
             return;
         }
         let mut each_batch = |_: &ListingBuilder<'_>| keep_going();
-        let mut sub = ListingBuilder::entries_only(case, &mut each_batch);
+        let mut sub = b.child(&mut each_batch);
         if fs.read_dir(&root.join(&rel), &mut sub).is_err() {
             continue;
         }
@@ -1049,8 +1056,9 @@ pub fn read_deep<F: Fs + ?Sized>(fs: &F, root: &FsPath, b: &mut ListingBuilder<'
             if e.attrs & attr::STREAM != 0 {
                 continue;
             }
-            b.push_nested(l.name(k), e.meta(), e.accessed, &rel);
-            if e.attrs & (attr::DIR | attr::LINK) == attr::DIR {
+            let i = b.push_nested(l.name(k), e.meta(), e.accessed, &rel);
+            b.listing.set_tags(i, e.tags);
+            if descends(e.attrs, l.name(k), view) {
                 let mut child = rel.clone();
                 child.push(sep);
                 child.extend_from_slice(l.name(k));

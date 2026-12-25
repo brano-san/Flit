@@ -1088,6 +1088,7 @@ impl DirView {
                 reserve_change(&mut snap.listing.entries, 1);
                 reserve_change(&mut snap.listing.names, name.len() + folder.len());
                 let i = snap.listing.push_nested(name, e.meta(), e.accessed, folder);
+                snap.listing.set_tags(i, e.tags);
                 if let Some(mime) = child.picker_mime.get(&k) {
                     snap.listing.picker_mime.insert(i, mime.clone());
                 }

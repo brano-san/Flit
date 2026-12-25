@@ -716,3 +716,15 @@ fn stable_metadata_updates_preserve_selection_and_refresh_size_and_filter_state(
     assert_eq!((v.selected_count(), v.focus, v.anchor), (1, None, Some(1)));
     assert_eq!((v.selected_size(), v.live_size()), (7, 12));
 }
+
+#[test]
+fn grafted_branches_keep_the_tags_of_their_entries() {
+    let mut view = DirView::new(snap(&["alpha"]));
+    let mut child = Listing::default();
+    let i = child.push(b"tagged.txt", Meta::default());
+    child.set_tags(i, 0b10);
+    child.push(b"plain.txt", Meta::default());
+    assert_eq!(view.graft(b"alpha", &child), 2);
+    let l = view.listing();
+    assert_eq!([1, 2].map(|i| (l.name(i), l.entries[i as usize].tags)), [(&b"tagged.txt"[..], 0b10), (&b"plain.txt"[..], 0)]);
+}

@@ -524,6 +524,10 @@ impl<'a> ListingBuilder<'a> {
         Self { sort_keys: false, ..Self::new(case, on_batch) }
     }
 
+    pub fn child<'b>(&self, on_batch: &'b mut dyn FnMut(&ListingBuilder<'_>) -> bool) -> ListingBuilder<'b> {
+        ListingBuilder { tags: self.tags.clone(), ..ListingBuilder::entries_only(self.keys.case(), on_batch) }
+    }
+
     pub fn wants_keys(&self) -> bool {
         self.sort_keys
     }
@@ -593,11 +597,12 @@ impl<'a> ListingBuilder<'a> {
         }
     }
 
-    pub fn push_nested(&mut self, name: &[u8], meta: Meta, accessed: i64, folder: &[u8]) {
+    pub fn push_nested(&mut self, name: &[u8], meta: Meta, accessed: i64, folder: &[u8]) -> u32 {
         let i = self.listing.push_nested(name, meta, accessed, folder);
         if self.sort_keys {
             self.keys.push(self.listing.name(i));
         }
+        i
     }
 
     pub fn set_accessed(&mut self, t: i64) {

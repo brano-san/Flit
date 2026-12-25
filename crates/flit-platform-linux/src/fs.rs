@@ -1,6 +1,8 @@
 use flit_core::listing::{attr, DirStats};
 use flit_core::path::PathKind;
 use flit_core::provider::Totals;
+use flit_core::sort::ViewSpec;
+use flit_core::tags::{FileKey, Tags};
 use flit_core::{FsError, FsErrorKind, FsPath, ListingBuilder, Meta};
 use flit_platform::Fs;
 use rustix::fs::{self, AtFlags, Mode, OFlags, StatxAttributes, StatxFlags, CWD};
@@ -12,6 +14,7 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
 
 #[path = "dirent.rs"]
 mod dirent;
@@ -215,12 +218,7 @@ fn to_meta(name: &[u8], node: &Node, target_dir: impl FnOnce() -> bool) -> Meta 
 }
 
 fn entry_meta(dir: BorrowedFd<'_>, name: &CStr, d_type: u8) -> Meta {
-    entry_meta_at(dir, name, d_type).0
-}
-
-fn entry_meta_at(dir: BorrowedFd<'_>, name: &CStr, d_type: u8) -> (Meta, i64) {
-    let (meta, accessed, _) = entry_at(dir, name, d_type);
-    (meta, accessed)
+    entry_at(dir, name, d_type).0
 }
 
 fn entry_at(dir: BorrowedFd<'_>, name: &CStr, d_type: u8) -> (Meta, i64, Option<Node>) {
@@ -510,15 +508,33 @@ fn walled(root: &[u8], walls: &HashMap<Vec<u8>, bool>) -> bool {
     walls.iter().filter(|(p, _)| inside(p)).max_by_key(|(p, _)| p.len()).is_some_and(|(_, &w)| w)
 }
 
-pub fn read_deep(root: &Path, b: &mut ListingBuilder<'_>, walls: &HashMap<Vec<u8>, bool>, limit: usize, keep_going: &dyn Fn() -> bool) {
+struct Tagging {
+    dev: u64,
+    tags: Arc<Tags>,
+    volume: u32,
+}
+
+impl Tagging {
+    fn of(out: &mut ListingBuilder<'_>, fd: BorrowedFd<'_>, dir: &Path) -> Option<Self> {
+        let (dev, volume) = out.wants_ids().then(|| crate::tags::dir_volume(fd, dir)).flatten()?;
+        out.set_volume(volume);
+        let (tags, volume) = out.tagging()?;
+        Some(Self { dev, tags, volume })
+    }
+
+    fn id_of(&self, dir: BorrowedFd<'_>, name: &CStr, node: Node) -> Option<u64> {
+        (self.dev == node.dev && self.tags.may_tag(self.volume, node.ino as u32)).then(|| crate::tags::entry_id(dir, name, &node))
+    }
+}
+
+pub fn read_deep(root: &Path, b: &mut ListingBuilder<'_>, view: &ViewSpec, walls: &HashMap<Vec<u8>, bool>, limit: usize, keep_going: &dyn Fn() -> bool) {
     let base = root.as_os_str().as_bytes();
     if walled(base, walls) {
         return;
     }
     let Some(top) = open_dir(root).ok().and_then(|fd| identity(fd.as_fd())) else { return };
     let mut seen = HashSet::from([top]);
-    let l = &b.listing;
-    let mut stack: Vec<Vec<u8>> = (0..l.len() as u32).filter(|&i| l.entries[i as usize].attrs & (attr::DIR | attr::LINK | attr::NESTED) == attr::DIR).map(|i| l.name(i).to_vec()).collect();
+    let mut stack = flit_platform::folders_to_read(&b.listing, view);
     while let Some(rel) = stack.pop() {
         if !keep_going() || b.listing.len() >= limit {
             return;
@@ -531,16 +547,20 @@ pub fn read_deep(root: &Path, b: &mut ListingBuilder<'_>, walls: &HashMap<Vec<u8
         if !identity(fd.as_fd()).is_some_and(|id| seen.insert(id)) {
             continue;
         }
+        let tagging = Tagging::of(b, fd.as_fd(), Path::new(OsStr::from_bytes(&abs)));
         let mut n = 0usize;
         let hidden = hidden_list(fd.as_fd());
         let _ = dents(fd.as_fd(), |name, d_type| {
             if b.listing.len() >= limit {
                 return false;
             }
-            let (mut meta, accessed) = if matches!(d_type, DT_DIR | 0) && walls.get(&joined(&abs, name.to_bytes())) == Some(&true) { (mount_meta(name.to_bytes()), 0) } else { entry_meta_at(fd.as_fd(), name, d_type) };
+            let (mut meta, accessed, node) = if matches!(d_type, DT_DIR | 0) && walls.get(&joined(&abs, name.to_bytes())) == Some(&true) { (mount_meta(name.to_bytes()), 0, None) } else { entry_at(fd.as_fd(), name, d_type) };
             mark_listed_hidden(&mut meta, name.to_bytes(), &hidden);
-            b.push_nested(name.to_bytes(), meta, accessed, &rel);
-            if meta.attrs & (attr::DIR | attr::LINK) == attr::DIR {
+            let i = b.push_nested(name.to_bytes(), meta, accessed, &rel);
+            if let Some((tagging, id)) = tagging.as_ref().and_then(|t| Some((t, t.id_of(fd.as_fd(), name, node?)?))) {
+                b.listing.set_tags(i, tagging.tags.mask(FileKey { volume: tagging.volume, id }));
+            }
+            if flit_platform::descends(meta.attrs, name.to_bytes(), view) {
                 stack.push(joined(&rel, name.to_bytes()));
             }
             n += 1;
@@ -559,10 +579,7 @@ impl Fs for LinuxFs {
         let path = host(dir).ok_or(FsError { kind: FsErrorKind::Unavailable, code: 0 })?;
         let mut n = 0usize;
         let fd = open_dir(path).map_err(|e| fs_error(&e))?;
-        let tagged = out.wants_ids().then(|| crate::tags::dir_volume(fd.as_fd(), path)).flatten().and_then(|(dev, volume)| {
-            out.set_volume(volume);
-            Some((dev, out.tagging()?))
-        });
+        let tagging = Tagging::of(out, fd.as_fd(), path);
         let hidden = hidden_list(fd.as_fd());
         let points = crate::mounts::read_remote_points();
         let children = crate::mounts::remote_children(path, &points);
@@ -570,9 +587,8 @@ impl Fs for LinuxFs {
         dents(fd.as_fd(), |name, d_type| {
             let (mut meta, accessed, node) = if children.contains(&name.to_bytes()) { (mount_meta(name.to_bytes()), 0, None) } else { entry_at(fd.as_fd(), name, d_type) };
             mark_listed_hidden(&mut meta, name.to_bytes(), &hidden);
-            let candidate = |n: &Node| tagged.as_ref().is_some_and(|(dev, (tags, volume))| *dev == n.dev && tags.may_tag(*volume, n.ino as u32));
-            match node.filter(candidate) {
-                Some(n) => out.push_id(name.to_bytes(), meta, crate::tags::entry_id(fd.as_fd(), name, &n)),
+            match tagging.as_ref().and_then(|t| t.id_of(fd.as_fd(), name, node?)) {
+                Some(id) => out.push_id(name.to_bytes(), meta, id),
                 None => out.push(name.to_bytes(), meta),
             }
             out.set_accessed(accessed);
@@ -645,9 +661,9 @@ impl Fs for LinuxFs {
         crate::mounts::remote_path(path, &crate::mounts::read().unwrap_or_default())
     }
 
-    fn read_deep(&self, root: &FsPath, out: &mut ListingBuilder<'_>, keep_going: &dyn Fn() -> bool) {
+    fn read_deep(&self, root: &FsPath, out: &mut ListingBuilder<'_>, view: &ViewSpec, keep_going: &dyn Fn() -> bool) {
         if let Some(path) = host(root) {
-            read_deep(path, out, &walls(&crate::mounts::read().unwrap_or_default()), DEEP_LIMIT, keep_going);
+            read_deep(path, out, view, &walls(&crate::mounts::read().unwrap_or_default()), DEEP_LIMIT, keep_going);
         }
     }
 

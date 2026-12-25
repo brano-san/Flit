@@ -455,14 +455,18 @@ fn ext_cmp(a: &[u8], b: &[u8]) -> Ordering {
 }
 
 #[inline]
+pub fn concealed(attrs: u32, name: &[u8], v: &ViewSpec) -> bool {
+    (attrs & attr::HIDDEN != 0 && !(v.show_hidden && (v.show_system || attrs & attr::SYSTEM == 0))) || (v.hide_dotfiles && name.first() == Some(&b'.'))
+}
+
+pub fn reveals_more(now: &ViewSpec, before: &ViewSpec) -> bool {
+    (now.show_hidden && !before.show_hidden) || (now.show_system && !before.show_system) || (!now.hide_dotfiles && before.hide_dotfiles)
+}
+
+#[inline]
 pub fn visible(l: &Listing, i: u32, v: &ViewSpec) -> bool {
     let a = l.entries[i as usize].attrs;
-    a & attr::DELETED == 0
-        && (a & attr::HIDDEN == 0 || (v.show_hidden && (v.show_system || a & attr::SYSTEM == 0)))
-        && !(v.hide_dotfiles && l.name(i).first() == Some(&b'.'))
-        && (a & attr::STREAM == 0 || v.show_streams)
-        && (a & attr::NESTED == 0 || v.deep || v.tree)
-        && !(if a & attr::DIR != 0 { v.hide_dirs } else { v.hide_files })
+    a & attr::DELETED == 0 && !concealed(a, l.name(i), v) && (a & attr::STREAM == 0 || v.show_streams) && (a & attr::NESTED == 0 || v.deep || v.tree) && !(if a & attr::DIR != 0 { v.hide_dirs } else { v.hide_files })
 }
 
 pub fn initial(name: &[u8]) -> u64 {

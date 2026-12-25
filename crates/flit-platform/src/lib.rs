@@ -18,7 +18,7 @@ pub mod scheduler;
 pub use digest::{hash_file, hash_open_file, FileDigest};
 pub use flit_core::provider::PlatformErrorKind;
 pub use indexer::{root_of, start_indexer};
-pub use local::{measure, read_deep, via_unc, LocalProvider, CANCELLED};
+pub use local::{descends, folders_to_read, measure, read_deep, via_unc, LocalProvider, CANCELLED};
 pub use platform::{DevicePlatform, FilePlatform, NetworkPlatform, Platform, ProfilePlatform, SearchPlatform, ShellPlatform, SystemPlatform, WindowPlatform};
 pub use window::{Window, WindowControls, WindowFrame, WindowShell, WindowTransfer};
 pub use wsl::{AgentImage, AgentImages, AgentLauncher, AgentProcess, Clipboard, Timing, WslProvider, OPS_GRACE, UNMAPPABLE};
@@ -33,6 +33,7 @@ use flit_core::ui::{Bitmap, DragEvent, IconRequest};
 use flit_core::digest::HashKind;
 use flit_core::provider::{Access, Accounts, Conflict, Failure, FileOp, Launch, MountAnswer, MountAsk, MountReply, OpCtl, OpProgress, Recover, Resolve, Stage};
 use flit_core::listing::DirStats;
+use flit_core::sort::ViewSpec;
 use flit_core::{FsError, FsPath, ListingBuilder, Meta, Open, ProviderEvent, ProviderRequest, TabId};
 use flit_search::index::{Checkpoint, IndexSink};
 use flit_search::proto::VolumeInfo;
@@ -270,8 +271,8 @@ pub trait Fs: Send + Sync + 'static {
     fn dir_sizes(&self, dir: &FsPath, items: &[(u32, Vec<u8>)], keep_going: &(dyn Fn() -> bool + Sync), report: &(dyn Fn(u32, DirStats) + Sync)) {
         local::dir_sizes(self, dir, items, keep_going, report)
     }
-    fn read_deep(&self, root: &FsPath, out: &mut ListingBuilder<'_>, keep_going: &dyn Fn() -> bool) {
-        local::read_deep(self, root, out, keep_going)
+    fn read_deep(&self, root: &FsPath, out: &mut ListingBuilder<'_>, view: &ViewSpec, keep_going: &dyn Fn() -> bool) {
+        local::read_deep(self, root, out, view, keep_going)
     }
     fn hash(&self, file: &FsPath, kinds: &[HashKind], job: &Job) -> Result<Vec<String>, PlatformError> {
         hash_file(file, kinds, job)

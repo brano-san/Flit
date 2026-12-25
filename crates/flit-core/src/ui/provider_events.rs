@@ -299,6 +299,9 @@ impl App {
     pub(super) fn resort(&mut self, k: usize) {
         self.sync_spec(k);
         let t = &mut self.tabs.items[k];
+        if t.deep_loaded() && t.view.as_ref().is_some_and(|v| crate::sort::reveals_more(&t.view_spec, &v.snap().view)) {
+            return self.reload(k, self.clock());
+        }
         if let Some(v) = &mut t.view {
             v.set_git(if t.view_spec.sort.field == SortField::GitHash { t.git.clone() } else { None });
             self.effects.push(Effect::Resort { tab: t.id, gen: t.gen, snap: v.snap().clone(), view: t.view_spec });
