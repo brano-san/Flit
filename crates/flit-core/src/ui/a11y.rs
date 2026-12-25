@@ -175,6 +175,7 @@ impl App {
         } else if l.list.w > 0.0 {
             let details = l.mode == LayoutMode::Details;
             let files = t.add(0, FILES, if details { Role::DataGrid } else { Role::List }, S::A11yRegionFiles.t(), union([l.header, l.list]));
+            t.nodes[files].multiple = true;
             if self.focus == Focus::List {
                 focus = Some(files);
             }
