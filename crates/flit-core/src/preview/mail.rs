@@ -317,10 +317,7 @@ fn decoded(body: &[u8], encoding: &str) -> Vec<u8> {
 fn text_of(bytes: &[u8], label: Option<&str>) -> String {
     match label {
         Some(label) => charset(label).decode(bytes).0.into_owned(),
-        None => match std::str::from_utf8(bytes) {
-            Ok(s) => s.to_owned(),
-            Err(_) => WINDOWS_1252.decode(bytes).0.into_owned(),
-        },
+        None => super::decode(bytes).0.into_owned(),
     }
 }
 

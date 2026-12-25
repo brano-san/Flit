@@ -65,3 +65,10 @@ fn html_messages_keep_the_text_after_tags_that_only_resemble_head() {
     let text = message("<HEAD lang=en><title>hidden</title></HEAD ><p>shown</p><style>p{color:red}</style ><p>end</p>");
     assert!(text.contains("shown") && text.contains("end") && !text.contains("hidden") && !text.contains("color"), "{text}");
 }
+
+#[test]
+fn a_body_without_a_charset_is_read_in_its_own_encoding() {
+    let mut mail = b"Subject: x\nContent-Type: text/plain\n\n".to_vec();
+    mail.extend_from_slice(&encoding_rs::WINDOWS_1251.encode("Добрый день, высылаю договор.").0);
+    assert_eq!(parse(&mail).text.as_deref(), Some("Добрый день, высылаю договор."));
+}

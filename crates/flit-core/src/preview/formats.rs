@@ -1,4 +1,4 @@
-use super::{build, decode, encoding_of, limit_chars, Alignment, Block, Doc, Kind, Run, Table, Tone, TEXT_CHARS};
+use super::{build, decode, text_prefix, Alignment, Block, Doc, Kind, Run, Table, Tone};
 
 fn styled_text(ext: &[u8]) -> bool {
     const TYPES: &[&[u8]] = &[b"csv", b"tsv", b"log", b"err", b"trace", b"m3u", b"m3u8", b"srt", b"vtt", b"lrc", b"ics", b"vcf", b"vcard", b"vcs"];
@@ -24,9 +24,9 @@ pub fn build_file(kind: Kind, ext: &[u8], bytes: &[u8]) -> Doc {
     }
     let lower = ext.to_ascii_lowercase();
     let ext = lower.as_slice();
-    let mut text = decode(bytes);
-    let truncated = limit_chars(&mut text, TEXT_CHARS);
-    let mut doc = Doc { encoding: encoding_of(bytes), truncated, wrap: true, ..Default::default() };
+    let (text, encoding) = decode(bytes);
+    let (text, truncated) = text_prefix(&text);
+    let mut doc = Doc { encoding, truncated, wrap: true, ..Default::default() };
     if matches!(ext, b"csv" | b"tsv") {
         let separators: &[char] = if ext == b"tsv" { &['\t'] } else { &[',', ';'] };
         for &separator in separators {

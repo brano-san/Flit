@@ -1,4 +1,4 @@
-use super::{decode, encoding_of, expand_tabs, limit_chars, syntax, text_doc, Alignment, Block, Doc, Table, Tone, TEXT_BYTES, TEXT_CHARS};
+use super::{decode, expand_tabs, limit_chars, syntax, text_doc, Alignment, Block, Doc, Table, Tone, TEXT_BYTES, TEXT_CHARS};
 use crate::i18n::S;
 use encoding_rs::Encoding;
 use quick_xml::escape::resolve_html5_entity;
@@ -202,11 +202,8 @@ fn decoded(bytes: &[u8]) -> (Cow<'_, str>, &'static str) {
                 }
             }
         }
-        if let Ok(text) = std::str::from_utf8(bytes) {
-            return (Cow::Borrowed(text), encoding_of(bytes));
-        }
     }
-    (Cow::Owned(decode(bytes)), encoding_of(bytes))
+    decode(bytes)
 }
 
 #[derive(Clone, Copy, Default)]

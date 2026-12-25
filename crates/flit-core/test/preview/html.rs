@@ -163,3 +163,10 @@ fn cancellation_and_limits() {
     assert_eq!(summary.title.chars().count(), 512);
     assert!(summary.title.ends_with('…'));
 }
+
+#[test]
+fn a_page_without_a_charset_is_read_in_its_own_encoding() {
+    let bytes = encoding_rs::WINDOWS_1251.encode("<p>Привет, это страница без указания кодировки.").0;
+    let doc = build(&bytes, false, || true).unwrap();
+    assert_eq!((doc.text.as_str(), doc.encoding), ("Привет, это страница без указания кодировки.", "windows-1251"));
+}
