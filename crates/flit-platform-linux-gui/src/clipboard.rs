@@ -4,6 +4,7 @@ use flit_core::FsPath;
 use std::sync::OnceLock;
 use x11rb::connection::{Connection, RequestConnection};
 use std::ops::Range;
+use std::sync::{Arc, Weak};
 use x11rb::protocol::xproto::{Atom, AtomEnum, ChangeWindowAttributesAux, ConnectionExt, CreateWindowAux, EventMask, Property, PropMode, SelectionNotifyEvent, SelectionRequestEvent, Window, WindowClass, SELECTION_NOTIFY_EVENT};
 use x11rb::protocol::Event;
 use x11rb::wrapper::ConnectionExt as _;
@@ -117,8 +118,27 @@ struct Transfer {
     chunks: Chunks,
 }
 
+pub struct Ownership {
+    conn: Weak<XCBConnection>,
+    selection: Atom,
+    window: Window,
+}
+
+impl Ownership {
+    pub fn release(self) -> R<()> {
+        let Some(conn) = self.conn.upgrade() else { return Ok(()) };
+        conn.grab_server()?;
+        if conn.get_selection_owner(self.selection)?.reply()?.owner == self.window {
+            conn.set_selection_owner(NONE, self.selection, CURRENT_TIME)?;
+        }
+        conn.ungrab_server()?;
+        conn.sync()?;
+        Ok(())
+    }
+}
+
 struct Owner {
-    conn: XCBConnection,
+    conn: Arc<XCBConnection>,
     clipboard: Atom,
     targets: Atom,
     incr: Atom,
@@ -260,11 +280,11 @@ pub fn watch_x11_text(selection: &str, changed: impl Fn(bool) + Send + 'static) 
     Ok(())
 }
 
-pub fn own_x11(payload: Payload) -> R<Window> {
+pub fn own_x11(payload: Payload) -> R<Ownership> {
     own_selection("CLIPBOARD", payload)
 }
 
-pub fn own_selection(selection: &str, payload: Payload) -> R<Window> {
+pub fn own_selection(selection: &str, payload: Payload) -> R<Ownership> {
     let (conn, screen) = XCBConnection::connect(None)?;
     let root = conn.setup().roots[screen].root;
     let names: Vec<&str> = payload.iter().map(|(t, _)| t.as_str()).chain(X11_TEXT).chain([selection, "TARGETS", "INCR"]).collect();
@@ -279,25 +299,11 @@ pub fn own_selection(selection: &str, payload: Payload) -> R<Window> {
     if conn.get_selection_owner(clipboard)?.reply()?.owner != window {
         return Err("another program kept the clipboard".into());
     }
+    let conn = Arc::new(conn);
+    let ownership = Ownership { conn: Arc::downgrade(&conn), selection: clipboard, window };
     let owner = Owner { conn, clipboard, targets, incr, types, payload, transfers: Vec::new() };
     std::thread::Builder::new().name("flit-clipboard".into()).spawn(move || owner.serve())?;
-    Ok(window)
-}
-
-pub fn disown_x11(owner: Window) -> R<()> {
-    disown_selection("CLIPBOARD", owner)
-}
-
-pub fn disown_selection(selection: &str, owner: Window) -> R<()> {
-    let (conn, _) = XCBConnection::connect(None)?;
-    let selection = conn.intern_atom(false, selection.as_bytes())?.reply()?.atom;
-    conn.grab_server()?;
-    if conn.get_selection_owner(selection)?.reply()?.owner == owner {
-        conn.set_selection_owner(NONE, selection, CURRENT_TIME)?;
-    }
-    conn.ungrab_server()?;
-    conn.sync()?;
-    Ok(())
+    Ok(ownership)
 }
 
 #[cfg(test)]

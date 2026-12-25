@@ -1099,7 +1099,7 @@ struct Loop<H> {
     error: Option<PlatformError>,
     incoming: Option<Incoming>,
     wl: Option<crate::wl::Wl>,
-    x11_files: Option<u32>,
+    x11_files: Option<crate::clipboard::Ownership>,
     verify: Option<(Instant, Unverified)>,
     reading: Option<Reading>,
     pastes: HashMap<AsyncRequestSerial, (WindowId, Option<PrimaryPaste>)>,
@@ -1352,7 +1352,7 @@ impl<H: WindowHandler<LinuxWindows>> Loop<H> {
         if let Some(wl) = self.wl.as_mut() {
             wl.release_files();
         }
-        if let Some(Err(e)) = self.x11_files.take().map(crate::clipboard::disown_x11) {
+        if let Some(Err(e)) = self.x11_files.take().map(crate::clipboard::Ownership::release) {
             tracing::debug!("cannot release the X11 clipboard: {e}");
         }
     }
