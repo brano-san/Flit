@@ -11,7 +11,7 @@ fn an_old_label_shared_by_two_commands_keeps_its_effect_on_both() {
     assert_eq!(known("", "Отключить", Lang::Ru), ["drive.disconnect", "drive.unmount"]);
     assert_eq!(known("", "Rename", Lang::Ru), ["file.rename"], "another language is asked when the first one has no such label");
     for lang in Lang::ALL {
-        for parent in ["", SORT, GROUP] {
+        for parent in ["", SORT, GROUP, EDIT_TAGS, OPEN_WITH] {
             for (id, label) in labels(parent) {
                 let ids = known(parent, label.in_lang(lang), lang);
                 assert!(ids.contains(&id) && ids.len() <= 2, "{} in {lang:?} means {ids:?}", label.in_lang(lang));
@@ -24,7 +24,7 @@ fn an_old_label_shared_by_two_commands_keeps_its_effect_on_both() {
 
 #[test]
 fn every_key_has_a_label_to_show_and_an_unknown_one_is_not_shown() {
-    for parent in ["", SORT, GROUP] {
+    for parent in ["", SORT, GROUP, EDIT_TAGS, OPEN_WITH] {
         for (id, _) in labels(parent) {
             let label = label_of(&join(parent, &format!("@{id}"))).map(str::to_owned);
             assert!(label.is_some_and(|l| !l.contains('@') && !l.contains('{')), "{id}");
@@ -56,7 +56,7 @@ fn old_labels_of_every_language_give_the_same_keys_once_and_for_all() {
             let with = |s: S, name: &str| i18n::fill(t(s), &[("name", &name)]);
             let mut old = serde_json::json!({
                 "menu.pins_file": [path(S::MenuCompress, &with(S::MenuCompressTo, "report.zip")), path(S::MenuExtract, &with(S::MenuExtractTo, "photos")), path(S::MenuCompress, &with(S::MenuCompressTo, "a.7z"))],
-                "menu.hidden_file": [t(S::MenuRename), "7-Zip › @=Open", "Dropbox"],
+                "menu.hidden_file": [t(S::MenuRename), "7-Zip › Open", "Dropbox"],
                 "menu.order_background": [t(S::MenuPaste), t(S::MenuRefresh), path(S::MenusSort, t(S::DetailsColumnName)), path(S::MenusGroup, t(S::MenuSortName))],
                 "menu.hidden_folder": [t(S::MenuUnpinFromSidebar), t(S::MenuPinToSidebar), t(S::MenuPaste)],
                 "menu.seen_folder": [t(S::MenuOpen), t(S::MenuOpenInNewTab), t(S::MenuCopyPath), t(S::MenuCopyAsPath)]
@@ -66,8 +66,7 @@ fn old_labels_of_every_language_give_the_same_keys_once_and_for_all() {
             }
             let new = read(old);
             for (key, list) in expected.as_object().unwrap() {
-                let shown: Vec<Json> = new[key].as_array().unwrap().iter().map(|v| v.as_str().unwrap().replace("@=", "").into()).collect();
-                assert_eq!(&Json::Array(shown), list, "{key} from {lang:?}, language in the file: {named}");
+                assert_eq!(&new[key], list, "{key} from {lang:?}, language in the file: {named}");
             }
             assert_eq!(read(Json::Object(new.clone())), new, "a second reading changes nothing");
         }

@@ -9,12 +9,19 @@ const OPEN_IN: &str = "@menu.open_in";
 const SORT: &str = "@menu.sort";
 const GROUP: &str = "@menu.group";
 const OPEN_WITH: &str = "@menu.open_with";
+const SCRIPTS: &str = "@menu.scripts";
+const EXTRACT: &str = "@menu.extract";
+const COMPRESS: &str = "@menu.compress";
 const NAMED: &str = "@=";
+const FROM_PLATFORM: [S; 3] = [S::MenuOpenWith, S::MenuScripts, S::OpenWithOther];
 const OPENING: [&str; 5] = ["@item.open", "@item.open_tab", "@item.open_window", "@panel.open_right", "@panel.open_bottom"];
 
+const TAG_COMMANDS: &[(&str, S)] = &[("tags.new", S::MenuNewTag), ("tags.remove", S::MenuRemoveTags)];
+const OPENERS: &[(&str, S)] = &[("menu.open_with_other", S::OpenWithOther)];
 const LABELS: &[(&str, S)] = &[
     ("menu.open_in", S::MenuOpenIn),
     ("menu.open_with", S::MenuOpenWith),
+    ("menu.scripts", S::MenuScripts),
     ("menu.sort", S::MenusSort),
     ("menu.group", S::MenusGroup),
     ("menu.extract", S::MenuExtract),
@@ -45,8 +52,6 @@ const LABELS: &[(&str, S)] = &[
     ("item.trash", S::MenuDelete),
     ("item.pin", S::MenuPinToSidebar),
     ("item.pin", S::MenuUnpinFromSidebar),
-    ("tags.new", S::MenuNewTag),
-    ("tags.remove", S::MenuRemoveTags),
     ("file.new_folder", S::MenuFolder),
     ("file.new_shortcut", S::MenuShortcut),
     ("file.new_shortcut", S::MenuLink),
@@ -116,9 +121,20 @@ const LABELS: &[(&str, S)] = &[
     ("item.properties", S::MenuProperties),
 ];
 
+fn holds_foreign_names(parent: &str) -> bool {
+    let last = parent.rsplit(PATH_SEP).next().unwrap_or_default();
+    parent == SCRIPTS || !last.is_empty() && (!last.starts_with('@') || last.starts_with(NAMED))
+}
+
 fn labels(parent: &str) -> impl Iterator<Item = (&'static str, S)> {
     let (sort, group) = (parent == SORT, parent == GROUP);
-    let general = if sort || group { &[] } else { LABELS };
+    let general = match parent {
+        SORT | GROUP => &[],
+        EDIT_TAGS => TAG_COMMANDS,
+        OPEN_WITH => OPENERS,
+        _ if holds_foreign_names(parent) => &[],
+        _ => LABELS,
+    };
     let columns = [&REPO_COLUMNS[..], &SHELL_COLUMNS, &BIN_COLUMNS, &COMPUTER_COLUMNS, &[Column::Attributes]];
     let columns = columns.into_iter().flatten().filter(|c| c.field().is_some()).map(|c| (c.label().key(), c.label()));
     let folders = FOLDERS.iter().map(|&(_, id, label)| (id, label));
@@ -135,13 +151,14 @@ pub(super) fn action_key(id: &str) -> String {
     format!("@{id}")
 }
 
-fn with_file_name(label: &str, l: Lang) -> Option<&'static str> {
-    if i18n::captures(S::MenuExtractTo.in_lang(l), label).is_some() {
-        return Some("archive.extract_folder");
-    }
-    match i18n::captures(S::MenuCompressTo.in_lang(l), label)?[..] {
-        [(_, name)] if name.ends_with(".zip") => Some("archive.zip"),
-        [(_, name)] if name.ends_with(".7z") => Some("archive.7z"),
+fn with_file_name(parent: &str, label: &str, l: Lang) -> Option<&'static str> {
+    match parent {
+        EXTRACT => i18n::captures(S::MenuExtractTo.in_lang(l), label).map(|_| "archive.extract_folder"),
+        COMPRESS => match i18n::captures(S::MenuCompressTo.in_lang(l), label)?[..] {
+            [(_, name)] if name.ends_with(".zip") => Some("archive.zip"),
+            [(_, name)] if name.ends_with(".7z") => Some("archive.7z"),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -150,7 +167,7 @@ fn known(parent: &str, label: &str, first: Lang) -> Vec<&'static str> {
     let in_lang = |l| {
         let mut ids: Vec<&str> = labels(parent).filter(|(_, s)| s.on_either_system(l).contains(&label)).map(|(id, _)| id).collect();
         ids.dedup();
-        ids.extend(with_file_name(label, l).filter(|_| ids.is_empty()));
+        ids.extend(with_file_name(parent, label, l).filter(|_| ids.is_empty()));
         Some(ids).filter(|ids| !ids.is_empty())
     };
     [first].into_iter().chain(Lang::ALL).find_map(in_lang).unwrap_or_default()
@@ -167,10 +184,9 @@ fn named_outside(parent: &str, label: &str) -> String {
 pub(super) fn item_key(parent: &str, label: &str, cmd: Option<&Cmd>, submenu: bool) -> String {
     match cmd {
         Some(Cmd::Action(id)) if !submenu => action_key(id),
-        None if label == S::MenuOpenWith.t() => OPEN_WITH.to_owned(),
-        None | Some(Cmd::User(_)) => named_outside(parent, label),
+        Some(Cmd::User(_)) => named_outside(parent, label),
         Some(Cmd::ToggleTag(_)) if !submenu => named_outside(parent, label),
-        Some(_) => labels(parent).find(|(_, s)| s.t() == label).map_or_else(|| named_outside(parent, label), |(id, _)| format!("@{id}")),
+        _ => labels(parent).find(|(_, s)| s.t() == label && (cmd.is_some() || FROM_PLATFORM.contains(s))).map_or_else(|| named_outside(parent, label), |(id, _)| format!("@{id}")),
     }
 }
 
@@ -197,7 +213,11 @@ fn stable_paths(entry: &str, first: Lang) -> Vec<String> {
         Some((submenu, part)) => (stable_paths(submenu, first).into_iter().next().unwrap_or_default(), part),
         None => (String::new(), entry),
     };
-    let ids = if part.starts_with('@') { Vec::new() } else { known(&parent, part, first) };
+    if part.starts_with('@') {
+        let old_name = !entry.starts_with('@') && !part.starts_with(NAMED);
+        return vec![join(&parent, &if old_name { format!("{NAMED}{part}") } else { part.to_owned() })];
+    }
+    let ids = known(&parent, part, first);
     if ids.is_empty() {
         return vec![join(&parent, part)];
     }
