@@ -1653,6 +1653,62 @@ fn reserved_paths_follow_filesystem_case_roots_and_component_boundaries() {
 }
 
 #[test]
+fn a_mount_waiting_for_the_user_does_not_hold_up_opening_files() {
+    use std::sync::LazyLock;
+    static ANSWER: LazyLock<(Sender<()>, crossbeam_channel::Receiver<()>)> = LazyLock::new(unbounded);
+
+    struct AskingShell;
+    impl Shell for AskingShell {
+        fn new() -> Result<Self, PlatformError> {
+            Ok(Self)
+        }
+        fn icon(&mut self, _: &IconRequest) -> Option<Bitmap> {
+            None
+        }
+        fn type_name(&mut self, _: &[u8]) -> Option<String> {
+            None
+        }
+        fn open(&mut self, path: &FsPath) -> Result<(), PlatformError> {
+            Err(PlatformError::new(1, format!("opened {}", path.display())))
+        }
+        fn mount(&mut self, device: &FsPath) -> Result<FsPath, PlatformError> {
+            ANSWER.1.recv_timeout(Duration::from_secs(5)).unwrap();
+            Ok(device.join(b"mounted"))
+        }
+        fn launch(&mut self, launch: &Launch) -> Result<(), PlatformError> {
+            Err(PlatformError::new(1, format!("{launch:?}")))
+        }
+    }
+    impl FileOps for AskingShell {
+        fn file_op(&mut self, _: &FileOp, _: &Job) -> OpOutcome {
+            OpOutcome::default()
+        }
+        fn clipboard_files(&mut self) -> Result<(Vec<FsPath>, bool), PlatformError> {
+            Err(PlatformError::new(-1, "empty"))
+        }
+        fn clear_clipboard(&mut self) {}
+    }
+    let (tx, rx) = unbounded();
+    let provider = LocalProvider::new::<_, NoWatch, AskingShell>(fs(), 1, tx, Arc::new(|| {})).unwrap();
+    let next = || rx.recv_timeout(Duration::from_secs(3)).unwrap();
+    let failed = |event: ProviderEvent, tab, text: &str| assert!(matches!(&event, ProviderEvent::OpDone { tab: t, id: 0, error: Some(e), .. } if *t == tab && e.message.starts_with(text)), "{event:?}");
+    let launch = |tab, launch| provider.submit(ProviderRequest::Launch { tab, launch });
+    launch(1, Launch::Mount(p("/dev/sdb1")));
+    launch(1, Launch::Mount(p("/dev/sdc1")));
+    launch(1, Launch::Eject(p("/dev/sdc1")));
+    provider.submit(ProviderRequest::Open { tab: 2, path: p(r"C:\r\a.txt") });
+    launch(2, Launch::Display(p(r"C:\r\a.txt")));
+    failed(next(), 2, r"opened C:\r\a.txt");
+    failed(next(), 2, "Display");
+    assert!(rx.try_recv().is_err());
+    ANSWER.0.send(()).unwrap();
+    assert_eq!(next(), ProviderEvent::Navigate { tab: 1, path: p("/dev/sdb1/mounted") });
+    ANSWER.0.send(()).unwrap();
+    assert_eq!(next(), ProviderEvent::Navigate { tab: 1, path: p("/dev/sdc1/mounted") });
+    failed(next(), 1, "Eject");
+}
+
+#[test]
 fn a_blocked_watch_delays_only_the_watching_of_other_folders() {
     use std::sync::LazyLock;
     type Signal = (Sender<String>, crossbeam_channel::Receiver<String>);

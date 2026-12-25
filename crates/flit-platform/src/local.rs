@@ -178,6 +178,7 @@ pub struct LocalProvider {
     sizes: Sender<SizesJob>,
     ops: Sender<OpMsg>,
     shell: Sender<(TabId, ShellJob)>,
+    mounts: Sender<(TabId, ShellJob)>,
     hashes: Sender<HashMsg>,
     watch: Sender<WatchCmd>,
     pending_watch: Mutex<HashMap<TabId, (u64, FsPath)>>,
@@ -291,9 +292,9 @@ fn start_sizes<F: Fs>(fs: Arc<F>, events: Sender<ProviderEvent>, wake: Wake) -> 
     Ok(sizes)
 }
 
-fn start_shell<S: Shell + FileOps + 'static>(events: Sender<ProviderEvent>, wake: Wake) -> Result<Sender<(TabId, ShellJob)>, PlatformError> {
+fn start_shell<S: Shell + FileOps + 'static>(name: &str, events: Sender<ProviderEvent>, wake: Wake) -> Result<Sender<(TabId, ShellJob)>, PlatformError> {
     let (shell, shell_rx) = unbounded::<(TabId, ShellJob)>();
-    spawn("flit-shell-open".into(), move || {
+    spawn(name.into(), move || {
         let mut sh = S::new();
         for (tab, job) in shell_rx {
             let connect = match &job {
@@ -459,11 +460,12 @@ impl LocalProvider {
         let watch = start_watcher::<W>(events.clone(), wake.clone())?;
         let jobs = start_lists(fs.clone(), threads, watch.clone(), wake.clone())?;
         let sizes = start_sizes(fs.clone(), events.clone(), wake.clone())?;
-        let shell = start_shell::<S>(events.clone(), wake.clone())?;
+        let shell = start_shell::<S>("flit-shell-open", events.clone(), wake.clone())?;
+        let mounts = start_shell::<S>("flit-shell-mount", events.clone(), wake.clone())?;
         let hashes = start_hashes(fs.clone(), events.clone(), wake.clone())?;
         let paths = Arc::new(PathQueue::default());
         let ops = start_operations::<_, S>(fs.clone(), events.clone(), wake.clone())?;
-        Ok(Self { jobs, sizes, ops, shell, hashes, watch, pending_watch: Mutex::default(), paths, tags: TagCell::default(), measure_fs: fs, measure_events: events, measure_wake: wake, picker_mime: None })
+        Ok(Self { jobs, sizes, ops, shell, mounts, hashes, watch, pending_watch: Mutex::default(), paths, tags: TagCell::default(), measure_fs: fs, measure_events: events, measure_wake: wake, picker_mime: None })
     }
 
     pub fn with_picker_mime(mut self, picker_mime: PickerMime) -> Self {
@@ -586,7 +588,11 @@ impl Provider for LocalProvider {
             }
             ProviderRequest::Op { tab, id, op, ctl } => self.ops.send(OpMsg { tab, id, op, ctl, active: self.paths.accept() }).map_err(drop),
             ProviderRequest::Open { tab, path } => self.shell.send((tab, ShellJob::Open(path))).map_err(drop),
-            ProviderRequest::Launch { tab, launch } => self.shell.send((tab, ShellJob::Launch(launch))).map_err(drop),
+            ProviderRequest::Launch { tab, launch } => {
+                let mounting = matches!(launch, Launch::Mount(_) | Launch::Unlock { .. } | Launch::Unmount(_) | Launch::Eject(_) | Launch::MapDrive(_) | Launch::Disconnect(_));
+                let queue = if mounting { &self.mounts } else { &self.shell };
+                queue.send((tab, ShellJob::Launch(launch))).map_err(drop)
+            }
             ProviderRequest::Access { tab, id, items } => self.shell.send((tab, ShellJob::Access(id, items))).map_err(drop),
             ProviderRequest::Hash { tab, id, file, kinds, ctl } => self.hashes.send(HashMsg { tab, id, file, kinds, ctl }).map_err(drop),
             ProviderRequest::Measure { tab, id, items, ctl } => {
