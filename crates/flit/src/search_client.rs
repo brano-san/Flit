@@ -27,6 +27,7 @@ const HELLO_TIMEOUT: Duration = Duration::from_secs(2);
 const IDLE_POLL: Duration = Duration::from_millis(500);
 const FRAME_TIMEOUT: Duration = Duration::from_secs(10);
 const SERVICE_RETRY: Duration = Duration::from_secs(60);
+const INDEX_IDLE: Duration = Duration::from_secs(30 * 60);
 
 type Conn<P> = <<P as SearchPlatform>::Service as Service>::Conn;
 type Connect<P> = Box<dyn Fn() -> Result<Conn<P>, PlatformError> + Send>;
@@ -275,6 +276,8 @@ struct Worker<P: SearchPlatform> {
     portable: bool,
     tags_enabled: bool,
     local: Option<Arc<SharedIndex>>,
+    idle: Duration,
+    idle_since: Option<Instant>,
     links: HashMap<WindowId, Link<Conn<P>>>,
     last_query: HashMap<WindowId, SearchRequest>,
     latests: HashMap<WindowId, Arc<WindowSearch>>,
@@ -344,6 +347,8 @@ impl<P: SearchPlatform + FilePlatform + ProfilePlatform + 'static> Worker<P> {
             portable: false,
             tags_enabled: true,
             local: None,
+            idle: INDEX_IDLE,
+            idle_since: None,
             links: HashMap::new(),
             last_query: HashMap::new(),
             latests: HashMap::new(),
@@ -357,10 +362,10 @@ impl<P: SearchPlatform + FilePlatform + ProfilePlatform + 'static> Worker<P> {
     fn tick_interval(&self) -> Option<Duration> {
         if self.hits.values().any(Hits::running) {
             Some(LIVE_TICK)
-        } else if self.links.values().any(|link| matches!(link, Link::Local { .. })) || (self.tags_enabled && self.hits.values().any(|hit| matches!(hit.kind, Kind::Tags { .. }))) {
+        } else if self.links.iter().any(|(window, link)| matches!(link, Link::Local { .. }) && self.last_query.contains_key(window)) || (self.tags_enabled && self.hits.values().any(|hit| matches!(hit.kind, Kind::Tags { .. }))) {
             Some(TICK)
         } else {
-            None
+            self.idle_since.map(|since| self.idle.saturating_sub(since.elapsed()))
         }
     }
 
@@ -437,6 +442,43 @@ impl<P: SearchPlatform + FilePlatform + ProfilePlatform + 'static> Worker<P> {
         }
     }
 
+    fn retire_idle_index(&mut self) {
+        if self.local.is_none() || !self.last_query.is_empty() {
+            self.idle_since = None;
+        } else if self.idle_since.get_or_insert_with(Instant::now).elapsed() >= self.idle {
+            self.links.retain(|_, link| !matches!(link, Link::Local { .. }));
+            self.local = None;
+            self.idle_since = None;
+            for &window in self.latests.keys().filter(|window| !self.links.contains_key(window)) {
+                self.report_empty_index(window);
+            }
+        }
+    }
+
+    fn report_empty_index(&self, window: WindowId) {
+        self.send(window, SearchEvent::Status { backend: SearchBackend::Fallback, volumes: Vec::new(), note: self.remote_failed.clone() });
+    }
+
+    fn index_in_flit_lacks(&self, folder: &Location) -> bool {
+        let Some(path) = folder.to_windows() else { return true };
+        let ready = |v: &VolumeInfo| v.state == VolumeState::Ready && path.as_bytes().get(..v.id.len()).is_some_and(|drive| drive.eq_ignore_ascii_case(v.id.as_bytes()));
+        !self.local.as_ref().is_some_and(|index| index.status().1.iter().any(ready))
+    }
+
+    fn release(&mut self, window: WindowId) {
+        let gone = match self.links.get_mut(&window) {
+            Some(Link::Remote { conn, frame, version, .. }) => *version == WITHOUT_CLOSE || write_frame_buffered(conn, &Message::Close, frame).is_err(),
+            Some(Link::Local { session, latest }) => {
+                session.handle(Message::Close, &latest.generation, &mut |_| {});
+                false
+            }
+            None => false,
+        };
+        if gone {
+            self.links.remove(&window);
+        }
+    }
+
     fn set_indexing(&mut self, on: bool) {
         if self.indexing == on {
             return;
@@ -460,11 +502,10 @@ impl<P: SearchPlatform + FilePlatform + ProfilePlatform + 'static> Worker<P> {
         if self.service_due() && self.try_service(window) {
             return;
         }
-        let note = self.remote_failed.clone();
         match self.local_link(latest) {
             Ok(link) => {
                 self.links.insert(window, link);
-                self.send(window, SearchEvent::Status { backend: SearchBackend::Fallback, volumes: Vec::new(), note });
+                self.report_empty_index(window);
             }
             Err(e) => {
                 let message = tr!(S::SearchErrorUnavailable, error = e);
@@ -533,24 +574,32 @@ impl<P: SearchPlatform + FilePlatform + ProfilePlatform + 'static> Worker<P> {
             self.last_query.insert(window, req.clone());
         }
         if self.local_request(window, &latest, &req) {
+            if matches!(req, SearchRequest::Query { .. }) {
+                self.release(window);
+            }
             return;
         }
         if req == SearchRequest::Close {
             self.last_query.remove(&window);
-            self.retire_local();
-            if matches!(self.links.get(&window), Some(Link::Remote { version: WITHOUT_CLOSE, .. })) {
-                self.links.remove(&window);
-            }
-            if !self.links.contains_key(&window) {
-                return;
-            }
-        } else if !self.links.contains_key(&window) {
-            self.open(window, latest, if let SearchRequest::Query { gen, .. } = &req { Some(*gen) } else { None });
+            self.release(window);
+            return self.retire_local();
+        }
+        if !self.links.contains_key(&window) {
+            self.open(window, latest.clone(), if let SearchRequest::Query { gen, .. } = &req { Some(*gen) } else { None });
         } else if self.indexing && matches!(req, SearchRequest::Query { .. }) && matches!(self.links.get(&window), Some(Link::Local { .. })) && self.service_due() {
             self.try_service(window);
         }
         if let (false, SearchRequest::Query { gen, .. }) = (self.indexing, &req) {
             return self.send(window, SearchEvent::Done { gen: *gen, total: 0, version: 0 });
+        }
+        if let (Some(Link::Local { .. }), SearchRequest::Query { scope, .. }) = (self.links.get(&window), &mut req) {
+            if let SearchScope::Indexed(folder) = scope {
+                if self.index_in_flit_lacks(folder) {
+                    *scope = SearchScope::Walk(folder.clone());
+                    self.local_request(window, &latest, &req);
+                    return self.release(window);
+                }
+            }
         }
         let Some(msg) = to_message(&req) else { return };
         let note = self.remote_failed.clone();
@@ -581,7 +630,7 @@ impl<P: SearchPlatform + FilePlatform + ProfilePlatform + 'static> Worker<P> {
             SearchRequest::Query { gen, text, conditions, sort, scope, paths } => {
                 self.hits.remove(&window);
                 let folder = scope.folder().and_then(|f| f.to_windows());
-                let shell = conditions.is_empty().then(|| query::shell_query(text, cfg!(windows))).flatten();
+                let shell = conditions.is_empty().then(|| query::shell_query(text, cfg!(windows), self.portable && folder.is_some())).flatten();
                 if let Some(aqs) = shell {
                     let paths = paths.clone();
                     self.start_live(window, latest, *gen, *sort, SearchSource::Shell, move |keep_going, found| run_shell::<P>(folder.as_ref(), &aqs, &paths, keep_going, found));
@@ -773,10 +822,11 @@ impl<P: SearchPlatform + FilePlatform + ProfilePlatform + 'static> Worker<P> {
         tracing::warn!("{why}; switching to the in-process index");
         self.links.remove(&window);
         self.fail_service(why);
+        let Some(query) = self.last_query.get(&window).cloned() else { return self.report_empty_index(window) };
         let latest = self.latests.get(&window).cloned().unwrap_or_default();
         self.open(window, latest.clone(), None);
-        if let Some(q) = self.last_query.get(&window).cloned() {
-            self.request(window, latest, q);
+        if !self.hits.contains_key(&window) {
+            self.request(window, latest, query);
         }
     }
 
@@ -812,6 +862,7 @@ impl<P: SearchPlatform + FilePlatform + ProfilePlatform + 'static> Worker<P> {
         if sent {
             (self.wake)();
         }
+        self.retire_idle_index();
     }
 }
 

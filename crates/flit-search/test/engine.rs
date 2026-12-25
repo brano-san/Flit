@@ -905,3 +905,49 @@ fn folder_scopes_ignore_the_case_of_every_letter() {
     put(&mut e.volumes[0], 8, 6, "file2.txt", 1, 0, false);
     assert_eq!(e.search(&query, sort, &|| false).unwrap().total, 2);
 }
+
+#[test]
+fn a_link_to_a_folder_is_never_listed_as_empty() {
+    let mut e = sample();
+    let v = &mut e.volumes[0];
+    v.upsert(&IndexRecord { id: 30, parent: 5, name: b"junction", size: 0, modified: 0, attrs: attr::DIR | attr::LINK });
+    put(v, 31, 5, "hollow", 0, 0, true);
+    v.commit();
+    for text in ["empty:true", "child-count:0", "<empty:true | size:99>", "folder: !empty:false !junction"] {
+        assert_eq!(names(&e, text, SortKey::Name, false), [r"C:\hollow"], "{text}");
+    }
+    assert_eq!(names(&e, "junction", SortKey::Name, false), [r"C:\junction"]);
+}
+
+struct CancelsWhenAsked {
+    cancelled: std::sync::atomic::AtomicBool,
+    asked: std::sync::atomic::AtomicUsize,
+}
+
+impl Visibility for CancelsWhenAsked {
+    fn can_list(&self, _: &VolumeIndex, _: u32) -> bool {
+        self.asked.fetch_add(1, Relaxed);
+        self.cancelled.store(true, Relaxed);
+        true
+    }
+}
+
+#[test]
+fn a_cancelled_query_stops_reading_folder_permissions() {
+    const FOLDERS: u64 = 20_000;
+    let mut v = VolumeIndex::new("C:", b"C:\\", b'\\');
+    put(&mut v, 5, 5, ".", 0, 0, true);
+    for k in 0..FOLDERS {
+        put(&mut v, 100 + k, 5, &format!("folder{k}"), 0, 0, true);
+        put(&mut v, 100 + FOLDERS + k, 100 + k, &format!("file{k}"), 1, 0, false);
+    }
+    v.commit();
+    let e = ready(Engine { volumes: vec![v], version: 1 });
+    for text in ["", "e", "file*", "empty:false", "!<empty:true | size:99>"] {
+        let access = CancelsWhenAsked { cancelled: false.into(), asked: 0.into() };
+        let sort = Sort { key: SortKey::Name, descending: false };
+        assert!(e.search_as(&parse(text, clock()).unwrap(), sort, Some(&access), &|| access.cancelled.load(Relaxed)).is_none(), "{text}");
+        let asked = access.asked.load(Relaxed);
+        assert!((1..=2 * rayon::current_num_threads()).contains(&asked), "{text}: {asked} folders were asked");
+    }
+}

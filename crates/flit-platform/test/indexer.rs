@@ -333,6 +333,7 @@ fn files_created_and_deleted_for_a_long_time_do_not_grow_the_index() {
     let script = Script::default();
     let mut source = Fake(script.clone());
     let shared = SharedIndex::new();
+    let _client = shared.clone();
     let mut slot = adopt(&source, &shared, None, source.volumes().unwrap()).remove(0);
     slot.step(&mut source, &shared, None);
     for round in 0..60u64 {
@@ -348,4 +349,98 @@ fn files_created_and_deleted_for_a_long_time_do_not_grow_the_index() {
         assert!(v.len() <= v.live() + 1 + DEAD_FLOOR + 20, "{} slots after round {round}", v.len());
         assert!((100..110).all(|id| v.lookup(id).is_some()));
     }
+}
+
+struct Endless {
+    scanned: Arc<Mutex<Vec<String>>>,
+}
+
+impl IndexSource for Endless {
+    fn new() -> Result<Self, PlatformError> {
+        Ok(Self { scanned: Arc::default() })
+    }
+    fn volumes(&self) -> Result<Vec<VolumeInfo>, PlatformError> {
+        Ok(["T:", "U:"].map(|id| VolumeInfo { id: id.into(), label: String::new(), file_system: "TEST".into(), files: 0, state: VolumeState::Scanning { progress: 0.0 } }).into())
+    }
+    fn snapshot_key(&self, volume: &str) -> String {
+        volume.into()
+    }
+    fn refresh(&mut self) -> bool {
+        false
+    }
+    fn scan<S: IndexSink>(&mut self, volume: &str, sink: &mut S) -> Result<Checkpoint, PlatformError> {
+        self.scanned.lock().unwrap().push(volume.into());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !sink.cancelled() && Instant::now() < deadline {
+            sink.upsert(&IndexRecord { id: 5, parent: 5, name: b".", size: 0, modified: 0, attrs: attr::DIR });
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Ok(Checkpoint::default())
+    }
+    fn changes<S: IndexSink>(&mut self, _: &str, from: Checkpoint, _: &mut S) -> Result<Option<Checkpoint>, PlatformError> {
+        Ok(Some(from))
+    }
+}
+
+#[test]
+fn an_index_nobody_uses_stops_in_the_middle_of_a_scan_and_saves_nothing() {
+    let dir = std::env::temp_dir().join(format!("flit-snapshots-abandoned-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let source = Endless::new().unwrap();
+    let scanned = source.scanned.clone();
+    let shared = SharedIndex::new();
+    let (owner, snapshots) = (shared.clone(), dir.clone());
+    let indexer = std::thread::spawn(move || run(source, owner, Some(snapshots), PACE));
+    wait_until("the first scan", || !scanned.lock().unwrap().is_empty());
+    let started = Instant::now();
+    drop(shared);
+    indexer.join().unwrap();
+    assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+    assert_eq!(*scanned.lock().unwrap(), ["T:"]);
+    assert!(!dir.exists(), "half a scan is not a snapshot");
+}
+
+#[test]
+fn a_large_volume_is_saved_less_often_than_a_small_one() {
+    for (records, seconds) in [(0, 300), (90_000, 300), (120_000, 400), (1_000_000, 3333), (50_000_000, 3600)] {
+        assert_eq!(save_interval(records), Duration::from_secs(seconds), "{records}");
+    }
+    let dir = std::env::temp_dir().join(format!("flit-snapshot-pace-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let file = dir.join(snapshot::file_name("T:"));
+    let script = Script::default();
+    let mut source = Fake(script.clone());
+    let shared = SharedIndex::new();
+    let _client = shared.clone();
+    let mut slot = adopt(&source, &shared, None, source.volumes().unwrap()).remove(0);
+    let mut step = |slot: &mut Slot, dir: &Path, change: u64| {
+        if change > 0 {
+            script.changes.lock().unwrap().push(Ok(Some(vec![(change, "changed.txt")])));
+        }
+        slot.step(&mut source, &shared, Some(dir));
+        let written = file.exists();
+        let _ = std::fs::remove_file(&file);
+        (written, slot.save_at.saturating_duration_since(Instant::now()).as_secs_f64().round() as u64)
+    };
+    assert_eq!(step(&mut slot, &dir, 0), (true, 300), "a finished scan is saved at once");
+    assert_eq!(step(&mut slot, &dir, 500), (false, 300));
+    slot.save_at = Instant::now();
+    assert_eq!(step(&mut slot, &dir, 0), (true, 300), "the change is saved when its time comes");
+    slot.save_at = Instant::now();
+    assert!(!step(&mut slot, &dir, 0).0, "nothing changed since");
+    {
+        let mut e = shared.write();
+        let v = e.volume_mut("T:").unwrap();
+        for id in 1000..121_000u64 {
+            v.upsert(&IndexRecord { id, parent: 5, name: b"many", size: 0, modified: 0, attrs: 0 });
+        }
+        v.commit();
+    }
+    slot.save_at = Instant::now();
+    assert_eq!(step(&mut slot, &dir, 501), (true, 400));
+    let blocked = dir.join("occupied");
+    std::fs::write(&blocked, b"").unwrap();
+    slot.save_at = Instant::now();
+    assert_eq!(step(&mut slot, &blocked, 502), (false, 300), "a failed save is tried again soon");
+    std::fs::remove_dir_all(&dir).unwrap();
 }

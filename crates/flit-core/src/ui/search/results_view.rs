@@ -86,7 +86,7 @@ impl App {
 
     pub(in crate::ui) fn accessible_search_id(&self, row: u64) -> Option<u64> {
         let s = &self.search;
-        let item = s.rows.get(&row)?;
+        let item = s.row(row)?;
         (s.active && row < s.total).then(|| crate::hash::hash(&("search", self.tab().id, s.gen, row, &item.dir, &item.name)) | crate::ui::a11y::LEAF)
     }
 
@@ -112,7 +112,7 @@ impl App {
             let row = match s.line_at(line) {
                 SLine::Header(k) => {
                     let start = s.groups[k];
-                    if let Some(item) = s.rows.get(&start) {
+                    if let Some(item) = s.row(start) {
                         let id = crate::hash::hash(&("search-group", s.gen, start, &item.dir)) | crate::ui::a11y::LEAF;
                         tree.add(list, id, Role::Group, name::display(&item.dir), cell);
                     }
@@ -120,12 +120,12 @@ impl App {
                 }
                 SLine::Row(row) => row,
             };
-            let Some(item) = s.rows.get(&row) else { continue };
+            let Some(item) = s.row(row) else { continue };
             let Some(id) = self.accessible_search_id(row) else { continue };
             let entry = tree.add(list, id, Role::ListItem, name::display(&item.name), cell);
             tree.nodes[entry].help = name::display(&item.dir).into_owned();
             targets.push((id, Hit::SearchRow(row)));
-            if s.focus == Some(row) {
+            if s.picked(row) {
                 tree.nodes[entry].selected = true;
                 focus = entry;
             }
@@ -134,7 +134,7 @@ impl App {
     }
 
     pub(in crate::ui) fn focus_search_result(&mut self, row: Option<u64>) {
-        self.search.focus = row;
+        self.search.set_focus(row);
         self.search.recent_open = false;
         self.dirty = true;
     }
@@ -481,7 +481,7 @@ impl App {
                 }
             };
             let rr = Rect::new(cell.x + self.s(4.0), y + 1.0, cell.w - self.s(8.0), rh - 2.0);
-            if s.focus == Some(row) {
+            if s.picked(row) {
                 g.dl.round_rect(rr, if focused { t.selection } else { t.selection_inactive }, self.s(4.0));
             } else if s.hover == SHit::Row(row) && s.drag == SDrag::None {
                 g.dl.round_rect(rr, t.hover, self.s(4.0));
@@ -510,7 +510,7 @@ impl App {
             }
             self.draw_shell_overlay(g, kind, &entry, &r.dir, &r.name, ir, 255);
             self.draw_file_emblems(g, entry.attrs, ir, 255, &mut requests.icons);
-            let picked = focused && s.focus == Some(row);
+            let picked = focused && s.picked(row);
             let dim = if picked { t.selection_text } else { t.text_dim };
             let color = match (picked, r.meta.attrs & attr::HIDDEN != 0) {
                 (true, true) => t.selection_text.alpha(0x99),

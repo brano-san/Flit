@@ -126,15 +126,15 @@ impl App {
                 return true;
             }
             (Key::Enter, false, false) => {
-                self.open_search_row(self.search.focus.unwrap_or(0), now);
+                self.open_search_row(now);
                 return true;
             }
             (Key::Enter, true, false) => {
-                self.reveal_search_row(self.search.focus.unwrap_or(0), now);
+                self.reveal_search_row(now);
                 return true;
             }
             (Key::Char('C'), true, false) if m.shift => {
-                if let Some(p) = self.search.focus.and_then(|f| self.search_row_location(f)) {
+                if let Some(p) = self.search.focused_row().and_then(SearchRow::location) {
                     let text = self.as_path_text(&p);
                     self.effects.push(Effect::SetClipboard(text));
                 }
@@ -198,7 +198,7 @@ impl App {
         }
         let base = self.search.focus.map_or(if delta < 0 { total as i64 } else { -1 }, |f| f as i64);
         let row = base.saturating_add(delta).clamp(0, total as i64 - 1) as u64;
-        self.search.focus = Some(row);
+        self.search.set_focus(Some(row));
         self.search_reveal(row);
     }
 
@@ -217,27 +217,23 @@ impl App {
         s.scroll = s.scroll.clamp(0.0, max);
     }
 
-    fn search_row_location(&self, row: u64) -> Option<Location> {
-        let r = self.search.row(row)?;
-        if r.dir.is_empty() {
-            return None;
-        }
-        Some(Location::parse_exact(&r.dir)?.join(&r.name))
+    fn chosen_search_item(&self) -> Option<(Location, bool)> {
+        let row = if self.search.focus.is_some() { self.search.focused_row() } else { self.search.row(0) }?;
+        Some((row.location()?, row.is_dir()))
     }
 
     pub(in crate::ui) fn search_target(&self) -> Option<(Location, bool)> {
-        let row = self.search.focus?;
-        Some((self.search_row_location(row)?, self.search.row(row)?.meta.attrs & attr::DIR != 0))
+        self.search.focus.and_then(|_| self.chosen_search_item())
     }
 
     pub(in crate::ui) fn search_shell_target(&self) -> Option<crate::ui::ShellMenu> {
-        let row = self.search.rows.get(&self.search.focus?)?;
+        let row = self.search.focused_row()?;
         let dir = crate::FsPath::parse_exact(&row.dir)?;
         let path = dir.join(&row.name);
         if crate::archive::split(&path).is_some() || crate::recycle::in_bin(&path) {
             return None;
         }
-        let kind = if row.meta.attrs & attr::DIR != 0 { crate::ui::MenuKind::Folder } else { crate::ui::MenuKind::File };
+        let kind = if row.is_dir() { crate::ui::MenuKind::Folder } else { crate::ui::MenuKind::File };
         Some(crate::ui::ShellMenu { dir, items: vec![path], x: 0.0, y: 0.0, extended: false, menu: Vec::new(), inline: self.shell_items_inline, shell: true, kind })
     }
 
@@ -274,10 +270,10 @@ impl App {
         }
     }
 
-    pub(in crate::ui) fn open_search_row(&mut self, row: u64, now: Instant) {
-        let Some(loc) = self.search_row_location(row) else { return };
+    pub(in crate::ui) fn open_search_row(&mut self, now: Instant) {
+        let Some((loc, folder)) = self.chosen_search_item() else { return };
         self.remember_query();
-        if self.search.row(row).is_some_and(|r| r.meta.attrs & attr::DIR != 0) {
+        if folder {
             self.close_search();
             self.dispatch(vec![Route { folder: loc, select: None }], OpenTarget::CurrentTab, now);
         } else {
@@ -287,13 +283,13 @@ impl App {
     }
 
     pub(in crate::ui) fn reveal_search_focus(&mut self, now: Instant) {
-        if let Some(row) = self.search.focus {
-            self.reveal_search_row(row, now);
+        if self.search.focus.is_some() {
+            self.reveal_search_row(now);
         }
     }
 
-    fn reveal_search_row(&mut self, row: u64, now: Instant) {
-        let Some(loc) = self.search_row_location(row) else { return };
+    fn reveal_search_row(&mut self, now: Instant) {
+        let Some((loc, _)) = self.chosen_search_item() else { return };
         let Some(folder) = loc.parent() else { return };
         let select = Some(loc.file_name().to_vec());
         self.close_search();
@@ -342,7 +338,7 @@ impl App {
             SHit::Field if button == MouseButton::Right => self.search_field_menu(x, y),
             SHit::Field => {
                 if self.search_layout().grid {
-                    self.search.focus = None;
+                    self.search.set_focus(None);
                 }
                 match Grab::of(self.text_clicks((x, y), clicks, now), self.mods.shift) {
                     Some(how) => {
@@ -354,12 +350,12 @@ impl App {
                 self.search.recent_open = true;
             }
             SHit::Row(row) => {
-                self.search.focus = Some(row);
+                self.search.set_focus(Some(row));
                 if clicks >= 2 && button == MouseButton::Left {
                     if self.mods.ctrl {
-                        self.reveal_search_row(row, now);
+                        self.reveal_search_row(now);
                     } else {
-                        self.open_search_row(row, now);
+                        self.open_search_row(now);
                     }
                 }
             }
