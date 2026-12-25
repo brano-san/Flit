@@ -507,12 +507,9 @@ impl App {
 
     pub fn extract_and_delete(&mut self) {
         if self.archive_view().is_some() {
-            return;
+            return self.status(S::ErrorsArchiveInside.t());
         }
-        let archives = self.selected_archives();
-        if archives.is_empty() {
-            return;
-        }
+        let Some((archives, _)) = self.extract_sources() else { return };
         let op = FileOp::Archive(ArchiveOp::Extract { archives: archives.clone(), dest: None, place: Place::Smart });
         self.start_op(op, Origin::Fresh, Then::TrashArchives(archives));
     }

@@ -173,6 +173,22 @@ fn a_typed_password_can_be_shown_before_the_archive_is_made() {
 }
 
 #[test]
+fn extract_and_delete_says_what_is_missing() {
+    let mut app = app_at(r"C:\x");
+    deliver(&mut app, &[("a.txt", FILE)]);
+    app.extract_and_delete();
+    assert_eq!(app.tab().status_text(), Some("Select the archives to extract"));
+    let mut app = app_at(r"C:\x\a.zip");
+    deliver(&mut app, &[("a.txt", PACKED)]);
+    for refused in [App::extract_and_delete as fn(&mut App), App::batch_rename_dialog] {
+        app.tab_mut().status = None;
+        refused(&mut app);
+        assert_eq!(app.tab().status_text(), Some(S::ErrorsArchiveInside.t()));
+    }
+    assert!(ops(&mut app).is_empty());
+}
+
+#[test]
 fn a_password_for_tar_is_refused_inside_the_dialog() {
     let mut app = app_at(r"C:\cmp_tar");
     deliver(&mut app, &[("a.txt", FILE)]);

@@ -201,6 +201,7 @@ undo_history_group = "Deshacer operaciones dependientes"
 undo_history_block = "Depende de: {operation}"
 undo_history_move = "Mover"
 undo_history_operation = "Operación de archivos"
+select_send = "Seleccione los elementos que desea copiar o mover"
 
 [drop]
 copy = "Copiar en %1"

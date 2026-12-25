@@ -7,6 +7,7 @@ use crate::i18n::{P, S};
 use crate::listing::attr;
 use crate::location::Location;
 use crate::name;
+use crate::path::PathKind;
 
 const FIND: usize = 0;
 const REPLACE: usize = 1;
@@ -239,8 +240,14 @@ impl App {
         let live = |i: u32| l.entries[i as usize].attrs & attr::DELETED == 0;
         let picked: Vec<u32> = v.rows().iter().copied().filter(|&i| v.is_selected(i) && live(i)).collect();
         let kind = t.view_loc.path().kind();
-        if picked.is_empty() || matches!(kind, crate::path::PathKind::Computer | crate::path::PathKind::RecycleBin) || self.archive_view().is_some() {
-            return;
+        let refusal = match kind {
+            _ if self.archive_view().is_some() => Some(S::ErrorsArchiveInside),
+            PathKind::Computer => Some(S::UiOpsNotInComputer),
+            PathKind::RecycleBin => Some(S::UiOpsNotInBin),
+            _ => picked.is_empty().then_some(S::BatchRenameSelect),
+        };
+        if let Some(refusal) = refusal {
+            return self.status(refusal.t());
         }
         let mut entries = Entries::new(l, &t.view_loc);
         let items: Option<Vec<Item>> = picked.iter().map(|&i| Some(Item { dir: entries.dir(i)?.clone(), name: l.name(i).to_vec(), folder: l.entries[i as usize].is_dir() })).collect();

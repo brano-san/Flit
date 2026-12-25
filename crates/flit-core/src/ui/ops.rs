@@ -1111,8 +1111,11 @@ impl App {
         let order = self.order();
         let n = order.len();
         let items = self.selected_items();
-        if n < 2 || items.is_empty() {
+        if n < 2 {
             return;
+        }
+        if items.is_empty() {
+            return self.status(S::UiOpsSelectSend.t());
         }
         let at = order.iter().position(|&id| id == self.tabs.panels.active).unwrap_or(0);
         let target = order[if back { (at + n - 1) % n } else { (at + 1) % n }];
@@ -1340,16 +1343,6 @@ impl App {
         }
     }
 
-    fn continue_undo_history(&mut self, recheck_tree: bool) {
-        if let Some(next) = self.ops.undo_remaining.pop() {
-            self.replay_entry(Origin::Undo, Some(next), recheck_tree);
-        }
-    }
-
-    pub(super) fn open_undo_history(&mut self) {
-        use super::menu::{Cmd, Mark};
-        let menu = self.collect(|a, menu| {
-            let journal = &a.ops.journal;
     pub(super) fn undo_shown(&mut self) {
         if self.ops.journal.running() {
             return;
@@ -1363,6 +1356,16 @@ impl App {
         }
     }
 
+    fn continue_undo_history(&mut self, recheck_tree: bool) {
+        if let Some(next) = self.ops.undo_remaining.pop() {
+            self.replay_entry(Origin::Undo, Some(next), recheck_tree);
+        }
+    }
+
+    pub(super) fn open_undo_history(&mut self) {
+        use super::menu::{Cmd, Mark};
+        let menu = self.collect(|a, menu| {
+            let journal = &a.ops.journal;
             for (origin, label) in [(Origin::Undo, S::UiOpsUndoHistoryUndo), (Origin::Redo, S::UiOpsUndoHistoryRedo)] {
                 menu.separator();
                 for (entry, blocked) in journal.entries(origin).iter().zip(journal.all_blockers(origin)).rev() {
@@ -1513,12 +1516,12 @@ impl App {
             let provider = pending.as_ref().map_or(ProviderId::Local, |p| p.provider.clone());
             self.tags_moved(&provider, r);
         }
-        let Some(p) = pending else { return };
-        let Some(report) = report else {
-            if p.origin != Origin::Fresh {
         if let Some(t) = k.map(|k| &mut self.tabs.items[k]) {
             self.dirty |= t.status.take_if(|status| status.text == S::UiJobWaitingDrive.t()).is_some();
         }
+        let Some(p) = pending else { return };
+        let Some(report) = report else {
+            if p.origin != Origin::Fresh {
                 self.ops.journal.retry();
                 self.ops.undo_remaining.clear();
             }

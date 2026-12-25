@@ -106,6 +106,7 @@ integration_help = "显示 Git 状态徽标和仓库信息"
 destination = "目标文件夹"
 cleanup_failed = "取消克隆后无法移除 {path} 中的仓库：{error}"
 in_progress = "另一项克隆操作已在使用 {path}。"
+enter_url = "输入仓库的 URL"
 
 [stash]
 restore = "恢复贮藏的更改"

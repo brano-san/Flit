@@ -115,6 +115,14 @@ fn a_long_chain_is_ordered_from_its_end() {
     assert_eq!(order(&old, &new, &moving), Some(moving.into_iter().rev().collect()));
 }
 
+#[test]
+fn a_batch_rename_without_anything_to_rename_says_why() {
+    let mut app = app_with(&["a.txt"]);
+    assert!(app.run_action("file.batch_rename", Instant::now()));
+    assert!(app.dialogs.form.is_none());
+    assert_eq!(app.tab().status_text(), Some("Select the items to rename"));
+}
+
 fn app_with(names: &[&str]) -> App {
     let mut app = App::new(Persisted { path: Location::parse(r"C:\x").unwrap(), ..Default::default() }, Vec::new(), 0, false, 1.0, (1000, 700), Instant::now());
     let t = app.tab();

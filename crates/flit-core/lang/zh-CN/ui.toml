@@ -201,6 +201,7 @@ undo_history_group = "撤消有依赖关系的操作"
 undo_history_block = "依赖操作：{operation}"
 undo_history_move = "移动"
 undo_history_operation = "文件操作"
+select_send = "选择要复制或移动的项目"
 
 [drop]
 copy = "复制到 %1"

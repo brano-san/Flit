@@ -651,8 +651,8 @@ impl App {
             let choice = BULK_FILE_CHOICES[selected - 1];
             for (c, selection) in review.conflicts.iter().zip(&mut review.choices) {
                 if usize::from(review_folder(c)) == index && (index == 0 || choice != Resolve::Replace || review_merge(c)) {
-                    let actions = review_actions(c);
                     let Some(action) = choice.decide(c) else { continue };
+                    let actions = review_actions(c);
                     *selection = actions.iter().position(|&a| a == action).unwrap_or(actions.len() - 1);
                 }
             }

@@ -201,6 +201,7 @@ undo_history_group = "Undo dependent operations"
 undo_history_block = "Depends on {operation}"
 undo_history_move = "Move"
 undo_history_operation = "File operation"
+select_send = "Select the items to copy or move"
 
 [drop]
 copy = "Copy to %1"

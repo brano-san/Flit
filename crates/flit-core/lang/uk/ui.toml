@@ -201,6 +201,7 @@ undo_history_group = "Скасувати залежні операції"
 undo_history_block = "Залежить від операції: {operation}"
 undo_history_move = "Переміщення"
 undo_history_operation = "Файлова операція"
+select_send = "Виберіть елементи, які потрібно скопіювати або перемістити"
 
 [drop]
 copy = "Копіювати в %1"

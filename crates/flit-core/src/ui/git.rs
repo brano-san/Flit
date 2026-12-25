@@ -585,9 +585,10 @@ impl App {
         true
     }
 
-    pub(super) fn submit_clone(&mut self, f: Form) -> Option<Form> {
+    pub(super) fn submit_clone(&mut self, mut f: Form) -> Option<Form> {
         let url = f.text(0).trim().to_owned();
         if crate::git::repo_name(&url).is_none() {
+            f.say(S::GitCloneEnterUrl.t(), true);
             return Some(f);
         }
         if let Kind::GitClone { tab, dir } = f.kind {
