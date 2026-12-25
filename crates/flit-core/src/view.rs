@@ -1012,6 +1012,11 @@ impl DirView {
         self.stale_sizes.remove(&i);
     }
 
+    pub(crate) fn recount_cancelled(&mut self, rows: impl IntoIterator<Item = u32>) {
+        let l = &self.snap.listing;
+        self.stale_sizes.extend(rows.into_iter().filter(|&i| l.entries[i as usize].attrs & attr::SIZE_KNOWN != 0));
+    }
+
     pub fn set_dir_stats_many(&mut self, items: &[(u32, DirStats)]) {
         self.update_stats(items.iter().map(|&(i, stats)| (i, Some(stats))));
     }

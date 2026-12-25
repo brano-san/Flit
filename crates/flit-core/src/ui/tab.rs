@@ -625,8 +625,11 @@ impl Tab {
     pub(super) fn stop_sizes(&mut self) {
         self.sizes_cancel.set(u64::MAX);
         self.sizes_cancel = GenToken::default();
-        self.sizing.1.clear();
-        (self.recount.started, self.recount.due) = (None, None);
+        let counted = std::mem::take(&mut self.sizing.1);
+        if let Some(v) = self.view.as_mut().filter(|v| v.snap().gen == self.sizing.0) {
+            v.recount_cancelled(counted);
+        }
+        self.recount = Recount::default();
     }
 
     pub(super) fn size_items(&self, stale: bool) -> Vec<(u32, Vec<u8>)> {

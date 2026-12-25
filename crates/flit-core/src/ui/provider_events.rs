@@ -131,6 +131,9 @@ impl App {
             }
             ProviderEvent::SizesSkipped { tab, gen, items } => {
                 if let Some(k) = tab_of(&self.tabs.items, tab, gen) {
+                    if let Some(v) = self.tabs.items[k].view.as_mut().filter(|v| v.snap().gen == gen) {
+                        v.invalidate_dir_stats_many(items.iter().copied());
+                    }
                     self.sizes_counted(k, items, now);
                 }
             }
@@ -359,7 +362,7 @@ impl App {
             return;
         }
         let t = self.tab();
-        if t.view.as_ref().is_none_or(|v| v.snap().gen != t.gen) || t.view_loc.is_recycle_bin() || crate::library::is_library(t.view_loc.path()) {
+        if t.loading.is_some() || t.view.as_ref().is_none_or(|v| v.snap().gen != t.gen) || t.view_loc.is_recycle_bin() || crate::library::is_library(t.view_loc.path()) {
             return;
         }
         if !self.sizes_allowed(&t.view_loc) {
@@ -378,7 +381,9 @@ impl App {
             t.sizing = (gen, Default::default());
         }
         t.sizing.1.extend(pending);
-        t.recount.started.get_or_insert(now);
+        if stale {
+            t.recount.started = Some(now);
+        }
         if let Some(v) = &mut t.view {
             items.iter().for_each(|(i, _)| v.recounting(*i));
         }
