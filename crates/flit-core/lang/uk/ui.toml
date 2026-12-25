@@ -138,7 +138,6 @@ all_folders = "Усі папки"
 per_item = "Для кожного окремо"
 rename_incoming = "Перейменувати новий"
 compare = "Порівняти"
-choose_actions = "Виберіть дію для кожного елемента, перш ніж продовжити."
 merge_folders = "Об’єднати"
 
 [export]
@@ -202,6 +201,7 @@ undo_history_group = "Скасувати залежні операції"
 undo_history_block = "Залежить від операції: {operation}"
 undo_history_move = "Переміщення"
 undo_history_operation = "Файлова операція"
+select_send = "Виберіть елементи, які потрібно скопіювати або перемістити"
 
 [drop]
 copy = "Копіювати в %1"

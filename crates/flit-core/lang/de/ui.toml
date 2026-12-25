@@ -138,7 +138,6 @@ all_folders = "Alle Ordner"
 per_item = "Einzeln entscheiden"
 rename_incoming = "Neues Element umbenennen"
 compare = "Vergleichen"
-choose_actions = "Wählen Sie für jeden Eintrag eine Aktion, bevor Sie fortfahren."
 merge_folders = "Zusammenführen"
 
 [export]
@@ -202,6 +201,7 @@ undo_history_group = "Abhängige Vorgänge rückgängig machen"
 undo_history_block = "Hängt ab von: {operation}"
 undo_history_move = "Verschieben"
 undo_history_operation = "Dateivorgang"
+select_send = "Wählen Sie die zu kopierenden oder zu verschiebenden Elemente aus"
 
 [drop]
 copy = "Nach %1 kopieren"

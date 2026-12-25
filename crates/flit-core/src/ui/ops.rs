@@ -9,7 +9,7 @@ use super::sidebar::Section;
 use super::{App, ConfirmDelete, Drag, Effect, Focus, Hit, Route};
 use crate::archive::{self, Format};
 use crate::library;
-use crate::hash::FxHashSet;
+use crate::hash::{FxHashMap, FxHashSet};
 use crate::open::OpenTarget;
 use crate::input::{CursorIcon, Event, Key, Mods, MouseButton};
 use crate::listing::{attr, ChangeKind, DirChange, EntryKey};
@@ -22,7 +22,7 @@ use crate::render::Rect;
 use crate::sort::ViewSpec;
 use crate::text::{Gfx, TextBackend};
 use crate::theme::Theme;
-use crate::undo::{Journal, Origin, Step};
+use crate::undo::{Entry, Journal, Origin, Step};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -201,6 +201,8 @@ struct Reveal {
 
 struct Rename {
     tab: TabId,
+    dir: Location,
+    key: EntryKey,
     gen: u64,
     idx: u32,
     edit: LineEdit,
@@ -415,16 +417,25 @@ pub fn changes_extension(old: &str, new: &str) -> bool {
     !extension(old.as_bytes(), false).eq_ignore_ascii_case(extension(new.as_bytes(), false))
 }
 
-pub fn batch_names(base: &str, items: &[(&[u8], bool)], taken: impl Fn(&[u8]) -> bool) -> Vec<Vec<u8>> {
-    let mut k = 0;
+pub struct BatchItem<'a> {
+    pub folder: usize,
+    pub name: &'a [u8],
+    pub dir: bool,
+}
+
+pub fn batch_names(base: &str, items: &[BatchItem<'_>], taken: impl Fn(usize, &[u8]) -> bool) -> Vec<Vec<u8>> {
+    let mut numbers = FxHashMap::<usize, u32>::default();
     items
         .iter()
-        .map(|&(name, dir)| loop {
-            k += 1;
-            let mut n = format!("{base} ({k})").into_bytes();
-            n.extend_from_slice(extension(name, dir));
-            if !taken(&n.to_ascii_lowercase()) {
-                return n;
+        .map(|item| {
+            let k = numbers.entry(item.folder).or_default();
+            loop {
+                *k += 1;
+                let mut n = format!("{base} ({k})").into_bytes();
+                n.extend_from_slice(extension(item.name, item.dir));
+                if !taken(item.folder, &n) {
+                    return n;
+                }
             }
         })
         .collect()
@@ -590,9 +601,9 @@ impl App {
     }
 
     pub(super) fn expire_undo_bar(&mut self, now: Instant) {
-        let Some((_, since)) = self.tab().undo else { return };
-        let until = since + UNDO_BAR_FOR;
-        if now >= until {
+        let Some(bar) = self.tab().undo else { return };
+        let until = bar.since + UNDO_BAR_FOR;
+        if now >= until || !self.ops.journal.entries(Origin::Undo).iter().any(|entry| entry.id == bar.entry) {
             self.tab_mut().undo = None;
             self.dirty = true;
         } else {
@@ -751,6 +762,13 @@ impl App {
             self.ask_confirm_on(provider, op);
         } else {
             self.start_confirmed(provider, op);
+        }
+    }
+
+    pub(super) fn op_waits(&mut self, id: OpId) {
+        let Some(tab) = self.ops.pending.iter().find(|p| p.id == id).map(|p| p.tab) else { return };
+        if let Some(t) = self.tabs.items.iter_mut().find(|t| t.id == tab) {
+            t.notice(S::UiJobWaitingDrive.t());
         }
     }
 
@@ -1093,8 +1111,11 @@ impl App {
         let order = self.order();
         let n = order.len();
         let items = self.selected_items();
-        if n < 2 || items.is_empty() {
+        if n < 2 {
             return;
+        }
+        if items.is_empty() {
+            return self.status(S::UiOpsSelectSend.t());
         }
         let at = order.iter().position(|&id| id == self.tabs.panels.active).unwrap_or(0);
         let target = order[if back { (at + n - 1) % n } else { (at + 1) % n }];
@@ -1322,6 +1343,19 @@ impl App {
         }
     }
 
+    pub(super) fn undo_shown(&mut self) {
+        if self.ops.journal.running() {
+            return;
+        }
+        let Some(bar) = self.tab_mut().undo.take() else { return };
+        let journal = &self.ops.journal;
+        let blocker = journal.blockers(Origin::Undo, bar.entry).first().and_then(|&id| journal.entries(Origin::Undo).iter().find(|entry| entry.id == id)).map(Entry::label);
+        match blocker {
+            Some(operation) => self.status(crate::tr!(S::UiOpsUndoHistoryBlock, operation = operation)),
+            None => self.undo_history_command(bar.entry, Origin::Undo, false),
+        }
+    }
+
     fn continue_undo_history(&mut self, recheck_tree: bool) {
         if let Some(next) = self.ops.undo_remaining.pop() {
             self.replay_entry(Origin::Undo, Some(next), recheck_tree);
@@ -1482,6 +1516,9 @@ impl App {
             let provider = pending.as_ref().map_or(ProviderId::Local, |p| p.provider.clone());
             self.tags_moved(&provider, r);
         }
+        if let Some(t) = k.map(|k| &mut self.tabs.items[k]) {
+            self.dirty |= t.status.take_if(|status| status.text == S::UiJobWaitingDrive.t()).is_some();
+        }
         let Some(p) = pending else { return };
         let Some(report) = report else {
             if p.origin != Origin::Fresh {
@@ -1490,14 +1527,6 @@ impl App {
             }
             return;
         };
-        if error.is_none() {
-            if let FileOp::Trash(items) = &report.op {
-                let owner = k.unwrap_or(self.tabs.cur);
-                self.tabs.items[owner].undo = Some((items.len(), now));
-                self.arm_timer(now, now + UNDO_BAR_FOR);
-                self.dirty = true;
-            }
-        }
         let incomplete_removal = p.optimistic_removal && (error.is_some() || report.items.len() != removal_count(&report.op));
         let composite = p.ctl.replay().is_some_and(|plan| plan.steps.len() > 1);
         if incomplete_removal || (composite && any_done) {
@@ -1510,8 +1539,12 @@ impl App {
             }
         }
         self.settle_nested(&p.provider, &report, now);
-        if !matches!(p.then, Then::Clipboard | Then::Drag) {
-            self.ops.journal.record(p.origin, p.provider.clone(), &report);
+        let recorded = if matches!(p.then, Then::Clipboard | Then::Drag) { None } else { self.ops.journal.record(p.origin, p.provider.clone(), &report) };
+        if let (None, FileOp::Trash(items), Some(entry)) = (&error, &report.op, recorded.filter(|_| p.origin != Origin::Undo)) {
+            let owner = k.unwrap_or(self.tabs.cur);
+            self.tabs.items[owner].undo = Some(super::tab::UndoBar { count: items.len(), since: now, entry });
+            self.arm_timer(now, now + UNDO_BAR_FOR);
+            self.dirty = true;
         }
         if p.origin == Origin::Undo {
             if error.is_none() && any_done {
@@ -1646,13 +1679,7 @@ impl App {
     }
 
     pub(super) fn ops_frame(&mut self, now: Instant) {
-        if let Some(r) = &self.ops.rename {
-            let t = self.tab();
-            let alive = t.id == r.tab && t.view.as_ref().is_some_and(|v| v.snap().gen == r.gen && v.is_visible(r.idx));
-            if !alive {
-                self.ops.rename = None;
-            }
-        }
+        self.follow_rename();
         self.ops.reveal.retain(|r| r.until > now);
         let cur = self.tab().id;
         let Some(k) = self.ops.reveal.iter().position(|r| r.tab == cur) else { return };

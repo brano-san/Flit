@@ -138,7 +138,6 @@ all_folders = "All folders"
 per_item = "Per item"
 rename_incoming = "Rename incoming"
 compare = "Compare"
-choose_actions = "Choose an action for every item before continuing."
 merge_folders = "Merge"
 
 [export]
@@ -202,6 +201,7 @@ undo_history_group = "Undo dependent operations"
 undo_history_block = "Depends on {operation}"
 undo_history_move = "Move"
 undo_history_operation = "File operation"
+select_send = "Select the items to copy or move"
 
 [drop]
 copy = "Copy to %1"

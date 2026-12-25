@@ -71,6 +71,10 @@ fn dropping_a_repository_prefills_clone_and_other_urls_still_save_a_link() {
     assert_eq!(app.drag(&dropped, now), drop_effect::COPY);
     let f = app.dialogs.form.as_ref().unwrap();
     assert_eq!(f.text(0), url);
+    app.dialogs.form.as_mut().unwrap().set_text(0, " ");
+    app.form_submit(0);
+    let f = app.dialogs.form.as_ref().expect("an empty address keeps the form open");
+    assert_eq!((f.note.as_str(), f.error), ("Enter the URL of a repository", true));
     assert!(matches!(&f.kind, Kind::GitClone { dir, .. } if dir.display() == r"C:\x"));
     app.form_submit(1);
     assert!(app.drain_effects().all(|e| !matches!(e, Effect::Git(GitRequest::RunTracked { .. }) | Effect::Provider { req: ProviderRequest::Op { .. }, .. })));

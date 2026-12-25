@@ -98,10 +98,7 @@ impl App {
             BottomHit::Order => {
                 self.run_action("view.sort.cycle_folders", std::time::Instant::now());
             }
-            BottomHit::Undo => {
-                self.tab_mut().undo = None;
-                self.undo();
-            }
+            BottomHit::Undo => self.undo_shown(),
             BottomHit::Elapsed => {}
             BottomHit::LiveOff => {
                 if self.tab().live_off == Some(LiveOff::Limit) {
@@ -229,7 +226,7 @@ impl App {
         } else if self.quick_tags {
             self.quick_tag_hint(&mut s);
             color = t.text;
-        } else if let Some(n) = tab.undo.as_ref().map(|(n, _)| *n) {
+        } else if let Some(n) = tab.undo.map(|bar| bar.count) {
             crate::trn_into!(&mut s, P::UiJobTrashBar, n as u64);
             color = t.text;
         } else if let Some(v) = current_view(self) {

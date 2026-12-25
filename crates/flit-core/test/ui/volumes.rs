@@ -141,6 +141,7 @@ fn opening_a_locked_volume_asks_for_its_passphrase_and_unlocks_it_with_that() {
     assert!(matches!(&f.controls[0], Control::Value { value, .. } if value == "Encrypted volume (sdd2)"));
     app.form_submit(0);
     assert!(app.dialogs.form.is_some() && launches(&mut app).is_empty(), "an empty passphrase keeps the dialog open");
+    assert!(app.dialogs.form.as_ref().unwrap().error, "and says that it does not fit");
     app.dialogs.form.as_mut().unwrap().set_text(1, "correct horse");
     app.form_submit(0);
     assert!(app.dialogs.form.is_none());

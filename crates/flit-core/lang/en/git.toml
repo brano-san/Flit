@@ -106,6 +106,7 @@ integration_help = "Show Git status badges and repository information"
 destination = "Destination"
 cleanup_failed = "Could not remove the cancelled clone at {path}: {error}"
 in_progress = "Another clone is already using {path}."
+enter_url = "Enter the URL of a repository"
 
 [stash]
 restore = "Restore stashed changes"

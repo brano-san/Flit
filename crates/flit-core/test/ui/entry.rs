@@ -235,6 +235,20 @@ fn renaming_several_nested_files_keeps_each_folder() {
 }
 
 #[test]
+fn renaming_nested_files_numbers_every_folder_from_one() {
+    let mut app = nested_app(r"C:\Work", false, Shape::Tree);
+    pick(&mut app, &[("alpha", "same.exe"), ("alpha/inner", "same.exe"), ("alpha/inner", "other.exe")]);
+    app.rename_focused();
+    app.on_event(&Event::Key { key: Key::Char('A'), mods: Mods { ctrl: true, ..Mods::default() }, pressed: true }, now());
+    "same".chars().for_each(|c| app.on_event(&Event::Char(c), now()));
+    app.on_event(&Event::Key { key: Key::Enter, mods: Mods::default(), pressed: true }, now());
+    let targets: Vec<String> = app.drain_effects().filter_map(|e| if let Effect::Provider { req: ProviderRequest::Op { op: crate::provider::FileOp::MoveTo(pairs), .. }, .. } = e { Some(pairs) } else { None }).flatten().map(|(_, to)| to.display().into_owned()).collect();
+    let mut sorted = targets.clone();
+    sorted.sort();
+    assert_eq!(sorted, [r"C:\Work\alpha\inner\same (1).exe", r"C:\Work\alpha\inner\same (2).exe", r"C:\Work\alpha\same (1).exe"]);
+}
+
+#[test]
 fn dragging_a_nested_file_drags_that_file() {
     each(|app, place| {
         pick(app, &[("alpha", "same.exe")]);

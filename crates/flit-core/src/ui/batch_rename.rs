@@ -2,11 +2,12 @@ use super::archive::Kind;
 use super::entry::Entries;
 use super::form::{Control, Form};
 use super::App;
-use crate::hash::FxHashSet;
+use crate::hash::{FxHashMap, FxHashSet};
 use crate::i18n::{P, S};
 use crate::listing::attr;
 use crate::location::Location;
 use crate::name;
+use crate::path::PathKind;
 
 const FIND: usize = 0;
 const REPLACE: usize = 1;
@@ -172,14 +173,23 @@ pub fn problem<'a>(old: &[Vec<u8>], new: &[Vec<u8>], windows: bool, folder: impl
     None
 }
 
-pub fn order(old: &[Vec<u8>], new: &[Vec<u8>], moving: Vec<usize>) -> Option<Vec<usize>> {
-    let mut left = moving;
-    let mut done = Vec::with_capacity(left.len());
-    while !left.is_empty() {
-        let free = left.iter().position(|&k| !left.iter().any(|&j| j != k && old[j] == new[k]))?;
-        done.push(left.remove(free));
+pub fn order(old: &[Vec<u8>], new: &[Vec<u8>], moving: &[usize]) -> Option<Vec<usize>> {
+    let wanting: FxHashMap<&[u8], usize> = moving.iter().map(|&k| (new[k].as_slice(), k)).collect();
+    let waits_for = |k: usize| wanting.get(old[k].as_slice()).copied().filter(|&next| next != k);
+    let mut occupied = vec![0; old.len()];
+    moving.iter().filter_map(|&k| waits_for(k)).for_each(|next| occupied[next] += 1);
+    let mut done: Vec<usize> = moving.iter().copied().filter(|&k| occupied[k] == 0).collect();
+    let mut vacated = 0;
+    while let Some(&k) = done.get(vacated) {
+        vacated += 1;
+        if let Some(next) = waits_for(k) {
+            occupied[next] -= 1;
+            if occupied[next] == 0 {
+                done.push(next);
+            }
+        }
     }
-    Some(done)
+    (done.len() == moving.len()).then_some(done)
 }
 
 impl Batch {
@@ -204,7 +214,7 @@ impl Batch {
         let folded_old: Vec<Vec<u8>> = self.old().iter().zip(&self.items).map(|(n, i)| [i.dir.display().as_bytes(), b"/", n].concat()).collect();
         let changed: Vec<usize> = (0..names.len()).filter(|&k| names[k] != self.items[k].name).collect();
         let first = changed.first().copied().unwrap_or(0);
-        match order(&folded_old, &folded_new, changed) {
+        match order(&folded_old, &folded_new, &changed) {
             Some(o) => (names, Ok(o)),
             None => (names, Err(Problem::Taken(first))),
         }
@@ -230,8 +240,14 @@ impl App {
         let live = |i: u32| l.entries[i as usize].attrs & attr::DELETED == 0;
         let picked: Vec<u32> = v.rows().iter().copied().filter(|&i| v.is_selected(i) && live(i)).collect();
         let kind = t.view_loc.path().kind();
-        if picked.is_empty() || matches!(kind, crate::path::PathKind::Computer | crate::path::PathKind::RecycleBin) || self.archive_view().is_some() {
-            return;
+        let refusal = match kind {
+            _ if self.archive_view().is_some() => Some(S::ErrorsArchiveInside),
+            PathKind::Computer => Some(S::UiOpsNotInComputer),
+            PathKind::RecycleBin => Some(S::UiOpsNotInBin),
+            _ => picked.is_empty().then_some(S::BatchRenameSelect),
+        };
+        if let Some(refusal) = refusal {
+            return self.status(refusal.t());
         }
         let mut entries = Entries::new(l, &t.view_loc);
         let items: Option<Vec<Item>> = picked.iter().map(|&i| Some(Item { dir: entries.dir(i)?.clone(), name: l.name(i).to_vec(), folder: l.entries[i as usize].is_dir() })).collect();

@@ -106,6 +106,7 @@ integration_help = "Git-Statussymbole und Repository-Informationen anzeigen"
 destination = "Zielordner"
 cleanup_failed = "Nach dem Abbruch konnte das geklonte Repository unter {path} nicht entfernt werden: {error}"
 in_progress = "Ein anderer Klonvorgang verwendet bereits {path}."
+enter_url = "Geben Sie die URL eines Repositorys ein"
 
 [stash]
 restore = "Zurückgelegte Änderungen wiederherstellen"

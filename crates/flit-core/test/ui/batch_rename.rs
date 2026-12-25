@@ -67,9 +67,60 @@ fn bad_duplicate_or_taken_names_are_refused() {
 #[test]
 fn renames_into_each_others_names_run_in_a_safe_order_and_swaps_are_refused() {
     let old = bytes(&["a", "b", "c"]);
-    assert_eq!(order(&old, &bytes(&["b", "c", "d"]), vec![0, 1, 2]), Some(vec![2, 1, 0]));
-    assert_eq!(order(&old, &bytes(&["b", "a", "c"]), vec![0, 1]), None);
-    assert_eq!(order(&old, &bytes(&["x", "b", "c"]), vec![0]), Some(vec![0]));
+    assert_eq!(order(&old, &bytes(&["b", "c", "d"]), &[0, 1, 2]), Some(vec![2, 1, 0]));
+    assert_eq!(order(&old, &bytes(&["b", "a", "c"]), &[0, 1]), None);
+    assert_eq!(order(&old, &bytes(&["x", "b", "c"]), &[0]), Some(vec![0]));
+}
+
+#[test]
+fn an_order_never_renames_onto_a_name_that_is_still_there() {
+    let mut random = crate::path_index::tests::Random::new(7);
+    let (mut safe, mut cycles) = (0, 0);
+    for _ in 0..2000 {
+        let n = 1 + random.below(7);
+        let mut names: Vec<Vec<u8>> = (0..n + 2).map(|k| vec![b'a' + k as u8]).collect();
+        let old = names[..n].to_vec();
+        for k in (1..names.len()).rev() {
+            let other = random.below(k + 1);
+            names.swap(k, other);
+        }
+        let moving: Vec<usize> = (0..n).filter(|_| random.below(4) != 0).collect();
+        let blocked = |k: usize, left: &[usize]| left.iter().any(|&j| j != k && old[j] == names[k]);
+        match order(&old, &names, &moving) {
+            Some(done) => {
+                safe += 1;
+                assert!((0..done.len()).all(|at| !blocked(done[at], &done[at..])), "{old:?} {names:?} {done:?}");
+                let mut sorted = done;
+                sorted.sort_unstable();
+                assert_eq!(sorted, moving);
+            }
+            None => {
+                cycles += 1;
+                let mut left = moving;
+                while let Some(free) = left.iter().position(|&k| !blocked(k, &left)) {
+                    left.remove(free);
+                }
+                assert!(!left.is_empty(), "{old:?} {names:?} has a safe order");
+            }
+        }
+    }
+    assert!(safe > 100 && cycles > 100, "{safe} {cycles}");
+}
+
+#[test]
+fn a_long_chain_is_ordered_from_its_end() {
+    let name = |k: usize| format!("Trip ({k}).jpg").into_bytes();
+    let (old, new): (Vec<_>, Vec<_>) = (0..100_000).map(|k| (name(k), name(k + 1))).unzip();
+    let moving: Vec<usize> = (0..old.len()).collect();
+    assert_eq!(order(&old, &new, &moving), Some(moving.into_iter().rev().collect()));
+}
+
+#[test]
+fn a_batch_rename_without_anything_to_rename_says_why() {
+    let mut app = app_with(&["a.txt"]);
+    assert!(app.run_action("file.batch_rename", Instant::now()));
+    assert!(app.dialogs.form.is_none());
+    assert_eq!(app.tab().status_text(), Some("Select the items to rename"));
 }
 
 fn app_with(names: &[&str]) -> App {

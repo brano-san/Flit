@@ -797,6 +797,26 @@ fn a_renamed_nested_file_stays_selected_under_its_new_name_without_a_reload() {
 }
 
 #[test]
+fn a_reload_keeps_the_editor_of_a_nested_file_until_its_folder_arrives_without_it() {
+    for (children, kept) in [(&["b.txt", "a.txt"][..], true), (&["b.txt"], false)] {
+        let mut app = expanded(&["a.txt", "b.txt"]);
+        pick_nested(&mut app, "alpha", "a.txt");
+        key(&mut app, Key::F(2), false);
+        app.on_event(&Event::Char('q'), Instant::now());
+        rescan(&mut app);
+        deliver(&mut app, &["alpha", "beta", "z.txt"], &[]);
+        assert_eq!(app.rename_text(), Some("q.txt"), "the folder is still being read");
+        answer_probes(&mut app, &[("alpha", children)]);
+        assert_eq!(app.is_renaming(), kept);
+        app.drain_effects().for_each(drop);
+        key(&mut app, Key::Enter, false);
+        let op = app.drain_effects().find_map(|e| if let Effect::Provider { req: ProviderRequest::Op { op, .. }, .. } = e { Some(op) } else { None });
+        let item = FsPath::parse(r"C:\Work\alpha\a.txt").unwrap();
+        assert_eq!(op, kept.then(|| FileOp::Rename { item, name: b"q.txt".to_vec() }));
+    }
+}
+
+#[test]
 fn files_copied_into_a_loaded_folder_reload_the_tree_once() {
     let mut app = expanded(&["a.txt"]);
     let listed = |app: &mut App| app.drain_effects().filter(|e| matches!(e, Effect::Provider { req: ProviderRequest::List { path, .. }, .. } if path.as_bytes().ends_with(b"Work"))).count();

@@ -188,6 +188,7 @@ struct Model {
     redo: Vec<Past>,
     current: Option<(Origin, usize, Past)>,
     ids: u64,
+    rests: usize,
 }
 
 impl Model {
@@ -206,8 +207,47 @@ impl Model {
         }
     }
 
+    fn keep_rest(&mut self, report: &OpReport) {
+        let Some((origin, at, past)) = &self.current else { return };
+        let (origin, at) = (*origin, *at);
+        let left = |path: &FsPath| !report.items.iter().any(|(from, _)| from == path);
+        let op = match &past.step {
+            Step::Run(op) => op,
+            Step::Checked(replay) if replay.steps.len() == 1 => &replay.steps[0],
+            _ => return,
+        };
+        let ends = |pairs: &[(FsPath, FsPath)]| pairs.iter().flat_map(|(a, b)| [a.clone(), b.clone()]).collect::<Vec<_>>();
+        let (all, count, rest, paths) = match op {
+            FileOp::MoveTo(pairs) | FileOp::Restore(pairs) => {
+                let rest: Vec<_> = pairs.iter().filter(|(from, _)| left(from)).cloned().collect();
+                let paths = ends(&rest);
+                (pairs.len(), rest.len(), if matches!(op, FileOp::MoveTo(_)) { FileOp::MoveTo(rest) } else { FileOp::Restore(rest) }, paths)
+            }
+            FileOp::Trash(items) => {
+                let rest: Vec<_> = items.iter().filter(|item| left(item)).cloned().collect();
+                (items.len(), rest.len(), FileOp::Trash(rest.clone()), rest)
+            }
+            _ => return,
+        };
+        if count == 0 || count == all {
+            return;
+        }
+        let step = match &past.step {
+            Step::Checked(replay) => Step::Checked(Replay { steps: vec![rest], ..replay.clone() }),
+            _ => Step::Run(rest),
+        };
+        self.ids += 1;
+        let past = Past { id: self.ids, provider: past.provider.clone(), paths, step };
+        let stack = self.stack(origin);
+        stack.insert(at.min(stack.len()), past);
+        self.rests += 1;
+    }
+
     fn record(&mut self, origin: Origin, provider: &ProviderId, report: &OpReport) {
         let step = inverse(report);
+        if origin != Origin::Fresh && step.is_some() {
+            self.keep_rest(report);
+        }
         let target = if origin == Origin::Undo { Origin::Redo } else { Origin::Undo };
         let past = match (origin, step) {
             (Origin::Fresh, None) => return,
@@ -300,6 +340,7 @@ fn random_histories_keep_the_order_dependencies_and_depth_of_a_plain_list() {
     let providers = [ProviderId::Local, ProviderId::Local, ProviderId::Wsl("Ubuntu".into())];
     let mut evicted = 0;
     let mut blocked = 0;
+    let mut rests = 0;
     for seed in 0..24 {
         let mut random = Random::new(seed);
         let (mut journal, mut model) = (Journal::default(), Model::default());
@@ -354,8 +395,9 @@ fn random_histories_keep_the_order_dependencies_and_depth_of_a_plain_list() {
                 }
             }
         }
+        rests += model.rests;
     }
-    assert!(evicted > 100 && blocked > 1000, "the histories must reach the interesting states: {evicted} {blocked}");
+    assert!(evicted > 100 && blocked > 1000 && rests > 30, "the histories must reach the interesting states: {evicted} {blocked} {rests}");
 }
 
 #[test]
@@ -371,6 +413,106 @@ fn undoing_part_of_a_deduplication_keeps_the_rest_undoable() {
     let rest = &journal.entries(Origin::Undo)[0];
     assert_eq!(rest.step, Step::Run(FileOp::RestoreDedup { keep: p("/files/a"), backups: vec![backup("c")] }));
     assert_eq!(rest.example, p("/files/c"));
+    let Some((provider, Step::Run(again))) = journal.begin(Origin::Redo, None) else { panic!("a restored duplicate can be linked again") };
+    assert_eq!(again, FileOp::Dedup { keep: p("/files/a"), candidates: vec![p("/files/b")], backups: Vec::new() });
+    journal.current.as_mut().unwrap().2.step = Step::Run(FileOp::Dedup { keep: p("/files/a"), candidates: vec![p("/files/b"), p("/files/d")], backups: Vec::new() });
+    let made = FileOp::Dedup { keep: p("/files/a"), candidates: vec![p("/files/b"), p("/files/d")], backups: vec![backup("b")] };
+    journal.record(Origin::Redo, provider, &report(made, &[("/files/a", "/files/b")]));
+    let rest = &journal.entries(Origin::Redo)[0];
+    assert_eq!(rest.step, Step::Run(FileOp::Dedup { keep: p("/files/a"), candidates: vec![p("/files/d")], backups: Vec::new() }));
+    assert_eq!(rest.example, p("/files/d"));
+}
+
+fn stamped(op: FileOp) -> Step {
+    let stamp = Stamp { size: 1, modified: 2, device: 3, file: 4, access: None };
+    let checks = check_paths(std::slice::from_ref(&op)).unwrap().into_iter().map(|(path, exists)| (path, exists.then_some(stamp))).collect();
+    Step::Checked(Replay { steps: vec![op], checks, recheck_tree: false, captured_ns: Some(5) })
+}
+
+#[test]
+fn a_replay_that_stops_halfway_keeps_the_rest_where_it_was() {
+    let pairs = |items: &[(&str, &str)]| items.iter().map(|&(a, b)| (p(a), p(b))).collect::<Vec<_>>();
+    let cases = [
+        (FileOp::MoveTo(pairs(&[("/b/y", "/a/y"), ("/b/x", "/a/x")])), FileOp::MoveTo(pairs(&[("/b/x", "/a/x")])), "/a/x"),
+        (FileOp::Restore(pairs(&[("/trash/y", "/a/y"), ("/trash/x", "/a/x")])), FileOp::Restore(pairs(&[("/trash/x", "/a/x")])), "/a/x"),
+        (FileOp::Trash(vec![p("/b/y"), p("/b/x")]), FileOp::Trash(vec![p("/b/x")]), "/b/x"),
+    ];
+    for (whole, rest, example) in cases {
+        for origin in [Origin::Undo, Origin::Redo] {
+            let mut journal = Journal::default();
+            let made = |from: &str, to: &str| report(FileOp::Copy { items: vec![p(from)], dest: p("/z") }, &[(from, to)]);
+            for name in ["1", "2", "3"] {
+                journal.record(Origin::Fresh, ProviderId::Local, &made(&format!("/s/{name}"), &format!("/z/{name}")));
+            }
+            if origin == Origin::Redo {
+                std::mem::swap(&mut journal.undo, &mut journal.redo);
+            }
+            journal.stack_mut(origin).unwrap()[1].step = stamped(whole.clone());
+            let id = journal.entries(origin)[1].id;
+            let first = match &whole {
+                FileOp::MoveTo(pairs) | FileOp::Restore(pairs) => pairs[0].clone(),
+                _ => (p("/b/y"), p("/trash/y")),
+            };
+            let (provider, _) = journal.begin(origin, Some(id)).unwrap();
+            assert_eq!(journal.record(origin, provider, &OpReport::new(whole.clone(), vec![first])), Some(id));
+            assert_eq!((journal.entries(origin).len(), journal.undo.len() + journal.redo.len()), (3, 4));
+            let kept = &journal.entries(origin)[1];
+            assert_eq!((&kept.step, &kept.example), (&stamped(rest.clone()), &p(example)), "{origin:?}");
+            assert!(!kept.paths().any(|path| path.file_name() == b"y"), "the finished item holds nothing back");
+            let rest_id = kept.id;
+            assert_ne!(rest_id, id);
+            assert_eq!(journal.begin(origin, Some(rest_id)).unwrap().1, stamped(rest.clone()));
+        }
+    }
+}
+
+#[test]
+fn a_folder_moved_back_halfway_does_not_block_the_history_with_a_step_that_cannot_run() {
+    let pair = |from: &str, to: &str| (p(from), p(to));
+    let folder = pair(r"E:\D", r"C:\D");
+    let file = |name: &str| pair(&format!(r"E:\{name}"), &format!(r"C:\{name}"));
+    let inside = pair(r"E:\D\1", r"C:\D\1");
+    let cases = [
+        (vec![folder.clone()], vec![inside.clone()], None),
+        (vec![file("f"), folder.clone()], vec![file("f"), inside.clone()], None),
+        (vec![folder.clone(), file("f")], vec![inside], Some(vec![file("f")])),
+        (vec![pair(r"E:\D\1", r"C:\x"), folder.clone()], vec![pair(r"E:\D\1", r"C:\x")], Some(vec![folder])),
+    ];
+    for (whole, done, rest) in cases {
+        let mut journal = Journal::default();
+        for name in ["earlier", "moved"] {
+            journal.record(Origin::Fresh, ProviderId::Local, &report(FileOp::Copy { items: vec![p("/s")], dest: p("/z") }, &[("/s", &format!("/z/{name}"))]));
+        }
+        journal.undo[1].step = stamped(FileOp::MoveTo(whole.clone()));
+        journal.begin(Origin::Undo, None).unwrap();
+        journal.record(Origin::Undo, ProviderId::Local, &OpReport::new(FileOp::MoveTo(whole), done));
+        let kept: Vec<_> = journal.entries(Origin::Undo)[1..].iter().map(|entry| entry.step.clone()).collect();
+        assert_eq!(kept, rest.map(|pairs| stamped(FileOp::MoveTo(pairs))).into_iter().collect::<Vec<_>>());
+    }
+}
+
+#[test]
+fn a_complete_or_empty_replay_leaves_no_rest() {
+    let items = [("/a/x", "/b/x"), ("/a/y", "/b/y")];
+    for done in [0, 2] {
+        let mut journal = Journal::default();
+        journal.record(Origin::Fresh, ProviderId::Local, &report(FileOp::Move { items: vec![p("/a/x"), p("/a/y")], dest: p("/b") }, &items));
+        let Some((provider, Step::Run(FileOp::MoveTo(pairs)))) = journal.begin(Origin::Undo, None) else { panic!("a move is undone by a move") };
+        journal.record(Origin::Undo, provider, &OpReport::new(FileOp::MoveTo(pairs.clone()), pairs[..done].to_vec()));
+        assert_eq!(journal.depth(), if done == 0 { (1, 0) } else { (0, 1) });
+    }
+}
+
+#[test]
+fn a_half_undone_chain_expects_the_names_as_the_first_half_left_them() {
+    let whole = FileOp::MoveTo(vec![(p("/1"), p("/a")), (p("/2"), p("/1")), (p("/3"), p("/2"))]);
+    let mut journal = Journal::default();
+    journal.record(Origin::Fresh, ProviderId::Local, &report(FileOp::MoveTo(Vec::new()), &[("/2", "/3"), ("/1", "/2"), ("/a", "/1")]));
+    journal.undo[0].step = stamped(whole.clone());
+    journal.begin(Origin::Undo, None).unwrap();
+    journal.record(Origin::Undo, ProviderId::Local, &report(whole, &[("/1", "/a")]));
+    let Step::Checked(rest) = &journal.entries(Origin::Undo)[0].step else { panic!("the rest stays checked") };
+    assert_eq!(rest.checks.iter().map(|(path, stamp)| (path.clone(), stamp.is_some())).collect::<Vec<_>>(), [(p("/2"), true), (p("/1"), false), (p("/3"), true)]);
 }
 
 #[test]

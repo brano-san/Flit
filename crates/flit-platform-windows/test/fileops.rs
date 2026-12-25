@@ -862,6 +862,19 @@ fn renames_refuse_taken_names_but_change_case() {
 }
 
 #[test]
+fn a_chain_of_renames_from_its_end_replaces_nothing() {
+    let t = TempDir::new("chain");
+    let files = ["DSC1.txt", "Trip (1).txt", "Trip (2).txt", "Trip (3).txt"].map(|name| t.path(name));
+    for name in ["DSC1.txt", "Trip (1).txt", "Trip (2).txt"] {
+        t.file(name, name);
+    }
+    let pairs = (0..3).rev().map(|k| (files[k].clone(), files[k + 1].clone())).collect();
+    let out = ShellCom::new().unwrap().file_op(&FileOp::MoveTo(pairs), &Job::detached(Resolve::Replace));
+    assert!(out.error.is_none(), "{:?}", out.error);
+    assert_eq!(["Trip (1).txt", "Trip (2).txt", "Trip (3).txt"].map(|name| read(&t, name)), ["DSC1.txt", "Trip (1).txt", "Trip (2).txt"]);
+}
+
+#[test]
 fn devices_refuse_what_the_shell_cannot_do_on_them() {
     let phone = FsPath::device(b"Pixel 7").unwrap().join(b"DCIM");
     let job = Job::detached(flit_core::provider::Resolve::Skip);

@@ -207,25 +207,22 @@ pub struct Journal {
 }
 
 impl Journal {
-    pub fn record(&mut self, origin: Origin, provider: ProviderId, report: &OpReport) {
-        if let (Origin::Undo, FileOp::RestoreDedup { keep, backups }) = (origin, &report.op) {
-            let remaining: Vec<_> = backups.iter().filter(|b| !report.items.iter().any(|(_, target)| *target == b.target)).cloned().collect();
-            if !remaining.is_empty() && !report.items.is_empty() {
-                self.id += 1;
-                let paths = remaining.iter().map(|b| b.target.clone()).chain([keep.clone()]).collect();
-                let example = remaining[0].target.clone();
-                let step = Step::Run(FileOp::RestoreDedup { keep: keep.clone(), backups: remaining });
-                self.undo.push(Entry { id: self.id, provider: provider.clone(), label: operation_label(&report.op), example, step, paths: Paths::Own(paths) });
-            }
-        }
+    pub fn record(&mut self, origin: Origin, provider: ProviderId, report: &OpReport) -> Option<u64> {
         let Some(step) = inverse(report) else {
             if origin != Origin::Fresh {
                 self.retry();
             }
-            return;
+            return None;
         };
         let entry = match self.current.take_if(|_| origin != Origin::Fresh) {
-            Some((_, _, mut entry)) => {
+            Some((from, at, mut entry)) => {
+                if let Some(rest) = entry.rest(&report.items) {
+                    self.id += 1;
+                    let rest = Entry { id: self.id, ..rest };
+                    if let Some(stack) = self.stack_mut(from) {
+                        stack.insert(at.min(stack.len()), rest);
+                    }
+                }
                 entry.replace_step(step);
                 entry
             }
@@ -243,10 +240,12 @@ impl Journal {
             Origin::Undo => &mut self.redo,
             Origin::Redo => &mut self.undo,
         };
+        let id = entry.id;
         stack.push(entry);
         if stack.len() > DEPTH {
             stack.remove(0);
         }
+        Some(id)
     }
 
     pub fn entries(&self, origin: Origin) -> &[Entry] {
@@ -334,6 +333,61 @@ impl Entry {
         own.iter().chain(targets).chain(pairs.iter().map(|(a, _)| a)).chain(pairs.iter().map(|(_, b)| b))
     }
 
+    fn rest(&self, done: &[(FsPath, FsPath)]) -> Option<Entry> {
+        let op = match &self.step {
+            Step::Run(op) => op,
+            Step::Checked(Replay { steps, .. }) if steps.len() == 1 => &steps[0],
+            _ => return None,
+        };
+        let targets = matches!(op, FileOp::Dedup { .. } | FileOp::RestoreDedup { .. });
+        let done: Vec<&FsPath> = done.iter().map(|(from, to)| if targets { to } else { from }).collect();
+        let (op, example, paths) = match op {
+            FileOp::MoveTo(pairs) => {
+                let rest = unfinished(pairs, &done, |(from, _)| from)?;
+                (FileOp::MoveTo(rest.clone()), rest[0].1.clone(), Paths::InStep)
+            }
+            FileOp::Restore(pairs) => {
+                let rest = unfinished(pairs, &done, |(from, _)| from)?;
+                (FileOp::Restore(rest.clone()), rest[0].1.clone(), Paths::InStep)
+            }
+            FileOp::Trash(paths) => {
+                let rest = unfinished(paths, &done, |path| path)?;
+                (FileOp::Trash(rest.clone()), rest[0].clone(), Paths::TargetsInStep { sources: Vec::new() })
+            }
+            FileOp::Access(changes) => {
+                let rest = unfinished(changes, &done, |change| &change.item)?;
+                let paths = rest.iter().map(|change| change.item.clone()).collect();
+                (FileOp::Access(rest.clone()), rest[0].item.clone(), Paths::Own(paths))
+            }
+            FileOp::Dedup { keep, candidates, .. } => {
+                let rest = unfinished(candidates, &done, |path| path)?;
+                let paths = rest.iter().chain([keep]).cloned().collect();
+                let example = rest[0].clone();
+                (FileOp::Dedup { keep: keep.clone(), candidates: rest, backups: Vec::new() }, example, Paths::Own(paths))
+            }
+            FileOp::RestoreDedup { keep, backups } => {
+                let rest = unfinished(backups, &done, |backup| &backup.target)?;
+                let paths = rest.iter().map(|backup| backup.target.clone()).chain([keep.clone()]).collect();
+                let example = rest[0].target.clone();
+                (FileOp::RestoreDedup { keep: keep.clone(), backups: rest }, example, Paths::Own(paths))
+            }
+            _ => return None,
+        };
+        let step = match &self.step {
+            Step::Checked(replay) => {
+                let stamps: HashMap<_, _> = replay.checks.iter().map(|(path, stamp)| (path_key(path), *stamp)).collect();
+                let paths = check_paths(std::slice::from_ref(&op))?.into_iter();
+                let checks = paths.filter_map(|(path, exists)| {
+                    let known = *stamps.get(&path_key(&path))?;
+                    (!exists || known.is_some()).then_some((path, known.filter(|_| exists)))
+                });
+                Step::Checked(Replay { checks: checks.collect(), steps: vec![op], recheck_tree: replay.recheck_tree, captured_ns: replay.captured_ns })
+            }
+            _ => Step::Run(op),
+        };
+        Some(Entry { step, example, paths, ..self.clone() })
+    }
+
     fn replace_step(&mut self, step: Step) {
         let kept = match &self.paths {
             Paths::InStep => same_pairs(pairs_in(&self.step), pairs_in(&step)),
@@ -358,6 +412,24 @@ impl Paths {
         }
         Self::Own(sources.chain(items.iter().map(|(_, to)| to.clone())).collect())
     }
+}
+
+fn unfinished<T: Clone>(all: &[T], done: &[&FsPath], source: impl Fn(&T) -> &FsPath) -> Option<Vec<T>> {
+    let mut index = PathIndex::default();
+    for (n, item) in all.iter().enumerate() {
+        index.at(source(item)).push(n);
+    }
+    let mut untouched = vec![true; all.len()];
+    for path in done {
+        let mut whole = index.equal(path).peekable();
+        if whole.peek().is_some() {
+            whole.for_each(|n| untouched[n] = false);
+        } else {
+            index.above(path).for_each(|n| untouched[n] = false);
+        }
+    }
+    let rest: Vec<T> = all.iter().zip(untouched).filter(|(_, left)| *left).map(|(item, _)| item.clone()).collect();
+    (!rest.is_empty() && rest.len() < all.len()).then_some(rest)
 }
 
 fn first_op(step: &Step) -> Option<&FileOp> {
