@@ -4,7 +4,7 @@ use std::io::{Read, Write};
 use flit_core::Open;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 3;
 
 pub const MAX_FRAME: usize = 256 << 10;
 
