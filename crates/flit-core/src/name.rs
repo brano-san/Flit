@@ -114,6 +114,10 @@ pub fn starts_with_ci(name: &[u8], prefix: &str) -> bool {
 
 pub type FoldedExt = smallvec::SmallVec<[u8; 24]>;
 
+pub fn folded(name: &[u8]) -> Vec<u8> {
+    std::str::from_utf8(name).map_or_else(|_| name.to_ascii_lowercase(), |u| u.to_lowercase().into_bytes())
+}
+
 #[inline]
 pub fn fold_ext(ext: &[u8]) -> FoldedExt {
     ext.iter().map(u8::to_ascii_lowercase).collect()

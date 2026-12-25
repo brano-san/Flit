@@ -115,6 +115,25 @@ impl FileOps for TransferFixture {
 }
 
 #[test]
+fn a_case_change_of_a_non_ascii_name_is_undone_and_redone() {
+    for by_rename in [true, false] {
+        let mut t = TransferFixture::new();
+        let from = t.write(r"source\фото.jpg", b"photo");
+        let to = t.path(r"source\Фото.jpg");
+        let op = if by_rename { FileOp::Rename { item: from.clone(), name: to.file_name().to_vec() } } else { FileOp::MoveTo(vec![(from.clone(), to.clone())]) };
+        let names = |t: &TransferFixture| std::fs::read_dir(t.dir.join("source")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect::<Vec<_>>();
+        let report = t.apply(op);
+        assert_eq!(names(&t), ["Фото.jpg"]);
+        let (undone, redo) = t.execute(report.undo.checked.unwrap());
+        assert!(undone.error.is_none(), "{:?}", undone.error);
+        assert_eq!(names(&t), ["фото.jpg"]);
+        let (redone, _) = t.execute(redo.unwrap());
+        assert!(redone.error.is_none(), "{:?}", redone.error);
+        assert_eq!(names(&t), ["Фото.jpg"]);
+    }
+}
+
+#[test]
 fn copy_and_move_replacements_restore_both_versions_and_redo() {
     for moving in [false, true] {
         let mut t = TransferFixture::new();

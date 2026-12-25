@@ -627,7 +627,7 @@ impl<'a> Engine<'a> {
     }
 
     fn same_entry(&mut self, src: &FsPath, dst: &FsPath) -> bool {
-        if !src.file_name().eq_ignore_ascii_case(dst.file_name()) {
+        if flit_core::name::folded(src.file_name()) != flit_core::name::folded(dst.file_name()) {
             return false;
         }
         let Ok(stage) = self.stage_beside(dst) else { return false };
@@ -818,7 +818,7 @@ impl<'a> Engine<'a> {
         let group = top && self.job.has_companions(src);
         let (mut replace, mut retried) = (false, false);
         loop {
-            let occupied = group && !replace && !same(src, &dst) && exists(&dst);
+            let occupied = group && !replace && !src.same_in_any_case(&dst) && exists(&dst);
             if !occupied && group {
                 if let Some(error) = self.job.companion_collision(src, &dst) {
                     self.note(error);
@@ -855,7 +855,8 @@ impl<'a> Engine<'a> {
                 retried = true;
                 continue;
             }
-            if exists(&dst) {
+            let taken = matches!(c, ERROR_ALREADY_EXISTS | ERROR_FILE_EXISTS) || !src.same_in_any_case(&dst);
+            if taken && exists(&dst) {
                 match self.ask(src, m, &dst) {
                     Some(Resolve::KeepBoth) => dst = free_name(&dst, dir),
                     Some(Resolve::Replace) => {
@@ -1274,7 +1275,7 @@ impl<'a> Engine<'a> {
         self.touch(Some(dir));
         match move_file(item, &to, MOVE_FILE_FLAGS(0)) {
             Ok(()) => self.done.push((item.clone(), to)),
-            Err(_) if exists(&to) && !same(item, &to) => self.note(tr_en!(S::ErrorsEngineExists, name = flit_core::name::display(name))),
+            Err(_) if exists(&to) && !item.same_in_any_case(&to) => self.note(tr_en!(S::ErrorsEngineExists, name = flit_core::name::display(name))),
             Err(e) if code(&e) == ERROR_ACCESS_DENIED => return Some(FileOp::Rename { item: item.clone(), name: name.to_vec() }),
             Err(e) => self.fail(item, &e, false),
         }

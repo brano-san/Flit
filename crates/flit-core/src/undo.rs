@@ -67,7 +67,7 @@ pub fn check_paths(steps: &[FileOp]) -> Option<Vec<(FsPath, bool)>> {
             FileOp::MoveTo(pairs) | FileOp::Restore(pairs) => {
                 for (from, to) in pairs {
                     add(from, true);
-                    if !to.same(from) {
+                    if !to.same_in_any_case(from) {
                         add(to, false);
                     }
                 }
@@ -76,7 +76,7 @@ pub fn check_paths(steps: &[FileOp]) -> Option<Vec<(FsPath, bool)>> {
                 add(item, true);
                 if let Some(parent) = item.parent() {
                     let target = parent.join(name);
-                    if !target.same(item) {
+                    if !target.same_in_any_case(item) {
                         add(&target, false);
                     }
                 }

@@ -36,7 +36,7 @@ fn review<'a>(fs: &dyn Fs, ctl: &OpCtl, mut roots: impl ExactSizeIterator<Item =
         if ctl.is_cancelled() {
             return Vec::new();
         }
-        if source.same(&target) || target.is_inside(&source) {
+        if source.same_in_any_case(&target) || target.is_inside(&source) {
             continue;
         }
         let Some(to) = fs.operation_meta(&target) else { continue };

@@ -1,5 +1,6 @@
 use crate::hash::{FxHashMap, FxHashSet};
 use crate::listing::{Listing, attr};
+use crate::name::folded;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind<'a> {
@@ -36,10 +37,6 @@ impl Kind<'_> {
             Kind::Stem(ext) => [extension(primary).map_or(primary, |(base, _)| base), ext].concat(),
         }
     }
-}
-
-fn folded(name: &[u8]) -> Vec<u8> {
-    std::str::from_utf8(name).map_or_else(|_| name.to_ascii_lowercase(), |u| u.to_lowercase().into_bytes())
 }
 
 pub fn associated(list: &Listing, case_sensitive: bool) -> Vec<Companion<'_>> {

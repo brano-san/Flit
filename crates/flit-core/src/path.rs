@@ -321,6 +321,10 @@ impl FsPath {
         }
     }
 
+    pub fn same_in_any_case(&self, other: &Self) -> bool {
+        self.same(other) || !self.case_sensitive() && self.beside(other) && name::folded(self.file_name()) == name::folded(other.file_name())
+    }
+
     pub fn is_inside(&self, folder: &Self) -> bool {
         let (p, f) = (self.as_bytes(), folder.as_bytes());
         let head = p.get(..f.len()).filter(|_| p.len() > f.len());
