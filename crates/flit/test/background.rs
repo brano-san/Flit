@@ -118,3 +118,14 @@ fn an_update_restarts_only_when_no_window_has_running_file_operations() {
     assert!(restart_ready([0, 0].into_iter()));
     assert!(!restart_ready([0, 2].into_iter()));
 }
+
+#[test]
+fn the_restore_question_moves_to_another_window_when_its_window_closes() {
+    let app = || App::new(Persisted::default(), Vec::new(), 0, false, 1.0, (1100, 720), Instant::now());
+    let mut apps = [app(), app(), app()];
+    apps[0].offer_restore();
+    assert!(!ask_again(apps.iter_mut()), "one window still asks");
+    assert!(ask_again(apps[1..].iter_mut()));
+    assert_eq!(apps.each_ref().map(App::offers_restore), [true, true, false]);
+    assert!(!ask_again([].into_iter()));
+}

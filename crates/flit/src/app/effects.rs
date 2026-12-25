@@ -4,7 +4,7 @@ use flit_core::ui::{NavState, WindowCmd};
 
 fn picker_allows(effect: &Effect) -> bool {
     match effect {
-        Effect::NewWindow(_) | Effect::NewNetworkWindow(_) | Effect::Settings(_) | Effect::Update(_) | Effect::ShellMenu(_) | Effect::RestoreSession | Effect::StartDrag(_) => false,
+        Effect::NewWindow(_) | Effect::NewNetworkWindow(_) | Effect::Settings(_) | Effect::Update(_) | Effect::ShellMenu(_) | Effect::RestoreSession | Effect::DeclineSession | Effect::StartDrag(_) => false,
         Effect::Provider { req, .. } => matches!(req, ProviderRequest::List { .. } | ProviderRequest::Watch { .. } | ProviderRequest::DirSizes { .. }),
         _ => true,
     }
@@ -99,7 +99,6 @@ impl<P: Platform> Handler<P> {
                 window.request_redraw();
             }
         }
-        self.forget_declined_session();
         self.note_session(window);
         self.stay_awake();
         self.taskbar_progress(window);
@@ -172,6 +171,14 @@ impl<P: Platform> Handler<P> {
                     self.start_writer();
                     self.queued_windows.extend(s.windows());
                     self.open_next(window);
+                }
+            }
+            Effect::DeclineSession => {
+                if self.crashed.take().is_some() {
+                    self.start_writer();
+                    if let Some(w) = &self.writer {
+                        w.send(self.session());
+                    }
                 }
             }
             Effect::Cursor(c) => window.set_cursor(c),

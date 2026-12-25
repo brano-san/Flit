@@ -75,6 +75,17 @@ fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> Result<(), PlatformEr
     std::thread::Builder::new().name(name.into()).spawn(f).map(drop).map_err(|e| PlatformError::new(-1, format!("cannot start {name}: {e}")))
 }
 
+fn ask_again<'a>(apps: impl Iterator<Item = &'a mut App>) -> bool {
+    let mut first = None;
+    for app in apps {
+        if app.offers_restore() {
+            return false;
+        }
+        first.get_or_insert(app);
+    }
+    first.map(App::offer_restore).is_some()
+}
+
 struct WinState<P: Platform> {
     app: App,
     gfx: Gfx<P::Text>,
@@ -313,15 +324,14 @@ impl<P: Platform> Handler<P> {
         }
     }
 
-    fn forget_declined_session(&mut self) {
-        let offers = self.windows.values().map(|st| &st.app).chain(&self.pending).map(App::offers_restore);
-        if !session::restore_declined(self.crashed.is_some(), self.ending || self.quit_session.is_some(), offers) {
+    fn keep_restore_question(&mut self) {
+        if self.crashed.is_none() || self.ending || self.quit_session.is_some() {
             return;
         }
-        self.crashed = None;
-        self.start_writer();
-        if let Some(w) = &self.writer {
-            w.send(self.session());
+        let active = self.active;
+        let (front, rest): (Vec<_>, Vec<_>) = self.windows.iter_mut().partition(|(id, _)| Some(**id) == active);
+        if ask_again(front.into_iter().chain(rest).map(|(_, st)| &mut st.app).chain(&mut self.pending)) {
+            (self.wake)();
         }
     }
 
@@ -581,6 +591,7 @@ impl<P: Platform> WindowHandler<Ws<P>> for Handler<P> {
         }
         if event == Event::SessionEnding && !self.ending {
             if let Some(st) = self.windows.get_mut(&id) {
+        self.keep_restore_question();
                 st.placement = Some(window.placement());
                 self.saved = st.snapshot(window);
             }
@@ -696,7 +707,7 @@ impl<P: Platform> WindowHandler<Ws<P>> for Handler<P> {
                 }
             }
         } else {
-            self.forget_declined_session();
+            self.keep_restore_question();
             if let Some(w) = self.writer.as_ref().filter(|_| !self.ending && self.quit_session.is_none()) {
                 w.send(self.session());
             }
@@ -718,7 +729,7 @@ impl<P: Platform> WindowHandler<Ws<P>> for Handler<P> {
             Idle::Open | Idle::Exit => {
                 let mut open = take_idle_open(&mut self.queued_opens);
                 let last_window = self.closed_session.as_ref().filter(|_| open.target == OpenTarget::Default && open.is_empty() && matches!(self.saved.persisted.startup, Startup::Continue)).and_then(|s| s.windows().next());
-                let (mut app, placement) = if let Some(restore) = self.background_startup.take() {
+                let (app, placement) = if let Some(restore) = self.background_startup.take() {
                     if let Some(files) = &self.files {
                         files.mark();
                     }
@@ -733,9 +744,6 @@ impl<P: Platform> WindowHandler<Ws<P>> for Handler<P> {
                     }
                     (app, self.saved.placement())
                 };
-                if self.crashed.is_some() && !app.offers_restore() {
-                    app.offer_restore();
-                }
                 let opts = WindowOptions { title: app.window_title(), placement, dark: app.is_dark(), server_decorations: app.system_title_wanted() };
                 self.requested = Some(Instant::now());
                 self.pending.push_back(app);

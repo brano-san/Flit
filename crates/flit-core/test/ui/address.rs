@@ -495,10 +495,12 @@ fn restoring_a_crashed_session_is_offered_and_never_forced() {
     key(&mut app, Key::Escape, NO);
     assert_eq!(app.asking(), None);
     assert!(!app.offers_restore());
-    assert!(!app.drain_effects().any(|e| matches!(e, Effect::RestoreSession)));
+    let effects: Vec<_> = app.drain_effects().collect();
+    assert!(effects.iter().any(|e| matches!(e, Effect::DeclineSession)) && !effects.iter().any(|e| matches!(e, Effect::RestoreSession)));
     app.offer_restore();
     key(&mut app, Key::Enter, NO);
-    assert!(app.drain_effects().any(|e| matches!(e, Effect::RestoreSession)));
+    let effects: Vec<_> = app.drain_effects().collect();
+    assert!(effects.iter().any(|e| matches!(e, Effect::RestoreSession)) && !effects.iter().any(|e| matches!(e, Effect::DeclineSession)));
 }
 
 fn ghosts(app: &App) -> Vec<&str> {

@@ -475,6 +475,7 @@ pub enum Effect {
     MoveTab { tab: MovedTab, at: Option<(f32, f32)>, last: bool },
     TabOver(Option<(f32, f32)>),
     RestoreSession,
+    DeclineSession,
     Tags(TagRequest),
     Settings(SettingsCmd),
     Share(Vec<FsPath>),

@@ -381,6 +381,7 @@ fn a_crash_report_offers_its_folder_and_then_the_session() {
     app.answer(0);
     assert_eq!(app.tab().view_loc, Location::parse(r"C:\logs").unwrap());
     assert_eq!((app.asking(), app.dialog_buttons()), (Some("restore"), vec!["Restore", "Not now"]));
+    assert!(!app.drain_effects().any(|e| matches!(e, Effect::DeclineSession)), "looking at the report is not an answer");
     app.answer(0);
     assert!(app.drain_effects().any(|e| matches!(e, Effect::RestoreSession)));
 }
@@ -393,7 +394,7 @@ fn a_crash_report_without_a_session_only_opens_the_folder() {
     assert_eq!(app.dialog_text().unwrap().0, "Flit crashed last time");
     app.answer(1);
     assert_eq!(app.asking(), None);
-    assert!(!app.drain_effects().any(|e| matches!(e, Effect::RestoreSession)));
+    assert!(!app.drain_effects().any(|e| matches!(e, Effect::RestoreSession | Effect::DeclineSession)));
 }
 
 #[test]
