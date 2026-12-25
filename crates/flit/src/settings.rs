@@ -98,6 +98,8 @@ pub fn load(path: Option<&Path>) -> std::io::Result<(Option<String>, Doc)> {
 }
 
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let target = std::fs::symlink_metadata(path).ok().filter(|m| m.is_symlink()).and_then(|_| std::fs::canonicalize(path).ok());
+    let path = target.as_deref().unwrap_or(path);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }

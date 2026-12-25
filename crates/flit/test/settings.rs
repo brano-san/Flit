@@ -367,3 +367,22 @@ fn window_state_is_on_disk_after_a_flush_and_only_the_newest_is_written() {
     assert!(!skipped.exists());
     settings.finish();
 }
+
+#[cfg(unix)]
+#[test]
+fn a_linked_settings_file_stays_a_link_and_its_target_gets_the_text() {
+    let dir = temp("linked");
+    let (dotfiles, config) = (dir.0.join("dotfiles"), dir.0.join("config"));
+    std::fs::create_dir_all(&dotfiles).unwrap();
+    std::fs::create_dir_all(&config).unwrap();
+    let (target, link) = (dotfiles.join("flit.json"), config.join("settings.json"));
+    std::fs::write(&target, "{}").unwrap();
+    std::os::unix::fs::symlink("../dotfiles/flit.json", &link).unwrap();
+    write_atomic(&link, b"{\"a\": 1}").unwrap();
+    assert!(link.is_symlink());
+    assert_eq!(std::fs::read(&target).unwrap(), b"{\"a\": 1}");
+    assert_eq!(std::fs::read_dir(&dotfiles).unwrap().count() + std::fs::read_dir(&config).unwrap().count(), 2, "no temporary file is left");
+    std::fs::remove_file(&target).unwrap();
+    write_atomic(&link, b"{}").unwrap();
+    assert!(!link.is_symlink(), "a link that leads nowhere is replaced");
+}
