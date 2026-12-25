@@ -128,11 +128,13 @@ impl App {
         }
     }
 
-    pub(super) fn bottom_on(&self, b: BottomHit) -> bool {
+    pub(super) fn bottom_on(&self, b: BottomHit) -> Option<bool> {
         match b {
-            BottomHit::Subfolders => self.tab().deep(),
-            BottomHit::Retain => self.prefs.retain_filter,
-            _ => false,
+            BottomHit::Subfolders => Some(self.tab().deep()),
+            BottomHit::Retain => Some(self.prefs.retain_filter),
+            BottomHit::Folders => Some(!self.tab().view_spec.hide_dirs),
+            BottomHit::Files => Some(!self.tab().view_spec.hide_files),
+            _ => None,
         }
     }
 
@@ -448,10 +450,10 @@ impl App {
         self.draw_filter(g, t, arena);
         let mut x = self.nav.filter.field.right() + self.s(4.0);
         if self.tab().lists_subfolders() {
-            self.bar_button(g, t, br(x), BottomHit::Subfolders, G_SUBFOLDERS, self.bottom_on(BottomHit::Subfolders));
+            self.bar_button(g, t, br(x), BottomHit::Subfolders, G_SUBFOLDERS, self.tab().deep());
             x += bw + self.s(2.0);
         }
-        self.bar_button(g, t, br(x), BottomHit::Retain, G_RETAIN, self.bottom_on(BottomHit::Retain));
+        self.bar_button(g, t, br(x), BottomHit::Retain, G_RETAIN, self.prefs.retain_filter);
         x += bw + self.s(4.0);
         let left_end = x;
         x += pad;
