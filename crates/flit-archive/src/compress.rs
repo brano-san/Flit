@@ -775,10 +775,8 @@ pub fn add(items: &[FsPath], archive: &FsPath, inner: &str, job: &Job, env: &Env
         if job.cancelled() {
             return Err(cancelled());
         }
-        if format != Format::Zip {
-            if let Some(zone) = crate::zone::read(&real) {
-                crate::zone::mark_checked(&part, &zone).map_err(io_error)?;
-            }
+        if let Some(zone) = crate::zone::read(&real) {
+            crate::zone::mark_checked(&part, &zone).map_err(io_error)?;
         }
         crate::security::finish(&original, &part).map_err(io_error)?;
         security::check(&real, expected).map_err(io_error)?;

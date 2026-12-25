@@ -608,6 +608,10 @@ fn zone_ids_are_read_from_ansi_or_utf16_streams() {
 fn extracted_and_opened_files_inherit_the_mark_of_the_web() {
     let t = Temp::new("motw");
     let items = sample(&t);
+    for rel in ["src/readme.md", "src/Документы/отчёт.txt", "src/Документы/deep/data.bin"] {
+        stamp(&t.path(rel));
+    }
+    let modified = |rel: &str| fs::metadata(t.path(rel)).unwrap().modified().unwrap();
     let zone = b"[ZoneTransfer]\r\nZoneId=3\r\nReferrerUrl=https://example.com/files\r\nHostUrl=https://example.com/files/a.zip\r\n";
     let mark = |rel: &str| fs::read(format!("{}:Zone.Identifier", t.path(rel).display())).ok();
     let set_mark = |rel: &str| fs::write(format!("{}:Zone.Identifier", t.path(rel).display()), zone).is_ok();
@@ -622,6 +626,7 @@ fn extracted_and_opened_files_inherit_the_mark_of_the_web() {
     assert!(rar.error.is_none(), "{:?}", rar.error);
     assert_eq!((mark("rar/docs/a.txt"), mark("rar/b.txt")), (Some(zone.to_vec()), Some(zone.to_vec())));
     assert_eq!(mark("rar/docs"), None, "folders stay unmarked like in Explorer");
+    assert_eq!((modified("rar/docs/a.txt"), modified("rar/b.txt")), (modified("plain/docs/a.txt"), modified("plain/b.txt")));
     for (format, ext) in [(Format::Zip, "zip"), (Format::SevenZ, "7z"), (Format::Tar, "tar")] {
         let name = format!("a.{ext}");
         compress(items.clone(), t.fs(&name), format, None);
@@ -630,6 +635,7 @@ fn extracted_and_opened_files_inherit_the_mark_of_the_web() {
         assert!(out.error.is_none(), "{ext}: {:?}", out.error);
         for rel in ["a/readme.md", "a/Документы/отчёт.txt", "a/Документы/deep/data.bin"] {
             assert_eq!(mark(&format!("out-{ext}/{rel}")), Some(zone.to_vec()), "{ext}: {rel}");
+            assert_eq!(modified(&format!("out-{ext}/{rel}")), modified(&rel.replacen('a', "src", 1)), "{ext}: {rel}");
         }
         let opened = run(FileOp::Archive(ArchiveOp::Open { item: t.fs(&name).join(b"readme.md") }), Resolve::Skip);
         let (_, temp) = opened.items.first().cloned().expect("an opened entry");
@@ -804,6 +810,10 @@ fn gzip_and_tar_gz_compress_in_parallel_chunks_and_extract_intact() {
 
 #[path = "add.rs"]
 mod add;
+
+fn stamp(path: &Path) {
+    fs::File::options().write(true).open(path).unwrap().set_modified(UNIX_EPOCH + std::time::Duration::from_secs(981_173_106)).unwrap();
+}
 
 #[test]
 fn archive_cli_route_reads_the_zip_as_a_folder() {
