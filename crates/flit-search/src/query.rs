@@ -202,6 +202,7 @@ fn strip_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
 }
 
 const OWN_PROPERTIES: &[&str] = &["path", "regex", "ext", "size", "dm", "tag", "file", "folder", "dc", "da", "attrib", "empty", "child-count", "depth"];
+const METADATA_PROPERTIES: &[&str] = &["rating", "comment"];
 
 fn shared_property(name: &str, value: &str) -> bool {
     match name.to_ascii_lowercase().as_str() {
@@ -212,7 +213,7 @@ fn shared_property(name: &str, value: &str) -> bool {
     }
 }
 
-pub fn shell_query(text: &str, windows: bool) -> Option<String> {
+pub fn shell_query(text: &str, windows: bool, own_metadata: bool) -> Option<String> {
     let text = text.trim();
     if let Some(rest) = text.strip_prefix('$') {
         return Some(rest.trim().to_owned());
@@ -220,12 +221,15 @@ pub fn shell_query(text: &str, windows: bool) -> Option<String> {
     if !windows {
         return None;
     }
+    let tokens = tokens(text);
+    let own_metadata = own_metadata || tokens.iter().any(|(tok, literal)| !literal && tok.to_ascii_lowercase().contains("portable-tag:"));
+    let own = |name: &str| OWN_PROPERTIES.iter().chain(if own_metadata { METADATA_PROPERTIES } else { &[] }).any(|p| p.eq_ignore_ascii_case(name));
     let foreign = |tok: &str| {
         let tok = tok.trim_start_matches(['!', '-']);
         let Some((name, value)) = tok.split_once(':') else { return false };
-        name.len() > 1 && !value.is_empty() && name.bytes().all(|b| b.is_ascii_alphabetic() || b == b'.') && !OWN_PROPERTIES.iter().any(|p| p.eq_ignore_ascii_case(name)) && !shared_property(name, value)
+        name.len() > 1 && !value.is_empty() && name.bytes().all(|b| b.is_ascii_alphabetic() || b == b'.') && !own(name) && !shared_property(name, value)
     };
-    tokens(text).iter().any(|(tok, literal)| !literal && foreign(tok)).then(|| text.to_owned())
+    tokens.iter().any(|(tok, literal)| !literal && foreign(tok)).then(|| text.to_owned())
 }
 
 #[derive(Debug)]
@@ -312,7 +316,7 @@ fn lex(text: &str) -> Result<Vec<(usize, Token)>, usize> {
         if !quoted && (c.is_whitespace() || matches!(c, '<' | '>' | '|')) {
             let prefixed = value.trim_start_matches('!').to_ascii_lowercase();
             let regex = prefixed.starts_with("regex:") || prefixed.starts_with("path:regex:") || prefixed.starts_with("regex:path:");
-            let comparison = matches!(prefixed.as_str(), "size:" | "dm:" | "dc:" | "da:" | "depth:" | "child-count:");
+            let comparison = matches!(prefixed.as_str(), "size:" | "dm:" | "dc:" | "da:" | "depth:" | "child-count:" | "modified:" | "created:" | "accessed:" | "rating:");
             let operator = match c {
                 '|' if !regex => Some(Token::Or),
                 '<' if !regex && !comparison => Some(Token::Open),
@@ -572,14 +576,24 @@ fn term(tok: &str, literal: bool, clock: Clock) -> Result<Option<Term>, String> 
         if s.contains(['\\', '/']) {
             scope = Scope::Path;
         }
-        let l = lowercase(s.as_bytes());
+        let mut pattern = lowercase(s.as_bytes());
+        if cfg!(windows) && scope == Scope::Path {
+            pattern.iter_mut().filter(|b| **b == b'/').for_each(|b| *b = b'\\');
+        }
         if s.contains(['*', '?']) && !literal {
-            Pattern::Glob(l)
+            if scope == Scope::Path && !starts_at_root(&pattern) {
+                pattern.splice(..0, [b'*', if cfg!(windows) { b'\\' } else { b'/' }]);
+            }
+            Pattern::Glob(pattern)
         } else {
-            Pattern::Text(l)
+            Pattern::Text(pattern)
         }
     };
     Ok(Some(Term { negate, filter: Filter::Match(scope, pattern) }))
+}
+
+fn starts_at_root(glob: &[u8]) -> bool {
+    matches!(glob, [b'*' | b'?' | b'\\' | b'/', ..] | [b'a'..=b'z', b':', ..])
 }
 
 fn rating_value(s: &str) -> Option<(i128, i128)> {

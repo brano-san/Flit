@@ -159,12 +159,22 @@ fn driver_is_the_longest_positive_name_literal() {
 
 #[test]
 fn dollar_and_foreign_properties_go_to_windows_search() {
-    assert_eq!(shell_query("$ kind:music  ", true), Some("kind:music".into()));
-    assert_eq!(shell_query("report author:Ann", true), Some("report author:Ann".into()));
-    assert_eq!(shell_query("System.Size:>1MB", true), Some("System.Size:>1MB".into()));
-    assert_eq!(shell_query("!kind:music", true), Some("!kind:music".into()));
+    for own_metadata in [false, true] {
+        assert_eq!(shell_query("$ kind:music  ", true, own_metadata), Some("kind:music".into()));
+        assert_eq!(shell_query("$ rating:5", true, own_metadata), Some("rating:5".into()));
+        for foreign in ["report author:Ann", "System.Size:>1MB", "!kind:music", "rating:5 author:Ann"] {
+            assert_eq!(shell_query(foreign, true, own_metadata), Some(foreign.into()));
+        }
+        for own in ["portable-tag:travel rating:>=4", "comment:trip !Portable-Tag:work", "<portable-tag:a | rating:5>"] {
+            assert_eq!(shell_query(own, true, own_metadata), None, "{own}");
+        }
+    }
+    for metadata in ["rating:5", "Comment:trip ext:jpg"] {
+        assert_eq!(shell_query(metadata, true, false), Some(metadata.into()));
+        assert_eq!(shell_query(metadata, true, true), None, "{metadata}");
+    }
     for own in ["ext:txt size:>1mb", "path:docs dm:today", "tag:red", r"C:\Users", "c:foo", "\"kind:music\"", "kind:", "plain words", "!kind:folder", "kind:image modified:today", "created:2024 hidden:false"] {
-        assert_eq!(shell_query(own, true), None, "{own}");
+        assert_eq!(shell_query(own, true, false), None, "{own}");
     }
 }
 
@@ -191,13 +201,13 @@ fn hostile_queries_are_refused_before_they_cost_much() {
 #[test]
 fn unix_treats_foreign_properties_as_name_text_and_sends_dollar_queries_to_content_search() {
     for text in ["TODO:fix", "report author:Ann", "ext:txt", "System.Size:>1MB", "price$", "a $b"] {
-        assert_eq!(shell_query(text, false), None, "{text}");
+        assert_eq!(shell_query(text, false, false), None, "{text}");
     }
-    assert_eq!(shell_query("  $ annual report ", false), Some("annual report".into()));
-    assert_eq!(shell_query("$\"exact phrase\"", false), Some("\"exact phrase\"".into()));
-    assert_eq!(shell_query("$", false), Some(String::new()));
-    assert_eq!(shell_query("TODO:fix", true), Some("TODO:fix".into()));
-    assert_eq!(shell_query("ext:rs", true), None);
+    assert_eq!(shell_query("  $ annual report ", false, false), Some("annual report".into()));
+    assert_eq!(shell_query("$\"exact phrase\"", false, false), Some("\"exact phrase\"".into()));
+    assert_eq!(shell_query("$", false, false), Some(String::new()));
+    assert_eq!(shell_query("TODO:fix", true, false), Some("TODO:fix".into()));
+    assert_eq!(shell_query("ext:rs", true, false), None);
     let q = parse("TODO:fix ext:rs", clock()).unwrap();
     assert_eq!(q.terms.len(), 2);
     assert!(matches!(&q.terms[0].filter, Filter::Match(Scope::Name, Pattern::Text(t)) if t == b"todo:fix"));
@@ -233,6 +243,15 @@ fn the_words_of_the_folder_filter_mean_the_same_in_search() {
     {
         assert_eq!(shape(filter), shape(search), "{filter}");
     }
+    for (long, short) in [("modified:", "dm:"), ("created:", "dc:"), ("accessed:", "da:")] {
+        let range = |key: &str| format!("{key}<2024 {key}>2020");
+        assert_eq!(shape(&range(long)), shape(&range(short)), "{long}");
+        assert_eq!(shape(&range(long)).len(), 2);
+        let group = |key: &str| format!("<{key}>2024|kind:image>");
+        assert_eq!(shape(&group(long)), shape(&group(short)), "{long}");
+    }
+    assert!(matches!(&one("<rating:>=4|ext:jpg>").filter, Filter::Any(_)));
+    assert_eq!(shape("file:<alpha|beta>").len(), 2);
     let picture = parse("kind:image", clock()).unwrap();
     for (name, dir, matched) in [("Photo.JPG", false, true), ("notes.txt", false, false), ("album.jpg", true, false)] {
         let lower = name.to_lowercase();
@@ -242,4 +261,23 @@ fn the_words_of_the_folder_filter_mean_the_same_in_search() {
     for wrong in ["kind:nothing", "hidden:maybe", "modified:someday"] {
         assert!(parse(wrong, clock()).is_err(), "{wrong}");
     }
+}
+
+#[test]
+fn folders_in_a_path_term_match_the_way_the_platform_writes_them() {
+    let sep = if cfg!(windows) { "\\" } else { "/" };
+    let root = if cfg!(windows) { "c:" } else { "" };
+    let path = |parts: &[&str]| [&[root], parts].concat().join(sep);
+    let matches = |text: &str, path: &str| {
+        let name = path.rsplit(sep).next().unwrap();
+        parse(text, clock()).unwrap().matches(&Plain { name: name.as_bytes(), lower_name: name.as_bytes(), path: path.as_bytes(), lower_path: path.as_bytes(), size: 1, modified: 1, dir: false }, &|_| false)
+    };
+    let (file, other) = (path(&["x", "docs", "src", "main.rs"]), path(&["x", "mydocs", "lib", "main.rs"]));
+    for text in ["docs/src", "path:docs/src", "\"docs/src\"", "path:docs/src/*.rs", "docs/*/main.rs", "path:docs*", "path:*/src/*"] {
+        assert!(matches(text, &file), "{text}");
+        assert!(!matches(text, &other), "{text}");
+    }
+    let anchored = format!("path:{}{sep}*", path(&["x"]));
+    assert!(matches(&anchored, &file) && !matches(&anchored, &path(&["y", "x", "main.rs"])));
+    assert!(matches("path:regex:docs.src.*rs$", &file));
 }

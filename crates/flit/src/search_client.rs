@@ -581,7 +581,7 @@ impl<P: SearchPlatform + FilePlatform + ProfilePlatform + 'static> Worker<P> {
             SearchRequest::Query { gen, text, conditions, sort, scope, paths } => {
                 self.hits.remove(&window);
                 let folder = scope.folder().and_then(|f| f.to_windows());
-                let shell = conditions.is_empty().then(|| query::shell_query(text, cfg!(windows))).flatten();
+                let shell = conditions.is_empty().then(|| query::shell_query(text, cfg!(windows), self.portable && folder.is_some())).flatten();
                 if let Some(aqs) = shell {
                     let paths = paths.clone();
                     self.start_live(window, latest, *gen, *sort, SearchSource::Shell, move |keep_going, found| run_shell::<P>(folder.as_ref(), &aqs, &paths, keep_going, found));
