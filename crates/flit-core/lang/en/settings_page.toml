@@ -60,6 +60,8 @@ copied = "Copied the version info"
 bad_color = "Enter a color as # and six hexadecimal digits, for example #1D2533"
 bad_folder = "Enter the full path of a folder, or Home"
 bad_file = "Enter the full path of a file"
+path_listed = "This path is already in the list"
+bad_exclusion = "Only a folder with a full path can be excluded, not a page such as Home"
 
 [line]
 title = "Settings"

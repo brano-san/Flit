@@ -1552,3 +1552,54 @@ fn review_narrow_settings_can_scroll_to_the_last_page_without_a_sidebar() {
     a.on_event(&Event::Resized { width: 1100, height: 720 }, Instant::now());
     assert_eq!(a.settings_page(), Some(Page::About));
 }
+
+#[test]
+fn search_finds_every_button_of_the_menu_and_shortcut_sections() {
+    let found = |button: Btn, page: Page| {
+        let mut a = app();
+        a.open_settings(None);
+        typed(&mut a, button.label());
+        let title = a.settings_lines().iter().position(|l| l == page.title()).unwrap_or_else(|| panic!("{} is under {}", button.label(), page.title()));
+        let k = ui(&a).lines.iter().position(|l| l.buttons().contains(&button)).unwrap_or_else(|| panic!("{} is found", button.label()));
+        assert!(title < k, "{}", button.label());
+        (a, k)
+    };
+    for &button in USER_BUTTONS.iter().chain(&[Btn::MenuReset]) {
+        found(button, Page::Menu);
+    }
+    let (mut a, k) = found(Btn::Shortcuts, Page::Advanced);
+    let l = ui(&a).lines[k].clone();
+    a.press_button(&l, 0);
+    assert!(a.nav.palette.as_ref().is_some_and(|p| matches!(p.pick, Pick::Commands)), "the list of commands with their shortcuts opens");
+    a.open_settings(Some(Page::Advanced));
+    assert!(ui(&a).lines.iter().any(|l| l.buttons().contains(&Btn::Shortcuts)));
+}
+
+#[test]
+fn search_exclusions_offer_only_folders_with_a_full_path() {
+    let mut a = app();
+    a.open_settings(Some(Page::Data));
+    let i = index("advanced.search_exclusions").unwrap();
+    let buttons = |a: &App| ui(a).lines.iter().find_map(|l| if let Line::Buttons(Some(k), b) = l { (*k == i).then_some(*b) } else { None }).unwrap();
+    assert_eq!(buttons(&a), [Btn::AddCurrent, Btn::AddTyped]);
+    a.add_path(i, Location::home_page());
+    assert!(a.search.exclusions.is_empty());
+    assert_eq!(a.tab().status_text(), Some(S::SettingsPageStatusBadExclusion.t()));
+    a.add_path(i, Location::parse(r"C:\x").unwrap());
+    assert_eq!(a.search.exclusions, [Location::parse(r"C:\x").unwrap()]);
+    a.add_path(i, Location::parse(r"c:\X").unwrap());
+    assert_eq!(a.tab().status_text(), Some(S::SettingsPageStatusPathListed.t()));
+}
+
+#[test]
+fn every_exclusion_the_list_accepts_is_read_back_at_the_next_start() {
+    let mut a = app();
+    let paths: Vec<Location> = (0..300).map(|n| Location::parse(&format!(r"C:\x\{n}")).unwrap()).collect();
+    a.set_search_exclusions(paths);
+    let kept = a.search.exclusions.clone();
+    assert!(kept.len() > 64);
+    let text = settings::render(&a.setting_values(), &Default::default(), None);
+    let mut b = app();
+    b.apply_doc(&settings::parse(&text));
+    assert_eq!(b.search.exclusions, kept);
+}

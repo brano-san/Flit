@@ -60,6 +60,8 @@ copied = "Se copió la información de la versión"
 bad_color = "Introduzca un color con # seguido de seis dígitos hexadecimales, por ejemplo #1D2533"
 bad_folder = "Introduzca la ruta completa de una carpeta o Inicio"
 bad_file = "Introduzca la ruta completa de un archivo"
+path_listed = "Esta ruta ya está en la lista"
+bad_exclusion = "Solo se puede excluir una carpeta con su ruta completa, no una página como Inicio"
 
 [line]
 title = "Configuración"

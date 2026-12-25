@@ -161,6 +161,24 @@ fn the_folder_editor_suggests_places_and_refuses_listed_ones() {
 }
 
 #[test]
+fn the_exclusion_editor_refuses_pages_and_explains_what_it_wants() {
+    let mut a = app();
+    let i = index("advanced.search_exclusions").unwrap();
+    a.open_setting_editor(SettingPick::AddPath(i), "");
+    let rows = titles(&a);
+    assert!(!rows.contains(&S::SettingsPageRowHome.t().to_owned()) && rows.contains(&S::SettingsPageRowCurrentFolder.t().to_owned()), "{rows:?}");
+    assert!(!notes(&a).iter().any(|n| n.text.contains(S::SettingsPageRowHome.t())), "{:?}", notes(&a));
+    typed(&mut a, "Home");
+    assert_eq!(verdict(&a), Tone::Bad);
+    key(&mut a, Key::Enter);
+    assert!(pick(&a).is_some() && a.search.exclusions.is_empty());
+    typed(&mut a, r"D:\builds");
+    assert_eq!(verdict(&a), Tone::Good);
+    key(&mut a, Key::Enter);
+    assert_eq!(a.search.exclusions, [Location::parse(r"D:\builds").unwrap()]);
+}
+
+#[test]
 fn export_and_import_editors_warn_about_a_name_that_is_not_json() {
     let mut a = app();
     a.ask_export_settings();

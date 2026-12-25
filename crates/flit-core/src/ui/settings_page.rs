@@ -127,10 +127,11 @@ pub(super) enum Btn {
     CheckUpdates,
     UndoSystemChanges,
     RegisterArchive,
+    Shortcuts,
 }
 
 impl Btn {
-    const ALL: [Btn; 28] = [
+    const ALL: [Btn; 29] = [
         Btn::AddHome,
         Btn::AddCurrent,
         Btn::AddTyped,
@@ -159,6 +160,7 @@ impl Btn {
         Btn::CheckUpdates,
         Btn::UndoSystemChanges,
         Btn::RegisterArchive,
+        Btn::Shortcuts,
     ];
 
     fn label(self) -> &'static str {
@@ -191,11 +193,13 @@ impl Btn {
             Btn::CheckUpdates => S::UpdatePageCheck.t(),
             Btn::UndoSystemChanges => S::SettingsPageSystemUndoAll.t(),
             Btn::RegisterArchive => S::SettingsPageSystemRegisterAgain.t(),
+            Btn::Shortcuts => S::SettingsTitleKeys.t(),
         }
     }
 }
 
 const PATH_BUTTONS: &[Btn] = &[Btn::AddHome, Btn::AddCurrent, Btn::AddTyped];
+const EXCLUSION_BUTTONS: &[Btn] = &[Btn::AddCurrent, Btn::AddTyped];
 const TAG_BUTTONS: &[Btn] = &[Btn::Rename, Btn::Recolor, Btn::Delete];
 const ENTRY_BUTTONS: &[Btn] = &[Btn::Up, Btn::Edit, Btn::Delete];
 const USER_BUTTONS: &[Btn] = &[Btn::NewEntry, Btn::NewSubmenu];
@@ -330,6 +334,7 @@ impl SettingPick {
     pub(super) fn placeholder(&self) -> &'static str {
         match self {
             SettingPick::Text(_) => S::SettingsPagePickText.t(),
+            SettingPick::AddPath(i) if excludes(*i) => SETTINGS[*i].help.t(),
             SettingPick::AddPath(_) => S::SettingsPagePickAddPath.t(),
             SettingPick::Export => S::SettingsPagePickExport.t(),
             SettingPick::Import => S::SettingsPagePickImport.t(),
@@ -346,6 +351,7 @@ impl SettingPick {
     pub(super) fn empty(&self) -> &'static str {
         match self {
             SettingPick::Text(_) => S::SettingsPageHintText.t(),
+            SettingPick::AddPath(i) if excludes(*i) => S::SettingsPageHintText.t(),
             SettingPick::AddPath(_) => S::SettingsPageHintAddPath.t(),
             SettingPick::Export => S::SettingsPageHintExport.t(),
             SettingPick::Import => S::SettingsPageHintImport.t(),
@@ -361,6 +367,18 @@ impl SettingPick {
 }
 
 pub type SystemChanges = Result<Vec<(S, String)>, String>;
+
+pub(super) fn excludes(i: usize) -> bool {
+    SETTINGS[i].id == settings::SEARCH_EXCLUSIONS
+}
+
+pub(super) fn path_refusal(i: usize, listed: &[crate::location::Location], loc: &crate::location::Location) -> Option<S> {
+    if excludes(i) {
+        App::exclusion_refusal(listed, loc)
+    } else {
+        listed.contains(loc).then_some(S::SettingsPageStatusPageListed)
+    }
+}
 
 #[derive(Default, Clone, Debug, PartialEq)]
 pub struct About {
@@ -785,8 +803,8 @@ impl App {
 
     fn add_path(&mut self, i: usize, loc: crate::location::Location) {
         let mut paths = self.paths_of(i);
-        if paths.contains(&loc) {
-            return self.status(S::SettingsPageStatusPageListed.t());
+        if let Some(why) = path_refusal(i, &paths, &loc) {
+            return self.status(why.t());
         }
         paths.push(loc);
         self.change_setting(i, Value::Paths(paths));
@@ -917,6 +935,7 @@ impl App {
                 out.push(Line::Buttons(None, &[Btn::NewTag]));
             }
             Page::Advanced => {
+                out.push(Line::Buttons(None, &[Btn::Shortcuts]));
                 out.push(Line::Info(S::SettingsPageLineCache.t(), size_text(self.about.cache_bytes, self.style.decimal)));
                 out.push(Line::Buttons(None, &[Btn::ClearCache]));
                 out.push(Line::Group(S::SettingsPageLineSettingsFile.t()));
@@ -1017,7 +1036,7 @@ impl App {
         out.push(Line::Setting(i));
         if let Kind::Paths(..) = SETTINGS[i].kind {
             out.extend((0..self.paths_of(i).len()).map(|k| Line::Path(i, k)));
-            out.push(Line::Buttons(Some(i), PATH_BUTTONS));
+            out.push(Line::Buttons(Some(i), if excludes(i) { EXCLUSION_BUTTONS } else { PATH_BUTTONS }));
         }
     }
 
@@ -1029,7 +1048,8 @@ impl App {
             }
             let extra: &[&'static [Btn]] = match page {
                 Page::Tags if self.tags_enabled() => &[&[Btn::NewTag]],
-                Page::Advanced => &[&[Btn::ClearCache], FILE_BUTTONS, &[Btn::Reset], LOG_BUTTONS],
+                Page::Menu => &[USER_BUTTONS, &[Btn::MenuReset]],
+                Page::Advanced => &[&[Btn::Shortcuts], &[Btn::ClearCache], FILE_BUTTONS, &[Btn::Reset], LOG_BUTTONS],
                 Page::About if self.about.store_managed => &[&[Btn::CopyAbout], HELP_BUTTONS, LINK_BUTTONS],
                 Page::About if self.can_register_archives() => &[&[Btn::CopyAbout], &[Btn::CheckUpdates], HELP_BUTTONS, LINK_BUTTONS, &[Btn::RegisterArchive]],
                 Page::About => &[&[Btn::CopyAbout], &[Btn::CheckUpdates], HELP_BUTTONS, LINK_BUTTONS],
@@ -1282,6 +1302,7 @@ impl App {
             (Btn::MenuReset, ..) => self.reset_menu(),
             (Btn::CheckUpdates, ..) => self.check_updates(true),
             (Btn::UndoSystemChanges, ..) => self.effects.push(Effect::Settings(SettingsCmd::UndoSystemChanges)),
+            (Btn::Shortcuts, ..) => self.open_palette(),
             (Btn::RegisterArchive, ..) => self.effects.push(Effect::Settings(SettingsCmd::RegisterArchive)),
             (Btn::CopyAbout, ..) => {
                 let text = format!("Flit {}\r\n{}", env!("CARGO_PKG_VERSION"), self.about.os);
