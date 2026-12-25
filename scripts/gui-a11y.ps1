@@ -69,7 +69,7 @@ function Find-Edit([string]$Name) {
 
 function Test-Edit([string]$Name, [string]$Value) {
     $edit = Find-Edit $Name
-    return $edit -and $edit.Current.HasKeyboardFocus -and $edit.Current.HelpText -ceq $Value
+    return $edit -and $edit.Current.HasKeyboardFocus -and $edit.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq $Value
 }
 
 function Invoke-Element($Element) {
