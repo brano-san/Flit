@@ -69,3 +69,21 @@ fn comment_check_reports_whole_line_comments_and_ignores_strings_and_shebangs() 
     assert_eq!(found("ps1", "<# a #>\n$b = 1\n"), [1]);
     assert!(comments::markers("md").is_none());
 }
+
+#[test]
+fn comment_check_covers_new_files_and_leaves_ignored_and_deleted_ones_alone() {
+    let root = std::env::temp_dir().join(format!("flit-xtask-comments-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("ignored")).unwrap();
+    let git = |args: &[&str]| assert!(std::process::Command::new("git").current_dir(&root).args(args).status().unwrap().success());
+    git(&["init", "--quiet"]);
+    for (name, text) in [(".gitignore", &b"ignored/\n"[..]), ("ignored/a.py", b"# a\n"), ("deleted.rs", b"// a\n"), ("tracked.rs", b"fn a() {}\n// b\n"), ("new.sh", b"\xff\n# b\n")] {
+        std::fs::write(root.join(name), text).unwrap();
+    }
+    git(&["add", "--intent-to-add", "deleted.rs", "tracked.rs"]);
+    std::fs::remove_file(root.join("deleted.rs")).unwrap();
+    let mut problems = Vec::new();
+    comments::check(&root, &mut problems).unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    problems.sort();
+    assert_eq!(problems, ["new.sh:2: comments are not allowed", "tracked.rs:2: comments are not allowed"]);
+}

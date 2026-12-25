@@ -25,7 +25,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         let dir = member.manifest_path.parent().ok_or("package manifest has no parent")?;
         colors::check_dir(root, &dir.join("src"), &mut problems)?;
     }
-    comments::check_dir(root, root, &mut problems)?;
+    comments::check(root, &mut problems)?;
     if !problems.is_empty() {
         for problem in problems {
             eprintln!("{problem}");

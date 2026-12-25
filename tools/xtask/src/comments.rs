@@ -1,22 +1,19 @@
+use std::error::Error;
 use std::fs;
-use std::io;
 use std::path::Path;
+use std::process::Command;
 
-const SKIPPED_DIRS: [&str; 3] = [".git", ".claude", "target"];
-
-pub(crate) fn check_dir(root: &Path, dir: &Path, problems: &mut Vec<String>) -> io::Result<()> {
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        let path = entry.path();
-        let kind = entry.file_type()?;
-        if kind.is_dir() {
-            if !SKIPPED_DIRS.iter().any(|name| entry.file_name() == *name) {
-                check_dir(root, &path, problems)?;
-            }
-        } else if let Some(markers) = path.extension().and_then(|ext| ext.to_str()).and_then(markers) {
-            let relative = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
-            let source = fs::read_to_string(&path)?;
-            problems.extend(lines(&source, markers).into_iter().map(|line| format!("{relative}:{line}: comments are not allowed")));
+pub(crate) fn check(root: &Path, problems: &mut Vec<String>) -> Result<(), Box<dyn Error>> {
+    let output = Command::new("git").current_dir(root).args(["ls-files", "-z", "--cached", "--others", "--exclude-standard"]).output()?;
+    if !output.status.success() {
+        return Err(format!("git ls-files failed: {}", String::from_utf8_lossy(&output.stderr)).into());
+    }
+    for file in String::from_utf8(output.stdout)?.split_terminator('\0') {
+        let path = root.join(file);
+        let Some(markers) = path.extension().and_then(|ext| ext.to_str()).and_then(markers) else { continue };
+        if path.is_file() {
+            let source = fs::read(&path)?;
+            problems.extend(lines(&String::from_utf8_lossy(&source), markers).into_iter().map(|line| format!("{file}:{line}: comments are not allowed")));
         }
     }
     Ok(())
