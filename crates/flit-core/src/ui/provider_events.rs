@@ -1,5 +1,8 @@
 use super::*;
 
+const RECOUNT_PAUSE: std::time::Duration = std::time::Duration::from_secs(2);
+const RECOUNT_COST_FACTOR: u32 = 4;
+
 impl App {
     pub fn poll(&mut self) -> bool {
         let mut visible = self.poll_here();
@@ -128,10 +131,7 @@ impl App {
             }
             ProviderEvent::SizesSkipped { tab, gen, items } => {
                 if let Some(k) = tab_of(&self.tabs.items, tab, gen) {
-                    for idx in items {
-                        self.tabs.items[k].sizing.1.remove(&idx);
-                    }
-                    self.dirty |= k == self.tabs.cur;
+                    self.sizes_counted(k, items, now);
                 }
             }
             ProviderEvent::DirSize { tab, gen, idx, stats } => {
@@ -139,8 +139,7 @@ impl App {
                     if let Some(v) = self.tabs.items[k].view.as_mut().filter(|v| v.snap().gen == gen) {
                         v.set_dir_stats(idx, stats);
                     }
-                    self.tabs.items[k].sizing.1.remove(&idx);
-                    self.dirty |= k == self.tabs.cur;
+                    self.sizes_counted(k, [idx], now);
                 }
             }
             ProviderEvent::DirSizeBatch { tab, gen, items } => {
@@ -148,10 +147,7 @@ impl App {
                     if let Some(v) = self.tabs.items[k].view.as_mut().filter(|v| v.snap().gen == gen) {
                         v.set_dir_stats_many(&items);
                     }
-                    for (idx, _) in &items {
-                        self.tabs.items[k].sizing.1.remove(idx);
-                    }
-                    self.dirty |= k == self.tabs.cur;
+                    self.sizes_counted(k, items.iter().map(|item| item.0), now);
                 }
             }
             ProviderEvent::OpDone { tab, id, error, report } => self.op_done(tab, id, error, report, now),
@@ -369,18 +365,23 @@ impl App {
         if !self.sizes_allowed(&t.view_loc) {
             return;
         }
-        let items = t.size_items();
+        let items = t.size_items(stale);
         if items.is_empty() {
             return;
         }
         t.sizes_cancel.set(t.gen);
         let (id, gen, cancel, loc) = (t.id, t.gen, t.sizes_cancel.clone(), t.location().clone());
         let pending = items.iter().map(|(i, _)| *i);
+        let now = self.clock();
         let t = self.tab_mut();
         if t.sizing.0 != gen {
             t.sizing = (gen, Default::default());
         }
         t.sizing.1.extend(pending);
+        t.recount.started.get_or_insert(now);
+        if let Some(v) = &mut t.view {
+            items.iter().for_each(|(i, _)| v.recounting(*i));
+        }
         let allowed = [self.settings.opts.sizes_ssd, self.settings.opts.sizes_hdd, self.settings.opts.sizes_network];
         let req = ProviderRequest::DirSizes { tab: id, gen, dir: loc.path().clone(), items, cancel, allowed };
         self.effects.push(Effect::Provider { provider: loc.provider(), req });

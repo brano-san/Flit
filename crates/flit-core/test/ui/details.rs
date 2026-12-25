@@ -1533,3 +1533,44 @@ fn the_nearest_saved_parent_owns_the_view_and_its_lru_stamp() {
     assert!(!store.remember(&path, first));
     assert!(store.is_empty());
 }
+
+#[test]
+fn a_busy_folder_keeps_its_size_and_is_recounted_with_growing_pauses() {
+    let mut app = app_at(r"C:\x");
+    run(&mut app, "view.auto_sizes");
+    deliver_with(&mut app, &[("busy", 0, true), ("quiet", 0, true)], None);
+    let (tab, gen) = (app.tab().id, app.tab().gen);
+    let requested = |app: &mut App| app.drain_effects().filter_map(|e| if let Effect::Provider { req: ProviderRequest::DirSizes { items, .. }, .. } = e { Some(items) } else { None }).flatten().collect::<Vec<_>>();
+    let stats = |size| crate::listing::DirStats { size, ..Default::default() };
+    let size = |app: &App| {
+        let e = app.tab().view.as_ref().unwrap().listing().entries[0];
+        (e.size, e.attrs & attr::SIZE_KNOWN != 0)
+    };
+    let touch = |app: &mut App, name: &str| {
+        let change = crate::listing::DirChange { label: crate::listing::Label::Keep, name: name.into(), kind: crate::listing::ChangeKind::Modified, meta: Some(Meta { attrs: attr::DIR, ..Default::default() }) };
+        app.on_provider_event(ProviderEvent::Changes { tab, gen, changes: vec![change] }, Instant::now());
+        app.poll();
+    };
+    let start = Instant::now();
+    app.on_provider_event(ProviderEvent::DirSizeBatch { tab, gen, items: vec![(0, stats(42)), (1, stats(7))] }, start);
+    requested(&mut app);
+    for _ in 0..5 {
+        touch(&mut app, "busy");
+    }
+    assert_eq!((requested(&mut app), size(&app)), (vec![], (42, true)), "the known size stays until the next count");
+    let later = Instant::now() + Duration::from_secs(3);
+    app.on_event(&Event::Timer, later);
+    assert_eq!(requested(&mut app), [(0, b"busy".to_vec())], "only the changed folder is counted again");
+    touch(&mut app, "busy");
+    app.on_event(&Event::Timer, later + Duration::from_secs(3));
+    assert_eq!(requested(&mut app), [], "one count of a folder runs at a time");
+    let done = later + Duration::from_secs(30);
+    app.on_provider_event(ProviderEvent::DirSize { tab, gen, idx: 0, stats: stats(50) }, done);
+    assert_eq!(size(&app), (50, true));
+    app.on_event(&Event::Timer, done + Duration::from_secs(60));
+    assert_eq!(requested(&mut app), [], "a slow count is followed by a longer pause");
+    app.on_event(&Event::Timer, done + Duration::from_secs(200));
+    assert_eq!(requested(&mut app), [(0, b"busy".to_vec())]);
+    touch(&mut app, "new");
+    assert_eq!(requested(&mut app), [(2, b"new".to_vec())], "a new folder is counted at once");
+}

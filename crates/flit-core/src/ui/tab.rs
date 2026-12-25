@@ -42,6 +42,13 @@ pub(super) struct Kept {
     pub properties: bool,
 }
 
+#[derive(Default)]
+pub(super) struct Recount {
+    pub started: Option<Instant>,
+    pub took: Duration,
+    pub due: Option<Instant>,
+}
+
 pub(super) type UndoBar = (usize, Instant);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,6 +118,7 @@ pub struct Tab {
     pub(super) hidden_types: FxHashSet<u64>,
     pub(super) retain_filter: bool,
     pub(super) sizing: (u64, FxHashSet<u32>),
+    pub(super) recount: Recount,
     pub(super) last_used: u64,
 }
 
@@ -157,6 +165,7 @@ impl Tab {
             fit_column: None,
             loading: None,
             sizing: (0, FxHashSet::default()),
+            recount: Recount::default(),
             sizes_cancel: GenToken::default(),
             view: None,
             network_listing: false,
@@ -617,16 +626,18 @@ impl Tab {
         self.sizes_cancel.set(u64::MAX);
         self.sizes_cancel = GenToken::default();
         self.sizing.1.clear();
+        (self.recount.started, self.recount.due) = (None, None);
     }
 
-    pub(super) fn size_items(&self) -> Vec<(u32, Vec<u8>)> {
+    pub(super) fn size_items(&self, stale: bool) -> Vec<(u32, Vec<u8>)> {
         let Some(v) = &self.view else { return Vec::new() };
         let l = v.listing();
         v.rows()
             .iter()
             .filter(|&&i| {
                 let e = &l.entries[i as usize];
-                e.is_dir() && e.attrs & (attr::LINK | attr::VOLUME | attr::SIZE_KNOWN) == 0 && !self.sizing(i)
+                let wanted = e.attrs & attr::SIZE_KNOWN == 0 || stale && v.stale_sizes().contains(&i);
+                e.is_dir() && e.attrs & (attr::LINK | attr::VOLUME) == 0 && wanted && !self.sizing(i)
             })
             .map(|&i| {
                 let mut rel = Vec::new();

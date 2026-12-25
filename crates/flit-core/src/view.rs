@@ -231,6 +231,7 @@ pub struct DirView {
     hidden_companions: Option<FxHashSet<u32>>,
     shaped: Option<Vec<u32>>,
     pos: Vec<u32>,
+    stale_sizes: FxHashSet<u32>,
     dirs: Memo,
     selected_size: Memo,
     live_size: Memo,
@@ -259,6 +260,7 @@ impl DirView {
             hidden_companions: None,
             shaped: None,
             pos: Vec::new(),
+            stale_sizes: FxHashSet::default(),
             dirs: Memo::default(),
             selected_size: Memo::default(),
             live_size: Memo::default(),
@@ -849,7 +851,12 @@ impl DirView {
                     i
                 }
                 Some(i) => {
-                    let meta = c.meta.unwrap_or_default();
+                    let mut meta = c.meta.unwrap_or_default();
+                    let known = snap.listing.entries[i as usize];
+                    if known.is_dir() && known.attrs & attr::SIZE_KNOWN != 0 && meta.attrs & (attr::DIR | attr::LINK | attr::SIZE_KNOWN) == attr::DIR {
+                        (meta.size, meta.attrs) = (known.size, meta.attrs | attr::SIZE_KNOWN);
+                        self.stale_sizes.insert(i);
+                    }
                     let relevant = attr::DIR | attr::DELETED | attr::STREAM;
                     let changed_attrs = snap.listing.entries[i as usize].attrs ^ meta.attrs;
                     stable &= changed_attrs == 0;
@@ -997,6 +1004,14 @@ impl DirView {
         }
     }
 
+    pub(crate) fn stale_sizes(&self) -> &FxHashSet<u32> {
+        &self.stale_sizes
+    }
+
+    pub(crate) fn recounting(&mut self, i: u32) {
+        self.stale_sizes.remove(&i);
+    }
+
     pub fn set_dir_stats_many(&mut self, items: &[(u32, DirStats)]) {
         self.update_stats(items.iter().map(|&(i, stats)| (i, Some(stats))));
     }
@@ -1036,6 +1051,7 @@ impl DirView {
                 }
                 meta.size = 0;
                 meta.attrs &= !attr::SIZE_KNOWN;
+                self.stale_sizes.remove(&i);
             }
             if reorder {
                 if touched.is_empty() && sort::incremental(&view) && sort::visible(self.listing(), i, &view) {

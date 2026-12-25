@@ -180,6 +180,7 @@ impl App {
         self.quick_tags = false;
         self.focus = Focus::List;
         self.wake_tab();
+        self.compute_dir_sizes();
         self.effects.push(Effect::Title(self.window_title()));
         self.dirty = true;
     }
