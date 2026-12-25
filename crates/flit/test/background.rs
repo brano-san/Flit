@@ -66,7 +66,7 @@ fn a_start_accepted_while_the_last_window_closes_keeps_the_instance_running() {
         !taken.is_empty()
     });
     assert!(!closed);
-    assert_eq!(taken, [open.clone()]);
+    assert_eq!(taken, std::slice::from_ref(&open));
     assert_eq!(deliver(&sink, Request::Probe), Reply::Accepted);
     assert!(close_inbox(&sink, false, || !opens.is_empty()));
     assert_eq!(deliver(&sink, Request::Open(open)), Reply::Exiting);
