@@ -664,7 +664,7 @@ impl Store {
 
     pub fn save(&mut self, saved: &Saved) -> std::io::Result<()> {
         let ours = saved.detached();
-        let _lock = crate::schema::lock(&self.path)?;
+        let _lock = crate::schema::lock(&self.path).inspect_err(|e| tracing::warn!("saving the window state without its lock: {e}"));
         let merged = match load_from(&self.path)? {
             Some(disk) => ours.clone().merged(&self.base, disk),
             None => ours.clone(),

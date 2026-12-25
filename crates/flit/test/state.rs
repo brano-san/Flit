@@ -850,6 +850,22 @@ fn two_processes_with_one_state_file_keep_the_edits_of_each_other() {
 }
 
 #[test]
+fn an_unusable_lock_file_does_not_stop_saving() {
+    let scratch = crate::find::tests::Scratch::new("state-lock", &["profile/state.lock/"]);
+    let path = scratch.0.join("profile/state.bin");
+    assert!(crate::schema::lock(&path).is_err());
+    let load = || load_file(Some(path.clone()), || panic!("the file exists")).saved;
+    let started = classic();
+    let mut store = Store::new(path.clone(), &started);
+    store.save(&started).unwrap();
+    let mut other = load();
+    other.nav.pinned = vec![loc(r"C:\Pinned")];
+    Store::new(path.clone(), &load()).save(&other).unwrap();
+    store.save(&started).unwrap();
+    assert_eq!(load().nav.pinned, other.nav.pinned, "the edits of the other process are still merged");
+}
+
+#[test]
 fn an_unreadable_state_file_is_reported_and_never_written() {
     let dir = std::env::temp_dir().join(format!("flit-state-unreadable-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
