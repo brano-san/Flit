@@ -227,3 +227,19 @@ fn built_in_templates_carry_their_string_keys_and_files_keep_their_own_names() {
     assert_eq!(keys.iter().filter(|k| k.is_some()).count(), 4);
     assert_eq!((all[4].label(), all[4].stem(), all[4].names), ("Report", "Report", None), "a file in Templates keeps its file name");
 }
+
+#[test]
+fn an_appimage_is_registered_under_its_own_path_and_a_replaced_program_without_the_deleted_mark() {
+    let image = Some(OsStr::new("/home/ann/Flit.AppImage"));
+    for mount in ["/tmp/.mount_FlitAAA", "/tmp/.mount_FlitBBB"] {
+        let exe = Path::new(mount).join("usr/bin/flit");
+        assert_eq!(launch_path(&exe, image, Some(OsStr::new(mount))), Path::new("/home/ann/Flit.AppImage"));
+        assert_eq!(launch_path(&exe, None, None), exe);
+    }
+    let t = Temp::new("replaced-program");
+    let program = t.path().join("flit");
+    let running = t.path().join("flit (deleted)");
+    assert_eq!(launch_path(&running, None, None), running);
+    std::fs::write(&program, "").unwrap();
+    assert_eq!(launch_path(&running, None, None), program);
+}
