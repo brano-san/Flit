@@ -438,7 +438,9 @@ impl App {
     }
 
     pub(super) fn subfolders_searchable(&self) -> bool {
-        matches!(self.folder_search_within(), Some(Within::Folder(l)) if !l.is_root() && crate::archive::split(l.path()).is_none())
+        let t = self.tab();
+        let flat = t.lists_subfolders() && t.mode != super::LayoutMode::Tree;
+        flat && matches!(self.folder_search_within(), Some(Within::Folder(l)) if !l.is_root() && crate::archive::split(l.path()).is_none())
     }
 
     pub(super) fn subfolders_overflow(&self, k: usize) -> bool {

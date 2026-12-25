@@ -211,7 +211,7 @@ impl App {
     pub(super) fn quick_checked(&self, id: &str) -> Option<(bool, S)> {
         let t = self.tab();
         Some(match id {
-            "subfolders.toggle" => (t.subfolders, S::MenuIncludeSubfolders),
+            "subfolders.toggle" => (t.deep(), S::MenuIncludeSubfolders),
             "inspector.toggle" => (self.preview.state.visible, S::MenuShowInspector),
             "view.extensions" => (self.prefs.show_extensions, S::MenuShowExtensions),
             "view.hidden" => (t.view_spec.show_hidden, S::MenuShowHidden),
@@ -223,7 +223,7 @@ impl App {
     pub(super) fn panel_menu_at(&mut self, x: f32, y: f32, right: Option<f32>) {
         let menu = self.collect(|a, m| {
             let mut last = None;
-            for act in ACTIONS.iter().filter(|x| x.group == Group::Quick) {
+            for act in ACTIONS.iter().filter(|x| x.group == Group::Quick && (x.id != "subfolders.toggle" || a.available(x.id))) {
                 let check = a.quick_checked(act.id);
                 let section = match act.id {
                     "subfolders.toggle" => 0,

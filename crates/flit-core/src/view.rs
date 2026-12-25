@@ -312,6 +312,20 @@ impl DirView {
         self.hidden_types.contains(&key)
     }
 
+    pub(crate) fn shows_nested(&self) -> bool {
+        let view = &self.snap.view;
+        self.snap.listing.nested > 0 && (view.deep || view.tree)
+    }
+
+    pub(crate) fn drop_nested(&mut self) {
+        let snap = Arc::make_mut(&mut self.snap);
+        snap.view.deep = false;
+        let (listing, order) = (&snap.listing, &mut snap.order);
+        order.retain(|&i| listing.is_root(i));
+        self.rows_changed();
+        self.prune();
+    }
+
     pub fn separator(&self) -> u8 {
         let l = &self.snap.listing;
         match self.snap.path.kind() {
@@ -342,7 +356,7 @@ impl DirView {
 
     pub fn all_counts(&self) -> Counts {
         let packed = self.all.get(|| {
-            let (l, v) = (self.listing(), ViewSpec { deep: true, hide_dirs: false, hide_files: false, ..self.snap.view });
+            let (l, v) = (self.listing(), ViewSpec { hide_dirs: false, hide_files: false, ..self.snap.view });
             let (mut d, mut f) = (0u64, 0u64);
             for i in 0..l.len() as u32 {
                 if sort::visible(l, i, &v) {

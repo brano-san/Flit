@@ -386,7 +386,7 @@ impl App {
         let gen = self.gen();
         let p = Probe { loc, gen, slot: Arc::default(), cancel: GenToken::default(), view: None };
         p.cancel.set(gen);
-        let req = ProviderRequest::List { tab: 0, gen, path: p.loc.path().clone(), view: self.tab().view_spec, case: self.case, out: p.slot.clone(), cancel: p.cancel.clone() };
+        let req = ProviderRequest::List { tab: 0, gen, path: p.loc.path().clone(), view: self.tab().flat_spec(), case: self.case, out: p.slot.clone(), cancel: p.cancel.clone() };
         self.effects.push(Effect::Provider { provider: p.loc.provider(), req });
         p
     }
@@ -396,7 +396,7 @@ impl App {
             return Listed::Missing;
         }
         let t = self.tab();
-        if let Some(v) = t.view.as_ref().filter(|v| t.view_loc == *loc && v.snap().done) {
+        if let Some(v) = t.view.as_ref().filter(|v| t.view_loc == *loc && v.snap().done && !v.shows_nested()) {
             return Listed::Found(entries(v));
         }
         if let Some(p) = self.addr.probe.as_ref().filter(|p| p.loc == *loc) {

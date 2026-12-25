@@ -87,12 +87,7 @@ impl App {
     pub(super) fn bottom_click(&mut self, b: BottomHit) {
         match b {
             BottomHit::Subfolders => self.toggle_subfolders(),
-            BottomHit::Retain => {
-                self.prefs.retain_filter = !self.prefs.retain_filter;
-                for t in self.tabs.all_mut() {
-                    t.retain_filter = self.prefs.retain_filter;
-                }
-            }
+            BottomHit::Retain => self.toggle_retain_filter(),
             BottomHit::Folders => self.toggle_kind(true),
             BottomHit::Files => self.toggle_kind(false),
             BottomHit::Order => {
@@ -120,6 +115,21 @@ impl App {
         self.dirty = true;
     }
 
+    pub(super) fn toggle_retain_filter(&mut self) {
+        self.prefs.retain_filter = !self.prefs.retain_filter;
+        for t in self.tabs.all_mut() {
+            t.retain_filter = self.prefs.retain_filter;
+        }
+    }
+
+    pub(super) fn bottom_on(&self, b: BottomHit) -> bool {
+        match b {
+            BottomHit::Subfolders => self.tab().deep(),
+            BottomHit::Retain => self.prefs.retain_filter,
+            _ => false,
+        }
+    }
+
     pub(super) fn bottom_wheel(&mut self, dx: f32, dy: f32, now: std::time::Instant) -> bool {
         if !matches!(self.hover, Hit::Bottom(BottomHit::Zoom | BottomHit::Layout)) {
             return false;
@@ -135,7 +145,7 @@ impl App {
     pub(super) fn bottom_tip(&self, b: BottomHit) -> S {
         let spec = self.tab().view_spec;
         match b {
-            BottomHit::Subfolders if self.tab().subfolders => S::TooltipSubfoldersOn,
+            BottomHit::Subfolders if self.tab().deep() => S::TooltipSubfoldersOn,
             BottomHit::Subfolders => S::TooltipSubfoldersOff,
             BottomHit::Retain if self.prefs.retain_filter => S::TooltipRetainFilter,
             BottomHit::Retain => S::TooltipResetFilter,
@@ -162,7 +172,7 @@ impl App {
     pub(super) fn filter_placeholder<'a>(&self, arena: &'a Bump) -> &'a str {
         let Some(v) = current_view(self) else { return S::FilterIdle.t() };
         let c = v.all_counts();
-        let n = if self.tab().subfolders { c.dirs + c.files } else { v.snap().order.len() };
+        let n = if self.tab().deep() { c.dirs + c.files } else { v.snap().order.len() };
         let mut label = bumpalo::collections::String::new_in(arena);
         crate::trn_into!(&mut label, P::FilterFiles, n);
         label.into_bump_str()
@@ -431,10 +441,11 @@ impl App {
         let left_from = g.dl.instances.len();
         self.draw_filter(g, t, arena);
         let mut x = self.nav.filter.field.right() + self.s(4.0);
-        let (subfolders, retain) = (self.tab().subfolders, self.prefs.retain_filter);
-        self.bar_button(g, t, br(x), BottomHit::Subfolders, G_SUBFOLDERS, subfolders);
-        x += bw + self.s(2.0);
-        self.bar_button(g, t, br(x), BottomHit::Retain, G_RETAIN, retain);
+        if self.tab().lists_subfolders() {
+            self.bar_button(g, t, br(x), BottomHit::Subfolders, G_SUBFOLDERS, self.bottom_on(BottomHit::Subfolders));
+            x += bw + self.s(2.0);
+        }
+        self.bar_button(g, t, br(x), BottomHit::Retain, G_RETAIN, self.bottom_on(BottomHit::Retain));
         x += bw + self.s(4.0);
         let left_end = x;
         x += pad;

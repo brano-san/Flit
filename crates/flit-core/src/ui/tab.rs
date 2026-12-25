@@ -196,12 +196,24 @@ impl Tab {
         self.history.current()
     }
 
+    pub(super) fn lists_subfolders(&self) -> bool {
+        self.location().provider() == ProviderId::Local
+    }
+
+    pub(super) fn deep(&self) -> bool {
+        self.lists_subfolders() && (self.subfolders || self.deep_search.is_some())
+    }
+
+    pub(super) fn flat_spec(&self) -> ViewSpec {
+        ViewSpec { deep: false, tree: false, ..self.view_spec }
+    }
+
     pub fn title(&self) -> String {
         let mut s = match self.crumbs.last() {
             Some((label, _)) => label.clone(),
             None => crate::redact::passwords(&name::display(self.location().file_name())).into_owned(),
         };
-        if self.subfolders {
+        if self.deep() {
             s.push_str(SUBFOLDERS_MARK);
         }
         s

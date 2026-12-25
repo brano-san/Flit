@@ -369,7 +369,7 @@ impl App {
             self.motion = true;
         }
         let skip = self.compact_skip(&tab.crumbs);
-        let marked = |i: usize| if tab.subfolders && i + 1 == real { tab::SUBFOLDERS_MARK } else { "" };
+        let marked = |i: usize| if tab.deep() && i + 1 == real { tab::SUBFOLDERS_MARK } else { "" };
         let widths: smallvec::SmallVec<[f32; 8]> = crumbs.iter().enumerate().map(|(i, (label, _))| if i < skip { 0.0 } else { g.measure(label, font) + g.measure(marked(i), font) + 2.0 * gap }).collect();
         let n = widths.len();
         let span = |end: usize| widths[..end].iter().sum::<f32>() + chev_w * end.saturating_sub(1 + skip) as f32;

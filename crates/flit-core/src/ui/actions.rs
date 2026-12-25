@@ -748,6 +748,7 @@ impl App {
             _ if matches!(id, "git.abort" | "git.show_conflicts") => self.git_sequence().is_some(),
             _ if id.ends_with("origin") || id.ends_with(".deleted") => bin,
             _ if id == "home.clear_recent" => true,
+            _ if id == "subfolders.toggle" => self.tab().lists_subfolders(),
             _ if id == "layout.load" => !self.settings.opts.layouts.is_empty(),
             _ if id.starts_with("tab.select_") => id == "tab.select_last" || id.trim_start_matches("tab.select_").parse::<usize>().is_ok_and(|n| n <= self.tabs.items.len()),
             "filter" if id == "filter.save" => !no_files && self.tab().filter.as_ref().is_some_and(|f| !f.text().trim().is_empty()),
@@ -869,6 +870,10 @@ impl App {
     }
 
     fn clear_selection(&mut self) {
+        let t = self.tab();
+        if t.deep_search.is_some() && t.view.as_ref().is_none_or(|v| v.selected_count() == 0) {
+            return self.close_filter();
+        }
         if let Some(v) = &mut self.tab_mut().view {
             v.clear_selection();
         }

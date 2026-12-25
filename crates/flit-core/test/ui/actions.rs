@@ -373,9 +373,9 @@ fn search_filter_and_address_follow_section_9() {
     press(&mut app, ctrl_shift(Key::Char('F')));
     assert!(!app.search_active(), "Ctrl+Shift+F filters below instead of opening the search window");
     assert_eq!(app.focus, crate::ui::Focus::Filter);
-    assert!(app.tab().subfolders);
+    assert!(app.tab().view_spec.deep);
     press(&mut app, key(Key::Escape));
-    assert!(!app.tab().subfolders, "Escape returns to the folder itself");
+    assert!(!app.tab().view_spec.deep, "Escape returns to the folder itself");
     app.focus = crate::ui::Focus::List;
     for c in [key(Key::F(3)), ctrl(Key::Char('F')), ctrl(Key::Char('E'))] {
         press(&mut app, c);
@@ -388,6 +388,27 @@ fn search_filter_and_address_follow_section_9() {
         assert!(app.go_open(), "{}", chord_text(&c));
         press(&mut app, key(Key::Escape));
     }
+}
+
+#[test]
+fn escape_in_the_list_clears_the_selection_and_then_ends_the_subfolder_filter() {
+    let mut app = crate::ui::harness::app(&["a.txt", "b.txt"]);
+    let selected = |app: &App| app.tab().view.as_ref().unwrap().selected_count();
+    press(&mut app, ctrl(Key::Char('F')));
+    app.filter_insert("a.");
+    for c in [key(Key::Enter), key(Key::Escape), key(Key::Escape)] {
+        press(&mut app, c);
+    }
+    assert!(app.tab().filter.is_some(), "an ordinary filter stays until its own field closes it");
+    let mut app = crate::ui::harness::app(&["a.txt", "b.txt"]);
+    press(&mut app, ctrl_shift(Key::Char('F')));
+    app.filter_insert("a.");
+    press(&mut app, key(Key::Enter));
+    assert_eq!((app.focus, selected(&app)), (crate::ui::Focus::List, 1));
+    press(&mut app, key(Key::Escape));
+    assert!(app.tab().view_spec.deep && selected(&app) == 0, "the first Escape clears the selection");
+    press(&mut app, key(Key::Escape));
+    assert!(!app.tab().view_spec.deep && app.tab().filter.is_none(), "the second returns the normal list");
 }
 
 #[test]
