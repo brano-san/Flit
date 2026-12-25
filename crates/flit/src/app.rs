@@ -54,6 +54,10 @@ fn owns_tab(app: &App, tab: TabId) -> bool {
     app.tabs().first().is_some_and(|first| first.id / TAB_STRIDE == tab / TAB_STRIDE)
 }
 
+fn refreshes_placement(event: &Event) -> bool {
+    matches!(event, Event::Resized { .. } | Event::Focus(_))
+}
+
 fn take_idle_open(queued: &mut Vec<Open>) -> Open {
     if queued.first().is_some_and(crate::system_link::handles) {
         return Open::default();
@@ -587,12 +591,14 @@ impl<P: Platform> WindowHandler<Ws<P>> for Handler<P> {
             self.ending = true;
         }
         let Some(st) = self.windows.get_mut(&id) else { return };
+        if refreshes_placement(&event) {
+            st.placement = Some(window.placement());
+        }
         if let Event::Resized { width, height } = event {
             if let Some(surface) = &mut st.surface {
                 surface.renderer.resize(width, height);
             }
             st.app.set_maximized(window.is_maximized());
-            st.placement = Some(window.placement());
         }
         st.app.on_event(&event, Instant::now());
         self.flush(window);

@@ -279,6 +279,9 @@ impl<P: Platform> Handler<P> {
 
     fn window_cmd(&mut self, window: &Win<P>, cmd: WindowCmd) {
         let id = window.id();
+        if matches!(cmd, WindowCmd::Quit | WindowCmd::Close) {
+            self.with_window(id, |st| st.placement = Some(window.placement()));
+        }
         match cmd {
             WindowCmd::Minimize => window.minimize(),
             WindowCmd::ToggleMaximize => window.toggle_maximize(),

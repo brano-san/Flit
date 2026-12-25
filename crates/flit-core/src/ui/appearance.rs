@@ -190,10 +190,15 @@ impl App {
         l.backdrop = None;
         l.backdrop_failed = false;
         l.backdrop_path = path;
-        if let Some(p) = FsPath::parse(&l.backdrop_path).filter(|_| !l.backdrop_path.is_empty()) {
-            self.effects.push(Effect::Backdrop { gen: l.backdrop_gen, path: p });
-        }
+        self.request_backdrop();
         self.dirty = true;
+    }
+
+    pub fn request_backdrop(&mut self) {
+        let l = &self.look;
+        if let Some(path) = FsPath::parse(&l.backdrop_path).filter(|_| !l.backdrop_path.is_empty()) {
+            self.effects.push(Effect::Backdrop { gen: l.backdrop_gen, path });
+        }
     }
 
     pub fn on_backdrop(&mut self, gen: u64, image: Option<Bitmap>) {

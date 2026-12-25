@@ -42,6 +42,12 @@ fn startup_opens(open: Open, unix: bool) -> (Open, Vec<Open>) {
     (open, queued)
 }
 
+fn early_effects(app: &mut App) -> Vec<Effect> {
+    let effects = app.drain_effects().collect();
+    app.request_backdrop();
+    effects
+}
+
 impl<P: Platform> Handler<P> {
     pub(super) fn new_app(&mut self, routes: Vec<Route>, persisted: Persisted) -> App {
         let base = self.next_base;
@@ -73,8 +79,7 @@ impl<P: Platform> Handler<P> {
             app.apply_settings(&all);
         }
         set_remember_recent(app.keeps_recents());
-        let fx: Vec<Effect> = app.drain_effects().collect();
-        for e in fx {
+        for e in early_effects(&mut app) {
             match e {
                 Effect::Provider { provider, req } => self.submit(provider, req),
                 Effect::Git(req) => self.git.submit(req),
