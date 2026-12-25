@@ -405,6 +405,14 @@ fn undoing_part_of_a_deduplication_keeps_the_rest_undoable() {
     let rest = &journal.entries(Origin::Undo)[0];
     assert_eq!(rest.step, Step::Run(FileOp::RestoreDedup { keep: p("/files/a"), backups: vec![backup("c")] }));
     assert_eq!(rest.example, p("/files/c"));
+    let Some((provider, Step::Run(again))) = journal.begin(Origin::Redo, None) else { panic!("a restored duplicate can be linked again") };
+    assert_eq!(again, FileOp::Dedup { keep: p("/files/a"), candidates: vec![p("/files/b")], backups: Vec::new() });
+    journal.current.as_mut().unwrap().2.step = Step::Run(FileOp::Dedup { keep: p("/files/a"), candidates: vec![p("/files/b"), p("/files/d")], backups: Vec::new() });
+    let made = FileOp::Dedup { keep: p("/files/a"), candidates: vec![p("/files/b"), p("/files/d")], backups: vec![backup("b")] };
+    journal.record(Origin::Redo, provider, &report(made, &[("/files/a", "/files/b")]));
+    let rest = &journal.entries(Origin::Redo)[0];
+    assert_eq!(rest.step, Step::Run(FileOp::Dedup { keep: p("/files/a"), candidates: vec![p("/files/d")], backups: Vec::new() }));
+    assert_eq!(rest.example, p("/files/d"));
 }
 
 fn stamped(op: FileOp) -> Step {
@@ -447,6 +455,31 @@ fn a_replay_that_stops_halfway_keeps_the_rest_where_it_was() {
             assert_ne!(rest_id, id);
             assert_eq!(journal.begin(origin, Some(rest_id)).unwrap().1, stamped(rest.clone()));
         }
+    }
+}
+
+#[test]
+fn a_folder_moved_back_halfway_does_not_block_the_history_with_a_step_that_cannot_run() {
+    let pair = |from: &str, to: &str| (p(from), p(to));
+    let folder = pair(r"E:\D", r"C:\D");
+    let file = |name: &str| pair(&format!(r"E:\{name}"), &format!(r"C:\{name}"));
+    let inside = pair(r"E:\D\1", r"C:\D\1");
+    let cases = [
+        (vec![folder.clone()], vec![inside.clone()], None),
+        (vec![file("f"), folder.clone()], vec![file("f"), inside.clone()], None),
+        (vec![folder.clone(), file("f")], vec![inside], Some(vec![file("f")])),
+        (vec![pair(r"E:\D\1", r"C:\x"), folder.clone()], vec![pair(r"E:\D\1", r"C:\x")], Some(vec![folder])),
+    ];
+    for (whole, done, rest) in cases {
+        let mut journal = Journal::default();
+        for name in ["earlier", "moved"] {
+            journal.record(Origin::Fresh, ProviderId::Local, &report(FileOp::Copy { items: vec![p("/s")], dest: p("/z") }, &[("/s", &format!("/z/{name}"))]));
+        }
+        journal.undo[1].step = stamped(FileOp::MoveTo(whole.clone()));
+        journal.begin(Origin::Undo, None).unwrap();
+        journal.record(Origin::Undo, ProviderId::Local, &OpReport::new(FileOp::MoveTo(whole), done));
+        let kept: Vec<_> = journal.entries(Origin::Undo)[1..].iter().map(|entry| entry.step.clone()).collect();
+        assert_eq!(kept, rest.map(|pairs| stamped(FileOp::MoveTo(pairs))).into_iter().collect::<Vec<_>>());
     }
 }
 

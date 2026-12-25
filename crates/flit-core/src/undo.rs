@@ -339,28 +339,34 @@ impl Entry {
             Step::Checked(Replay { steps, .. }) if steps.len() == 1 => &steps[0],
             _ => return None,
         };
-        let targets = matches!(op, FileOp::RestoreDedup { .. });
-        let done: HashSet<&FsPath> = done.iter().map(|(from, to)| if targets { to } else { from }).collect();
+        let targets = matches!(op, FileOp::Dedup { .. } | FileOp::RestoreDedup { .. });
+        let done: Vec<&FsPath> = done.iter().map(|(from, to)| if targets { to } else { from }).collect();
         let (op, example, paths) = match op {
             FileOp::MoveTo(pairs) => {
-                let rest = unfinished(pairs, |(from, _)| done.contains(from))?;
+                let rest = unfinished(pairs, &done, |(from, _)| from)?;
                 (FileOp::MoveTo(rest.clone()), rest[0].1.clone(), Paths::InStep)
             }
             FileOp::Restore(pairs) => {
-                let rest = unfinished(pairs, |(from, _)| done.contains(from))?;
+                let rest = unfinished(pairs, &done, |(from, _)| from)?;
                 (FileOp::Restore(rest.clone()), rest[0].1.clone(), Paths::InStep)
             }
             FileOp::Trash(paths) => {
-                let rest = unfinished(paths, |path| done.contains(path))?;
+                let rest = unfinished(paths, &done, |path| path)?;
                 (FileOp::Trash(rest.clone()), rest[0].clone(), Paths::TargetsInStep { sources: Vec::new() })
             }
             FileOp::Access(changes) => {
-                let rest = unfinished(changes, |change| done.contains(&change.item))?;
+                let rest = unfinished(changes, &done, |change| &change.item)?;
                 let paths = rest.iter().map(|change| change.item.clone()).collect();
                 (FileOp::Access(rest.clone()), rest[0].item.clone(), Paths::Own(paths))
             }
+            FileOp::Dedup { keep, candidates, .. } => {
+                let rest = unfinished(candidates, &done, |path| path)?;
+                let paths = rest.iter().chain([keep]).cloned().collect();
+                let example = rest[0].clone();
+                (FileOp::Dedup { keep: keep.clone(), candidates: rest, backups: Vec::new() }, example, Paths::Own(paths))
+            }
             FileOp::RestoreDedup { keep, backups } => {
-                let rest = unfinished(backups, |backup| done.contains(&backup.target))?;
+                let rest = unfinished(backups, &done, |backup| &backup.target)?;
                 let paths = rest.iter().map(|backup| backup.target.clone()).chain([keep.clone()]).collect();
                 let example = rest[0].target.clone();
                 (FileOp::RestoreDedup { keep: keep.clone(), backups: rest }, example, Paths::Own(paths))
@@ -408,8 +414,21 @@ impl Paths {
     }
 }
 
-fn unfinished<T: Clone>(all: &[T], finished: impl Fn(&T) -> bool) -> Option<Vec<T>> {
-    let rest: Vec<T> = all.iter().filter(|item| !finished(item)).cloned().collect();
+fn unfinished<T: Clone>(all: &[T], done: &[&FsPath], source: impl Fn(&T) -> &FsPath) -> Option<Vec<T>> {
+    let mut index = PathIndex::default();
+    for (n, item) in all.iter().enumerate() {
+        index.at(source(item)).push(n);
+    }
+    let mut untouched = vec![true; all.len()];
+    for path in done {
+        let mut whole = index.equal(path).peekable();
+        if whole.peek().is_some() {
+            whole.for_each(|n| untouched[n] = false);
+        } else {
+            index.above(path).for_each(|n| untouched[n] = false);
+        }
+    }
+    let rest: Vec<T> = all.iter().zip(untouched).filter(|(_, left)| *left).map(|(item, _)| item.clone()).collect();
     (!rest.is_empty() && rest.len() < all.len()).then_some(rest)
 }
 
