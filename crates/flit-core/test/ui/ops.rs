@@ -2610,6 +2610,22 @@ fn the_undo_bar_explains_a_newer_operation_in_the_way_and_leaves_with_its_entry(
 }
 
 #[test]
+fn an_operation_without_a_job_row_says_that_it_waits() {
+    let mut app = app_at(r"C:\x");
+    deliver(&mut app, &[("a.txt", false)]);
+    app.start_op(FileOp::Rename { item: p(r"C:\x\a.txt"), name: b"b.txt".to_vec() }, Origin::Fresh, Then::Select);
+    let [(id, op)] = ops(&mut app).try_into().unwrap();
+    let tab = app.tab().id;
+    let progress = |stage| crate::provider::OpProgress { stage, ..Default::default() };
+    app.on_provider_event(ProviderEvent::OpProgress { tab, id, progress: progress(crate::provider::Stage::Running) }, t0());
+    assert_eq!(app.tab().status_text(), None);
+    app.on_provider_event(ProviderEvent::OpProgress { tab, id, progress: progress(crate::provider::Stage::Queued) }, t0());
+    assert_eq!(app.tab().status_text(), Some("Waiting for another operation on this drive"));
+    done(&mut app, id, op, &[(r"C:\x\a.txt", r"C:\x\b.txt")]);
+    assert_eq!(app.tab().status_text(), None, "the message leaves with the wait");
+}
+
+#[test]
 fn the_undo_bar_belongs_to_its_tab_and_yields_to_status_errors() {
     let mut app = app_at(r"C:\x");
     deliver(&mut app, &[("a.txt", false)]);

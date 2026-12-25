@@ -765,6 +765,13 @@ impl App {
         }
     }
 
+    pub(super) fn op_waits(&mut self, id: OpId) {
+        let Some(tab) = self.ops.pending.iter().find(|p| p.id == id).map(|p| p.tab) else { return };
+        if let Some(t) = self.tabs.items.iter_mut().find(|t| t.id == tab) {
+            t.notice(S::UiJobWaitingDrive.t());
+        }
+    }
+
     pub(super) fn pending_op(&self, tab: TabId, id: OpId) -> bool {
         self.ops.pending.iter().any(|p| p.id == id && p.tab == tab)
     }
@@ -1509,6 +1516,9 @@ impl App {
         let Some(p) = pending else { return };
         let Some(report) = report else {
             if p.origin != Origin::Fresh {
+        if let Some(t) = k.map(|k| &mut self.tabs.items[k]) {
+            self.dirty |= t.status.take_if(|status| status.text == S::UiJobWaitingDrive.t()).is_some();
+        }
                 self.ops.journal.retry();
                 self.ops.undo_remaining.clear();
             }

@@ -574,6 +574,7 @@ impl App {
                 j.progress = progress;
                 j.sample(now);
             }
+            None if progress.stage == Stage::Queued => self.op_waits(id),
             None => self.form_progress(id, &progress),
         }
         self.dirty = true;
