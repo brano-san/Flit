@@ -58,15 +58,32 @@ impl App {
         }
         v.focus = Some(idx);
         v.anchor = Some(idx);
-        let gen = v.snap().gen;
+        let (gen, key, dir) = (v.snap().gen, v.listing().key(idx), t.view_loc.clone());
         t.status = None;
         let tab = t.id;
         self.reveal_focus(false);
         self.tab_mut().scroll_x = 0.0;
-        self.ops.rename = Some(Rename { tab, gen, idx, edit, scroll: 0.0, rect: Rect::default(), click: None, selecting: None, batch, confirmed: None, hint: None, volume });
+        self.ops.rename = Some(Rename { tab, dir, key, gen, idx, edit, scroll: 0.0, rect: Rect::default(), click: None, selecting: None, batch, confirmed: None, hint: None, volume });
         self.ops.slow = None;
         self.focus = Focus::List;
         self.dirty = true;
+    }
+
+    pub(super) fn follow_rename(&mut self) -> bool {
+        let Some(r) = &mut self.ops.rename else { return false };
+        let t = &self.tabs.items[self.tabs.cur];
+        let view = t.view.as_ref().filter(|_| t.id == r.tab && same_location(&t.view_loc, &r.dir));
+        let found = view.and_then(|v| {
+            if v.snap().gen != r.gen {
+                r.idx = v.locate(std::slice::from_ref(&r.key))[0]?;
+                r.gen = v.snap().gen;
+            }
+            Some(v.is_visible(r.idx))
+        });
+        if !found.unwrap_or_else(|| view.is_some_and(|v| !v.snap().done)) {
+            self.ops.rename = None;
+        }
+        found == Some(true)
     }
 
     pub fn is_renaming(&self) -> bool {
@@ -175,11 +192,14 @@ impl App {
     }
 
     pub(super) fn commit_rename(&mut self) -> bool {
+        if !self.follow_rename() {
+            return self.ops.rename.is_none();
+        }
         let Some(mut r) = self.ops.rename.take() else { return true };
         let windows = self.names_like_windows();
         let t = self.tab();
-        let Some(v) = t.view.as_ref().filter(|v| t.id == r.tab && v.snap().gen == r.gen) else { return true };
-        let (old, key) = (v.listing().name(r.idx).to_vec(), v.listing().key(r.idx));
+        let Some(v) = &t.view else { return true };
+        let old = v.listing().name(r.idx).to_vec();
         if let Some(volume) = r.volume.take() {
             let drive = FsPath::parse_bytes(&[old.as_slice(), b"\\"].concat());
             if let Some(drive) = drive.filter(|_| r.edit.text != volume) {
@@ -225,8 +245,7 @@ impl App {
         let (tab, before) = (self.tab().id, self.ops.next_id);
         self.start_op_on(provider, tab, FileOp::Rename { item, name: target.file_name().to_vec() }, Origin::Fresh, Then::Select);
         if self.ops.next_id != before {
-            let dir = self.tab().view_loc.clone();
-            self.ops.retry = Some(Retry { id: self.ops.next_id, tab, dir, old: key, text: r.edit.text });
+            self.ops.retry = Some(Retry { id: self.ops.next_id, tab, dir: r.dir, old: r.key, text: r.edit.text });
         }
         true
     }
@@ -321,6 +340,7 @@ impl App {
     }
 
     fn rename_step(&mut self, back: bool) {
+        self.follow_rename();
         let Some(idx) = self.ops.rename.as_ref().filter(|r| !r.batch).map(|r| r.idx) else {
             self.commit_rename();
             return;
@@ -375,7 +395,7 @@ impl App {
     pub(super) fn draw_rename<B: TextBackend>(&mut self, g: &mut Gfx<B>, th: &Theme) {
         let Some(row) = self.ops.rename.as_ref().and_then(|r| {
             let t = self.tab();
-            t.view.as_ref().filter(|_| t.id == r.tab).and_then(|v| v.row_of(r.idx))
+            t.view.as_ref().filter(|v| t.id == r.tab && v.snap().gen == r.gen).and_then(|v| v.row_of(r.idx))
         }) else {
             return;
         };

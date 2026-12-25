@@ -3230,6 +3230,61 @@ fn a_finished_operation_forgets_folder_sizes_on_the_way_to_every_changed_path_in
             }
         }
         assert_eq!(known(&app), [all.clone(), all.clone(), all.clone()]);
+fn deliver_part(app: &mut App, names: &[&str], done: bool) {
+    let t = app.tab();
+    let mut listing = Listing::default();
+    let mut keys = SortKeys::new(CaseMode::Insensitive);
+    for name in names {
+        let i = listing.push(name.as_bytes(), Meta { size: 1, ..Default::default() });
+        keys.push(listing.name(i));
+    }
+    let mut order = Vec::new();
+    sort::sort(&listing, &keys, ViewSpec::default(), &mut order);
+    let snap = DirSnapshot { gen: t.gen, path: t.location().path().clone(), listing, keys, order, view: ViewSpec::default(), done, error: None, elapsed: Duration::ZERO };
+    t.slot.publish(Arc::new(snap));
+    app.poll();
+}
+
+fn tab_rename_on_a_share() -> App {
+    let mut app = app_at(r"\\server\share");
+    deliver(&mut app, &TRIO);
+    select(&mut app, &["a.txt"]);
+    key(&mut app, Key::F(2), NO);
+    typed(&mut app, "q");
+    key(&mut app, Key::Tab, NO);
+    let (id, op) = ops(&mut app).remove(0);
+    typed(&mut app, "typed");
+    let gen = app.tab().gen;
+    done(&mut app, id, op, &[(r"\\server\share\a.txt", r"\\server\share\q.txt")]);
+    assert_ne!(app.tab().gen, gen, "an unwatched folder is read again");
+    app
+}
+
+#[test]
+fn a_reload_keeps_the_open_editor_on_its_file() {
+    let mut app = tab_rename_on_a_share();
+    draw(&mut app);
+    deliver_part(&mut app, &["q.txt"], false);
+    draw(&mut app);
+    assert_eq!(app.rename_text(), Some("typed.txt"), "the rest of the folder is still on its way");
+    key(&mut app, Key::Enter, NO);
+    assert!(app.is_renaming() && ops(&mut app).is_empty());
+    deliver_part(&mut app, &["q.txt", "c.txt", "b.txt"], true);
+    key(&mut app, Key::Enter, NO);
+    let [(_, op)] = ops(&mut app).try_into().unwrap();
+    assert_eq!(op, FileOp::Rename { item: p(r"\\server\share\b.txt"), name: b"typed.txt".to_vec() });
+    assert!(!app.is_renaming());
+}
+
+#[test]
+fn a_reload_without_the_edited_file_closes_its_editor() {
+    let mut app = tab_rename_on_a_share();
+    deliver_part(&mut app, &["q.txt", "c.txt"], true);
+    draw(&mut app);
+    assert!(!app.is_renaming());
+    assert!(ops(&mut app).is_empty());
+}
+
         app.select_tab(0);
         let tab = app.tab().id;
         app.start_op_with_ctl(ProviderId::Local, tab, source(copy), Origin::Fresh, Then::Nothing, OpCtl::default());

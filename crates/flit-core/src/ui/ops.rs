@@ -201,6 +201,8 @@ struct Reveal {
 
 struct Rename {
     tab: TabId,
+    dir: Location,
+    key: EntryKey,
     gen: u64,
     idx: u32,
     edit: LineEdit,
@@ -1655,13 +1657,7 @@ impl App {
     }
 
     pub(super) fn ops_frame(&mut self, now: Instant) {
-        if let Some(r) = &self.ops.rename {
-            let t = self.tab();
-            let alive = t.id == r.tab && t.view.as_ref().is_some_and(|v| v.snap().gen == r.gen && v.is_visible(r.idx));
-            if !alive {
-                self.ops.rename = None;
-            }
-        }
+        self.follow_rename();
         self.ops.reveal.retain(|r| r.until > now);
         let cur = self.tab().id;
         let Some(k) = self.ops.reveal.iter().position(|r| r.tab == cur) else { return };
