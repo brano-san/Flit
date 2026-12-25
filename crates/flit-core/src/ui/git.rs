@@ -174,14 +174,24 @@ impl App {
         self.dirty = true;
     }
 
+    pub(super) fn git_changed(&mut self, k: usize, settle: bool) {
+        let t = &mut self.tabs.items[k];
+        if t.git.as_ref().is_none_or(|g| g.root.is_none()) {
+            return;
+        }
+        if k == self.tabs.cur {
+            self.git_refresh(k, settle);
+        } else {
+            t.git_stale = true;
+        }
+    }
+
     pub(super) fn git_refresh(&mut self, k: usize, changed: bool) {
         if !self.prefs.git_integration {
             return;
         }
-        let t = &self.tabs.items[k];
-        if changed && t.git.as_ref().is_none_or(|g| g.root.is_none()) {
-            return;
-        }
+        let t = &mut self.tabs.items[k];
+        t.git_stale = false;
         let Some(dir) = git_dir(t.location()) else { return };
         let commits = t.columns.git & COMMIT_COLUMNS != 0 || t.view_spec.sort.field == crate::sort::SortField::GitHash;
         self.effects.push(Effect::Git(GitRequest::Status { tab: t.id, gen: t.gen, dir, commits, changed }));
@@ -282,13 +292,13 @@ impl App {
                 if self.tab().id == tab {
                     self.open_git_auth(&op, dir, &error, github);
                 }
-                self.each_pane(|a, k| a.git_refresh(k, true));
+                self.each_pane(|a, k| a.git_changed(k, false));
             }
             GitEvent::Progress { id, progress, .. } => self.git_job_progress(id, progress),
             GitEvent::IndexLockRemoved { id, error, .. } => {
                 self.git_index_lock_removed(id, error.as_deref());
                 if error.is_none() {
-                    self.each_pane(|a, k| a.git_refresh(k, true));
+                    self.each_pane(|a, k| a.git_changed(k, false));
                 }
             }
             GitEvent::TrackedDone { tab, id, op, result } => {
@@ -313,7 +323,7 @@ impl App {
                         if self.tab().id == tab {
                             self.status(S::GitOpCancelled.t());
                         }
-                        self.each_pane(|a, k| a.git_refresh(k, true));
+                        self.each_pane(|a, k| a.git_changed(k, false));
                     }
                 }
             }
@@ -327,7 +337,7 @@ impl App {
                     (None, None) if here => self.status(done_text(&op)),
                     _ => {}
                 }
-                self.each_pane(|a, k| a.git_refresh(k, true));
+                self.each_pane(|a, k| a.git_changed(k, false));
                 if op == GitOp::Init {
                     self.git_refresh(self.tabs.cur, false);
                 }

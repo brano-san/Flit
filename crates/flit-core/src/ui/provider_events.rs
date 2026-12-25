@@ -110,7 +110,7 @@ impl App {
                         }
                     }
                     self.tabs.items[k].pending_diffs.extend(changes);
-                    self.git_refresh(k, true);
+                    self.git_changed(k, true);
                     if self.tabs.items[k].pending_diffs.len() > MAX_PENDING_DIFFS {
                         return self.on_provider_event(ProviderEvent::Rescan { tab, gen }, now);
                     }

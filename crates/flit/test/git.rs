@@ -939,3 +939,94 @@ fn the_last_commits_are_complete_when_an_old_blob_was_never_fetched() {
     assert_eq!(commits[&b"new.txt"[..]].message, "third");
     assert_eq!(commits[&b"kept.txt"[..]].message, "second");
 }
+
+#[test]
+fn the_last_commits_wait_only_for_names_that_have_a_commit() {
+    if !have_git() {
+        return;
+    }
+    let t = temp("log names");
+    let r = &t.0;
+    sh(r, &["init", "-q"]);
+    fs::create_dir_all(r.join("src")).unwrap();
+    fs::write(r.join("src/a.txt"), "a").unwrap();
+    fs::write(r.join(".gitignore"), "target\n").unwrap();
+    sh(r, &["add", "."]);
+    sh(r, &["commit", "-qm", "first"]);
+    fs::create_dir_all(r.join("target/debug")).unwrap();
+    fs::write(r.join("target/debug/x.o"), "x").unwrap();
+    fs::write(r.join("new.txt"), "n").unwrap();
+    let mut names = committed_names(r);
+    names.sort();
+    assert_eq!(names, [&b".gitignore"[..], b"src"]);
+    assert_eq!(committed_names(&r.join("src")), [b"a.txt"]);
+    assert_eq!(last_commits(r).len(), 2);
+    assert!(committed_names(&r.join("target/debug")).is_empty());
+    assert!(last_commits(&r.join("target/debug")).is_empty());
+}
+
+struct Stream(Receiver<Vec<u8>>);
+
+impl Read for Stream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let Ok(bytes) = self.0.recv() else { return Ok(0) };
+        buf[..bytes.len()].copy_from_slice(&bytes);
+        Ok(bytes.len())
+    }
+}
+
+#[test]
+fn a_silent_git_log_ends_with_its_budget() {
+    let want = [b"never".to_vec()];
+    let (_silent, rx) = unbounded();
+    let started = Instant::now();
+    assert!(read_log(Stream(rx), &want, Duration::from_millis(50)).is_empty());
+    assert!(started.elapsed() < LOG_BUDGET);
+    let (stuck, rx) = unbounded();
+    stuck.send(b"\0".to_vec()).unwrap();
+    let started = Instant::now();
+    read_log(Stream(rx), &want, LOG_PATIENCE);
+    assert!((LOG_BUDGET..LOG_PATIENCE).contains(&started.elapsed()), "{:?}", started.elapsed());
+}
+
+fn status_request(tab: TabId, gen: u64, changed: bool) -> GitRequest {
+    GitRequest::Status { tab, gen, dir: FsPath::parse("/tmp").or_else(|| FsPath::parse("C:/tmp")).unwrap(), commits: false, changed }
+}
+
+fn taken(queue: &mut Queue, now: Instant) -> Vec<(TabId, u64)> {
+    std::iter::from_fn(|| queue.take(now)).map(|job| if let GitRequest::Status { tab, gen, .. } = job { (tab, gen) } else { panic!("{job:?}") }).collect()
+}
+
+#[test]
+fn changes_under_a_slow_repository_leave_git_a_rest() {
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    let mut queue = Queue::default();
+    queue.push(status_request(1, 1, true), at(0));
+    queue.push(status_request(1, 2, true), at(100));
+    assert_eq!(taken(&mut queue, at(149)), []);
+    assert_eq!(queue.next_due(), Some(at(150)), "newer changes do not postpone the status");
+    assert_eq!(taken(&mut queue, at(150)), [(1, 2)]);
+    queue.finished(1, at(150), at(1150));
+    queue.push(status_request(1, 3, true), at(1200));
+    queue.push(status_request(2, 1, true), at(1200));
+    assert_eq!(taken(&mut queue, at(1350)), [(2, 1)], "another tab does not wait for this one");
+    assert_eq!(taken(&mut queue, at(5149)), []);
+    assert_eq!(taken(&mut queue, at(5150)), [(1, 3)]);
+    queue.finished(1, at(5150), at(65_150));
+    queue.push(status_request(1, 4, true), at(65_150));
+    assert_eq!(queue.next_due(), Some(at(75_150)), "the rest has an upper bound");
+}
+
+#[test]
+fn an_opened_folder_never_waits_for_the_rest_of_its_tab() {
+    let start = Instant::now();
+    let mut queue = Queue::default();
+    queue.finished(1, start, start + Duration::from_secs(2));
+    let now = start + Duration::from_secs(2);
+    queue.push(status_request(1, 1, true), now);
+    queue.push(status_request(1, 2, false), now);
+    queue.push(status_request(1, 3, true), now);
+    assert_eq!(taken(&mut queue, now), [(1, 3)]);
+    assert_eq!(queue.next_due(), None);
+}

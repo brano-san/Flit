@@ -734,6 +734,29 @@ fn changes_refresh_only_repositories() {
 }
 
 #[test]
+fn a_background_tab_reads_its_status_once_when_it_is_selected() {
+    let (mut app, _) = app_in(r"C:\x", &["a.txt"]);
+    let (tab, gen) = (app.tab().id, app.tab().gen);
+    let ev = repo(&app);
+    app.on_git(ev);
+    app.run_action("tab.duplicate", Instant::now());
+    assert_ne!(app.tab().id, tab);
+    app.drain_effects().for_each(drop);
+    let asked = |app: &mut App| git_requests(&app.drain_effects().collect::<Vec<_>>()).iter().filter(|r| matches!(r, GitRequest::Status { tab: t, .. } if *t == tab)).count();
+    for _ in 0..3 {
+        app.on_provider_event(ProviderEvent::Changes { tab, gen, changes: Vec::new() }, Instant::now());
+    }
+    app.on_git(GitEvent::Done { tab, op: GitOp::Fetch, error: None, url: None });
+    assert_eq!(asked(&mut app), 0, "nobody sees this tab");
+    app.select_tab(0);
+    assert_eq!(app.tab().id, tab);
+    assert_eq!(asked(&mut app), 1);
+    app.select_tab(1);
+    app.select_tab(0);
+    assert_eq!(asked(&mut app), 0, "nothing has changed since");
+}
+
+#[test]
 fn branch_menu_lists_branches_and_switches() {
     let (mut app, _) = app_in(r"C:\x", &["a.txt"]);
     let ev = repo(&app);
