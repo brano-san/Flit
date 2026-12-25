@@ -1349,6 +1349,7 @@ impl<H: WindowHandler<LinuxWindows>> Loop<H> {
         if !RELEASE_FILES.swap(false, Ordering::AcqRel) || crate::shell::holds_files() {
             return;
         }
+        self.verify.take_if(|(_, what)| matches!(what, Unverified::Files(..)));
         if let Some(wl) = self.wl.as_mut() {
             wl.release_files();
         }
