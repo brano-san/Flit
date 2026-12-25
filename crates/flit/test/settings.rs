@@ -12,7 +12,7 @@ fn shutdown_drains_pending_background_state_and_settings_writes() {
     let mut settings = Settings { values: Vec::new(), unknown: Map::new(), replies, read_only: false, jobs: Some(jobs), thread: Some(worker) };
     let location = flit_core::Location::parse("/tmp").unwrap();
     let saved = crate::state::Saved::new(flit_core::ui::Persisted { path: location, ..Default::default() }, None);
-    settings.send(Job::SaveState(state.clone(), Box::new(saved)));
+    settings.send(Job::SaveState(store(&state), Box::new(saved)));
     settings.send(Job::Write("{\"after-close\":true}".into()));
     settings.finish();
     assert!(std::fs::metadata(state).unwrap().len() > 0);
@@ -27,6 +27,11 @@ impl Drop for Temp {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+fn store(path: &Path) -> Arc<Mutex<crate::state::Store>> {
+    let loaded = crate::state::Saved::new(flit_core::ui::Persisted::default(), None);
+    Arc::new(Mutex::new(crate::state::Store::new(path.to_owned(), &loaded)))
 }
 
 fn temp(tag: &str) -> Temp {
@@ -352,8 +357,8 @@ fn window_state_is_on_disk_after_a_flush_and_only_the_newest_is_written() {
         let location = flit_core::Location::parse(path).unwrap();
         Box::new(crate::state::Saved::new(flit_core::ui::Persisted::default(), None).with_nav(flit_core::ui::NavState { pinned: vec![location], ..Default::default() }))
     };
-    jobs.send(Job::SaveState(skipped.clone(), saved("/first"))).unwrap();
-    jobs.send(Job::SaveState(state.clone(), saved("/second"))).unwrap();
+    jobs.send(Job::SaveState(store(&skipped), saved("/first"))).unwrap();
+    jobs.send(Job::SaveState(store(&state), saved("/second"))).unwrap();
     let worker = std::thread::spawn(move || work::<crate::P>(None, None, None, String::new(), pending, reply, Arc::new(|| {})));
     let mut settings = Settings { values: Vec::new(), unknown: Map::new(), replies, read_only: false, jobs: Some(jobs), thread: Some(worker) };
     settings.flush(Duration::from_secs(20));

@@ -107,7 +107,7 @@ struct Handler<P: Platform> {
     queued_opens: Vec<Open>,
     workers: Workers,
     saved: Saved,
-    state_path: Option<std::path::PathBuf>,
+    state: Option<Arc<Mutex<state::Store>>>,
     command_usage: Arc<Mutex<flit_core::ui::CommandUsage>>,
     metrics: Option<Metrics>,
     graphics: Devices<P>,
@@ -243,8 +243,8 @@ impl<P: Platform> Handler<P> {
 
     fn save_state(&self) {
         let kept = self.picker_result.is_none() && self.background_startup.is_none() && flit_core::i18n::lang() != flit_core::i18n::Lang::Pseudo;
-        if let Some(path) = self.state_path.as_ref().filter(|_| kept) {
-            self.settings.send(Job::SaveState(path.clone(), Box::new(self.saved.clone())));
+        if let Some(state) = self.state.as_ref().filter(|_| kept) {
+            self.settings.send(Job::SaveState(state.clone(), Box::new(self.saved.clone())));
         }
     }
 

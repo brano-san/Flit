@@ -24,6 +24,15 @@ pub fn read(path: &Path) -> Loaded<Vec<u8>> {
     }
 }
 
+pub fn lock(path: &Path) -> io::Result<std::fs::File> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let lock = std::fs::File::options().create(true).truncate(false).read(true).write(true).open(path.with_extension("lock"))?;
+    lock.lock()?;
+    Ok(lock)
+}
+
 pub fn preserve(path: &Path, first: &Path) -> io::Result<PathBuf> {
     preserve_with(path, first, |from, to| std::fs::hard_link(from, to))
 }

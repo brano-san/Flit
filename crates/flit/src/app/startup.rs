@@ -175,6 +175,7 @@ pub fn run<P: Platform>(open: Open, instance: Option<P::Instance>, metrics: Opti
         (None, flit_core::ui::settings::Doc { broken: true, problems: vec![e.to_string()], ..Default::default() })
     });
     apply_preferences(&mut saved, &doc);
+    let state = state_path.map(|path| Arc::new(Mutex::new(state::Store::new(path, &saved))));
     let (events_tx, events) = unbounded();
     let (recovery_events, recovery_wake) = (events_tx.clone(), wake.clone());
     flit_platform::pending::set_recovery_reporter(move |error| {
@@ -245,7 +246,7 @@ pub fn run<P: Platform>(open: Open, instance: Option<P::Instance>, metrics: Opti
         workers,
         command_usage: Arc::new(Mutex::new(saved.tools.commands.clone().sanitized())),
         saved,
-        state_path,
+        state,
         metrics: metrics.map(|m| Metrics::new(m, started, P::refresh_period())),
         places: PlacesWorker::new::<P>(wake.clone(), P::cache_dir().map(|d| d.join(PLACES_FILE))),
         quick: crate::quick_sync::QuickSyncWorker::new::<P>(integrate, wake.clone()),
