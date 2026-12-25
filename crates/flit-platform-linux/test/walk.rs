@@ -73,7 +73,8 @@ fn mount_roots_and_foreign_inodes_cannot_replace_local_parents() {
     let t = Temp::new("foreign-index");
     t.file("a", 1);
     let mut children = Vec::new();
-    let batch = read_dir(&Job { dir: t.path().to_owned(), id: 5, modified: 0 }, u64::MAX, &mut children, &[]);
+    let id = std::fs::metadata(t.path()).unwrap().ino();
+    let batch = read_dir(&Job { dir: t.path().to_owned(), id, modified: 0 }, u64::MAX, &mut children, &[]);
     assert!(batch.items.is_empty() && children.is_empty());
     assert!(WalkIndex::with_roots(Vec::new()).snapshot_key("/").starts_with("walk-v2:"));
 }
@@ -454,5 +455,82 @@ fn entries_moved_out_of_a_deleted_folder_stay_in_the_index() {
     std::fs::rename(t.path().join("a/sub/dir"), t.path().join("b/dir")).unwrap();
     std::fs::remove_dir(t.path().join("a/sub")).unwrap();
     reread(&t, &mut tree, &mut v, &["a", "b"]);
+    assert_eq!(paths(&v), on_disk(&t));
+}
+
+#[test]
+fn a_link_that_replaces_a_folder_does_not_take_the_files_of_its_target() {
+    let t = Temp::new("link-replaces");
+    for name in ["a/nvim/init.lua", "a/nvim/lua/x.lua", "b/nvim/init.lua", "b/nvim/lua/x.lua"] {
+        put(&t, name, 1);
+    }
+    for dir in ["", "a", "a/nvim", "a/nvim/lua", "b", "b/nvim", "b/nvim/lua"] {
+        std::fs::File::open(t.path().join(dir)).unwrap().set_modified(std::time::UNIX_EPOCH).unwrap();
+    }
+    let mut w = WalkIndex::with_roots(vec![("v".into(), t.path().to_path_buf(), "ext4".into())]);
+    let mut v = VolumeIndex::new("v", t.path().as_os_str().as_bytes(), b'/');
+    let cp = w.scan("v", &mut v).unwrap();
+    v.commit();
+    std::fs::remove_dir_all(t.path().join("a/nvim")).unwrap();
+    symlink(t.path().join("b/nvim"), t.path().join("a/nvim")).unwrap();
+    w.changes("v", cp, &mut v).unwrap();
+    v.commit();
+    let root = t.path().to_string_lossy();
+    let expect: Vec<String> = ["a", "a/nvim", "b", "b/nvim", "b/nvim/init.lua", "b/nvim/lua", "b/nvim/lua/x.lua"].iter().map(|p| format!("{root}/{p}")).collect();
+    assert_eq!(paths(&v), expect);
+}
+
+#[test]
+fn a_folder_whose_number_changed_in_place_is_still_read() {
+    let t = Temp::new("renumbered");
+    put(&t, "d/file", 1);
+    let dir = t.path().join("d");
+    let dev = node_at(open_dir(&dir).unwrap().as_fd(), c".", false).unwrap().dev;
+    let batch = read_dir(&Job { dir, id: 1, modified: 0 }, dev, &mut Vec::new(), &[]);
+    assert_eq!(batch.names, b"file");
+}
+
+#[test]
+fn removing_one_hard_link_keeps_the_other_in_the_index() {
+    for removed in ["a/f", "b/g"] {
+        let t = Temp::new("hard-links");
+        put(&t, "a/f", 1);
+        std::fs::create_dir(t.path().join("b")).unwrap();
+        std::fs::hard_link(t.path().join("a/f"), t.path().join("b/g")).unwrap();
+        let (mut tree, mut v) = walked(&t);
+        std::fs::remove_file(t.path().join(removed)).unwrap();
+        reread(&t, &mut tree, &mut v, &[&removed[..1]]);
+        assert_eq!(paths(&v), on_disk(&t), "{removed}");
+        std::fs::remove_file(t.path().join(if removed == "a/f" { "b/g" } else { "a/f" })).unwrap();
+        reread(&t, &mut tree, &mut v, &[if removed == "a/f" { "b" } else { "a" }]);
+        assert_eq!(paths(&v), on_disk(&t), "{removed}");
+    }
+}
+
+#[test]
+fn the_old_folder_of_a_moved_entry_can_be_read_after_the_new_one() {
+    let t = Temp::new("late-old-folder");
+    for name in ["a/file", "a/dir/sub/deep", "b/z"] {
+        put(&t, name, 1);
+    }
+    let (mut tree, mut v) = walked(&t);
+    std::fs::rename(t.path().join("a/file"), t.path().join("b/file")).unwrap();
+    std::fs::rename(t.path().join("a/dir"), t.path().join("b/dir")).unwrap();
+    reread(&t, &mut tree, &mut v, &["b"]);
+    reread(&t, &mut tree, &mut v, &["a"]);
+    assert_eq!(paths(&v), on_disk(&t));
+    assert_eq!(tree.dirs.len(), 5);
+}
+
+#[test]
+fn a_file_removed_from_both_folders_leaves_the_index_when_only_one_is_reported() {
+    let t = Temp::new("stale-links");
+    put(&t, "a/f", 1);
+    put(&t, "b/kept", 1);
+    std::fs::hard_link(t.path().join("a/f"), t.path().join("b/g")).unwrap();
+    let (mut tree, mut v) = walked(&t);
+    std::fs::remove_file(t.path().join("a/f")).unwrap();
+    std::fs::remove_file(t.path().join("b/g")).unwrap();
+    reread(&t, &mut tree, &mut v, &["a"]);
     assert_eq!(paths(&v), on_disk(&t));
 }
