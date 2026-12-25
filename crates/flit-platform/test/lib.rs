@@ -33,6 +33,23 @@ fn a_frame_without_native_hit_testing_provides_no_tab_drop_target() {
     assert_eq!(Frame.window_at(20.0, 12.0), None);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_chain_of_links_leads_to_its_last_file_even_when_that_file_is_missing() {
+    use std::os::unix::fs::symlink;
+    let dir = std::env::temp_dir().join(format!("flit-link-target-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    symlink("sub/second", dir.join("first")).unwrap();
+    symlink("../missing", dir.join("sub/second")).unwrap();
+    symlink("round", dir.join("round")).unwrap();
+    let found = [link_target(&dir.join("first")).unwrap(), link_target(&dir.join("plain")).unwrap()];
+    let endless = link_target(&dir.join("round"));
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(found, [dir.join("sub/../missing"), dir.join("plain")]);
+    assert!(endless.is_err());
+}
+
 struct Held(Arc<AtomicUsize>);
 
 impl Drop for Held {

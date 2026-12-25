@@ -329,6 +329,17 @@ pub fn std_path(p: &FsPath) -> std::path::PathBuf {
     std::path::PathBuf::from(std::ffi::OsStr::from_bytes(p.as_bytes()))
 }
 
+const MAX_LINKS: usize = 40;
+
+pub fn link_target(path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+    let mut target = path.to_path_buf();
+    for _ in 0..=MAX_LINKS {
+        let Ok(link) = std::fs::read_link(&target) else { return Ok(target) };
+        target = target.with_file_name(link);
+    }
+    Err(std::io::Error::other("too many levels of symbolic links"))
+}
+
 pub trait Watcher: Sized + Send + 'static {
     fn new(events: Sender<ProviderEvent>, wake: Wake) -> Result<Self, PlatformError>;
     fn watch(&mut self, tab: TabId, gen: u64, dir: Option<&FsPath>);

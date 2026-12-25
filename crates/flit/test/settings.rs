@@ -383,6 +383,8 @@ fn a_linked_settings_file_stays_a_link_and_its_target_gets_the_text() {
     assert_eq!(std::fs::read(&target).unwrap(), b"{\"a\": 1}");
     assert_eq!(std::fs::read_dir(&dotfiles).unwrap().count() + std::fs::read_dir(&config).unwrap().count(), 2, "no temporary file is left");
     std::fs::remove_file(&target).unwrap();
+    std::fs::remove_dir(&dotfiles).unwrap();
     write_atomic(&link, b"{}").unwrap();
-    assert!(!link.is_symlink(), "a link that leads nowhere is replaced");
+    assert!(link.is_symlink(), "a link to a missing file stays a link too");
+    assert_eq!(std::fs::read(&target).unwrap(), b"{}");
 }
