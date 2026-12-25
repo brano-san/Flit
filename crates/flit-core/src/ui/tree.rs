@@ -574,6 +574,9 @@ impl App {
 
     pub(super) fn toggle_subfolders(&mut self) {
         if !self.tab().lists_subfolders() {
+            if self.current_location().path().is_file_system() {
+                self.open_folder_search();
+            }
             return;
         }
         let on = !self.tab().deep();

@@ -1023,6 +1023,9 @@ fn folders_served_by_an_agent_search_in_the_window_and_load_branches_one_by_one(
     search_subfolders(&mut app);
     assert!(app.search_active());
     app.close_search();
+    app.run_action("subfolders.toggle", Instant::now());
+    assert!(app.search_active(), "the shortcut searches below the folder too");
+    app.close_search();
     app.set_layout(LayoutMode::Tree);
     resort(&mut app);
     app.drain_effects().for_each(drop);
