@@ -35,7 +35,7 @@ connecting = "Verbindung zum Index wird hergestellt"
 service = "Indexdienst"
 fallback = "Lokaler Index (flit-indexd nicht verfügbar)"
 local = "Lokaler Index"
-off = "Die Indizierung ist unter Einstellungen › Erweitert deaktiviert. Strg+Umschalt+F durchsucht den geöffneten Ordner."
+off = "Die Indizierung ist unter Einstellungen › {page} deaktiviert. Strg+Umschalt+F durchsucht den geöffneten Ordner."
 
 [index]
 default = "Index"

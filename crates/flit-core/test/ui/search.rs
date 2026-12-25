@@ -559,6 +559,33 @@ fn status_tracks_the_backend_and_numbers_are_grouped() {
     assert_eq!(thousands(1234567), "1,234,567");
 }
 
+struct Spoken(std::rc::Rc<std::cell::RefCell<Vec<String>>>);
+
+impl crate::text::TextBackend for Spoken {
+    fn shape(&mut self, text: &str, s: crate::text::FontStyle, out: &mut crate::text::ShapedText) {
+        self.0.borrow_mut().push(text.to_owned());
+        Mono.shape(text, s, out)
+    }
+    fn rasterize(&mut self, key: crate::text::GlyphKey, out: &mut crate::text::GlyphBitmap) -> bool {
+        Mono.rasterize(key, out)
+    }
+    fn metrics(&mut self, s: crate::text::FontStyle) -> crate::text::FontMetrics {
+        Mono.metrics(s)
+    }
+}
+
+#[test]
+fn the_status_of_a_disabled_index_names_the_page_that_turns_it_on() {
+    let mut app = app();
+    app.open_search();
+    app.on_search_event(SearchEvent::Status { backend: SearchBackend::Off, volumes: Vec::new(), note: None }, t0());
+    let page = crate::ui::SETTINGS.iter().find(|s| s.id == "advanced.indexing").unwrap().page;
+    let spoken = std::rc::Rc::default();
+    app.frame(&mut Gfx::new(Spoken(std::rc::Rc::clone(&spoken)), 2048), t0());
+    let wanted = format!("Settings › {};", page.title());
+    assert!(spoken.borrow().iter().any(|t| t.contains(&wanted)), "{wanted} in {:?}", spoken.borrow());
+}
+
 fn scope_of(app: &mut App) -> Option<SearchScope> {
     requests(app).into_iter().rev().find_map(|r| if let SearchRequest::Query { scope, .. } = r { Some(scope) } else { None })
 }
