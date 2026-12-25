@@ -1,4 +1,4 @@
-use crate::fs::{cstring, host, names, node_at, open_at, open_dir, open_dir_at, Node};
+use crate::fs::{cstring, device_numbers, host, names, node_at, open_at, open_dir, open_dir_at, Node};
 use crate::mounts::Mount;
 use crate::trash::Trash;
 use flit_core::i18n::{Lang, S};
@@ -452,7 +452,7 @@ fn batch_top(p: &FsPath, last: &mut LastParent) -> io::Result<Top> {
 }
 
 fn file_system(mounts: &[Mount], dev: u64) -> Option<String> {
-    mounts.iter().rev().find(|m| m.dev == ((dev >> 32) as u32, dev as u32)).map(|m| m.fstype.clone())
+    mounts.iter().rev().find(|m| m.dev == device_numbers(dev)).map(|m| m.fstype.clone())
 }
 
 fn deletable_instead(item: &FsPath, e: &io::Error) -> bool {
@@ -1545,7 +1545,8 @@ impl<'a> Engine<'a> {
     }
 
     fn delete_at(&mut self, dir: BorrowedFd<'_>, name: &CStr, path: &FsPath, node: &Node, inventory: Option<&flit_platform::pending::Inventory>) -> bool {
-        if inventory.is_some_and(|list| !list.contains(path, libc::makedev((node.dev >> 32) as u32, node.dev as u32), node.ino)) {
+        let (major, minor) = device_numbers(node.dev);
+        if inventory.is_some_and(|list| !list.contains(path, libc::makedev(major, minor), node.ino)) {
             self.fail(path, &errno(libc::EBUSY));
             return false;
         }

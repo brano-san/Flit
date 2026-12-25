@@ -1,4 +1,4 @@
-use crate::fs::{dents, filetime, node_at, open_dir, stat_path, DENTS_BUFFER};
+use crate::fs::{dents, device_numbers, filetime, node_at, open_dir, stat_path, DENTS_BUFFER};
 use crate::inotify::Notify;
 use crate::mounts::{self, Mount};
 use flit_core::attr;
@@ -225,7 +225,7 @@ fn walk_with<S: IndexSink>(root: &Path, sink: &mut S, tree: &mut Tree, throttle:
     let first = Job { dir: root.to_path_buf(), id: top.ino, modified: top.meta(b".").modified };
     let remote = mounts::read_remote_points();
     let list = |job: &Job, subdirs: &mut Vec<Job>| read_dir(job, top.dev, subdirs, &remote);
-    let throttle = throttle.unwrap_or_else(|| Throttle::new(media(Path::new(SYS_BLOCK), top.dev), DENTS_BUFFER));
+    let throttle = throttle.unwrap_or_else(|| Throttle::new(media(Path::new(SYS_BLOCK), device_numbers(top.dev)), DENTS_BUFFER));
     flit_platform::walk::walk(first, throttle, list, |batch, done, total| {
         let mut start = 0;
         for &(id, end, size, modified, attrs) in &batch.items {
@@ -239,8 +239,8 @@ fn walk_with<S: IndexSink>(root: &Path, sink: &mut S, tree: &mut Tree, throttle:
     Ok(top.ino)
 }
 
-pub(crate) fn media(sys_block: &Path, dev: u64) -> Media {
-    let block = sys_block.join(format!("{}:{}", libc::major(dev), libc::minor(dev)));
+pub(crate) fn media(sys_block: &Path, (major, minor): (u32, u32)) -> Media {
+    let block = sys_block.join(format!("{major}:{minor}"));
     block_media(&block, 0)
 }
 

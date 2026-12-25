@@ -151,14 +151,16 @@ fn media_comes_from_the_rotational_flag_of_the_whole_disk() {
     symlink("../devices/sda/sda1", sys.join("8:1")).unwrap();
     symlink("../devices/sda", sys.join("8:0")).unwrap();
     symlink("../devices/nvme0n1", sys.join("259:0")).unwrap();
-    assert_eq!(media(&sys, libc::makedev(8, 1)), Media::Spinning);
-    assert_eq!(media(&sys, libc::makedev(8, 0)), Media::Spinning);
-    assert_eq!(media(&sys, libc::makedev(259, 0)), Media::Solid);
-    assert_eq!(media(&sys, libc::makedev(0, 42)), Media::Unknown);
+    assert_eq!(media(&sys, (8, 1)), Media::Spinning);
+    assert_eq!(media(&sys, (8, 0)), Media::Spinning);
+    let disk = crate::fs::Node { dev: 8 << 32 | 1, ..Default::default() };
+    assert_eq!(media(&sys, device_numbers(disk.dev)), Media::Spinning);
+    assert_eq!(media(&sys, (259, 0)), Media::Solid);
+    assert_eq!(media(&sys, (0, 42)), Media::Unknown);
     std::fs::create_dir_all(t.path().join("devices/dm-0/slaves")).unwrap();
     symlink("../../sda/sda1", t.path().join("devices/dm-0/slaves/sda1")).unwrap();
     symlink("../devices/dm-0", sys.join("253:0")).unwrap();
-    assert_eq!(media(&sys, libc::makedev(253, 0)), Media::Spinning);
+    assert_eq!(media(&sys, (253, 0)), Media::Spinning);
 }
 
 #[test]
