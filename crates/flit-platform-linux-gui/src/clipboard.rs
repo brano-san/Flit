@@ -6,6 +6,7 @@ use x11rb::connection::{Connection, RequestConnection};
 use std::ops::Range;
 use x11rb::protocol::xproto::{Atom, AtomEnum, ChangeWindowAttributesAux, ConnectionExt, CreateWindowAux, EventMask, Property, PropMode, SelectionNotifyEvent, SelectionRequestEvent, Window, WindowClass, SELECTION_NOTIFY_EVENT};
 use x11rb::protocol::Event;
+use x11rb::wrapper::ConnectionExt as _;
 use x11rb::xcb_ffi::XCBConnection;
 use x11rb::{CURRENT_TIME, NONE};
 
@@ -259,11 +260,11 @@ pub fn watch_x11_text(selection: &str, changed: impl Fn(bool) + Send + 'static) 
     Ok(())
 }
 
-pub fn own_x11(payload: Payload) -> R<()> {
+pub fn own_x11(payload: Payload) -> R<Window> {
     own_selection("CLIPBOARD", payload)
 }
 
-pub fn own_selection(selection: &str, payload: Payload) -> R<()> {
+pub fn own_selection(selection: &str, payload: Payload) -> R<Window> {
     let (conn, screen) = XCBConnection::connect(None)?;
     let root = conn.setup().roots[screen].root;
     let names: Vec<&str> = payload.iter().map(|(t, _)| t.as_str()).chain(X11_TEXT).chain([selection, "TARGETS", "INCR"]).collect();
@@ -280,6 +281,22 @@ pub fn own_selection(selection: &str, payload: Payload) -> R<()> {
     }
     let owner = Owner { conn, clipboard, targets, incr, types, payload, transfers: Vec::new() };
     std::thread::Builder::new().name("flit-clipboard".into()).spawn(move || owner.serve())?;
+    Ok(window)
+}
+
+pub fn disown_x11(owner: Window) -> R<()> {
+    disown_selection("CLIPBOARD", owner)
+}
+
+pub fn disown_selection(selection: &str, owner: Window) -> R<()> {
+    let (conn, _) = XCBConnection::connect(None)?;
+    let selection = conn.intern_atom(false, selection.as_bytes())?.reply()?.atom;
+    conn.grab_server()?;
+    if conn.get_selection_owner(selection)?.reply()?.owner == owner {
+        conn.set_selection_owner(NONE, selection, CURRENT_TIME)?;
+    }
+    conn.ungrab_server()?;
+    conn.sync()?;
     Ok(())
 }
 

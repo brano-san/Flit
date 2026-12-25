@@ -162,6 +162,23 @@ fn pdf_pages_are_loaded_at_their_own_crop_and_rotation() {
     assert!(shell.pdf_page(&req, 2, None).is_none());
 }
 
+static CLIPBOARD_USERS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[test]
+fn files_copied_while_a_cut_is_still_being_moved_stay_on_the_clipboard() {
+    let _one_at_a_time = CLIPBOARD_USERS.lock().unwrap_or_else(|e| e.into_inner());
+    let file = |name: &str| [FsPath::parse(name).unwrap()];
+    let mut sh = LinuxShell;
+    remember_files(&file("/tmp/moved"), true);
+    let _ = sh.clipboard_files();
+    let copied = remember_files(&file("/tmp/copied meanwhile"), false);
+    sh.clear_clipboard();
+    assert_eq!(*OWN_FILES.lock().unwrap(), Some((copied, false)));
+    let _ = sh.clipboard_files();
+    sh.clear_clipboard();
+    assert!(!holds_files());
+}
+
 #[test]
 fn file_lists_round_trip_through_uri_lists_and_gnome_cut_markers() {
     let paths = vec![FsPath::parse_exact(b"/tmp/a b/\xD0\xBC%.txt").unwrap(), FsPath::parse_exact(b"/x\xFF").unwrap()];
@@ -171,6 +188,7 @@ fn file_lists_round_trip_through_uri_lists_and_gnome_cut_markers() {
     assert_eq!(parse_file_list(b"# comment\nfile://localhost/x%FF\nhttp://e/x\n"), (vec![paths[1].clone()], false));
     assert_eq!(parse_file_list(b"cut\nfile:///x%FF"), (vec![paths[1].clone()], true));
     assert_eq!(parse_file_list(b"copy\nfile:///x%FF\n"), (vec![paths[1].clone()], false));
+    let _one_at_a_time = CLIPBOARD_USERS.lock().unwrap_or_else(|e| e.into_inner());
     remember_files(&paths, true);
     let mut sh = LinuxShell;
     if clipboard_bytes("text/uri-list").is_none() {

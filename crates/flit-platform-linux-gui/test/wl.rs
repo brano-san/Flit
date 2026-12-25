@@ -73,3 +73,20 @@ fn a_long_file_list_reaches_a_slow_reader_that_opened_a_non_blocking_pipe() {
     sender.join().unwrap().unwrap();
     assert!(got == expected, "{} of {} bytes arrived", got.len(), expected.len());
 }
+
+#[test]
+fn moved_files_leave_the_clipboard_and_a_copied_picture_stays() {
+    let Some(own) = test_compositor() else { return skip("no FLIT_TEST_WAYLAND_DISPLAY with a private compositor") };
+    let mut wl = Wl::connect(own.backend().display_ptr().cast()).expect("the shared display answers");
+    let seat = wl.state.seats.first().expect("the test compositor has a seat").0.clone();
+    let files = Arc::new(crate::clipboard::payload(&[flit_core::FsPath::parse("/tmp/x").unwrap()], true));
+    let picture = Arc::new(vec![(crate::clipboard::PNG.to_owned(), vec![1])]);
+    for (serial, payload, left) in [(1, files, 0), (2, picture, 1)] {
+        wl.state.input = Some((seat.clone(), serial));
+        assert!(wl.set_selection(payload));
+        assert_eq!(wl.state.sources.len(), 1);
+        wl.release_files();
+        assert_eq!(wl.state.sources.len(), left);
+        assert!(wl.queue.roundtrip(&mut wl.state).is_ok());
+    }
+}

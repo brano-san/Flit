@@ -944,11 +944,16 @@ impl FileOps for LinuxShell {
 
     fn clipboard_files(&mut self) -> Result<(Vec<FsPath>, bool), PlatformError> {
         let own = OWN_FILES.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        READ_FILES.lock().unwrap_or_else(|e| e.into_inner()).clone_from(&own);
         clipboard_files_from(own, crate::window::clipboard_types())
     }
 
     fn clear_clipboard(&mut self) {
-        OWN_FILES.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let mut own = OWN_FILES.lock().unwrap_or_else(|e| e.into_inner());
+        if own.is_some() && *own == *READ_FILES.lock().unwrap_or_else(|e| e.into_inner()) {
+            own.take();
+            crate::window::release_files();
+        }
     }
 
     fn clipboard_data(&mut self, dest: &FsPath) -> Option<FileOp> {
@@ -1082,6 +1087,11 @@ fn place_icon_name(path: &FsPath) -> &'static str {
 }
 
 static OWN_FILES: std::sync::Mutex<Option<(String, bool)>> = std::sync::Mutex::new(None);
+static READ_FILES: std::sync::Mutex<Option<(String, bool)>> = std::sync::Mutex::new(None);
+
+pub(crate) fn holds_files() -> bool {
+    OWN_FILES.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+}
 
 pub fn uri_list(paths: &[FsPath]) -> String {
     paths.iter().map(|p| crate::uri::file_uri(p.as_bytes()) + "\r\n").collect()

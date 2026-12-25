@@ -136,3 +136,22 @@ fn large_clipboard_data_goes_in_chunks_and_ends_with_an_empty_one() {
     assert!(needs_incr(1000, 900), "anything above the request limit is too");
     assert!(!needs_incr(1000, 16 << 20), "small data still goes in one piece");
 }
+
+#[test]
+fn a_released_x11_clipboard_is_empty_but_another_owner_keeps_it() {
+    if std::env::var_os("DISPLAY").is_none() {
+        return skip("no X server");
+    }
+    let (conn, _) = XCBConnection::connect(None).unwrap();
+    let name = format!("FLIT_TEST_RELEASE_{}", std::process::id());
+    let selection = intern(&conn, &[&name]).unwrap()[0];
+    let owner = || conn.get_selection_owner(selection).unwrap().reply().unwrap().owner;
+    let first = own_selection(&name, payload(&[p("/tmp/a")], true)).unwrap();
+    assert_eq!(owner(), first);
+    disown_selection(&name, first).unwrap();
+    assert_eq!(owner(), NONE);
+    let second = own_selection(&name, payload(&[p("/tmp/b")], true)).unwrap();
+    let other = own_selection(&name, vec![(PNG.to_owned(), vec![1])]).unwrap();
+    disown_selection(&name, second).unwrap();
+    assert_eq!(owner(), other);
+}

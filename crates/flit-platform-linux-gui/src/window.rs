@@ -77,6 +77,7 @@ static A11Y_REFRESH: AtomicBool = AtomicBool::new(false);
 static DEVICES_CHANGED: AtomicBool = AtomicBool::new(false);
 static QUEUED: Mutex<Vec<(WindowId, Event)>> = Mutex::new(Vec::new());
 static ENCODED_IMAGE: Mutex<Option<Vec<u8>>> = Mutex::new(None);
+static RELEASE_FILES: AtomicBool = AtomicBool::new(false);
 static READS: Mutex<Vec<crossbeam_channel::Sender<Option<crate::clipboard::Payload>>>> = Mutex::new(Vec::new());
 static STARTUP: Mutex<Option<String>> = Mutex::new(None);
 static PREFETCHED: Mutex<Option<(Vec<FsPath>, OpenWith)>> = Mutex::new(None);
@@ -114,6 +115,11 @@ pub(crate) fn clipboard_types() -> Option<crate::clipboard::Payload> {
     READS.lock().unwrap_or_else(|e| e.into_inner()).push(tx);
     wake_loop();
     rx.recv_timeout(READ_WAIT).ok().flatten()
+}
+
+pub(crate) fn release_files() {
+    RELEASE_FILES.store(true, Ordering::Release);
+    wake_loop();
 }
 
 pub(crate) fn startup_token(token: String) {
@@ -1040,6 +1046,7 @@ impl WindowSystem for LinuxWindows {
             incoming: None,
             wl: None,
             verify: None,
+            x11_files: None,
             reading: None,
             pastes: HashMap::new(),
             clip_text: None,
@@ -1092,6 +1099,7 @@ struct Loop<H> {
     incoming: Option<Incoming>,
     wl: Option<crate::wl::Wl>,
     verify: Option<(Instant, Unverified)>,
+    x11_files: Option<u32>,
     reading: Option<Reading>,
     pastes: HashMap<AsyncRequestSerial, (WindowId, Option<PrimaryPaste>)>,
     clip_text: Option<bool>,
@@ -1326,7 +1334,10 @@ impl<H: WindowHandler<LinuxWindows>> Loop<H> {
             }
         } else {
             match crate::clipboard::own_x11(payload) {
-                Ok(()) => return,
+                Ok(owner) => {
+                    self.x11_files = Some(owner);
+                    return;
+                }
                 Err(e) => tracing::debug!("cannot own the X11 clipboard ({e}), offering files through winit"),
             }
         }
@@ -1334,6 +1345,18 @@ impl<H: WindowHandler<LinuxWindows>> Loop<H> {
     }
 
     fn copy_image(&mut self, el: &dyn ActiveEventLoop, image: Bitmap) {
+    fn release_files(&mut self) {
+        if !RELEASE_FILES.swap(false, Ordering::AcqRel) || crate::shell::holds_files() {
+            return;
+        }
+        if let Some(wl) = self.wl.as_mut() {
+            wl.release_files();
+        }
+        if let Some(Err(e)) = self.x11_files.take().map(crate::clipboard::disown_x11) {
+            tracing::debug!("cannot release the X11 clipboard: {e}");
+        }
+    }
+
         let wayland = el.is_wayland();
         background("flit-copy", move || {
             let Some(png) = crate::clipboard::png(&image) else { return };
@@ -1342,7 +1365,7 @@ impl<H: WindowHandler<LinuxWindows>> Loop<H> {
                 return wake_loop();
             }
             match crate::clipboard::own_x11(vec![(crate::clipboard::PNG.to_owned(), png.clone())]) {
-                Ok(()) => {}
+                Ok(_) => {}
                 Err(e) => {
                     tracing::debug!("cannot own the X11 clipboard ({e}), asking a helper program");
                     copy_image_through_helper(png);
@@ -1768,6 +1791,7 @@ impl<H: WindowHandler<LinuxWindows>> ApplicationHandler for Loop<H> {
         self.pending.store(false, Ordering::Release);
         self.offer_encoded_image();
         for node in &self.nodes {
+        self.release_files();
             self.handler.woken(&node.window);
         }
         if THEME_CHANGED.swap(false, Ordering::AcqRel) {

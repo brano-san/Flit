@@ -102,6 +102,12 @@ impl Wl {
         delivered
     }
 
+    pub fn release_files(&mut self) {
+        let files = |source: &mut WlDataSource| source.data::<Payload>().is_some_and(|payload| payload.iter().any(|(mime, _)| mime == crate::clipboard::GNOME));
+        self.state.sources.extract_if(.., files).for_each(|source| source.destroy());
+        let _ = self.conn.flush();
+    }
+
     pub fn attach_chooser(&self, surface: *mut c_void, handle: String) {
         let Some(importer) = &self.importer else { return };
         let Ok(id) = (unsafe { ObjectId::from_ptr(WlSurface::interface(), surface.cast()) }) else { return };
