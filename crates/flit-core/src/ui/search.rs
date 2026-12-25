@@ -4,7 +4,7 @@ mod results_view;
 use super::edit::{EditAction, Grab, LineEdit};
 use super::sidebar::folder_icon;
 use super::tooltip::TipText;
-use super::{centered, icon_key, App, Effect, Hit, IconRequest, G_BACK, G_CHEVRON, G_FILE, G_FOLDER, G_SORT_DOWN, G_SORT_UP, ICON};
+use super::{centered, icon_key, App, Effect, Focus, Hit, IconRequest, G_BACK, G_CHEVRON, G_FILE, G_FOLDER, G_SORT_DOWN, G_SORT_UP, ICON};
 use crate::fmt as format;
 use crate::hash::FxHashMap;
 use crate::i18n::{self, P, S};
@@ -29,6 +29,7 @@ pub const MAX_HISTORY: usize = 32;
 const KEEP_ROWS: usize = 4096;
 const KEEP_AROUND: u64 = 2048;
 const MAX_RECENT: usize = 8;
+pub(super) const MAX_SUBFOLDER_ITEMS: usize = 200_000;
 const G_SEARCH: &str = "\u{E721}";
 const G_HISTORY: &str = "\u{E81C}";
 const G_FACETS: &str = "\u{E71C}";
@@ -432,7 +433,25 @@ impl App {
 
     pub fn open_search(&mut self) {
         let lib = self.library_within();
+        self.search.home = self.folder_search_within();
         self.open_scoped(lib);
+    }
+
+    pub(super) fn subfolders_searchable(&self) -> bool {
+        matches!(self.folder_search_within(), Some(Within::Folder(l)) if !l.is_root() && crate::archive::split(l.path()).is_none())
+    }
+
+    pub(super) fn subfolders_overflow(&self, k: usize) -> bool {
+        let t = &self.tabs.items[k];
+        k == self.tabs.cur && self.tabs.panels.here == self.tabs.panels.active && self.focus == Focus::Filter && t.deep_search.is_some() && t.loading.is_some() && t.stats.entries > MAX_SUBFOLDER_ITEMS
+    }
+
+    pub(super) fn continue_in_search_window(&mut self) {
+        let text = self.tab().filter.as_ref().map_or(String::new(), |f| f.text().to_owned());
+        let within = self.folder_search_within();
+        self.close_filter();
+        self.search_for_in(&text, within);
+        self.search.edit.move_to(text.len(), false);
     }
 
     pub fn open_folder_search(&mut self) {

@@ -371,9 +371,12 @@ fn unavailable_commands_keep_their_keys_but_do_nothing() {
 fn search_filter_and_address_follow_section_9() {
     let mut app = crate::ui::harness::app(&["a.txt", "b.txt"]);
     press(&mut app, ctrl_shift(Key::Char('F')));
-    assert!(app.search_active(), "Ctrl+Shift+F opens the search in subfolders");
+    assert!(!app.search_active(), "Ctrl+Shift+F filters below instead of opening the search window");
+    assert_eq!(app.focus, crate::ui::Focus::Filter);
+    assert!(app.tab().subfolders);
     press(&mut app, key(Key::Escape));
-    assert!(!app.search_active());
+    assert!(!app.tab().subfolders, "Escape returns to the folder itself");
+    app.focus = crate::ui::Focus::List;
     for c in [key(Key::F(3)), ctrl(Key::Char('F')), ctrl(Key::Char('E'))] {
         press(&mut app, c);
         assert_eq!(app.focus, crate::ui::Focus::Filter, "{}", chord_text(&c));

@@ -2,11 +2,90 @@ use crate::listing::{attr, Listing};
 use crate::name;
 use crate::query_attrs::{self, Clock};
 use rayon::prelude::*;
+use regex::bytes::{Regex, RegexBuilder};
 
 const PARALLEL_FROM: usize = 1 << 15;
 const NAMES_PER_THREAD: usize = 1 << 14;
 pub(crate) const ATTRIBUTE_KEYS: &[&str] = &["ext", "kind", "size", "modified", "created", "hidden", "tag"];
-pub(crate) const KIND_VALUES: &[&str] = &["file", "folder", "image", "audio", "video", "text", "code", "other"];
+const SEARCH_KEYS: &[&str] = &["dm", "dc", "da", "accessed", "path", "regex", "file", "folder", "attrib"];
+const REGEX_SIZE_LIMIT: usize = 1 << 22;
+pub const KIND_VALUES: &[&str] = &["file", "folder", "image", "audio", "video", "text", "code", "other"];
+
+pub fn is_kind(kind: &str, dir: bool, name: &[u8], ext: &[u8]) -> bool {
+    use crate::preview::Kind;
+    match kind {
+        "file" => !dir,
+        "folder" => dir,
+        kind if !dir => {
+            let picture = crate::preview::is_picture(ext);
+            let found = match crate::preview::kind_of(name) {
+                Kind::Image => "image",
+                Kind::Audio => "audio",
+                Kind::Video => "video",
+                Kind::Text | Kind::Markdown | Kind::Rtf => "text",
+                Kind::Code(_) => "code",
+                _ if picture => "image",
+                _ => "other",
+            };
+            kind == found || kind == "image" && picture
+        }
+        _ => false,
+    }
+}
+
+pub fn kind_value(value: &str) -> Option<&'static str> {
+    KIND_VALUES.iter().copied().find(|k| k.eq_ignore_ascii_case(value))
+}
+
+#[derive(Clone, Debug)]
+struct Expression(Regex);
+
+impl PartialEq for Expression {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.as_str() == other.0.as_str()
+    }
+}
+
+impl Expression {
+    fn new(text: &str) -> Option<Self> {
+        RegexBuilder::new(text).case_insensitive(true).size_limit(REGEX_SIZE_LIMIT).build().ok().map(Self)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct TextPattern {
+    needle: String,
+    glob: bool,
+}
+
+impl TextPattern {
+    fn new(text: &str) -> Self {
+        Self { needle: text.to_lowercase(), glob: text.contains(['*', '?']) }
+    }
+
+    fn matches(&self, text: &[u8]) -> bool {
+        let text = name::display(text).to_lowercase();
+        if self.glob {
+            glob(self.needle.as_bytes(), text.as_bytes())
+        } else {
+            text.contains(&self.needle)
+        }
+    }
+}
+
+fn slashed(text: &str) -> String {
+    text.replace('\\', "/")
+}
+
+fn relative_path(listing: &Listing, i: u32) -> Vec<u8> {
+    let mut path = listing.folder(i).to_vec();
+    if !path.is_empty() {
+        path.push(b'/');
+    }
+    path.extend_from_slice(listing.name(i));
+    path.iter_mut().filter(|b| **b == b'\\').for_each(|b| *b = b'/');
+    path
+}
 
 #[derive(Clone, Debug, PartialEq)]
 struct NamePattern {
@@ -55,39 +134,59 @@ enum Attribute {
     Size(u64, u64),
     Modified(i64, i64),
     Created(i64, i64),
+    Accessed(i64, i64),
     Hidden(bool),
     Tag(u32),
+    Attributes(u32),
+    Path(TextPattern),
+    PathExpression(Expression),
+    NameExpression(Expression),
+    Entry(bool, TextPattern),
+}
+
+fn after_key<'a>(value: &'a str, key: &str) -> Option<&'a str> {
+    value.get(..key.len()).filter(|head| head.eq_ignore_ascii_case(key)).map(|_| value[key.len()..].trim_matches('"'))
 }
 
 impl Attribute {
     fn parse(key: &str, value: &str, clock: Clock, tags: &[crate::tags::Tag]) -> Option<Self> {
         Some(match key {
             "ext" => Self::Ext(query_attrs::extensions(value)?),
-            "kind" => Self::Kind(KIND_VALUES.iter().copied().find(|k| k.eq_ignore_ascii_case(value))?),
+            "kind" => Self::Kind(kind_value(value)?),
             "size" => {
                 let (lo, hi) = query_attrs::size_range(value)?;
                 Self::Size(lo, hi)
             }
-            "modified" => {
+            "modified" | "dm" => {
                 let (lo, hi) = query_attrs::date_range(value, clock)?;
                 Self::Modified(lo, hi)
             }
-            "created" => {
+            "created" | "dc" => {
                 let (lo, hi) = query_attrs::date_range(value, clock)?;
                 Self::Created(lo, hi)
             }
-            "hidden" => Self::Hidden(match value.to_ascii_lowercase().as_str() {
-                "true" | "yes" | "1" => true,
-                "false" | "no" | "0" => false,
-                _ => return None,
-            }),
+            "accessed" | "da" => {
+                let (lo, hi) = query_attrs::date_range(value, clock)?;
+                Self::Accessed(lo, hi)
+            }
+            "hidden" => Self::Hidden(query_attrs::flag(value)?),
+            "attrib" => Self::Attributes(query_attrs::attribute_mask(value).ok()?),
+            "path" => match after_key(value, "regex:") {
+                Some(text) => Self::PathExpression(Expression::new(text)?),
+                None => Self::Path(TextPattern::new(&slashed(value))),
+            },
+            "regex" => match after_key(value, "path:") {
+                Some(text) => Self::PathExpression(Expression::new(text)?),
+                None => Self::NameExpression(Expression::new(value)?),
+            },
+            "file" => Self::Entry(false, TextPattern::new(value)),
+            "folder" => Self::Entry(true, TextPattern::new(value)),
             "tag" => Self::Tag(1u32 << crate::tags::find(tags, value)?),
             _ => return None,
         })
     }
 
     fn matches(&self, listing: &Listing, i: u32) -> bool {
-        use crate::preview::Kind;
         let e = &listing.entries[i as usize];
         match self {
             Self::Ext(exts) => {
@@ -102,27 +201,16 @@ impl Attribute {
                     exts.iter().any(|p| p.as_slice() == lower.as_bytes())
                 }
             }
-            Self::Kind(k) => match *k {
-                "file" => !e.is_dir(),
-                "folder" => e.is_dir(),
-                k if !e.is_dir() => {
-                    let picture = crate::preview::is_picture(listing.ext(i));
-                    let kind = match crate::preview::kind_of(listing.name(i)) {
-                        Kind::Image => "image",
-                        Kind::Audio => "audio",
-                        Kind::Video => "video",
-                        Kind::Text | Kind::Markdown | Kind::Rtf => "text",
-                        Kind::Code(_) => "code",
-                        _ if picture => "image",
-                        _ => "other",
-                    };
-                    k == kind || k == "image" && picture
-                }
-                _ => false,
-            },
+            Self::Kind(k) => is_kind(k, e.is_dir(), listing.name(i), listing.ext(i)),
             Self::Size(lo, hi) => !e.is_dir() && (*lo..*hi).contains(&e.size),
             Self::Modified(lo, hi) => e.modified > 0 && (*lo..*hi).contains(&e.modified),
             Self::Created(lo, hi) => e.created > 0 && (*lo..*hi).contains(&e.created),
+            Self::Accessed(lo, hi) => e.accessed > 0 && (*lo..*hi).contains(&e.accessed),
+            Self::Attributes(mask) => e.attrs & mask == *mask,
+            Self::Path(pattern) => pattern.matches(&relative_path(listing, i)),
+            Self::PathExpression(pattern) => pattern.0.is_match(&relative_path(listing, i)),
+            Self::NameExpression(pattern) => pattern.0.is_match(listing.name(i)),
+            Self::Entry(dir, pattern) => e.is_dir() == *dir && pattern.matches(listing.name(i)),
             Self::Hidden(hidden) => (e.attrs & attr::HIDDEN != 0) == *hidden,
             Self::Tag(mask) => e.tags & mask != 0,
         }
@@ -176,7 +264,7 @@ impl NameFilter {
         for range in token_ranges(text) {
             let token = &text[range.clone()];
             let keyval = token.trim_start_matches('!').split_once(':');
-            let Some((key, value)) = keyval.filter(|(k, _)| ATTRIBUTE_KEYS.iter().any(|a| a.eq_ignore_ascii_case(k))) else { continue };
+            let Some((key, value)) = keyval.filter(|(k, _)| ATTRIBUTE_KEYS.iter().chain(SEARCH_KEYS).any(|a| a.eq_ignore_ascii_case(k))) else { continue };
             patterns.push_str(&text[end..range.start]);
             end = range.end;
             match Attribute::parse(&key.to_ascii_lowercase(), value.trim_matches('"'), clock, tags) {

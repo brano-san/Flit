@@ -136,8 +136,41 @@ fn the_bar_is_two_pieces_with_the_list_between_and_the_filter_piece_widens_on_fo
     app.on_event(&Event::MouseDown { x: f.x + 30.0, y: f.y + 4.0, button: MouseButton::Left, clicks: 1 }, Instant::now());
     app.on_event(&Event::MouseUp { x: f.x + 30.0, y: f.y + 4.0, button: MouseButton::Left }, Instant::now());
     harness::frame(&mut app);
-    assert!(app.layout.bar_pieces[0].right() > left.right(), "focus widens the filter piece");
-    assert!(app.nav.filter.close.w > 0.0, "and shows its close button");
+    assert_eq!((app.nav.filter.field, app.layout.bar_pieces[0]), (f, left), "focus keeps the size of the filter");
+    assert!(app.nav.filter.close.w > 0.0, "focus shows the close button");
+}
+
+#[test]
+fn the_filter_grows_only_for_text_that_does_not_fit_and_stops_at_a_limit() {
+    let mut app = at_width(1400, false);
+    let idle = app.nav.filter.field.w;
+    let mut widths = Vec::new();
+    let mut typed = |app: &mut App, text: &str| {
+        app.open_filter();
+        app.filter_insert(text);
+        harness::frame(app);
+        let r = app.nav.filter;
+        assert_eq!(r.close.right() + 2.0, r.field.right());
+        assert_eq!(r.inner.right() + 4.0, r.close.x);
+        assert!(r.field.right() < bar(app, BottomHit::Subfolders).unwrap().x);
+        widths.push(r.field.w);
+        app.tab().filter.as_ref().unwrap().scroll
+    };
+    assert_eq!(typed(&mut app, "short"), 0.0);
+    assert_eq!(typed(&mut app, &"w".repeat(35)), 0.0, "text that fits is shown whole");
+    assert!(typed(&mut app, &"w".repeat(400)) > 0.0, "longer text scrolls inside the field");
+    assert_eq!(typed(&mut app, &"w".repeat(35)), 0.0, "shorter text comes back whole");
+    assert_eq!(typed(&mut app, "short"), 0.0);
+    assert_eq!((widths[0], widths[4]), (idle, idle));
+    assert!(widths[1] > idle && widths[1] < widths[2], "{widths:?}");
+    assert_eq!(widths[1], widths[3]);
+    assert_eq!(widths[2], 480.0);
+    let mut narrow = at_width(700, false);
+    narrow.open_filter();
+    narrow.filter_insert(&"w".repeat(400));
+    harness::frame(&mut narrow);
+    assert!(narrow.nav.filter.field.w <= narrow.layout.status.w / 2.0);
+    assert!(narrow.layout.bar_pieces[0].right() <= narrow.layout.bar_pieces[1].x);
 }
 
 #[test]
@@ -222,6 +255,12 @@ fn the_filter_field_has_no_fill_of_its_own_and_reads_as_one_field_with_its_piece
     let t = app.look.palette.base;
     let filled = g.dl.instances.iter().any(|i| i.color == t.input_bg.0 && (i.rect[0] - f.x).abs() < 1.0 && (i.rect[2] - f.w).abs() < 1.0);
     assert!(!filled, "the field is drawn as an outline on the bar piece, without a second colour");
+    app.open_filter();
+    let mut g = crate::text::Gfx::new(crate::text::tests::Mono, 1024);
+    app.frame(&mut g, Instant::now());
+    let own = |color: crate::render::Color| g.dl.instances.iter().filter(|i| i.color == color.0 && (i.rect[0] - f.x).abs() < 1.0 && (i.rect[2] - f.w).abs() < 1.0).count();
+    assert_eq!(own(t.input_bg), 0, "typing adds no fill either");
+    assert!(own(t.input_border) > 0, "typing draws only an outline");
 }
 
 #[test]
@@ -310,8 +349,12 @@ fn undo_after_a_delete_stays_on_a_narrow_bar() {
 fn bottom_bar_items_never_cover_each_other() {
     for sidebar in [false, true] {
         for width in (if sidebar { 480 } else { 300 }..=900).step_by(20) {
-            for message in [None, Some("The folder cannot be opened right now")] {
+            for (message, typed) in [(None, false), (None, true), (Some("The folder cannot be opened right now"), false), (Some("The folder cannot be opened right now"), true)] {
                 let mut app = at_width(width, sidebar);
+                if typed {
+                    app.open_filter();
+                    app.filter_insert(&"w".repeat(200));
+                }
                 if let Some(m) = message {
                     app.status_error(m);
                 }

@@ -572,17 +572,44 @@ impl App {
 
     pub(super) fn toggle_subfolders(&mut self) {
         let on = !self.tab().subfolders;
-        let reload = on && !self.tab().deep_loaded();
-        self.change_view(|t| {
-            t.subfolders = on;
-            t.view_spec.deep = on;
-        });
-        if reload {
-            let k = self.tabs.cur;
-            let focused = self.tab().view.as_ref().and_then(|v| Some(v.listing().key(v.focus?)));
-            self.load_tab_restored(k, focused, None, std::time::Instant::now());
+        self.tab_mut().deep_search = None;
+        self.change_view(|t| t.subfolders = on);
+        self.show_subfolders();
+    }
+
+    pub(super) fn search_subfolders(&mut self) {
+        if !self.subfolders_searchable() {
+            return self.open_folder_search();
+        }
+        if !self.tab().subfolders {
+            self.tab_mut().deep_search = Some(self.current_location().clone());
+            self.apply_view(|t| t.subfolders = true);
+            self.show_subfolders();
+        }
+        self.open_filter();
+    }
+
+    pub(super) fn leave_subfolder_search(&mut self) {
+        if self.tab_mut().deep_search.take().is_none() {
+            return;
+        }
+        self.apply_view(|t| t.subfolders = false);
+        if self.tab().loading.is_some() {
+            self.reload_focused();
         }
         self.shape_view();
+    }
+
+    fn show_subfolders(&mut self) {
+        if self.tab().subfolders && !self.tab().deep_loaded() {
+            self.reload_focused();
+        }
+        self.shape_view();
+    }
+
+    fn reload_focused(&mut self) {
+        let focused = self.tab().view.as_ref().and_then(|v| Some(v.listing().key(v.focus?)));
+        self.load_tab_restored(self.tabs.cur, focused, None, std::time::Instant::now());
     }
 
     pub(super) fn toggle_kind(&mut self, dirs: bool) {

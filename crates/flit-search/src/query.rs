@@ -32,6 +32,7 @@ pub enum Filter {
     Tag(String),
     Any(Vec<Query>),
     Directory(bool),
+    Kind(&'static str),
     Created(i64, i64),
     Accessed(i64, i64),
     Attributes(u32),
@@ -120,6 +121,7 @@ impl Query {
                     Filter::Tag(name) => has_tag(name),
                     Filter::Any(queries) => queries.iter().any(|q| q.matches_with(e, facts, has_tag, has_metadata)),
                     Filter::Directory(dir) => e.dir == *dir,
+                    Filter::Kind(kind) => flit_core::filter::is_kind(kind, e.dir, e.name, plain_ext(e.name)),
                     Filter::Created(lo, hi) => facts.created > 0 && (*lo..*hi).contains(&facts.created),
                     Filter::Accessed(lo, hi) => facts.accessed > 0 && (*lo..*hi).contains(&facts.accessed),
                     Filter::Attributes(mask) => facts.attrs & mask == *mask,
@@ -162,9 +164,9 @@ pub struct Plain<'a> {
     pub dir: bool,
 }
 
-fn plain_ext(lower_name: &[u8]) -> &[u8] {
-    match memchr::memrchr(b'.', lower_name) {
-        Some(p) if p + 1 < lower_name.len() => &lower_name[p + 1..],
+pub(crate) fn plain_ext(name: &[u8]) -> &[u8] {
+    match memchr::memrchr(b'.', name) {
+        Some(p) if p + 1 < name.len() => &name[p + 1..],
         _ => &[],
     }
 }
@@ -201,6 +203,15 @@ fn strip_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
 
 const OWN_PROPERTIES: &[&str] = &["path", "regex", "ext", "size", "dm", "tag", "file", "folder", "dc", "da", "attrib", "empty", "child-count", "depth"];
 
+fn shared_property(name: &str, value: &str) -> bool {
+    match name.to_ascii_lowercase().as_str() {
+        "modified" | "created" | "accessed" => query_attrs::date_range(value, Clock::system(0)).is_some(),
+        "hidden" => query_attrs::flag(value).is_some(),
+        "kind" => flit_core::filter::kind_value(value).is_some(),
+        _ => false,
+    }
+}
+
 pub fn shell_query(text: &str, windows: bool) -> Option<String> {
     let text = text.trim();
     if let Some(rest) = text.strip_prefix('$') {
@@ -212,7 +223,7 @@ pub fn shell_query(text: &str, windows: bool) -> Option<String> {
     let foreign = |tok: &str| {
         let tok = tok.trim_start_matches(['!', '-']);
         let Some((name, value)) = tok.split_once(':') else { return false };
-        name.len() > 1 && !value.is_empty() && name.bytes().all(|b| b.is_ascii_alphabetic() || b == b'.') && !OWN_PROPERTIES.iter().any(|p| p.eq_ignore_ascii_case(name))
+        name.len() > 1 && !value.is_empty() && name.bytes().all(|b| b.is_ascii_alphabetic() || b == b'.') && !OWN_PROPERTIES.iter().any(|p| p.eq_ignore_ascii_case(name)) && !shared_property(name, value)
     };
     tokens(text).iter().any(|(tok, literal)| !literal && foreign(tok)).then(|| text.to_owned())
 }
@@ -492,33 +503,32 @@ fn term(tok: &str, literal: bool, clock: Clock) -> Result<Option<Term>, String> 
             } else if let Some(v) = strip_ci(s, "size:") {
                 let (lo, hi) = query_attrs::size_range(v).ok_or_else(|| format!("invalid size: {v}"))?;
                 Some(Filter::Size(lo, hi))
-            } else if let Some(v) = strip_ci(s, "dm:") {
+            } else if let Some(v) = strip_ci(s, "dm:").or_else(|| strip_ci(s, "modified:")) {
                 let (lo, hi) = query_attrs::date_range(v, clock).ok_or_else(|| format!("invalid date: {v}"))?;
                 Some(Filter::Modified(lo, hi))
-            } else if let Some(v) = strip_ci(s, "dc:").or_else(|| strip_ci(s, "da:")) {
+            } else if let Some(v) = strip_ci(s, "dc:").or_else(|| strip_ci(s, "created:")) {
                 let (lo, hi) = query_attrs::date_range(v, clock).ok_or_else(|| format!("invalid date: {v}"))?;
-                Some(if strip_ci(s, "dc:").is_some() { Filter::Created(lo, hi) } else { Filter::Accessed(lo, hi) })
+                Some(Filter::Created(lo, hi))
+            } else if let Some(v) = strip_ci(s, "da:").or_else(|| strip_ci(s, "accessed:")) {
+                let (lo, hi) = query_attrs::date_range(v, clock).ok_or_else(|| format!("invalid date: {v}"))?;
+                Some(Filter::Accessed(lo, hi))
             } else if let Some(v) = strip_ci(s, "child-count:").or_else(|| strip_ci(s, "depth:")) {
                 let (lo, hi) = query_attrs::number_range(v).ok_or_else(|| format!("invalid count: {v}"))?;
                 Some(if strip_ci(s, "depth:").is_some() { Filter::Depth(lo, hi) } else { Filter::Children(lo, hi) })
             } else if let Some(v) = strip_ci(s, "empty:") {
-                match v.to_ascii_lowercase().as_str() {
-                    "true" | "yes" | "1" => Some(Filter::Children(0, 1)),
-                    "false" | "no" | "0" => Some(Filter::Children(1, u64::MAX)),
-                    _ => return Err(format!("invalid boolean: {v}")),
-                }
+                let empty = query_attrs::flag(v).ok_or_else(|| format!("invalid boolean: {v}"))?;
+                Some(if empty { Filter::Children(0, 1) } else { Filter::Children(1, u64::MAX) })
+            } else if let Some(v) = strip_ci(s, "hidden:") {
+                negate ^= !query_attrs::flag(v).ok_or_else(|| format!("invalid boolean: {v}"))?;
+                Some(Filter::Attributes(flit_core::attr::HIDDEN))
+            } else if let Some(v) = strip_ci(s, "kind:") {
+                Some(match flit_core::filter::kind_value(v).ok_or_else(|| format!("unknown kind: {v}"))? {
+                    "file" => Filter::Directory(false),
+                    "folder" => Filter::Directory(true),
+                    kind => Filter::Kind(kind),
+                })
             } else if let Some(v) = strip_ci(s, "attrib:") {
-                let mut mask = 0;
-                for name in v.split([';', ',']) {
-                    mask |= match name.to_ascii_lowercase().as_str() {
-                        "hidden" => flit_core::attr::HIDDEN,
-                        "system" => flit_core::attr::SYSTEM,
-                        "readonly" | "read-only" => flit_core::attr::READONLY,
-                        "link" => flit_core::attr::LINK,
-                        "folder" | "directory" => flit_core::attr::DIR,
-                        _ => return Err(format!("unknown attribute: {name}")),
-                    };
-                }
+                let mask = query_attrs::attribute_mask(v).map_err(|name| format!("unknown attribute: {name}"))?;
                 Some(Filter::Attributes(mask))
             } else if let Some((dir, rest)) = strip_ci(s, "file:").map(|s| (false, s)).or_else(|| strip_ci(s, "folder:").map(|s| (true, s))) {
                 let filter = Filter::Directory(dir);

@@ -50,7 +50,7 @@
 "nav.address" = "Abrir la ruta de la carpeta actual en la ventana GoTo."
 "view.columns.fit" = "Ajustar el ancho de todas las columnas a su contenido."
 "view.filter" = "Filtrar el contenido de la carpeta actual."
-"search.folder" = "Buscar en la carpeta actual y en todas sus subcarpetas."
+"search.folder" = "Filtra los archivos de la carpeta actual y de todas sus subcarpetas en el campo inferior. En la raíz de una unidad y en carpetas muy grandes se abre la ventana de búsqueda."
 "folder.refresh_stats" = "Actualizar el tamaño total y el número de elementos de las carpetas seleccionadas."
 "nav.refresh" = "Volver a cargar el contenido de la carpeta actual."
 "nav.back" = "Abrir la carpeta anterior del historial de navegación."

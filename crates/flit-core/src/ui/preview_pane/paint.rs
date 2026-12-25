@@ -312,7 +312,9 @@ impl App {
         let Some((label, count)) = filterable else { return };
         let focused = self.preview.filtering && self.focus == Focus::Preview;
         let typing = focused || self.preview.filter.as_ref().is_some_and(|f| !f.text().is_empty());
-        let rects = crate::ui::filter::FilterRects::place(r, right - r.x - self.s(12.0), typing, self.scale);
+        let room = right - r.x - self.s(12.0);
+        let mut rects = crate::ui::filter::FilterRects::place(r, room, typing, self.scale);
+        rects.grow(self.filter_text_w(g, self.preview.filter.as_ref(), focused), room, self.scale);
         let (fr, inner) = (rects.field, rects.inner);
         self.preview.r.filter = fr;
         let left_from = g.dl.instances.len();

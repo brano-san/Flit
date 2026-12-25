@@ -258,7 +258,7 @@ pub static ACTIONS: &[Action] = &[
     Action::new("nav.address", G::Folder, S::ActionsNavAddress, S::DescribeNavAddress, &[ctrl(c('L')), alt(c('D'))], |a, _| a.open_address()),
     Action::new("view.columns.fit", G::Folder, S::ActionsViewColumnsFit, S::DescribeViewColumnsFit, &[ctrl(Key::NumPlus)], |a, _| a.request_fit()),
     Action::new("view.filter", G::Folder, S::ActionsViewFilter, S::DescribeViewFilter, &[ctrl(c('F')), ctrl(c('E')), key(Key::F(3))], |a, _| a.open_focused_filter()).on_unix(&[ctrl(c('F')), key(Key::F(3))]),
-    Action::new("search.folder", G::Folder, S::ActionsSearchFolder, S::DescribeSearchFolder, &[ctrl_shift(c('F'))], |a, _| a.open_folder_search()),
+    Action::new("search.folder", G::Folder, S::ActionsSearchFolder, S::DescribeSearchFolder, &[ctrl_shift(c('F'))], |a, _| a.search_subfolders()),
     Action::new("folder.refresh_stats", G::Folder, S::ActionsFolderRefreshStats, S::DescribeFolderRefreshStats, &[alt(c('R'))], |a, _| a.refresh_dir_sizes()),
     Action::new("nav.refresh", G::Folder, S::ActionsNavRefresh, S::DescribeNavRefresh, &[ctrl(c('R')), key(Key::F(5))], |a, now| a.refresh(now)),
     Action::new("nav.back", G::Folder, S::ActionsNavBack, S::DescribeNavBack, &[alt(Key::Left), key(Key::Backspace)], |a, now| a.go_history(false, now)).also(&["MouseX1"]),

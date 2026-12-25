@@ -11,7 +11,7 @@ use crate::theme::Theme;
 pub(super) struct Field {
     pub edit: LineEdit,
     pub secret: bool,
-    scroll: f32,
+    pub(super) scroll: f32,
     click: Option<(f32, Grab)>,
     held: Option<Grab>,
 }
@@ -187,6 +187,7 @@ pub(super) fn draw_line<B: TextBackend>(g: &mut Gfx<B>, t: &Theme, inner: Rect, 
     } else if caret_x < *scroll {
         *scroll = caret_x;
     }
+    *scroll = scroll.min((g.caret_x(text, font, text.len()) - inner.w).max(0.0));
     let x0 = inner.x - *scroll;
     if look.focused && !selection.is_empty() {
         let a = g.caret_x(text, font, selection.start);

@@ -1,3 +1,5 @@
+use crate::listing::attr;
+
 pub const MAX_EXTS: usize = 64;
 pub const TICKS_PER_SEC: i64 = 10_000_000;
 pub const UNIX_EPOCH_SECS: i64 = 11_644_473_600;
@@ -41,6 +43,28 @@ pub fn date_range(value: &str, clock: Clock) -> Option<(i64, i64)> {
 pub fn number_range(value: &str) -> Option<(u64, u64)> {
     let (lo, hi) = interval(value, &|x| x.parse::<u32>().ok().map(|n| (n as i128, n as i128 + 1)))?;
     Some((lo.max(0) as u64, hi.clamp(0, u64::MAX as i128) as u64))
+}
+
+pub fn flag(value: &str) -> Option<bool> {
+    match value.to_ascii_lowercase().as_str() {
+        "true" | "yes" | "1" => Some(true),
+        "false" | "no" | "0" => Some(false),
+        _ => None,
+    }
+}
+
+pub fn attribute_mask(value: &str) -> Result<u32, &str> {
+    value.split([';', ',']).try_fold(0, |mask, name| {
+        Ok(mask
+            | match name.to_ascii_lowercase().as_str() {
+                "hidden" => attr::HIDDEN,
+                "system" => attr::SYSTEM,
+                "readonly" | "read-only" => attr::READONLY,
+                "link" => attr::LINK,
+                "folder" | "directory" => attr::DIR,
+                _ => return Err(name),
+            })
+    })
 }
 
 pub fn interval(v: &str, value: &dyn Fn(&str) -> Option<(i128, i128)>) -> Option<(i128, i128)> {

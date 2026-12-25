@@ -315,7 +315,7 @@ fn indexed_facets_follow_completed_queries_and_ignore_scrolling() {
 #[test]
 fn tab_toggles_scope_only_in_search_and_keeps_the_query() {
     let mut a = app();
-    key(&mut a, Key::Char('F'), CTRL_SHIFT);
+    a.open_folder_search();
     a.search.edit.set("mimeapps");
     let before = a.search.within.clone();
     key(&mut a, Key::Tab, NO);
@@ -331,7 +331,7 @@ fn tab_toggles_scope_only_in_search_and_keeps_the_query() {
 #[test]
 fn resizing_search_columns_changes_only_one_width_and_supports_overflow() {
     let mut a = app();
-    key(&mut a, Key::Char('F'), CTRL_SHIFT);
+    a.open_folder_search();
     a.search.recent_open = false;
     let before = a.search_layout().cols;
     let (x, y) = (before[1].right(), before[1].y + 8.0);
@@ -423,7 +423,7 @@ fn result_rows_tip_the_full_name_when_cut_off_and_otherwise_type_folder_and_size
 fn search_menu_actions_use_the_result_not_the_background_folder() {
     use crate::ui::menu::Cmd;
     let mut a = app();
-    key(&mut a, Key::Char('F'), CTRL_SHIFT);
+    a.open_folder_search();
     a.search.rows.insert(0, row("note.txt", r"D:\Found", false));
     a.search.focus = Some(0);
     a.build_search_menu(true);
@@ -564,10 +564,10 @@ fn scope_of(app: &mut App) -> Option<SearchScope> {
 }
 
 #[test]
-fn ctrl_shift_f_searches_the_folder_live_or_through_a_ready_index_and_the_chip_widens_it() {
+fn folder_search_runs_live_or_through_a_ready_index_and_the_chip_widens_it() {
     let mut app = app();
     let here = Location::parse(r"C:\x").unwrap();
-    key(&mut app, Key::Char('F'), CTRL_SHIFT);
+    app.open_folder_search();
     assert!(app.search_active());
     let fx: Vec<Effect> = app.drain_effects().collect();
     assert!(fx.iter().any(|e| matches!(e, Effect::Title(t) if t == "Search in x — Flit")));
@@ -598,7 +598,7 @@ fn ctrl_shift_f_searches_the_folder_live_or_through_a_ready_index_and_the_chip_w
 #[test]
 fn live_results_stream_in_and_keep_old_rows_until_new_ones_arrive() {
     let mut app = app();
-    key(&mut app, Key::Char('F'), CTRL_SHIFT);
+    app.open_folder_search();
     requests(&mut app);
     let gen = gen_of(&app);
     app.on_search_event(SearchEvent::Found { gen, total: 2, folders: 3, done: false, source: SearchSource::Walk, warning: None }, t0());
@@ -833,7 +833,7 @@ fn a_finger_scrolls_search_results_both_ways_and_a_flick_glides_on() {
 fn unix_search() -> App {
     let mut a = app();
     a.caps = crate::caps::Caps { unix_paths: true };
-    key(&mut a, Key::Char('F'), CTRL_SHIFT);
+    a.open_folder_search();
     a.on_event(&Event::Key { key: Key::Char('F'), mods: NO, pressed: false }, t0());
     a.search.edit.set("alpha");
     a.search.edit.select_all();
@@ -867,7 +867,7 @@ fn a_middle_click_outside_the_search_field_or_on_windows_pastes_nothing() {
     assert!(middle(&mut a, list.x + list.w / 2.0, list.y + list.h / 2.0).is_none(), "the results keep the middle button for themselves");
     assert_eq!(a.search.edit.text, "alpha");
     let mut w = app();
-    key(&mut w, Key::Char('F'), CTRL_SHIFT);
+    w.open_folder_search();
     frame(&mut w);
     w.drain_effects().for_each(drop);
     let field = w.search_layout().field;
@@ -1107,4 +1107,13 @@ fn ctrl_c_copies_the_focused_result_unless_query_text_is_selected() {
     a.search.edit.select_all();
     key(&mut a, Key::Char('C'), CTRL);
     assert!(a.drain_effects().any(|e| matches!(e, Effect::SetClipboard(s) if s == "f")));
+}
+
+#[test]
+fn the_window_opened_on_all_drives_can_be_narrowed_to_the_current_folder() {
+    let mut a = app();
+    key(&mut a, Key::Char('F'), CTRL_ALT);
+    assert_eq!(scope_of(&mut a), Some(SearchScope::All));
+    key(&mut a, Key::Tab, NO);
+    assert_eq!(scope_of(&mut a), Some(SearchScope::Walk(Location::parse(r"C:\x").unwrap())));
 }

@@ -873,3 +873,101 @@ fn a_branch_that_answers_after_the_moved_file_is_shown_does_not_join_the_selecti
     answer_probe(&mut app, "beta", &["next.txt"]);
     assert_eq!(picked(&app), ["alpha/old.txt"]);
 }
+
+fn search_subfolders(app: &mut App) {
+    app.on_event(&Event::Key { key: Key::Char('F'), mods: Mods { ctrl: true, shift: true, alt: false }, pressed: true }, Instant::now());
+}
+
+#[test]
+fn ctrl_shift_f_filters_subfolders_until_the_filter_closes_and_never_saves_that_view() {
+    let mut app = app();
+    deliver(&mut app, &["alpha", "z.txt"], &[]);
+    app.drain_effects().for_each(drop);
+    let saved = app.tab().folder_view();
+    search_subfolders(&mut app);
+    assert_eq!(listed_deep(&mut app), Some(true));
+    assert!(!app.search_active() && app.focus == Focus::Filter);
+    deliver(&mut app, &["alpha", "z.txt"], &[("alpha", "a.txt"), ("alpha\\sub", "s.txt")]);
+    app.filter_insert("s.txt");
+    frame(&mut app);
+    assert_eq!(rows(&app), ["s.txt"]);
+    assert_eq!(app.tab().folder_view(), saved, "a new tab, the next start and the folder settings keep the plain view");
+    let here = app.tabs.cur;
+    app.load_tab(here, None, Instant::now());
+    assert_eq!(listed_deep(&mut app), Some(true), "refreshing keeps the subfolders");
+    deliver(&mut app, &["alpha", "z.txt"], &[("alpha", "a.txt"), ("alpha\\sub", "s.txt")]);
+    assert_eq!(rows(&app), ["s.txt"]);
+    app.close_filter();
+    resort(&mut app);
+    assert_eq!(rows(&app), ["alpha", "z.txt"]);
+    assert!(!app.tab().subfolders);
+}
+
+#[test]
+fn a_subfolder_search_ends_on_navigation_and_stops_reading_when_closed_early() {
+    for same_for_all in [false, true] {
+        let mut app = app();
+        app.prefs.same_for_all = same_for_all;
+        deliver(&mut app, &["alpha", "z.txt"], &[]);
+        app.drain_effects().for_each(drop);
+        search_subfolders(&mut app);
+        assert_eq!(listed_deep(&mut app), Some(true));
+        app.close_filter();
+        assert_eq!(listed_deep(&mut app), Some(false), "closing early lists the folder again instead of reading on");
+        deliver(&mut app, &["alpha", "z.txt"], &[]);
+        search_subfolders(&mut app);
+        app.drain_effects().for_each(drop);
+        app.navigate(Location::parse(r"C:\Other").unwrap(), Instant::now());
+        assert_eq!(listed_deep(&mut app), Some(false), "same view for all folders: {same_for_all}");
+        assert!(!app.tab().subfolders && app.tab().deep_search.is_none());
+    }
+}
+
+#[test]
+fn a_subfolders_view_chosen_with_the_button_survives_a_search() {
+    let mut app = app();
+    deliver(&mut app, &["alpha", "z.txt"], &[]);
+    app.run_action("subfolders.toggle", Instant::now());
+    deliver(&mut app, &["alpha", "z.txt"], &[("alpha", "a.txt")]);
+    app.drain_effects().for_each(drop);
+    search_subfolders(&mut app);
+    assert_eq!(listed_deep(&mut app), None, "the subfolders are already there");
+    app.close_filter();
+    assert!(app.tab().subfolders);
+}
+
+#[test]
+fn drive_roots_and_huge_folders_search_in_the_window_and_keep_the_typed_text() {
+    let mut app = app();
+    app.navigate(Location::parse(r"C:\").unwrap(), Instant::now());
+    deliver(&mut app, &["Work"], &[]);
+    search_subfolders(&mut app);
+    assert!(app.search_active() && !app.tab().subfolders);
+    app.close_search();
+    let work = Location::parse(r"C:\Work").unwrap();
+    app.navigate(work.clone(), Instant::now());
+    deliver(&mut app, &["alpha"], &[]);
+    search_subfolders(&mut app);
+    app.filter_insert("rep");
+    let t = app.tab();
+    let mut snap = snapshot(t.gen, t.location(), t.view_spec, &["alpha"], &[]);
+    snap.done = false;
+    for i in 0..crate::ui::search::MAX_SUBFOLDER_ITEMS {
+        let i = snap.listing.push_nested(b"n", meta(false), 0, if i % 2 == 0 { b"alpha" } else { b"beta" });
+        snap.keys.push(snap.listing.name(i));
+    }
+    sort::sort(&snap.listing, &snap.keys, snap.view, &mut snap.order);
+    app.drain_effects().for_each(drop);
+    publish(&mut app, snap);
+    assert!(app.search_active());
+    assert_eq!((app.search_text(), app.search_folder()), ("rep", Some(&work)));
+    assert!(!app.tab().subfolders && app.tab().filter.is_none());
+    assert_eq!(listed_deep(&mut app), Some(false), "the long listing is given up");
+    app.on_event(&Event::Char('o'), Instant::now());
+    assert_eq!(app.search_text(), "repo", "typing goes on where it was");
+}
+
+fn publish(app: &mut App, snap: DirSnapshot) {
+    app.tab().slot.publish(Arc::new(snap));
+    app.poll();
+}

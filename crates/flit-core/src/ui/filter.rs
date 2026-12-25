@@ -24,7 +24,7 @@ fn filter_completions(text: &str, caret: usize, tags: &[crate::tags::Tag]) -> (R
             "ext" => &["jpg", "png", "pdf", "txt", "zip"],
             "kind" => KIND_VALUES,
             "size" => &[">10M", "<1M", "1M..100M"],
-            "modified" | "created" => &["today", "yesterday", "week", "month", "year"],
+            "modified" | "created" | "accessed" | "dm" | "dc" | "da" => &["today", "yesterday", "week", "month", "year"],
             "hidden" => &["true", "false"],
             _ => &[],
         };
@@ -45,7 +45,7 @@ fn filter_completions(text: &str, caret: usize, tags: &[crate::tags::Tag]) -> (R
 }
 
 const BOX_W: f32 = 245.0;
-const TYPING_W: f32 = 320.0;
+const MAX_W: f32 = 480.0;
 pub(super) const MIN_W: f32 = 90.0;
 const G_FILTER: &str = "\u{E721}";
 
@@ -59,13 +59,24 @@ pub(super) struct FilterRects {
 impl FilterRects {
     pub(super) fn place(bar: Rect, room: f32, typing: bool, scale: f32) -> Self {
         let s = |v: f32| (v * scale).round();
-        let w = s(if typing { TYPING_W } else { BOX_W }).min(room).max(0.0);
+        let w = s(BOX_W).min(room).max(0.0);
         let field = Rect::new(bar.x + s(6.0), bar.y + s(3.0), w, (bar.h - s(6.0)).max(0.0));
         let side = (field.h - s(4.0)).max(0.0);
         let close = if typing { Rect::new(field.right() - side - s(2.0), field.y + s(2.0), side, side) } else { Rect::default() };
         let edge = if typing { close.x } else { field.right() };
         let inner = Rect::new(field.x + s(24.0), field.y, (edge - s(4.0) - field.x - s(24.0)).max(0.0), field.h);
         Self { field, inner, close }
+    }
+
+    pub(super) fn grow(&mut self, text_w: f32, room: f32, scale: f32) {
+        let s = |v: f32| (v * scale).round();
+        let missing = (text_w + s(2.0)).ceil() - self.inner.w;
+        let extra = missing.min(s(MAX_W).min(room.floor()) - self.field.w);
+        if self.close.w > 0.0 && extra > 0.0 {
+            self.field.w += extra;
+            self.inner.w += extra;
+            self.close.x += extra;
+        }
     }
 }
 
@@ -149,6 +160,7 @@ impl App {
 
     pub(super) fn close_filter(&mut self) {
         self.tab_mut().reset_filter();
+        self.leave_subfolder_search();
         self.reveal_focus(true);
         if self.focus == Focus::Filter {
             self.focus = Focus::List;
@@ -228,7 +240,24 @@ impl App {
         self.nav.filter = if bar.h <= 0.0 { FilterRects::default() } else { FilterRects::place(bar, bar.w / 3.0, typing, self.scale) };
     }
 
-    pub(super) fn fit_filter(&mut self, right: f32) {
+    pub(super) fn filter_text_w<B: TextBackend>(&self, g: &mut Gfx<B>, field: Option<&Field>, focused: bool) -> f32 {
+        let typed = field.map_or(0.0, |f| g.measure(f.text(), self.ui_font(12.0)));
+        if focused {
+            typed + g.measure(&self.preedit.text, self.ui_font(12.0))
+        } else {
+            typed
+        }
+    }
+
+    pub(super) fn size_filter<B: TextBackend>(&mut self, g: &mut Gfx<B>, right: f32) {
+        self.layout_filter();
+        let text_w = self.filter_text_w(g, self.tab().filter.as_ref(), self.focus == Focus::Filter);
+        let (room, scale) = (self.layout.status.w / 2.0, self.scale);
+        self.nav.filter.grow(text_w, room, scale);
+        self.fit_filter(right);
+    }
+
+    fn fit_filter(&mut self, right: f32) {
         let min = self.s(MIN_W);
         let r = &mut self.nav.filter;
         let excess = r.field.right() - right.max(r.field.x + min);
@@ -254,7 +283,6 @@ impl App {
             g.dl.round_rect(field, super::widgets::faded(t.button_hover, lit), s4);
         }
         if focused {
-            g.dl.round_rect(field, t.input_bg, s4);
             g.dl.outline(field, t.input_border, s4, 1.0);
         }
         centered(g, Rect::new(field.x + s4, field.y, self.s(18.0), field.h), G_FILTER, self.icon_font(11.0), t.text_dim);

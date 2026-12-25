@@ -162,8 +162,8 @@ fn dollar_and_foreign_properties_go_to_windows_search() {
     assert_eq!(shell_query("$ kind:music  ", true), Some("kind:music".into()));
     assert_eq!(shell_query("report author:Ann", true), Some("report author:Ann".into()));
     assert_eq!(shell_query("System.Size:>1MB", true), Some("System.Size:>1MB".into()));
-    assert_eq!(shell_query("!kind:folder", true), Some("!kind:folder".into()));
-    for own in ["ext:txt size:>1mb", "path:docs dm:today", "tag:red", r"C:\Users", "c:foo", "\"kind:music\"", "kind:", "plain words"] {
+    assert_eq!(shell_query("!kind:music", true), Some("!kind:music".into()));
+    for own in ["ext:txt size:>1mb", "path:docs dm:today", "tag:red", r"C:\Users", "c:foo", "\"kind:music\"", "kind:", "plain words", "!kind:folder", "kind:image modified:today", "created:2024 hidden:false"] {
         assert_eq!(shell_query(own, true), None, "{own}");
     }
 }
@@ -223,4 +223,23 @@ fn portable_metadata_inside_an_or_group_reads_the_metadata() {
     let meta = flit_core::portable_meta::Metadata { rating: 2, comment: String::new(), tags: vec!["Travel".into()] };
     assert!(query.matches_with(&file, Facts::default(), &|_| false, &|filter| filter.matches_metadata(&meta)));
     assert!(!query.matches(&file, &|_| false));
+}
+
+#[test]
+fn the_words_of_the_folder_filter_mean_the_same_in_search() {
+    let shape = |text: &str| parse(text, clock()).unwrap().terms.iter().map(|t| format!("{} {:?}", t.negate, t.filter)).collect::<Vec<_>>();
+    for (filter, search) in
+        [("modified:today", "dm:today"), ("created:2024", "dc:2024"), ("accessed:<2024", "da:<2024"), ("hidden:true", "attrib:hidden"), ("hidden:false", "!attrib:hidden"), ("!hidden:false", "attrib:hidden"), ("kind:folder", "folder:"), ("kind:FILE", "file:")]
+    {
+        assert_eq!(shape(filter), shape(search), "{filter}");
+    }
+    let picture = parse("kind:image", clock()).unwrap();
+    for (name, dir, matched) in [("Photo.JPG", false, true), ("notes.txt", false, false), ("album.jpg", true, false)] {
+        let lower = name.to_lowercase();
+        let e = Plain { name: name.as_bytes(), lower_name: lower.as_bytes(), path: b"", lower_path: b"", size: 1, modified: 1, dir };
+        assert_eq!(picture.matches(&e, &|_| false), matched, "{name}");
+    }
+    for wrong in ["kind:nothing", "hidden:maybe", "modified:someday"] {
+        assert!(parse(wrong, clock()).is_err(), "{wrong}");
+    }
 }

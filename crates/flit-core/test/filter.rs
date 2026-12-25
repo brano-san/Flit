@@ -245,3 +245,43 @@ fn filters_100k_entries_instantly() {
         assert!(worst < Duration::from_millis(30), "slowest keystroke took {worst:?}");
     }
 }
+
+#[test]
+fn the_words_of_the_search_work_in_the_folder_filter() {
+    let mut snapshot = snap(&["alpha.rs", "beta.txt", "docs"]);
+    let s = Arc::make_mut(&mut snapshot);
+    s.view.show_hidden = true;
+    s.view.deep = true;
+    s.listing.entries[2].attrs |= attr::DIR;
+    s.listing.entries[1].attrs |= attr::HIDDEN;
+    let day = |text: &str| crate::query_attrs::date_range(text, crate::query_attrs::Clock::system(0)).unwrap().0;
+    s.listing.entries[0].modified = day("2020-05-05");
+    s.listing.entries[1].modified = day("2024-05-05");
+    s.listing.entries[1].accessed = day("2023-05-05");
+    s.listing.entries[0].created = day("2019-05-05");
+    let i = s.listing.push_nested(b"Main.rs", Meta { size: 9, ..Meta::default() }, 0, b"docs\\Src");
+    s.keys.push(s.listing.name(i));
+    sort::sort(&s.listing, &s.keys, s.view, &mut s.order);
+    let mut v = DirView::new(snapshot);
+    for (query, expected) in [
+        ("dm:2020", vec!["alpha.rs"]),
+        ("modified:2020", vec!["alpha.rs"]),
+        ("dc:2019", vec!["alpha.rs"]),
+        ("da:2023", vec!["beta.txt"]),
+        ("attrib:hidden", vec!["beta.txt"]),
+        ("path:src", vec!["Main.rs"]),
+        (r"path:docs\src", vec!["Main.rs"]),
+        ("path:docs/src/*.rs", vec!["Main.rs"]),
+        (r"path:regex:^docs/.*\.rs$", vec!["Main.rs"]),
+        ("!path:src file:", vec!["alpha.rs", "beta.txt"]),
+        (r"regex:^m.*\.rs$", vec!["Main.rs"]),
+        ("folder:doc", vec!["docs"]),
+        ("file:*.rs", vec!["alpha.rs", "Main.rs"]),
+        ("regex:(", vec![]),
+    ] {
+        v.set_filter(query);
+        let mut found = rows(&v);
+        found.sort_by_key(|n| n.to_lowercase());
+        assert_eq!(found, expected, "{query}");
+    }
+}

@@ -67,6 +67,10 @@ impl App {
         let tags = self.tags().clone();
         let defs = if self.tags_enabled() { tags.defs.as_slice() } else { &[] };
         let resort = self.tabs.items[k].on_snapshot(snap, clock, defs);
+        if current && self.subfolders_overflow(k) {
+            self.continue_in_search_window();
+            return true;
+        }
         if current {
             self.apply_pick_filter(k);
         }

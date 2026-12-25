@@ -506,6 +506,7 @@ impl<'q> Prepared<'q> {
                 Filter::Modified(lo, hi) => (*lo..*hi).contains(&v.modified[k_]),
                 Filter::Tag(_) | Filter::Rating(..) | Filter::Comment(_) | Filter::PortableTag(_) => false,
                 Filter::Directory(dir) => v.is_dir(i) == *dir,
+                Filter::Kind(kind) => flit_core::filter::is_kind(kind, v.is_dir(i), v.name(i), crate::query::plain_ext(v.name(i))),
                 Filter::Attributes(mask) => v.attrs[k_].bits() & mask == *mask,
                 Filter::Children(lo, hi) => v.is_dir(i) && memo.children.get(k_).is_some_and(|&n| (*lo..*hi).contains(&u64::from(n))) && listable(memo.access, v, i),
                 Filter::Depth(lo, hi) => (*lo..*hi).contains(&u64::from(depth(v, i))),

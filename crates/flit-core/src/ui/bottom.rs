@@ -427,7 +427,7 @@ impl App {
             arrived.push((ARRIVE_BRANCH, at, g.dl.instances.len()));
         }
 
-        self.fit_filter(right - 2.0 * bw - self.s(10.0) - reserve);
+        self.size_filter(g, right - 2.0 * bw - self.s(10.0) - reserve);
         let left_from = g.dl.instances.len();
         self.draw_filter(g, t, arena);
         let mut x = self.nav.filter.field.right() + self.s(4.0);
