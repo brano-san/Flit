@@ -1,8 +1,9 @@
 use crate::err;
 use flit_core::Open;
+use flit_platform::single_instance::{self, Answer};
 use flit_platform::{Instance, OpenSink, PlatformError, SingleInstance, Wake};
 use crossbeam_channel::{bounded, Receiver};
-use flit_proto::instance;
+use flit_proto::instance::{self, Reply, Request};
 use flit_proto::ProtoError;
 use std::fs::File;
 use std::io::{self, Read};
@@ -98,21 +99,26 @@ fn proto_err(e: ProtoError) -> PlatformError {
 
 pub(crate) fn connect(pipe: &[u16]) -> Result<File, PlatformError> {
     let deadline = Instant::now() + CONNECT_TIMEOUT;
-    let flags = SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION;
     loop {
-        let h = unsafe { CreateFileW(PCWSTR(pipe.as_ptr()), (GENERIC_READ | GENERIC_WRITE).0, FILE_SHARE_NONE, None, OPEN_EXISTING, flags, None) };
-        match h {
-            Ok(h) => return Ok(unsafe { File::from_raw_handle(h.0) }),
-            Err(e) if Instant::now() < deadline => {
-                if e.code() == ERROR_PIPE_BUSY.to_hresult() {
-                    unsafe {
-                        let _ = WaitNamedPipeW(PCWSTR(pipe.as_ptr()), 200);
-                    }
-                } else {
-                    std::thread::sleep(Duration::from_millis(5));
+        match open_pipe(pipe) {
+            Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
+            opened => return opened,
+        }
+    }
+}
+
+fn open_pipe(pipe: &[u16]) -> Result<File, PlatformError> {
+    let flags = SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION;
+    let h = unsafe { CreateFileW(PCWSTR(pipe.as_ptr()), (GENERIC_READ | GENERIC_WRITE).0, FILE_SHARE_NONE, None, OPEN_EXISTING, flags, None) };
+    match h {
+        Ok(h) => Ok(unsafe { File::from_raw_handle(h.0) }),
+        Err(e) => {
+            if e.code() == ERROR_PIPE_BUSY.to_hresult() {
+                unsafe {
+                    let _ = WaitNamedPipeW(PCWSTR(pipe.as_ptr()), 200);
                 }
             }
-            Err(e) => return Err(err(e)),
+            Err(err(e))
         }
     }
 }
@@ -145,25 +151,44 @@ impl Read for Deadline<'_> {
     }
 }
 
-fn forward(pipe: &[u16], open: &Open) -> Result<(), PlatformError> {
-    let mut f = connect(pipe)?;
+fn exchange(mut f: File, request: &Request) -> Result<Reply, PlatformError> {
     let server = same_user_server(&f).ok_or_else(|| PlatformError::new(-1, "the single instance pipe belongs to another user"))?;
     unsafe {
         let _ = AllowSetForegroundWindow(server);
     }
-    instance::write_open(&mut f, open).map_err(proto_err)?;
-    instance::read_accept(&mut Deadline::new(&f)).map_err(proto_err)
+    instance::write_request(&mut f, request).map_err(proto_err)?;
+    instance::read_reply(&mut Deadline::new(&f)).map_err(proto_err)
+}
+
+fn ask(pipe: &[u16], request: &Request) -> Answer {
+    match open_pipe(pipe).map(|f| exchange(f, request)) {
+        Ok(Ok(reply)) => Answer::Reply(reply),
+        Ok(Err(e)) => Answer::Failed(e),
+        Err(e) => Answer::Unreachable(e),
+    }
+}
+
+fn claim(name: &[u16]) -> Result<Option<HANDLE>, PlatformError> {
+    let mutex = unsafe { CreateMutexW(None, false, PCWSTR(name.as_ptr())) };
+    let existed = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+    let mutex = mutex.map_err(err)?;
+    if !existed {
+        return Ok(Some(mutex));
+    }
+    unsafe {
+        let _ = CloseHandle(mutex);
+    }
+    Ok(None)
 }
 
 fn serve(f: File, opens: &OpenSink, wake: &Wake) -> Result<(), ProtoError> {
     let mut input = Deadline::new(&f);
-    let open = instance::read_open(&mut input, &mut &f)?;
-    let sent = opens.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|tx| tx.send(open).is_ok());
-    if sent {
+    let request = instance::read_request(&mut input, &mut &f)?;
+    let reply = single_instance::deliver(opens, request);
+    if reply == Reply::Accepted {
         wake();
-        instance::accept(&mut &f)?;
     }
-    Ok(())
+    instance::write_reply(&mut &f, reply)
 }
 
 struct OwnerOnly(PSECURITY_DESCRIPTOR);
@@ -251,35 +276,24 @@ fn listen_loop(pipe: Vec<u16>, opens: OpenSink, wake: Wake) {
 }
 
 impl PipeInstance {
-    fn acquire_instance(open: Option<&Open>) -> Instance<Self> {
-        let (mutex_name, pipe) = names();
-        let mutex = unsafe { CreateMutexW(None, false, PCWSTR(mutex_name.as_ptr())) };
-        let existed = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
-        let mutex = match mutex {
-            Ok(m) => m,
-            Err(e) => return Instance::Standalone(err(e)),
-        };
-        if !existed {
-            return Instance::Primary(PipeInstance { pipe });
-        }
-        unsafe {
-            let _ = CloseHandle(mutex);
-        }
-        let Some(open) = open else { return Instance::Forwarded };
-        match forward(&pipe, open) {
-            Ok(()) => Instance::Forwarded,
-            Err(e) => Instance::Standalone(e),
+    fn acquire_named(mutex: &[u16], pipe: Vec<u16>, request: &Request) -> Instance<Self> {
+        match single_instance::acquire(request, || claim(mutex), |request| ask(&pipe, request)) {
+            Instance::Primary(_) => Instance::Primary(PipeInstance { pipe }),
+            Instance::Forwarded => Instance::Forwarded,
+            Instance::Standalone(e) => Instance::Standalone(e),
         }
     }
 }
 
 impl SingleInstance for PipeInstance {
     fn acquire(open: &Open) -> Instance<Self> {
-        Self::acquire_instance(Some(open))
+        let (mutex, pipe) = names();
+        Self::acquire_named(&mutex, pipe, &Request::Open(open.clone()))
     }
 
     fn acquire_background() -> Instance<Self> {
-        Self::acquire_instance(None)
+        let (mutex, pipe) = names();
+        Self::acquire_named(&mutex, pipe, &Request::Probe)
     }
 
     fn listen(self, opens: OpenSink, wake: Wake) {

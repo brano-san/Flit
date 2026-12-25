@@ -98,6 +98,20 @@ fn a_frozen_window_does_not_swallow_the_next_start() {
 }
 
 #[test]
+fn a_start_during_the_exit_of_the_primary_becomes_the_primary() {
+    let t = Temp::new("instance-exiting");
+    let (lock, socket) = endpoints(t.path());
+    let SocketInstance { listener, _lock } = SocketInstance::claim(&lock, &socket).unwrap().unwrap();
+    std::thread::spawn(move || {
+        let sink: OpenSink = Arc::new(Mutex::new(None));
+        serve(listener.accept().unwrap().0, &sink, &(Arc::new(|| {}) as Wake)).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        drop(_lock);
+    });
+    assert!(matches!(SocketInstance::acquire_in(t.path(), &Open::default()), Instance::Primary(_)));
+}
+
+#[test]
 fn a_dead_primary_leaves_no_lock_behind() {
     let t = Temp::new("instance-stale");
     let (_, socket) = endpoints(t.path());

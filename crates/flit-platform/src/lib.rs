@@ -14,6 +14,7 @@ mod pace;
 pub mod conflicts;
 pub mod transfer;
 pub mod scheduler;
+pub mod single_instance;
 
 pub use digest::{hash_file, hash_open_file, FileDigest};
 pub use flit_core::provider::PlatformErrorKind;

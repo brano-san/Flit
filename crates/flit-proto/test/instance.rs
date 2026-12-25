@@ -36,13 +36,13 @@ fn the_instance_limit_applies_before_writing_either_frame() {
     let overhead = postcard::to_allocvec(&Request::Open(open.clone())).unwrap().len() - MAX_FRAME;
     open.paths[0].truncate(MAX_FRAME - overhead);
     let mut wire = Vec::new();
-    write_open(&mut wire, &open).unwrap();
+    write_request(&mut wire, &Request::Open(open.clone())).unwrap();
     let mut reply = Vec::new();
-    assert_eq!(read_open(&mut wire.as_slice(), &mut reply).unwrap(), open);
-    accept(&mut reply).unwrap();
-    read_accept(&mut reply.as_slice()).unwrap();
+    assert_eq!(read_request(&mut wire.as_slice(), &mut reply).unwrap(), Request::Open(open.clone()));
+    write_reply(&mut reply, Reply::Exiting).unwrap();
+    assert_eq!(read_reply(&mut reply.as_slice()).unwrap(), Reply::Exiting);
     open.paths[0].push(1);
     wire.clear();
-    assert!(matches!(write_open(&mut wire,&open), Err(ProtoError::TooLarge(n)) if n==MAX_FRAME+1));
+    assert!(matches!(write_request(&mut wire, &Request::Open(open)), Err(ProtoError::TooLarge(n)) if n==MAX_FRAME+1));
     assert!(wire.is_empty());
 }
