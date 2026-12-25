@@ -22,7 +22,7 @@ pub type Payload = Arc<crate::clipboard::Payload>;
 #[derive(Default)]
 pub struct State {
     input: Option<(WlSeat, u32)>,
-    seats: Vec<(WlSeat, bool, bool)>,
+    seats: Vec<(WlSeat, Option<WlKeyboard>, Option<WlPointer>)>,
     sources: Vec<WlDataSource>,
 }
 
@@ -40,6 +40,14 @@ pub const DECORATION_MANAGER: &str = "zxdg_decoration_manager_v1";
 
 pub fn offers_server_decorations<'a>(interfaces: impl IntoIterator<Item = &'a str>) -> bool {
     interfaces.into_iter().any(|name| name == DECORATION_MANAGER)
+}
+
+fn follow<D>(present: bool, device: &mut Option<D>, bind: impl FnOnce() -> D) -> Option<D> {
+    if !present {
+        return device.take();
+    }
+    device.get_or_insert_with(bind);
+    None
 }
 
 fn send(fd: OwnedFd, bytes: &[u8]) -> std::io::Result<()> {
@@ -61,7 +69,7 @@ impl Wl {
         let server_decorations = globals.contents().with_list(|list| offers_server_decorations(list.iter().map(|g| g.interface.as_str())));
         let mut state = State::default();
         let seats = globals.contents().with_list(|list| list.iter().filter(|g| g.interface == WlSeat::interface().name).map(|g| (g.name, g.version.min(5))).collect::<Vec<_>>());
-        state.seats = seats.into_iter().map(|(name, version)| (globals.registry().bind::<WlSeat, _, _>(name, version, &qh, ()), false, false)).collect();
+        state.seats = seats.into_iter().map(|(name, version)| (globals.registry().bind::<WlSeat, _, _>(name, version, &qh, ()), None, None)).collect();
         queue.roundtrip(&mut state).ok()?;
         Some(Self { conn, queue, state, manager, activation, importer, server_decorations })
     }
@@ -144,13 +152,11 @@ impl Dispatch<WlSeat, ()> for State {
     fn event(state: &mut Self, seat: &WlSeat, event: wl_seat::Event, _: &(), _: &Connection, qh: &QueueHandle<Self>) {
         let wl_seat::Event::Capabilities { capabilities: WEnum::Value(caps) } = event else { return };
         let Some((_, keyboard, pointer)) = state.seats.iter_mut().find(|(s, ..)| s == seat) else { return };
-        if caps.contains(wl_seat::Capability::Keyboard) && !*keyboard {
-            seat.get_keyboard(qh, seat.clone());
-            *keyboard = true;
-        }
-        if caps.contains(wl_seat::Capability::Pointer) && !*pointer {
-            seat.get_pointer(qh, seat.clone());
-            *pointer = true;
+        let lost_keyboard = follow(caps.contains(wl_seat::Capability::Keyboard), keyboard, || seat.get_keyboard(qh, seat.clone()));
+        let lost_pointer = follow(caps.contains(wl_seat::Capability::Pointer), pointer, || seat.get_pointer(qh, seat.clone()));
+        if seat.version() >= wl_keyboard::REQ_RELEASE_SINCE {
+            lost_keyboard.iter().for_each(WlKeyboard::release);
+            lost_pointer.iter().for_each(WlPointer::release);
         }
     }
 }

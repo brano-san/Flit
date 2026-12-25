@@ -75,6 +75,13 @@ fn a_long_file_list_reaches_a_slow_reader_that_opened_a_non_blocking_pipe() {
 }
 
 #[test]
+fn a_keyboard_that_comes_back_to_the_seat_is_bound_again() {
+    let mut device = None;
+    let lost: Vec<Option<usize>> = [false, true, true, false, false, true].into_iter().enumerate().map(|(n, present)| follow(present, &mut device, || n)).collect();
+    assert_eq!((lost, device), (vec![None, None, None, Some(1), None, None], Some(5)));
+}
+
+#[test]
 fn moved_files_leave_the_clipboard_and_a_copied_picture_stays() {
     let Some(own) = test_compositor() else { return skip("no FLIT_TEST_WAYLAND_DISPLAY with a private compositor") };
     let mut wl = Wl::connect(own.backend().display_ptr().cast()).expect("the shared display answers");
