@@ -672,7 +672,8 @@ fn hidden_places_and_section_edits_are_offered_to_other_windows_and_folding_is_n
     let first = app.nav.sidebar.section_items(Section::Places)[0].loc.clone();
     let shown = app.nav.sidebar.shown_sections()[0];
     app.drain_effects().for_each(drop);
-    let edits: [(&str, &dyn Fn(&mut App)); 7] = [
+    type Edit<'a> = (&'a str, &'a dyn Fn(&mut App));
+    let edits: [Edit; 7] = [
         ("hide a place", &|a| a.place_command(PlaceCmd::HidePlace(first.clone()), Instant::now())),
         ("move a place", &|a| a.drop_place(0, 2)),
         ("restore places", &|a| a.place_command(PlaceCmd::RestorePlaces, Instant::now())),
