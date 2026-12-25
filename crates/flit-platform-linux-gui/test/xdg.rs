@@ -129,8 +129,11 @@ fn the_desktop_entry_announces_startup_and_offers_a_new_window() {
     assert!(action.contains("\nName[ru]=Новое окно\n"), "{text}");
 }
 
+static INTEGRATION_USERS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn the_desktop_entry_lands_in_the_test_data_home_and_goes_away() {
+    let _one_at_a_time = INTEGRATION_USERS.lock().unwrap_or_else(|e| e.into_inner());
     let entry = data_home().unwrap().join("applications/flit.desktop");
     desktop_entry(true).unwrap();
     let text = std::fs::read_to_string(&entry).unwrap();
@@ -141,6 +144,7 @@ fn the_desktop_entry_lands_in_the_test_data_home_and_goes_away() {
 
 #[test]
 fn turning_the_default_manager_on_and_off_restores_the_test_home() {
+    let _one_at_a_time = INTEGRATION_USERS.lock().unwrap_or_else(|e| e.into_inner());
     let config = config_home().unwrap();
     let list = config.join("mimeapps.list");
     let original = "[Default Applications]\nx-directory/normal=nemo.desktop\n";
@@ -166,6 +170,37 @@ fn turning_the_default_manager_on_and_off_restores_the_test_home() {
     assert_eq!(std::fs::read(&list).unwrap(), foreign);
     std::fs::remove_file(&saved).unwrap();
     std::fs::remove_file(&list).unwrap();
+}
+
+#[test]
+fn an_unreadable_list_of_applications_leaves_the_whole_integration_as_it_was() {
+    use flit_platform::SystemPlatform;
+    let _one_at_a_time = INTEGRATION_USERS.lock().unwrap_or_else(|e| e.into_inner());
+    let (config, data) = (config_home().unwrap(), data_home().unwrap());
+    let list = config.join("mimeapps.list");
+    let (entry, service) = (data.join("applications/flit.desktop"), data.join("dbus-1/services/org.freedesktop.FileManager1.service"));
+    let backups = ["default-manager.backup", "desktop-entry.backup", "file-manager1.backup"].map(|name| config_dir().unwrap().join(name));
+    assert!(under_test_root(&list) && under_test_root(&entry));
+    let files = || [&list, &entry, &service].into_iter().chain(&backups).map(|p| std::fs::read(p).ok()).collect::<Vec<_>>();
+    let refused = |on| {
+        let readable = std::fs::read(&list).ok();
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(&list, b"[Default Applications]\ntext/plain=caf\xE9.desktop\n").unwrap();
+        let before = files();
+        assert!(crate::Linux::integrate(on).is_err());
+        assert_eq!(files(), before);
+        match readable {
+            Some(text) => std::fs::write(&list, text).unwrap(),
+            None => std::fs::remove_file(&list).unwrap(),
+        }
+    };
+    assert!(files().iter().all(Option::is_none));
+    refused(true);
+    crate::Linux::integrate(true).unwrap();
+    assert!(files().iter().all(Option::is_some));
+    refused(false);
+    crate::Linux::integrate(false).unwrap();
+    assert!(files().iter().all(Option::is_none), "{:?}", files());
 }
 
 #[test]
