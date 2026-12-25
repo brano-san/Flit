@@ -513,8 +513,7 @@ impl App {
 
     fn folder_search_within(&self) -> Option<Within> {
         let loc = self.current_location().clone();
-        let usable = matches!(loc.path().kind(), PathKind::Drive | PathKind::Unc | PathKind::Verbatim | PathKind::Unix);
-        self.library_within().or_else(|| usable.then_some(Within::Folder(loc)))
+        self.library_within().or_else(|| loc.path().is_file_system().then_some(Within::Folder(loc)))
     }
 
     fn library_within(&self) -> Option<Within> {

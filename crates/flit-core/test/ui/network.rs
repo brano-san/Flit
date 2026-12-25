@@ -468,6 +468,10 @@ fn listed(a: &mut App) -> Vec<FsPath> {
 }
 
 fn publish(a: &mut App, done: bool, items: &[(&str, &str)], error: Option<crate::listing::FsError>) {
+    publish_as(a, done, items, error, crate::sort::ViewSpec::default());
+}
+
+fn publish_as(a: &mut App, done: bool, items: &[(&str, &str)], error: Option<crate::listing::FsError>, view: crate::sort::ViewSpec) {
     let mut listing = crate::listing::Listing::default();
     let mut keys = crate::sort::SortKeys::new(crate::sort::CaseMode::Insensitive);
     for &(uri, label) in items {
@@ -475,7 +479,6 @@ fn publish(a: &mut App, done: bool, items: &[(&str, &str)], error: Option<crate:
         listing.set_label(i, label);
         keys.push(listing.label(i));
     }
-    let view = crate::sort::ViewSpec::default();
     let mut order = Vec::new();
     crate::sort::sort(&listing, &keys, view, &mut order);
     let t = a.tab();
@@ -804,3 +807,31 @@ fn the_linux_network_address_uses_a_native_location() {
 
 #[path = "network_saved_listing.rs"]
 mod saved_listing;
+
+#[test]
+fn places_without_files_never_list_subfolders_and_a_share_list_settles_after_a_view_change() {
+    let mut a = linux();
+    let tab = a.tab().id;
+    let server = FsPath::network_server(SMB.as_bytes()).unwrap();
+    a.on_provider_event(ProviderEvent::Navigate { tab, path: server.clone() }, Instant::now());
+    a.run_action("subfolders.toggle", Instant::now());
+    let show = |a: &mut App| {
+        a.on_provider_event(ProviderEvent::Navigate { tab, path: server.clone() }, Instant::now());
+        let view = a.tab().view_spec;
+        publish_as(a, true, &[(SHARE, "private")], None, view);
+    };
+    show(&mut a);
+    a.drain_effects().for_each(drop);
+    a.run_action("view.hidden", Instant::now());
+    let gen = a.tab().gen;
+    for _ in 0..4 {
+        a.poll();
+    }
+    assert_eq!((a.tab().gen, a.tab().loading.is_some()), (gen, false), "the list is not read again and again");
+    assert!(!a.available("subfolders.toggle") && !a.tab().title().ends_with(" [...]"));
+    for path in [FsPath::network(), FsPath::computer(), FsPath::recycle_bin()] {
+        a.navigate(Location::from_local(path.clone()), Instant::now());
+        a.tab_mut().subfolders = true;
+        assert!(!a.tab().deep() && !a.available("subfolders.toggle"), "{}", path.display());
+    }
+}
