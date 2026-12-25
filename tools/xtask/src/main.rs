@@ -1,4 +1,5 @@
 mod colors;
+mod comments;
 mod layers;
 
 use std::error::Error;
@@ -24,12 +25,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         let dir = member.manifest_path.parent().ok_or("package manifest has no parent")?;
         colors::check_dir(root, &dir.join("src"), &mut problems)?;
     }
+    comments::check_dir(root, root, &mut problems)?;
     if !problems.is_empty() {
         for problem in problems {
             eprintln!("{problem}");
         }
         return Err("architecture checks failed".into());
     }
-    println!("Workspace dependency layers, Windows isolation and theme colors passed.");
+    println!("Workspace dependency layers, Windows isolation, theme colors and the ban on comments passed.");
     Ok(())
 }

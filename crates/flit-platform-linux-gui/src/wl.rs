@@ -78,15 +78,9 @@ impl Wl {
         for (mime, _) in payload.iter() {
             source.offer(mime.clone());
         }
-        // Some compositors deliver drag offers only to the most recently bound device.
-        // Bind briefly to publish the custom clipboard formats, then leave DnD to winit.
         let device = manager.get_data_device(seat, &qh, ());
         device.set_selection(Some(&source), *serial);
-        // Send release without destroying the proxy until the server has delivered
-        // any pending data_offer events, which create child objects on this queue.
         use wayland_sys::client::wayland_client_handle;
-        // SAFETY: device is a live libwayland proxy bound at version >= 2.
-        // The release request takes no arguments and is sent exactly once.
         unsafe {
             wayland_sys::ffi_dispatch!(wayland_client_handle(), wl_proxy_marshal_array, device.id().as_ptr().cast(), wl_data_device::REQ_RELEASE_OPCODE.into(), std::ptr::null_mut(),);
         }

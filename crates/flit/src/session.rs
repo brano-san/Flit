@@ -26,7 +26,6 @@ pub fn startup_windows(startup: &Startup, previous: Option<&Session>, restore_al
     }
 }
 
-/// Map the requested window last so it gets focus even without a Wayland activation token.
 pub fn open_requested_window_last(windows: &mut std::collections::VecDeque<(WindowSession, Option<Placement>)>, routes: &[flit_core::open::Route]) {
     let Some(mut target) = windows.len().checked_sub(1) else { return };
     for route in routes.iter().take(flit_core::ui::MAX_ROUTES) {

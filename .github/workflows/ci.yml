@@ -188,7 +188,7 @@ jobs:
           rust-version: stable
       - name: Test architecture checks
         run: cargo test -p xtask --locked
-      - name: Check dependency layers and theme colors
+      - name: Check dependency layers, theme colors and the ban on comments
         run: cargo run -p xtask --locked
       - name: Check workspace formatting
         run: cargo fmt --all --check

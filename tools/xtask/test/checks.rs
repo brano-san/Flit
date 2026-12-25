@@ -1,4 +1,4 @@
-use crate::{colors, layers};
+use crate::{colors, comments, layers};
 use serde_json::json;
 
 fn metadata(bad_dependency: bool) -> layers::Metadata {
@@ -57,4 +57,15 @@ fn drag(user_color: u32) {
 use flit_core::render::{Color as Ink, Rect};
 "##;
     assert_eq!(colors::lines(source).unwrap(), [8, 11, 12, 13, 15, 17, 18]);
+}
+
+#[test]
+fn comment_check_reports_whole_line_comments_and_ignores_strings_and_shebangs() {
+    let found = |extension: &str, source: &str| comments::lines(source, comments::markers(extension).unwrap());
+    assert_eq!(found("rs", "// a\nlet url = \"https://site\";\n    /// b\n\t/* c */\nlet s = \"// d\";\n#[test]\n//! e\n"), [1, 3, 4, 7]);
+    assert_eq!(found("hlsl", "float a;\r\n  // b\r\n#define C 1\r\n"), [2]);
+    assert_eq!(found("yml", "# a\nname: x\n  # b\ncolor: \"#fff\"\n"), [1, 3]);
+    assert_eq!(found("sh", "#!/bin/sh\n# b\necho $#\ncat <<E\n#!/bin/sh\nE\n"), [2]);
+    assert_eq!(found("ps1", "<# a #>\n$b = 1\n"), [1]);
+    assert!(comments::markers("md").is_none());
 }
