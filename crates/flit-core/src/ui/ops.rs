@@ -9,7 +9,7 @@ use super::sidebar::Section;
 use super::{App, ConfirmDelete, Drag, Effect, Focus, Hit, Route};
 use crate::archive::{self, Format};
 use crate::library;
-use crate::hash::FxHashSet;
+use crate::hash::{FxHashMap, FxHashSet};
 use crate::open::OpenTarget;
 use crate::input::{CursorIcon, Event, Key, Mods, MouseButton};
 use crate::listing::{attr, ChangeKind, DirChange, EntryKey};
@@ -415,16 +415,25 @@ pub fn changes_extension(old: &str, new: &str) -> bool {
     !extension(old.as_bytes(), false).eq_ignore_ascii_case(extension(new.as_bytes(), false))
 }
 
-pub fn batch_names(base: &str, items: &[(&[u8], bool)], taken: impl Fn(&[u8]) -> bool) -> Vec<Vec<u8>> {
-    let mut k = 0;
+pub struct BatchItem<'a> {
+    pub folder: usize,
+    pub name: &'a [u8],
+    pub dir: bool,
+}
+
+pub fn batch_names(base: &str, items: &[BatchItem<'_>], taken: impl Fn(usize, &[u8]) -> bool) -> Vec<Vec<u8>> {
+    let mut numbers = FxHashMap::<usize, u32>::default();
     items
         .iter()
-        .map(|&(name, dir)| loop {
-            k += 1;
-            let mut n = format!("{base} ({k})").into_bytes();
-            n.extend_from_slice(extension(name, dir));
-            if !taken(&n.to_ascii_lowercase()) {
-                return n;
+        .map(|item| {
+            let k = numbers.entry(item.folder).or_default();
+            loop {
+                *k += 1;
+                let mut n = format!("{base} ({k})").into_bytes();
+                n.extend_from_slice(extension(item.name, item.dir));
+                if !taken(item.folder, &n) {
+                    return n;
+                }
             }
         })
         .collect()

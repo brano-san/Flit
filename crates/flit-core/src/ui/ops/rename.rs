@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::batch_rename::{fold, order};
 
 impl App {
     pub(in crate::ui) fn rename_target(&self) -> Option<u32> {
@@ -259,23 +260,33 @@ impl App {
         let t = self.tab();
         let Some(v) = &t.view else { return };
         let l = v.listing();
-        let live = |i: &u32| l.entries[*i as usize].attrs & attr::DELETED == 0;
-        let taken: FxHashSet<Vec<u8>> = (0..l.len() as u32).filter(live).filter(|&i| !v.is_selected(i)).map(|i| l.name(i).to_ascii_lowercase()).collect();
-        let items: Vec<(&[u8], bool)> = v.rows().iter().filter(|&&i| v.is_selected(i)).map(|&i| (l.name(i), l.entries[i as usize].is_dir())).collect();
-        let names = batch_names(base, &items, |n| taken.contains(n));
         let mut entries = Entries::new(l, &t.view_loc);
-        let dirs: Option<Vec<Location>> = v.rows().iter().filter(|&&i| v.is_selected(i)).map(|&i| entries.dir(i).cloned()).collect();
-        let Some(dirs) = dirs else { return self.status(S::UiOpsNamesNotShell.t()) };
-        let renamed = items.iter().zip(&names).zip(&dirs).filter(|(((old, _), new), _)| *old != new.as_slice());
-        let pairs: Option<Vec<(FsPath, FsPath)>> = renamed.map(|(((old, _), new), dir)| Some((op_path(&dir.join(old))?, op_path(&dir.join(new))?))).collect();
-        let (provider, tab) = (dirs.first().map_or(ProviderId::Local, Location::provider), t.id);
-        match pairs {
-            Some(p) if p.is_empty() => {}
-            Some(p) => {
-                self.tab_mut().status = None;
-                self.start_op_on(provider, tab, FileOp::MoveTo(p), Origin::Fresh, Then::Select);
-            }
-            None => self.status(S::UiOpsNamesNotShell.t()),
+        let (mut folders, mut dirs, mut items) = (FxHashMap::<Location, usize>::default(), Vec::new(), Vec::new());
+        for &i in v.rows().iter().filter(|&&i| v.is_selected(i)) {
+            let Some(dir) = entries.dir(i).cloned() else { return self.status(S::UiOpsNamesNotShell.t()) };
+            let next = folders.len();
+            items.push(BatchItem { folder: *folders.entry(dir.clone()).or_insert(next), name: l.name(i), dir: l.entries[i as usize].is_dir() });
+            dirs.push(dir);
+        }
+        let key = |folder: usize, name: &[u8]| [&folder.to_le_bytes()[..], &fold(name, true)].concat();
+        let others = (0..l.len() as u32).filter(|&i| l.entries[i as usize].attrs & attr::DELETED == 0 && !v.is_selected(i));
+        let mut taken: FxHashSet<Vec<u8>> = others.filter_map(|i| Some(key(*folders.get(entries.dir(i)?)?, l.name(i)))).collect();
+        let old: Vec<Vec<u8>> = items.iter().map(|item| key(item.folder, item.name)).collect();
+        let plan = |taken: &FxHashSet<Vec<u8>>| {
+            let names = batch_names(base, &items, |folder, name| taken.contains(&key(folder, name)));
+            let new: Vec<Vec<u8>> = names.iter().zip(&items).map(|(name, item)| key(item.folder, name)).collect();
+            let changed: Vec<usize> = (0..items.len()).filter(|&k| names[k] != items[k].name).collect();
+            let pairs = order(&old, &new, &changed)?.into_iter().map(|k| (dirs[k].join(items[k].name), dirs[k].join(&names[k])));
+            Some(pairs.collect::<Vec<_>>())
+        };
+        let pairs = plan(&taken).or_else(|| {
+            taken.extend(old.iter().cloned());
+            plan(&taken)
+        });
+        let tab = t.id;
+        if let Some(pairs) = pairs.filter(|pairs| !pairs.is_empty()) {
+            self.tab_mut().status = None;
+            self.start_renames(tab, pairs);
         }
     }
 

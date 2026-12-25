@@ -1335,9 +1335,9 @@ fn new_menu_templates_show_the_icon_of_their_file_type() {
 
 #[test]
 fn batch_names_keep_extensions_and_skip_taken_names() {
-    let items: [(&[u8], bool); 3] = [(b"a.jpg", false), (b"b.PNG", false), (b"dir.v2", true)];
-    let names = batch_names("Trip", &items, |n| n == b"trip (2).png");
-    assert_eq!(names, [b"Trip (1).jpg".to_vec(), b"Trip (3).PNG".to_vec(), b"Trip (4)".to_vec()]);
+    let items = [(0, "a.jpg", false), (0, "b.PNG", false), (1, "c.png", false), (0, "dir.v2", true)].map(|(folder, name, dir)| BatchItem { folder, name: name.as_bytes(), dir });
+    let names = batch_names("Trip", &items, |folder, n| folder == 0 && n == b"Trip (2).PNG");
+    assert_eq!(names, [b"Trip (1).jpg".to_vec(), b"Trip (3).PNG".to_vec(), b"Trip (1).png".to_vec(), b"Trip (4)".to_vec()], "every folder counts for itself");
     assert!(changes_extension("a.txt", "a.md"));
     assert!(changes_extension("README", "README.md"));
     assert!(changes_extension("a.txt", "a"));
@@ -1361,6 +1361,44 @@ fn f2_with_several_items_selected_renames_them_all_with_numbers() {
     done(&mut app, id, op, &pairs);
     key(&mut app, Key::Char('Z'), CTRL);
     assert_eq!(op_list(&mut app), [FileOp::MoveTo(pairs.iter().rev().map(|&(a, b)| (p(b), p(a))).collect())], "one undo step brings all names back");
+}
+
+fn f2_all(app: &mut App, names: &[&str], base: &str) -> Vec<(String, String)> {
+    select(app, names);
+    key(app, Key::F(2), NO);
+    key(app, Key::Char('A'), CTRL);
+    typed(app, base);
+    key(app, Key::Enter, NO);
+    let [FileOp::MoveTo(pairs)] = &op_list(app)[..] else { panic!("one rename of all the items") };
+    let name = |path: &FsPath| String::from_utf8_lossy(path.file_name()).into_owned();
+    pairs.iter().map(|(from, to)| (name(from), name(to))).collect()
+}
+
+fn owned(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+    pairs.iter().map(|&(a, b)| (a.to_owned(), b.to_owned())).collect()
+}
+
+#[test]
+fn numbering_items_that_already_carry_the_numbers_moves_the_last_one_first() {
+    let mut app = app_at(r"C:\x");
+    let all = ["DSC1.jpg", "Trip (1).jpg", "Trip (2).jpg"];
+    deliver(&mut app, &all.map(|name| (name, false)));
+    let pairs = f2_all(&mut app, &all, "Trip");
+    assert_eq!(pairs, owned(&[("Trip (2).jpg", "Trip (3).jpg"), ("Trip (1).jpg", "Trip (2).jpg"), ("DSC1.jpg", "Trip (1).jpg")]));
+}
+
+#[test]
+fn numbering_that_would_swap_the_selected_names_takes_free_numbers_instead() {
+    let mut app = app_at(r"C:\x");
+    let all = ["Trip (1).jpg", "Trip (2).jpg", "Trip (4).jpg"];
+    deliver(&mut app, &all.map(|name| (name, false)));
+    let view = ViewSpec { sort: crate::sort::SortSpec { descending: true, ..Default::default() }, ..Default::default() };
+    let v = app.tab_mut().view.as_mut().unwrap();
+    let mut order = Vec::new();
+    sort::sort(&v.snap().listing, &v.snap().keys, view, &mut order);
+    v.merge_order(order, view, 3);
+    let pairs = f2_all(&mut app, &all[..2], "trip");
+    assert_eq!(pairs, owned(&[("Trip (2).jpg", "trip (3).jpg"), ("Trip (1).jpg", "trip (5).jpg")]), "neither a selected name nor a taken one is reused");
 }
 
 #[test]
