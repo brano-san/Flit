@@ -172,7 +172,7 @@ fn quick(op: &FileOp) -> bool {
 enum WatchCmd {
     Bin,
     BinChanged,
-    Arm { tab: TabId, gen: u64, path: FsPath, cancel: GenToken, armed: Option<Sender<()>> },
+    Arm { tab: TabId, gen: u64, path: Option<FsPath>, cancel: GenToken, armed: Option<Sender<()>> },
     Stop { tab: TabId, gen: u64 },
 }
 
@@ -207,6 +207,7 @@ fn start_watcher<W: Watcher>(events: Sender<ProviderEvent>, wake: Wake) -> Resul
     spawn("flit-watch-ctl".into(), move || {
         let mut deadline = None;
         let mut generation = 0;
+        let mut slow = HashSet::new();
         loop {
             let cmd = if let Some(at) = deadline {
                 if Instant::now() >= at {
@@ -238,11 +239,16 @@ fn start_watcher<W: Watcher>(events: Sender<ProviderEvent>, wake: Wake) -> Resul
                 WatchCmd::Arm { tab, gen, path, cancel, armed } => {
                     let began = Instant::now();
                     if cancel.is_current(gen) {
-                        watcher.watch(tab, gen, Some(&path));
+                        watcher.watch(tab, gen, path.as_ref());
                     }
-                    let quick = began.elapsed() < ARM_LIMIT;
+                    let reload = if began.elapsed() < ARM_LIMIT {
+                        slow.remove(&tab);
+                        true
+                    } else {
+                        slow.insert(tab)
+                    };
                     let listed_first = armed.is_some_and(|armed| armed.send(()).is_err());
-                    if listed_first && quick && cancel.is_current(gen) {
+                    if listed_first && reload && cancel.is_current(gen) {
                         let _ = events.send(ProviderEvent::Rescan { tab, gen });
                         wake();
                     }
@@ -725,9 +731,9 @@ fn list_remote(fs: Arc<dyn Fs>, mut job: ListJob, watch: Sender<WatchCmd>, wake:
             worker_wake();
         };
         let mut partial = None;
-        let mut failed = false;
+        let mut share_failed = false;
         let send = |snap: Arc<DirSnapshot>| {
-            failed = snap.error.is_some();
+            share_failed = snap.error.as_ref().is_some_and(|e| !matches!(e.kind, FsErrorKind::NotFound | FsErrorKind::AccessDenied | FsErrorKind::NotADirectory));
             if cfg!(panic = "unwind") {
                 partial = (!snap.done).then(|| snap.clone());
             }
@@ -744,7 +750,7 @@ fn list_remote(fs: Arc<dyn Fs>, mut job: ListJob, watch: Sender<WatchCmd>, wake:
             std::panic::resume_unwind(payload);
         }
         if let Some(dir) = arm.filter(|_| arm_cancel.is_current(gen)) {
-            let _ = watch.send(if failed { WatchCmd::Stop { tab, gen } } else { WatchCmd::Arm { tab, gen, path: dir, cancel: arm_cancel, armed: None } });
+            let _ = watch.send(WatchCmd::Arm { tab, gen, path: (!share_failed).then_some(dir), cancel: arm_cancel, armed: None });
         }
         let _ = finished.send(());
     })
@@ -758,7 +764,7 @@ fn run_list<F: Fs + ?Sized>(fs: &F, job: ListJob, watch: &Sender<WatchCmd>, wake
     }
     if let Some(dir) = arm {
         let (armed, wait) = bounded(1);
-        if watch.send(WatchCmd::Arm { tab, gen, path: dir, cancel: cancel.clone(), armed: Some(armed) }).is_ok() {
+        if watch.send(WatchCmd::Arm { tab, gen, path: Some(dir), cancel: cancel.clone(), armed: Some(armed) }).is_ok() {
             let _ = wait.recv_timeout(ARM_LIMIT);
         }
     }

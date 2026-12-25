@@ -1765,11 +1765,12 @@ fn a_blocked_watch_delays_only_the_watching_of_other_folders() {
         }
         fn watch(&mut self, tab: TabId, gen: u64, dir: Option<&FsPath>) {
             ASKED.0.send(format!("{tab} {gen} {}", dir.map_or("-".into(), |d| d.display()))).unwrap();
-            if dir.is_some_and(|d| d.kind() == PathKind::RecycleBin) {
+            let slow = dir.is_some_and(|d| d.file_name() == b"slow");
+            if slow || dir.is_some_and(|d| d.kind() == PathKind::RecycleBin) {
                 RELEASE.1.recv_timeout(Duration::from_secs(5)).unwrap();
             }
-            if dir.is_some_and(|d| d.file_name() == b"slow") {
-                std::thread::sleep(ARM_LIMIT + Duration::from_millis(100));
+            if slow {
+                std::thread::sleep(ARM_LIMIT);
             }
         }
     }
@@ -1791,37 +1792,80 @@ fn a_blocked_watch_delays_only_the_watching_of_other_folders() {
     RELEASE.0.send(String::new()).unwrap();
     assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(ProviderEvent::Rescan { tab: 2, gen: 1 }));
     assert_eq!(ASKED.1.recv_timeout(Duration::from_secs(5)).unwrap(), r"2 1 C:\here");
-    assert_eq!(wait_for(&show(3, r"C:\slow")).listing.len(), 1);
+    let show_slow = || {
+        assert_eq!(wait_for(&show(3, r"C:\slow")).listing.len(), 1);
+        RELEASE.0.send(String::new()).unwrap();
+        assert_eq!(ASKED.1.recv_timeout(Duration::from_secs(5)).unwrap(), r"3 1 C:\slow");
+    };
+    show_slow();
+    assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(ProviderEvent::Rescan { tab: 3, gen: 1 }), "changes made before the slow watch was set must appear");
+    show_slow();
     assert_eq!(wait_for(&show(4, r"C:\next")).listing.len(), 1);
-    assert_eq!([ASKED.1.recv().unwrap(), ASKED.1.recv().unwrap()], [r"3 1 C:\slow", r"4 1 C:\next"]);
-    assert!(rx.recv_timeout(Duration::from_millis(100)).is_err(), "a folder that is slow by itself must not reload forever");
+    assert_eq!(ASKED.1.recv_timeout(Duration::from_secs(5)).unwrap(), r"4 1 C:\next");
+    assert!(!rx.try_iter().any(|e| matches!(e, ProviderEvent::Rescan { tab: 3, .. })), "a folder that is slow by itself must not reload forever");
 }
 
 #[test]
-fn a_failed_network_listing_only_ends_the_previous_watch() {
-    struct Gone;
-    impl Fs for Gone {
-        fn read_dir(&self, path: &FsPath, _: &mut ListingBuilder<'_>) -> Result<(), FsError> {
-            if path.file_name() == b"gone" {
-                Err(FsError { kind: FsErrorKind::Unavailable, code: 64 })
-            } else {
-                Ok(())
-            }
+fn a_network_folder_is_watched_unless_its_share_fails() {
+    struct Answer(Option<FsErrorKind>);
+    impl Fs for Answer {
+        fn read_dir(&self, _: &FsPath, _: &mut ListingBuilder<'_>) -> Result<(), FsError> {
+            self.0.map_or(Ok(()), |kind| Err(FsError { kind, code: 1 }))
         }
         fn seek_penalty(&self, _: &FsPath) -> Option<bool> {
             None
         }
     }
+    let answers = [(None, true), (Some(FsErrorKind::NotFound), true), (Some(FsErrorKind::AccessDenied), true), (Some(FsErrorKind::NotADirectory), true), (Some(FsErrorKind::Unavailable), false), (Some(FsErrorKind::Other), false)];
     let (watch, commands) = unbounded();
-    for (name, watched) in [("share", true), ("gone", false)] {
+    for (error, watched) in answers {
         let mut job = remote_test_job();
-        job.path = p(r"\\srv\share").join(name.as_bytes());
-        job.watch = Some(job.path.clone());
-        list_remote(Arc::new(Gone), job, watch.clone(), Arc::new(|| {}), REMOTE_TIMEOUT).unwrap();
+        let dir = job.path.clone();
+        job.watch = Some(dir.clone());
+        list_remote(Arc::new(Answer(error)), job, watch.clone(), Arc::new(|| {}), REMOTE_TIMEOUT).unwrap();
         match commands.recv_timeout(Duration::from_secs(5)).unwrap() {
-            WatchCmd::Arm { tab: 1, gen: 1, .. } => assert!(watched),
-            WatchCmd::Stop { tab: 1, gen: 1 } => assert!(!watched),
+            WatchCmd::Arm { tab: 1, gen: 1, path, .. } => assert_eq!(path, watched.then_some(dir), "{error:?}"),
             _ => panic!("unexpected watch command"),
         }
     }
+}
+
+#[test]
+fn a_late_network_failure_leaves_the_watch_of_the_next_folder() {
+    use std::sync::LazyLock;
+    type Asked = (u64, bool);
+    static ASKED: LazyLock<(Sender<Asked>, crossbeam_channel::Receiver<Asked>)> = LazyLock::new(unbounded);
+
+    struct LogWatch;
+    impl Watcher for LogWatch {
+        fn new(_: Sender<ProviderEvent>, _: Wake) -> Result<Self, PlatformError> {
+            Ok(Self)
+        }
+        fn watch(&mut self, _: TabId, gen: u64, dir: Option<&FsPath>) {
+            ASKED.0.send((gen, dir.is_some())).unwrap();
+        }
+    }
+    struct Dead;
+    impl Fs for Dead {
+        fn read_dir(&self, _: &FsPath, _: &mut ListingBuilder<'_>) -> Result<(), FsError> {
+            Err(FsError { kind: FsErrorKind::Unavailable, code: 64 })
+        }
+        fn seek_penalty(&self, _: &FsPath) -> Option<bool> {
+            None
+        }
+    }
+    let (held, late) = unbounded();
+    let mut job = remote_test_job();
+    let cancel = job.cancel.clone();
+    job.watch = Some(job.path.clone());
+    list_remote(Arc::new(Dead), job, held, Arc::new(|| {}), REMOTE_TIMEOUT).unwrap();
+    let failure = late.recv_timeout(Duration::from_secs(5)).unwrap();
+    cancel.set(2);
+    let watch = start_watcher::<LogWatch>(unbounded().0, Arc::new(|| {})).unwrap();
+    let show = |gen| WatchCmd::Arm { tab: 1, gen, path: Some(p(r"C:\next")), cancel: cancel.clone(), armed: None };
+    watch.send(show(2)).unwrap();
+    watch.send(failure).unwrap();
+    watch.send(WatchCmd::Stop { tab: 1, gen: 3 }).unwrap();
+    let asked: Vec<_> = (0..2).map(|_| ASKED.1.recv_timeout(Duration::from_secs(5)).unwrap()).collect();
+    assert_eq!(asked, [(2, true), (3, false)]);
 }
