@@ -3,3 +3,6 @@ linker = "rust-lld"
 
 [target.aarch64-unknown-linux-musl]
 linker = "rust-lld"
+
+[env]
+CXXFLAGS_x86_64_pc_windows_msvc = "/EHsc"
