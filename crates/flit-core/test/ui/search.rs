@@ -585,7 +585,11 @@ fn folder_search_runs_live_or_through_a_ready_index_and_the_chip_widens_it() {
     assert_eq!(scope_of(&mut app), Some(SearchScope::All));
     assert_eq!(app.search_folder(), None);
     key(&mut app, Key::Char('F'), CTRL_SHIFT);
-    assert_eq!(scope_of(&mut app), Some(SearchScope::Indexed(here)));
+    assert_eq!(scope_of(&mut app), Some(SearchScope::Indexed(here.clone())));
+    app.close_search();
+    app.on_search_event(SearchEvent::Status { backend: SearchBackend::Fallback, volumes: Vec::new(), note: None }, t0());
+    app.open_folder_search();
+    assert_eq!(scope_of(&mut app), Some(SearchScope::Walk(here)), "an index that stopped while the search was closed is not asked");
     key(&mut app, Key::Char('F'), CTRL_ALT);
     assert_eq!(scope_of(&mut app), Some(SearchScope::All));
     app.close_search();
@@ -1237,8 +1241,47 @@ fn a_refresh_of_the_index_keeps_the_rows_below_the_first_page_on_screen() {
         answer(&mut a);
         a.on_search_event(SearchEvent::Done { gen, total, version: 5 + step }, t0());
     }
-    assert!(a.search.stale.len() <= KEEP_ROWS + 1 + 8 * PAGE as usize, "{} old rows", a.search.stale.len());
+    assert!(a.search.stale.len() <= KEEP_ROWS + 8 * PAGE as usize, "{} old rows", a.search.stale.len());
     assert_eq!(a.search_target().unwrap().0.display(), r"C:\data\newer.txt", "scrolling away does not lose the chosen file");
+}
+
+#[test]
+fn a_page_cut_next_to_the_chosen_result_is_loaded_again() {
+    let pages = 200;
+    let show = |a: &mut App, page_shown: u64| {
+        a.search.scroll = (page_shown * PAGE + 20) as f64 * f64::from(a.search_layout().row_h);
+        frame(a);
+        for r in requests(a) {
+            if let SearchRequest::Rows { gen, from, to } = r {
+                a.on_search_event(SearchEvent::Rows { gen, from, rows: page(from, to - from) }, t0());
+            }
+        }
+    };
+    let mut cut_next_to_the_choice = [false; 2];
+    for distance in 26..36 {
+        for down in [true, false] {
+            let at = |step: u64| if down { step } else { pages - 1 - step };
+            let chosen = if down { at(distance) * PAGE } else { (at(distance) + 1) * PAGE - 1 };
+            let mut a = app();
+            a.search_for("f");
+            let gen = gen_of(&a);
+            a.on_search_event(SearchEvent::Done { gen, total: pages * PAGE, version: 1 }, t0());
+            for step in 0..70 {
+                show(&mut a, at(step));
+                if step == distance {
+                    a.search.set_focus(Some(chosen));
+                }
+            }
+            let left = (at(distance) * PAGE..(at(distance) + 1) * PAGE).filter(|r| a.search.rows.contains_key(r)).count() as u64;
+            cut_next_to_the_choice[usize::from(down)] |= left > 0 && left < PAGE;
+            assert_eq!(a.search_target().unwrap().0.display(), format!(r"C:\data\f{chosen}.txt"));
+            show(&mut a, at(distance));
+            let blank = (at(distance) * PAGE..(at(distance) + 1) * PAGE).filter(|&r| a.search.row(r).is_none()).count();
+            assert_eq!(blank, 0, "rows next to {chosen} stay blank");
+            assert!(a.search.picked(chosen) && a.search.anchor.is_none());
+        }
+    }
+    assert_eq!(cut_next_to_the_choice, [true; 2], "the cut went through the page of the chosen result");
 }
 
 #[test]

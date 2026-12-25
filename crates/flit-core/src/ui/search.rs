@@ -1053,9 +1053,12 @@ impl App {
             self.effects.push(Effect::Search(SearchRequest::Rows { gen, from: a * PAGE, to: ((b + 1) * PAGE).min(total) }));
         }
         let (kept, s) = (first.saturating_sub(KEEP_AROUND)..last + KEEP_AROUND, &mut self.search);
+        if s.rows.len().max(s.stale.len()) > KEEP_ROWS && s.focus.is_some_and(|row| !kept.contains(&row)) {
+            s.anchor = s.focused_row().cloned();
+        }
         for rows in [&mut s.rows, &mut s.stale] {
             if rows.len() > KEEP_ROWS {
-                rows.retain(|r, _| kept.contains(r) || s.focus == Some(*r));
+                rows.retain(|r, _| kept.contains(r));
             }
         }
     }
