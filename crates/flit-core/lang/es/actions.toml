@@ -373,3 +373,5 @@
 "filter.save" = "Guardar filtro de carpeta"
 "filter.saved" = "Filtros de carpeta guardados"
 "edit.undo_history" = "Historial de operaciones"
+"filter.retain" = "Mantener o restablecer el filtro al cambiar de carpeta"
+"folder.raise_watch_limit" = "Subir el límite de carpetas vigiladas"

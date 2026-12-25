@@ -263,7 +263,7 @@ impl App {
             Hit::GrantAccess => text(S::ErrorsFsGrantHint, ""),
             Hit::FilterClose => text(S::TooltipRevertFilter, ""),
             Hit::FilterField => text(S::TooltipFilterBox, "view.filter"),
-            Hit::Bottom(b) => text(self.bottom_tip(b), b.command()),
+            Hit::Bottom(b) => text(self.bottom_tip(b), self.bottom_command(b)),
             Hit::StatusText => (self.tab().status.as_ref()?.text.clone(), None),
             Hit::Header(c) => match self.layout.columns.get(c)? {
                 Column::Type if self.tab().hidden_types.is_empty() => text(S::TooltipTypes, "folder.types"),

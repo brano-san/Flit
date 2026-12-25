@@ -375,3 +375,5 @@
 "filter.save" = "Enregistrer le filtre actuel du dossier."
 "filter.saved" = "Choisir un filtre enregistré. Appuyer sur Suppr pour le supprimer."
 "edit.undo_history" = "Choisir une opération à annuler ou à rétablir"
+"filter.retain" = "Choisir si le filtre du dossier reste actif quand un autre dossier s’ouvre dans l’onglet."
+"folder.raise_watch_limit" = "Relever la limite système fs.inotify.max_user_watches pour que ce dossier se mette de nouveau à jour tout seul. Votre mot de passe sera demandé."

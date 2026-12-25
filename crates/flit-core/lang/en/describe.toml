@@ -375,3 +375,5 @@
 "filter.save" = "Save the current folder filter."
 "filter.saved" = "Choose a saved filter. Delete removes it."
 "edit.undo_history" = "Choose an operation to undo or redo"
+"filter.retain" = "Choose whether the folder filter stays when another folder opens in the tab."
+"folder.raise_watch_limit" = "Raise the system limit fs.inotify.max_user_watches so that this folder updates itself again. Asks for your password."

@@ -66,20 +66,30 @@ pub(super) enum BottomHit {
     LiveOff,
 }
 
-impl BottomHit {
-    pub(super) fn command(self) -> &'static str {
-        match self {
+impl App {
+    pub(super) fn bottom_command(&self, b: BottomHit) -> &'static str {
+        match b {
             BottomHit::Subfolders => "subfolders.toggle",
             BottomHit::Folders => "view.toggle_folders",
             BottomHit::Files => "view.toggle_files",
             BottomHit::Order => "view.sort.cycle_folders",
             BottomHit::Undo => "edit.undo",
-            BottomHit::Retain | BottomHit::Layout | BottomHit::Zoom | BottomHit::Elapsed | BottomHit::LiveOff => "",
+            BottomHit::Retain => "filter.retain",
+            BottomHit::LiveOff if self.tab().live_off == Some(LiveOff::Limit) => "folder.raise_watch_limit",
+            BottomHit::LiveOff | BottomHit::Layout | BottomHit::Zoom | BottomHit::Elapsed => "",
         }
     }
-}
 
-impl App {
+    pub(super) fn bottom_live(&self, b: BottomHit) -> bool {
+        let drawn = self.layout.status.h > 0.0 && !self.search.active && self.dialogs.picker.is_none();
+        drawn
+            && match b {
+                BottomHit::Undo => self.tab().undo.is_some(),
+                BottomHit::LiveOff => self.tab().live_off.is_some(),
+                _ => true,
+            }
+    }
+
     pub(super) fn bottom_hit(&self, x: f32, y: f32) -> Option<Hit> {
         self.layout.bar.iter().find(|(_, r)| r.contains(x, y)).map(|&(b, _)| Hit::Bottom(b)).or_else(|| self.layout.status_text.contains(x, y).then_some(Hit::StatusText))
     }
@@ -98,11 +108,7 @@ impl App {
                 self.undo();
             }
             BottomHit::Elapsed => {}
-            BottomHit::LiveOff => {
-                if self.tab().live_off == Some(LiveOff::Limit) {
-                    self.raise_watch_limit();
-                }
-            }
+            BottomHit::LiveOff => self.raise_watch_limit(),
             BottomHit::Layout | BottomHit::Zoom => {
                 let r = self.layout.bar.iter().find(|x| x.0 == b).map_or(Rect::default(), |x| x.1);
                 let menu = self.build_layout_menu();
@@ -493,7 +499,7 @@ impl App {
     }
 
     pub(super) fn raise_watch_limit(&mut self) {
-        if !std::mem::replace(&mut self.raising_watch_limit, true) {
+        if self.tab().live_off == Some(LiveOff::Limit) && !std::mem::replace(&mut self.raising_watch_limit, true) {
             self.effects.push(super::Effect::Settings(super::SettingsCmd::RaiseWatchLimit));
         }
     }

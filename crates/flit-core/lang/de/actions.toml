@@ -373,3 +373,5 @@
 "filter.save" = "Ordnerfilter speichern"
 "filter.saved" = "Gespeicherte Ordnerfilter"
 "edit.undo_history" = "Verlauf für Rückgängig und Wiederholen"
+"filter.retain" = "Filter beim Ordnerwechsel beibehalten oder zurücksetzen"
+"folder.raise_watch_limit" = "Limit für überwachte Ordner erhöhen"

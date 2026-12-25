@@ -1,4 +1,5 @@
 use super::actions::ACTIONS;
+use super::bottom::BottomHit;
 use super::describe::description;
 use super::{App, Column, Focus, Hit, LayoutMode};
 use super::focus::ORDER;
@@ -289,11 +290,12 @@ impl App {
             t.add(0, hash::hash(&("notice", tab.id, tab.gen)) | LEAF, Role::Status, notice.t(), l.list);
         }
 
-        if self.tab().undo.is_some() {
-            if let Some(&(_, r)) = l.bar.iter().find(|(b, _)| *b == super::bottom::BottomHit::Undo).filter(|(_, r)| r.w > 0.0) {
-                let k = put(&mut t, &mut targets, 0, Hit::Bottom(super::bottom::BottomHit::Undo), Role::Button, S::ActionsEditUndo.t(), r);
-                t.nodes[k].help = S::DescribeEditUndo.t().into();
-            }
+        for &(b, r) in l.bar.iter().filter(|(b, _)| self.bottom_live(*b)) {
+            let (id, tip) = (self.bottom_command(b), self.bottom_tip(b).t());
+            let inert = id.is_empty() && matches!(b, BottomHit::Elapsed | BottomHit::LiveOff);
+            let k = put(&mut t, &mut targets, 0, Hit::Bottom(b), if inert { Role::Text } else { Role::Button }, if id.is_empty() { tip } else { action_title(id) }, r);
+            t.nodes[k].help = tip.into();
+            t.nodes[k].selected = self.bottom_on(b);
         }
 
         if let Some(labels) = self.git_bar_labels() {

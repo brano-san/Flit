@@ -375,3 +375,5 @@
 "filter.save" = "保存当前文件夹的筛选条件。"
 "filter.saved" = "选择已保存的筛选条件。按 Delete 删除。"
 "edit.undo_history" = "选择要撤消或重做的文件操作"
+"filter.retain" = "选择在标签页中打开其他文件夹时是否保留筛选。"
+"folder.raise_watch_limit" = "提高系统上限 fs.inotify.max_user_watches，使此文件夹重新自动更新。需要输入密码。"
