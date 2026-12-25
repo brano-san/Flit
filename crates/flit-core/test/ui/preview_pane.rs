@@ -3,7 +3,7 @@ use crate::input::{Event, Key, Mods};
 use crate::listing::{DirSnapshot, Listing, Meta};
 use crate::location::Location;
 use crate::sort::{self, CaseMode, SortKeys};
-use crate::text::tests::Mono;
+use crate::text::{tests::Mono, FontMetrics, GlyphBitmap, GlyphKey, ShapedText};
 use crate::ui::Persisted;
 use std::sync::Arc;
 use std::time::Duration;
@@ -2669,4 +2669,90 @@ fn tags_in_the_basic_view_can_be_clicked_and_do_not_catch_the_wheel() {
     frame(&mut a);
     assert!(a.preview_rect(PaneHit::Tag(0)).is_none(), "the card shows its own tags");
     assert_eq!(a.preview.chips.len(), 3);
+}
+
+#[derive(Default)]
+struct Logged(Vec<String>);
+
+impl TextBackend for Logged {
+    fn shape(&mut self, text: &str, style: FontStyle, out: &mut ShapedText) {
+        self.0.push(text.to_owned());
+        Mono.shape(text, style, out);
+    }
+    fn rasterize(&mut self, key: GlyphKey, out: &mut GlyphBitmap) -> bool {
+        Mono.rasterize(key, out)
+    }
+    fn metrics(&mut self, style: FontStyle) -> FontMetrics {
+        Mono.metrics(style)
+    }
+}
+
+fn drawn(a: &mut App) -> Vec<String> {
+    let mut g = Gfx::new(Logged::default(), 2048);
+    a.frame(&mut g, Instant::now());
+    g.text.0
+}
+
+#[test]
+fn an_active_inspector_filter_stays_in_sight_after_enter_and_names_an_empty_result() {
+    let mut a = text_preview((1200, 700), "alpha\nbeta");
+    a.animations = false;
+    a.prefs.status_bar = false;
+    a.open_inspector_filter();
+    assert!(a.inspector_insert("beta"));
+    press(&mut a, Key::Enter, NO);
+    frame(&mut a);
+    assert_eq!(a.focus, Focus::List);
+    assert!(a.preview.r.foot.h > 0.0 && a.preview.r.filter.w > 0.0);
+    assert!(a.preview_rect(PaneHit::FilterClear).is_some());
+    select(&mut a, "docs");
+    frame(&mut a);
+    let mut f = FolderSummary::default();
+    f.add(b"other.txt", false, false, 1, 0);
+    a.on_preview(a.preview.gen, PreviewData::Folder(f.finish(true)));
+    let text = drawn(&mut a);
+    assert!(text.iter().any(|s| s == S::SearchNoMatch.t()) && text.iter().all(|s| s != S::PreviewFolderEmpty.t()), "{text:?}");
+    a.on_preview(a.preview.gen, PreviewData::Folder(FolderSummary::default().finish(true)));
+    assert!(drawn(&mut a).iter().any(|s| s == S::PreviewFolderEmpty.t()));
+    a.on_preview(a.preview.gen, PreviewData::Doc(preview::text_doc("gamma", None)));
+    assert!(drawn(&mut a).iter().any(|s| s == S::PreviewFilterNoMatch.t()));
+    a.on_preview(a.preview.gen, PreviewData::Image(Bitmap { width: 2, height: 1, rgba: vec![255; 8] }));
+    frame(&mut a);
+    frame(&mut a);
+    assert_eq!(a.preview.r.foot.h, 0.0, "a picture has nothing to filter");
+    a.on_preview(a.preview.gen, PreviewData::Doc(preview::text_doc("gamma", None)));
+    frame(&mut a);
+    frame(&mut a);
+    let cross = a.preview_rect(PaneHit::FilterClear).unwrap();
+    mouse(&mut a, (cross.x + cross.w / 2.0, cross.y + cross.h / 2.0), MouseButton::Left, 1);
+    frame(&mut a);
+    assert!(a.preview.filter.is_none() && a.preview.r.foot.h == 0.0);
+    a.open_inspector_filter();
+    press(&mut a, Key::Enter, NO);
+    frame(&mut a);
+    assert_eq!(a.preview.r.foot.h, 0.0, "an empty filter leaves with the focus");
+}
+
+#[test]
+fn a_folder_longer_than_its_preview_says_so() {
+    for extra in [0, 1] {
+        let mut a = app((1200, 700));
+        a.set_pane_state(PaneState { visible: true, ..Default::default() });
+        select(&mut a, "docs");
+        frame(&mut a);
+        let mut f = FolderSummary::default();
+        for i in 0..preview::FOLDER_ROWS + extra {
+            f.add(format!("{i}.txt").as_bytes(), false, false, 1, 0);
+        }
+        a.on_preview(a.preview.gen, PreviewData::Folder(f.finish(true)));
+        frame(&mut a);
+        a.preview.scroll = a.preview.extent;
+        frame(&mut a);
+        let partial = |a: &mut App| drawn(a).iter().any(|s| s == S::PreviewSummaryPartial.t());
+        assert_eq!(partial(&mut a), extra == 1);
+        a.open_inspector_filter();
+        assert!(a.inspector_insert("missing"));
+        assert_eq!(partial(&mut a), extra == 1);
+        assert!(drawn(&mut a).iter().any(|s| s == S::SearchNoMatch.t()));
+    }
 }

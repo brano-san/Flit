@@ -56,6 +56,7 @@ no_extension = "keine Dateierweiterung"
 lines = ["{n} Zeile filtern…", "{n} Zeilen filtern…"]
 files = ["{n} Datei filtern…", "{n} Dateien filtern…"]
 nodes = ["{n} Knoten filtern…", "{n} Knoten filtern…"]
+no_match = "Keine Treffer."
 
 [pretty]
 button = "Formatieren"

@@ -1264,7 +1264,8 @@ impl App {
             self.preview.foot_slide = Default::default();
             0.0
         } else {
-            let foot_on = shown && self.focus == Focus::Preview && (self.prefs.status_bar || self.preview.filter.is_some());
+            let filtered = matches!(self.preview.content, Content::Loading | Content::Doc(_) | Content::Json(_) | Content::Folder(_)) && !self.preview.query().is_empty();
+            let foot_on = shown && (filtered || self.focus == Focus::Preview && (self.prefs.status_bar || self.preview.filter.is_some()));
             let now = self.clock();
             self.motion |= self.preview.foot_slide.aim(if foot_on { s(FOOT_H) } else { 0.0 }, self.animations, now, super::panels::SPLIT);
             self.preview.foot_slide.value(now, super::panels::SPLIT).round()
