@@ -133,6 +133,64 @@ fn a_case_change_of_a_non_ascii_name_is_undone_and_redone() {
     }
 }
 
+fn replaced_by_a_link(t: &mut TransferFixture, kind: LinkKind) -> (FsPath, flit_core::provider::OpReport) {
+    crate::com_sta();
+    let from = t.write(r"source\a.bin", b"new");
+    let to = t.path("destination").join(&link_name(&from, kind));
+    std::fs::write(crate::fileops::std_path(&to), b"old").unwrap();
+    let op = match kind {
+        LinkKind::Shortcut => FileOp::Link { items: vec![from], dest: t.path("destination") },
+        _ => FileOp::LinkAs { items: vec![from], dest: t.path("destination"), kind },
+    };
+    let report = t.apply(op);
+    assert_eq!(report.items.len(), 1);
+    assert_ne!(std::fs::read(crate::fileops::std_path(&to)).unwrap(), b"old");
+    (to, report)
+}
+
+#[test]
+fn a_file_replaced_by_a_link_goes_to_the_bin_and_undo_brings_it_back() {
+    for kind in [LinkKind::Hard, LinkKind::Shortcut] {
+        let mut t = TransferFixture::new();
+        let (to, report) = replaced_by_a_link(&mut t, kind);
+        assert!(matches!(&report.undo.replaced[..], [(target, Some(_))] if *target == to), "{:?}", report.undo.replaced);
+        let (undone, _) = t.execute(flit_core::undo::inverse(&report).unwrap());
+        assert!(undone.error.is_none(), "{:?}", undone.error);
+        assert_eq!(std::fs::read(crate::fileops::std_path(&to)).unwrap(), b"old");
+        assert_eq!(t.read(r"source\a.bin"), b"new");
+    }
+}
+
+#[test]
+fn undo_refuses_when_a_link_replaced_a_file_that_could_not_go_to_the_bin() {
+    let mut t = TransferFixture::new();
+    t.shell_only = true;
+    let (to, report) = replaced_by_a_link(&mut t, LinkKind::Hard);
+    assert_eq!(report.undo.replaced, vec![(to, None)]);
+    assert_eq!(flit_core::undo::inverse(&report), Some(Step::Refuse(S::ErrorsOpsUndoBackup.en())));
+}
+
+#[test]
+fn a_link_that_cannot_take_the_name_gives_the_old_file_back() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let t = TransferFixture::new();
+    let from = t.write(r"source\a.bin", b"new");
+    t.write(r"destination\Link to a.bin", b"old");
+    let held = std::cell::RefCell::new(None);
+    let hold_link = |kind: LinkKind, item: &FsPath, link: &FsPath| {
+        crate::links::create(kind, item, link)?;
+        *held.borrow_mut() = Some(std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ.0).open(crate::fileops::std_path(link)).unwrap());
+        Ok(())
+    };
+    let job = Job::detached(Resolve::Replace);
+    let mut engine = Engine { recycle: &t, make_link: &hold_link, ..Engine::new(&job) };
+    engine.links(&[from], &t.path("destination"), LinkKind::Hard);
+    assert!(engine.done.is_empty() && engine.error().is_some());
+    held.borrow_mut().take();
+    assert_eq!(t.read(r"destination\Link to a.bin"), b"old");
+    assert!(job.take_replaced().is_empty());
+}
+
 #[test]
 fn copy_and_move_replacements_restore_both_versions_and_redo() {
     for moving in [false, true] {

@@ -989,12 +989,26 @@ impl<'a> Engine<'a> {
         }
     }
 
+    fn place_stage(&self, stage: &mut LinkStage, dst: &FsPath, replace: bool) -> windows::core::Result<()> {
+        let backup = if replace { self.recycle.direct(dst) } else { None };
+        if let Err(error) = stage.place(dst, replace && backup.is_none()) {
+            if let Some(backup) = backup.filter(|backup| !self.recycle.restore(backup, dst)) {
+                self.job.replaced(dst.clone(), Some(backup));
+            }
+            return Err(error);
+        }
+        if replace {
+            self.job.replaced(dst.clone(), backup);
+        }
+        Ok(())
+    }
+
     fn place_link(&mut self, mut waiting: Waiting) {
         loop {
             if self.job.cancelled() {
                 return;
             }
-            match waiting.stage.place(&waiting.dst, waiting.replace) {
+            match self.place_stage(&mut waiting.stage, &waiting.dst, waiting.replace) {
                 Ok(()) => {
                     self.done.push((waiting.item, waiting.dst));
                     self.job.update(|p| p.items += 1);
@@ -1093,7 +1107,7 @@ impl<'a> Engine<'a> {
                     if self.job.cancelled() {
                         return Err(ERROR_CANCELLED.to_hresult().into());
                     }
-                    stage.place(&dst, replace)
+                    self.place_stage(&mut stage, &dst, replace)
                 });
                 if let Err(error) = made {
                     let code = code(&error);
