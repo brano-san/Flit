@@ -23,6 +23,7 @@ pub(crate) struct Source {
     pub(crate) dir: bool,
     pub(crate) size: u64,
     pub(crate) modified: i64,
+    pub(crate) mode: u32,
     required: bool,
 }
 
@@ -141,8 +142,19 @@ fn visit(path: &Path, from: &FsPath, name: &str, followed: &mut Followed<'_>, ou
     let mut inner = if dir { children(fs::read_dir(path))? } else { Vec::new() };
     followed.folders.extend(target);
     inner.sort();
-    out.push(Source { path: path.to_owned(), from: from.clone(), name: name.to_owned(), dir, size: if dir { 0 } else { meta.len() }, modified: meta.modified().map_or(0, ticks), required: false });
+    out.push(Source { path: path.to_owned(), from: from.clone(), name: name.to_owned(), dir, size: if dir { 0 } else { meta.len() }, modified: meta.modified().map_or(0, ticks), mode: mode_of(&meta), required: false });
     Ok(inner)
+}
+
+fn mode_of(meta: &fs::Metadata) -> u32 {
+    #[cfg(unix)]
+    return std::os::unix::fs::MetadataExt::mode(meta) & 0o777;
+    #[cfg(not(unix))]
+    if meta.is_dir() {
+        0o755
+    } else {
+        0o644
+    }
 }
 
 struct Progress<'a, R> {
@@ -442,7 +454,7 @@ fn zip_entries<W: Write + Seek>(z: &mut zip::ZipWriter<W>, sources: &[Source], l
         e => corrupt(&e.to_string()),
     };
     for s in sources {
-        let base = zip::write::SimpleFileOptions::default().compression_method(method).compression_level((level > 0).then_some(level as i64)).last_modified_time(zip_time(s.modified, env.utc_offset)).large_file(s.size >= 0xFFFF_FFFF);
+        let base = zip::write::SimpleFileOptions::default().compression_method(method).compression_level((level > 0).then_some(level as i64)).last_modified_time(zip_time(s.modified, env.utc_offset)).large_file(s.size >= 0xFFFF_FFFF).unix_permissions(s.mode);
         let opts = match password {
             Some(pw) if !s.dir => base.with_aes_encryption(zip::AesMode::Aes256, pw),
             _ => base,
@@ -529,7 +541,7 @@ fn tar_header(s: &Source) -> tar::Header {
     let mut h = tar::Header::new_gnu();
     h.set_entry_type(if s.dir { tar::EntryType::Directory } else { tar::EntryType::Regular });
     h.set_size(if s.dir { 0 } else { s.size });
-    h.set_mode(if s.dir { 0o755 } else { 0o644 });
+    h.set_mode(s.mode);
     h.set_mtime((s.modified / 10_000_000 - 11_644_473_600).max(0) as u64);
     h
 }
@@ -748,7 +760,7 @@ pub fn add(items: &[FsPath], archive: &FsPath, inner: &str, job: &Job, env: &Env
     if job.cancelled() {
         return Err(fail(cancelled()));
     }
-    let file = crate::security::create(&part).map_err(|e| fail(io_error(e)))?;
+    let file = crate::security::create(&part, 0o600).map_err(|e| fail(io_error(e)))?;
     let result = (|| -> Result<(), PlatformError> {
         crate::security::preserve(&original, &part).map_err(io_error)?;
         let written = file.try_clone().map_err(io_error)?;

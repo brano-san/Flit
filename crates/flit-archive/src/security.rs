@@ -2,13 +2,14 @@ use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::Path;
 
-pub(crate) fn create(path: &Path) -> io::Result<File> {
+#[cfg_attr(not(unix), allow(unused_variables))]
+pub(crate) fn create(path: &Path, mode: u32) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
+        options.mode(mode);
     }
     options.open(path)
 }

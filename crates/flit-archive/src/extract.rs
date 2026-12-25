@@ -249,7 +249,8 @@ impl Out<'_> {
     fn file(&mut self, item: &Item, rel: &str, declared: bool, reader: &mut dyn Read, read_failure: fn(io::Error) -> PlatformError) -> Result<(), PlatformError> {
         let Some(dest) = self.prepare(item, rel)? else { return Ok(()) };
         let part = if dest.replace.is_none() && declared && item.size <= DIRECT { dest.path.clone() } else { Self::part(&dest.path) };
-        let file = File::create_new(&part).map_err(io_error)?;
+        let mode = item.mode.map_or(0, |m| u32::from(m) & 0o777);
+        let file = crate::security::create(&part, if mode == 0 { 0o666 } else { mode | 0o600 }).map_err(io_error)?;
         let result = self.write(file, item, declared, reader, read_failure);
         self.commit(&part, dest, result)
     }

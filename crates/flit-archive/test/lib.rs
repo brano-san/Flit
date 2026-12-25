@@ -834,6 +834,10 @@ mod add;
 #[path = "sources.rs"]
 mod sources;
 
+#[cfg(unix)]
+#[path = "modes.rs"]
+mod modes;
+
 fn stamp(path: &Path) {
     fs::File::options().write(true).open(path).unwrap().set_modified(UNIX_EPOCH + std::time::Duration::from_secs(981_173_106)).unwrap();
 }
