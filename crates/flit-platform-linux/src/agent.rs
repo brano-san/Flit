@@ -5,9 +5,10 @@ use crate::trash::Trash;
 use crossbeam_channel::{unbounded, Sender};
 use flit_core::i18n::{Lang, S};
 use flit_core::listing::DirStats;
-use flit_core::provider::{FileOp, OpCtl};
+use flit_core::provider::{FileOp, OpCtl, OpError};
 use flit_core::undo::Step;
 use flit_core::{FsError, FsErrorKind, FsPath};
+use flit_platform::path_queue::PathQueue;
 use flit_platform::{replay, FileOps, Job, OpOutcome, PlatformError, OPS_GRACE};
 use flit_proto::listing::{check_name, EntryBatch};
 use flit_proto::provider::{check_replay, Event, ReqId, Request, Undo, VERSION};
@@ -35,6 +36,7 @@ struct Ctx {
     events: Sender<Event>,
     reads: Arc<Mutex<HashMap<ReqId, Arc<AtomicBool>>>>,
     ops: Arc<Mutex<HashMap<ReqId, OpCtl>>>,
+    paths: Arc<PathQueue>,
     trash: Arc<Option<Trash>>,
     lang: Arc<Mutex<Lang>>,
 }
@@ -212,9 +214,9 @@ impl FileOps for AgentOps<'_> {
     fn clear_clipboard(&mut self) {}
 }
 
-fn op(ctx: &Ctx, id: ReqId, op: &FileOp, ctl: OpCtl) {
+fn job(ctx: &Ctx, id: ReqId, ctl: OpCtl) -> Job {
     let (progress, conflict, failure) = (ctx.events.clone(), ctx.events.clone(), ctx.events.clone());
-    let job = Job::asking(
+    Job::asking(
         ctl,
         Box::new(move |p| {
             let _ = progress.send(Event::OpProgress { id, progress: p });
@@ -225,30 +227,35 @@ fn op(ctx: &Ctx, id: ReqId, op: &FileOp, ctl: OpCtl) {
         Box::new(move |f| {
             let _ = failure.send(Event::OpFailure { id, failure: f });
         }),
-    );
+    )
+}
+
+fn end_op(ctx: &Ctx, id: ReqId, error: OpError) {
+    ctx.ops().remove(&id);
+    ctx.send(Event::OpDone { id, error: Some(error), items: Vec::new() });
+}
+
+fn cancelled() -> OpError {
+    OpError::new(flit_platform::PlatformErrorKind::Cancelled, flit_platform::CANCELLED)
+}
+
+fn op(ctx: &Ctx, id: ReqId, op: &FileOp, job: &Job) {
     let mut agent = AgentOps { trash: ctx.trash.as_ref().as_ref(), lang: ctx.lang() };
     let (out, next) = if let Some(plan) = job.ctl().replay() {
-        replay::run(&mut agent, plan, Some(ops::undo_fs()), &job)
+        replay::run(&mut agent, plan, Some(ops::undo_fs()), job)
     } else {
         let reviewed = !matches!(op, FileOp::Rename { .. });
         let prepared = if job.ctl().includes_companions() { job.prepare_companions(&crate::LinuxFs, op.clone()) } else { Ok(op.clone()) };
         let op = match prepared {
             Ok(op) => op,
-            Err(error) => {
-                ctx.ops().remove(&id);
-                let error = if job.cancelled() { flit_core::provider::OpError::new(flit_platform::PlatformErrorKind::Cancelled, flit_platform::CANCELLED) } else { error.into() };
-                ctx.send(Event::OpDone { id, error: Some(error), items: Vec::new() });
-                return;
-            }
+            Err(error) => return end_op(ctx, id, if job.cancelled() { cancelled() } else { error.into() }),
         };
         let conflicts = if reviewed { flit_platform::conflicts::collect(&crate::LinuxFs, &op, job.ctl()) } else { Vec::new() };
         if !review_conflicts(id, conflicts, job.ctl(), |event| ctx.send(event)) {
-            ctx.ops().remove(&id);
-            ctx.send(Event::OpDone { id, error: Some(flit_core::provider::OpError::new(flit_platform::PlatformErrorKind::Cancelled, flit_platform::CANCELLED)), items: Vec::new() });
-            return;
+            return end_op(ctx, id, cancelled());
         }
-        let out = agent.file_op(&op, &job);
-        let report = replay::report(op.clone(), out.items, Some(ops::undo_fs()), &job);
+        let out = agent.file_op(&op, job);
+        let report = replay::report(op.clone(), out.items, Some(ops::undo_fs()), job);
         if report.op != op {
             ctx.send(Event::OpPerformed { id, op: report.op });
         }
@@ -268,7 +275,7 @@ fn op(ctx: &Ctx, id: ReqId, op: &FileOp, ctl: OpCtl) {
         };
         ctx.send(Event::OpUndo { id, undo });
     }
-    ctx.send(Event::OpDone { id, error: out.error.map(|e| flit_core::provider::OpError::new(e.kind, e.message)), items: out.items });
+    ctx.send(Event::OpDone { id, error: out.error.map(|e| OpError::new(e.kind, e.message)), items: out.items });
 }
 
 fn review_conflicts(id: ReqId, conflicts: Vec<flit_core::provider::Conflict>, ctl: &OpCtl, send: impl FnOnce(Event)) -> bool {
@@ -319,7 +326,7 @@ pub fn serve_with_companions(mut input: impl Read, output: impl Write + Send + '
     let (events, rx) = unbounded();
     let ours = hello(build);
     let theirs = ours.clone();
-    let ctx = Ctx { events, reads: Arc::default(), ops: Arc::default(), trash: Arc::new(trash), lang: Arc::new(Mutex::new(flit_core::i18n::lang())) };
+    let ctx = Ctx { events, reads: Arc::default(), ops: Arc::default(), paths: Arc::default(), trash: Arc::new(trash), lang: Arc::new(Mutex::new(flit_core::i18n::lang())) };
     let (ops, lang) = (ctx.ops.clone(), ctx.lang.clone());
     spawn("flit-agent-out", move || write_loop(output, theirs, rx, &ops, &lang, MAX_FRAME));
     read_hello(&mut input, &ours)?;
@@ -434,9 +441,17 @@ pub fn serve_with_companions(mut input: impl Read, output: impl Write + Send + '
 fn start_op(ctx: &Ctx, id: ReqId, request: FileOp, ctl: OpCtl) {
     ctx.ops().insert(id, ctl.clone());
     let worker = ctx.clone();
-    if !spawn("flit-agent-op", move || op(&worker, id, &request, ctl)) {
-        ctx.ops().remove(&id);
-        ctx.send(Event::OpDone { id, error: Some("The Linux agent cannot start another operation".into()), items: Vec::new() });
+    let job = job(ctx, id, ctl);
+    let (turn, _) = ctx.paths.accept().reserve(&request, &job);
+    let started = spawn("flit-agent-op", move || {
+        if turn.wait(&job) {
+            op(&worker, id, &request, &job);
+        } else {
+            end_op(&worker, id, cancelled());
+        }
+    });
+    if !started {
+        end_op(ctx, id, "The Linux agent cannot start another operation".into());
     }
 }
 

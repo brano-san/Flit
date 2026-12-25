@@ -1,11 +1,14 @@
-use super::{Job, QUEUE_POLL};
+use crate::Job;
 use flit_core::provider::{FileOp, Stage};
 use flit_core::FsPath;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
+
+pub(crate) const QUEUE_POLL: Duration = Duration::from_millis(50);
 
 #[derive(Default)]
-pub(super) struct OperationPaths {
+pub(crate) struct OperationPaths {
     reads: Vec<Vec<u8>>,
     writes: Vec<Vec<u8>>,
     done: Arc<AtomicBool>,
@@ -61,24 +64,24 @@ impl OperationPaths {
 }
 
 #[derive(Default)]
-pub(super) struct PathQueue {
-    pub(super) active: AtomicUsize,
-    pub(super) pending: Mutex<Vec<Arc<OperationPaths>>>,
+pub struct PathQueue {
+    pub(crate) active: AtomicUsize,
+    pub(crate) pending: Mutex<Vec<Arc<OperationPaths>>>,
     freed: Condvar,
 }
 
-pub(super) struct ActiveOp {
+pub struct ActiveOp {
     queue: Arc<PathQueue>,
 }
 
-pub(super) struct PathTurn {
+pub struct PathTurn {
     active: ActiveOp,
     paths: Arc<OperationPaths>,
     blockers: Vec<Arc<AtomicBool>>,
 }
 
 impl PathQueue {
-    pub(super) fn accept(self: &Arc<Self>) -> ActiveOp {
+    pub fn accept(self: &Arc<Self>) -> ActiveOp {
         self.active.fetch_add(1, Ordering::AcqRel);
         ActiveOp { queue: self.clone() }
     }
@@ -91,7 +94,7 @@ impl Drop for ActiveOp {
 }
 
 impl ActiveOp {
-    pub(super) fn reserve(self, op: &FileOp, job: &Job) -> (PathTurn, bool) {
+    pub fn reserve(self, op: &FileOp, job: &Job) -> (PathTurn, bool) {
         let mut paths = OperationPaths::default();
         if let Some(replay) = job.ctl().replay() {
             for step in &replay.steps {
@@ -118,11 +121,11 @@ impl ActiveOp {
 }
 
 impl PathTurn {
-    pub(super) fn blocked(&self) -> bool {
+    pub(crate) fn blocked(&self) -> bool {
         self.blockers.iter().any(|done| !done.load(Ordering::Acquire))
     }
 
-    pub(super) fn wait(&self, job: &Job) -> bool {
+    pub fn wait(&self, job: &Job) -> bool {
         let mut pending = self.active.queue.pending.lock().unwrap_or_else(|e| e.into_inner());
         loop {
             if job.cancelled() {

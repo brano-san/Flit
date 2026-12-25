@@ -667,9 +667,14 @@ impl Ctl {
         std::mem::take(&mut self.queue).into_iter().for_each(|r| self.fallback(r));
     }
 
+    fn write(&mut self, req: &Request) -> Result<(), ProtoError> {
+        let State::Ready(conn) = &mut self.state else { return Ok(()) };
+        write_frame_buffered(&mut conn.input, req, &mut conn.frame)?;
+        Ok(conn.input.flush()?)
+    }
+
     fn send(&mut self, req: Request) {
-        let State::Ready(conn) = &mut self.state else { return };
-        if let Err(e) = write_frame_buffered(&mut conn.input, &req, &mut conn.frame).and_then(|()| conn.input.flush().map_err(ProtoError::Io)) {
+        if let Err(e) = self.write(&req) {
             self.crashed(&e.to_string());
         }
     }
@@ -729,7 +734,14 @@ impl Ctl {
                 };
                 self.pending.insert(id, Pending::Op(Box::new(OpState { tab, op, request, ctl, cancelled: false, paused: false, copy_limit: 0, clear, performed: None, undo: None, replaced: Vec::new() })));
                 self.send(Request::Lang { code: flit_core::i18n::lang().code().into() });
-                self.send(message);
+                match self.write(&message) {
+                    Ok(()) => {}
+                    Err(ProtoError::TooLarge(_)) => {
+                        self.pending.remove(&id);
+                        self.emit(ProviderEvent::OpDone { tab, id: op, error: Some(S::ErrorsOpsTooManyItems.en().into()), report: None });
+                    }
+                    Err(e) => self.crashed(&e.to_string()),
+                }
             }
             other => self.fallback(other),
         }

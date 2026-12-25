@@ -89,13 +89,10 @@ fn operations(c: &mut Criterion) {
     });
 }
 
-use flit_platform::Job;
-const QUEUE_POLL: std::time::Duration = std::time::Duration::from_millis(50);
-#[path = "../src/path_queue.rs"]
-mod path_queue;
+use flit_platform::{path_queue::PathQueue, Job};
 
 fn reservations(c: &mut Criterion) {
-    let queue = std::sync::Arc::new(path_queue::PathQueue::default());
+    let queue = std::sync::Arc::new(PathQueue::default());
     let job = Job::detached(flit_core::provider::Resolve::Replace);
     let dir = FsPath::parse("/work").ok_or("source").unwrap_or_else(measure::fail);
     let paths = |prefix| (0..1024).map(|i| dir.join(format!("{prefix}-{i}").as_bytes())).collect::<Vec<_>>();

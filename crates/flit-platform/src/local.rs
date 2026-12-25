@@ -1,3 +1,4 @@
+use crate::path_queue::{ActiveOp, PathQueue, PathTurn, QUEUE_POLL};
 use crate::{FileOps, Fs, Job, MountPrompt, PlatformError, Provider, Shell, Wake, Watcher};
 use crate::scheduler::{LaneKey, Priority, Progress, Scheduler};
 use crossbeam_channel::{bounded, unbounded, Sender};
@@ -20,7 +21,7 @@ use std::time::{Duration, Instant};
 
 pub(crate) const PARTIAL_EVERY: Duration = Duration::from_millis(16);
 pub(crate) const PARTIAL_COST_FACTOR: u32 = 4;
-const QUEUE_POLL: Duration = Duration::from_millis(50);
+const ARM_LIMIT: Duration = Duration::from_millis(300);
 
 type PickerMime = fn(&FsPath) -> Option<Arc<[String]>>;
 
@@ -138,9 +139,12 @@ impl Gate {
                 return None;
             }
             if job.progress().stage != Stage::Queued {
+                drop(busy);
                 job.update(|p| p.stage = Stage::Queued);
+                busy = self.busy.lock().unwrap_or_else(|e| e.into_inner());
+            } else {
+                busy = self.freed.wait_timeout(busy, QUEUE_POLL).unwrap_or_else(|e| e.into_inner()).0;
             }
-            busy = self.freed.wait_timeout(busy, QUEUE_POLL).unwrap_or_else(|e| e.into_inner()).0;
         }
         busy.insert(key.clone());
         Some(Turn { gate: self, key })
@@ -165,14 +169,10 @@ fn quick(op: &FileOp) -> bool {
     matches!(op, FileOp::Rename { .. } | FileOp::NewFolder { .. } | FileOp::NewFile { .. } | FileOp::NewStream { .. } | FileOp::Link { .. } | FileOp::Restore(_) | FileOp::FolderIcon { .. })
 }
 
-#[path = "path_queue.rs"]
-mod path_queue;
-use path_queue::{ActiveOp, PathQueue, PathTurn};
-
 enum WatchCmd {
     Bin,
     BinChanged,
-    Arm { tab: TabId, gen: u64, path: FsPath, cancel: GenToken, armed: Sender<()> },
+    Arm { tab: TabId, gen: u64, path: Option<FsPath>, cancel: GenToken, armed: Option<Sender<()>> },
     Stop { tab: TabId, gen: u64 },
 }
 
@@ -181,6 +181,7 @@ pub struct LocalProvider {
     sizes: Sender<SizesJob>,
     ops: Sender<OpMsg>,
     shell: Sender<(TabId, ShellJob)>,
+    mounts: Sender<(TabId, ShellJob)>,
     hashes: Sender<HashMsg>,
     watch: Sender<WatchCmd>,
     pending_watch: Mutex<HashMap<TabId, (u64, FsPath)>>,
@@ -206,6 +207,7 @@ fn start_watcher<W: Watcher>(events: Sender<ProviderEvent>, wake: Wake) -> Resul
     spawn("flit-watch-ctl".into(), move || {
         let mut deadline = None;
         let mut generation = 0;
+        let mut slow = HashSet::new();
         loop {
             let cmd = if let Some(at) = deadline {
                 if Instant::now() >= at {
@@ -235,10 +237,21 @@ fn start_watcher<W: Watcher>(events: Sender<ProviderEvent>, wake: Wake) -> Resul
                     deadline.get_or_insert_with(|| Instant::now() + Duration::from_millis(180));
                 }
                 WatchCmd::Arm { tab, gen, path, cancel, armed } => {
+                    let began = Instant::now();
                     if cancel.is_current(gen) {
-                        watcher.watch(tab, gen, Some(&path));
+                        watcher.watch(tab, gen, path.as_ref());
                     }
-                    let _ = armed.send(());
+                    let reload = if began.elapsed() < ARM_LIMIT {
+                        slow.remove(&tab);
+                        true
+                    } else {
+                        slow.insert(tab)
+                    };
+                    let listed_first = armed.is_some_and(|armed| armed.send(()).is_err());
+                    if listed_first && reload && cancel.is_current(gen) {
+                        let _ = events.send(ProviderEvent::Rescan { tab, gen });
+                        wake();
+                    }
                 }
                 WatchCmd::Stop { tab, gen } => watcher.watch(tab, gen, None),
             }
@@ -288,9 +301,9 @@ fn start_sizes<F: Fs>(fs: Arc<F>, events: Sender<ProviderEvent>, wake: Wake) -> 
     Ok(sizes)
 }
 
-fn start_shell<S: Shell + FileOps + 'static>(events: Sender<ProviderEvent>, wake: Wake) -> Result<Sender<(TabId, ShellJob)>, PlatformError> {
+fn start_shell<S: Shell + FileOps + 'static>(name: &str, events: Sender<ProviderEvent>, wake: Wake) -> Result<Sender<(TabId, ShellJob)>, PlatformError> {
     let (shell, shell_rx) = unbounded::<(TabId, ShellJob)>();
-    spawn("flit-shell-open".into(), move || {
+    spawn(name.into(), move || {
         let mut sh = S::new();
         for (tab, job) in shell_rx {
             let connect = match &job {
@@ -456,11 +469,12 @@ impl LocalProvider {
         let watch = start_watcher::<W>(events.clone(), wake.clone())?;
         let jobs = start_lists(fs.clone(), threads, watch.clone(), wake.clone())?;
         let sizes = start_sizes(fs.clone(), events.clone(), wake.clone())?;
-        let shell = start_shell::<S>(events.clone(), wake.clone())?;
+        let shell = start_shell::<S>("flit-shell-open", events.clone(), wake.clone())?;
+        let mounts = start_shell::<S>("flit-shell-mount", events.clone(), wake.clone())?;
         let hashes = start_hashes(fs.clone(), events.clone(), wake.clone())?;
         let paths = Arc::new(PathQueue::default());
         let ops = start_operations::<_, S>(fs.clone(), events.clone(), wake.clone())?;
-        Ok(Self { jobs, sizes, ops, shell, hashes, watch, pending_watch: Mutex::default(), paths, tags: TagCell::default(), measure_fs: fs, measure_events: events, measure_wake: wake, picker_mime: None })
+        Ok(Self { jobs, sizes, ops, shell, mounts, hashes, watch, pending_watch: Mutex::default(), paths, tags: TagCell::default(), measure_fs: fs, measure_events: events, measure_wake: wake, picker_mime: None })
     }
 
     pub fn with_picker_mime(mut self, picker_mime: PickerMime) -> Self {
@@ -583,7 +597,11 @@ impl Provider for LocalProvider {
             }
             ProviderRequest::Op { tab, id, op, ctl } => self.ops.send(OpMsg { tab, id, op, ctl, active: self.paths.accept() }).map_err(drop),
             ProviderRequest::Open { tab, path } => self.shell.send((tab, ShellJob::Open(path))).map_err(drop),
-            ProviderRequest::Launch { tab, launch } => self.shell.send((tab, ShellJob::Launch(launch))).map_err(drop),
+            ProviderRequest::Launch { tab, launch } => {
+                let mounting = matches!(launch, Launch::Mount(_) | Launch::Unlock { .. } | Launch::Unmount(_) | Launch::Eject(_) | Launch::MapDrive(_) | Launch::Disconnect(_));
+                let queue = if mounting { &self.mounts } else { &self.shell };
+                queue.send((tab, ShellJob::Launch(launch))).map_err(drop)
+            }
             ProviderRequest::Access { tab, id, items } => self.shell.send((tab, ShellJob::Access(id, items))).map_err(drop),
             ProviderRequest::Hash { tab, id, file, kinds, ctl } => self.hashes.send(HashMsg { tab, id, file, kinds, ctl }).map_err(drop),
             ProviderRequest::Measure { tab, id, items, ctl } => {
@@ -713,7 +731,9 @@ fn list_remote(fs: Arc<dyn Fs>, mut job: ListJob, watch: Sender<WatchCmd>, wake:
             worker_wake();
         };
         let mut partial = None;
+        let mut share_failed = false;
         let send = |snap: Arc<DirSnapshot>| {
+            share_failed = snap.error.as_ref().is_some_and(|e| !matches!(e.kind, FsErrorKind::NotFound | FsErrorKind::AccessDenied | FsErrorKind::NotADirectory));
             if cfg!(panic = "unwind") {
                 partial = (!snap.done).then(|| snap.clone());
             }
@@ -730,8 +750,7 @@ fn list_remote(fs: Arc<dyn Fs>, mut job: ListJob, watch: Sender<WatchCmd>, wake:
             std::panic::resume_unwind(payload);
         }
         if let Some(dir) = arm.filter(|_| arm_cancel.is_current(gen)) {
-            let (armed, _) = bounded(1);
-            let _ = watch.send(WatchCmd::Arm { tab, gen, path: dir, cancel: arm_cancel, armed });
+            let _ = watch.send(WatchCmd::Arm { tab, gen, path: (!share_failed).then_some(dir), cancel: arm_cancel, armed: None });
         }
         let _ = finished.send(());
     })
@@ -745,8 +764,8 @@ fn run_list<F: Fs + ?Sized>(fs: &F, job: ListJob, watch: &Sender<WatchCmd>, wake
     }
     if let Some(dir) = arm {
         let (armed, wait) = bounded(1);
-        if watch.send(WatchCmd::Arm { tab, gen, path: dir, cancel: cancel.clone(), armed }).is_ok() {
-            let _ = wait.recv();
+        if watch.send(WatchCmd::Arm { tab, gen, path: Some(dir), cancel: cancel.clone(), armed: Some(armed) }).is_ok() {
+            let _ = wait.recv_timeout(ARM_LIMIT);
         }
     }
     list(fs, gen, &path, view, case, tags, &out, &cancel, wake, picker_mime);

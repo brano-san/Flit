@@ -959,3 +959,34 @@ fn quitting_gives_a_running_operation_time_to_clean_up_and_does_not_wait_otherwi
     s.wsl.wait_idle(Instant::now() + Duration::from_secs(5));
     assert_eq!(*s.fake.graces.lock().unwrap(), [OPS_GRACE]);
 }
+
+#[test]
+fn an_operation_too_large_for_one_message_fails_alone() {
+    let fake = Fake::new(|req| {
+        Some(match req {
+            Request::Op { .. } | Request::Watch { .. } => Vec::new(),
+            Request::Pause { id, .. } => vec![Event::OpDone { id: *id, error: None, items: Vec::new() }],
+            other => lister(other)?,
+        })
+    });
+    let s = setup(fake, Timing::default());
+    finished(&list(&s.wsl, 1, 1, "/home/u"));
+    let small = OpCtl::default();
+    s.wsl.submit(ProviderRequest::Op { tab: 1, id: 5, op: copy(), ctl: small.clone() });
+    until("the small operation", || s.fake.seen().iter().any(|r| matches!(r, Request::Op { .. })));
+    let dir = unix("/home/u").join(&[b'd'; 200]).join(&[b'e'; 200]);
+    let many = (0..42_000).map(|i| dir.join(format!("{i}").as_bytes())).collect();
+    s.wsl.submit(ProviderRequest::Op { tab: 1, id: 6, op: FileOp::Trash(many), ctl: OpCtl::default() });
+    let done = |rx: &Receiver<ProviderEvent>| {
+        event(rx, |e| match e {
+            ProviderEvent::OpDone { id, error, .. } => Some((id, error.map(|e| e.message))),
+            _ => None,
+        })
+    };
+    assert_eq!(done(&s.events), (6, Some(S::ErrorsOpsTooManyItems.en().into())));
+    small.pause(true);
+    assert_eq!(done(&s.events), (5, None));
+    s.wsl.submit(ProviderRequest::Watch { tab: 1, gen: 1, path: None });
+    until("the watch", || s.fake.seen().iter().any(|r| matches!(r, Request::Cancel { .. })));
+    assert_eq!((s.fake.launches.load(Ordering::SeqCst), s.fake.stops.load(Ordering::SeqCst)), (1, 0));
+}

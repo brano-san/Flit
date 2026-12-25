@@ -146,7 +146,7 @@ fn fs_path(p: &Path) -> FsPath {
 #[test]
 fn read_cancellation_only_removes_the_matching_worker() {
     let (events, _rx) = unbounded();
-    let ctx = Ctx { events, reads: Arc::default(), ops: Arc::default(), trash: Arc::new(None), lang: Arc::default() };
+    let ctx = Ctx { events, reads: Arc::default(), ops: Arc::default(), paths: Arc::default(), trash: Arc::new(None), lang: Arc::default() };
     let first = ctx.start_read(1);
     ctx.cancel(1);
     assert!(first.load(Ordering::Relaxed));
@@ -550,4 +550,71 @@ fn shutting_down_during_a_copy_removes_the_partial_file() {
     c.send(Request::Shutdown);
     c.agent.join().unwrap().unwrap();
     assert_eq!(std::fs::read_dir(&into).unwrap().count(), 0);
+}
+
+fn held_copy(name: &str) -> (Temp, Client, std::path::PathBuf) {
+    let t = Temp::new(name);
+    for dir in ["photos", "backup", "backup/photos"] {
+        std::fs::create_dir(t.path().join(dir)).unwrap();
+    }
+    t.file("photos/a", 1);
+    t.file("photos/b", 3);
+    t.file("backup/photos/a", 2);
+    let mut client = Client::start(None);
+    let source = t.path().join("photos");
+    client.op(1, FileOp::Copy { items: vec![fs_path(&source)], dest: fs_path(&t.path().join("backup")) });
+    while !matches!(client.next(), Event::OpConflicts { id: 1, .. }) {}
+    (t, client, source)
+}
+
+fn queued(client: &Client, id: ReqId) {
+    let event = client.next();
+    assert!(matches!(event, Event::OpProgress { id: got, progress } if got == id && progress.stage == flit_core::provider::Stage::Queued), "{event:?}");
+}
+
+#[test]
+fn deleting_the_source_of_a_running_copy_waits_until_the_copy_is_complete() {
+    let (t, mut c, source) = held_copy("agent-queue");
+    c.op(2, FileOp::Delete(vec![fs_path(&source)]));
+    queued(&c, 2);
+    let copied = fs_path(&t.path().join("backup/photos/a"));
+    let undo = flit_core::undo::Replay {
+        steps: vec![FileOp::Rename { item: copied.clone(), name: b"before".to_vec() }],
+        checks: vec![(copied.clone(), Some(flit_core::undo::Stamp { size: 2, modified: 0, device: 0, file: 0, access: None })), (copied.parent().unwrap().join(b"before"), None)],
+        recheck_tree: false,
+        captured_ns: None,
+    };
+    c.send(Request::Replay { id: 3, plan: undo });
+    queued(&c, 3);
+    t.file("other", 1);
+    c.op(4, FileOp::Delete(vec![fs_path(&t.path().join("other"))]));
+    assert_eq!(c.done(4).0, None, "an operation elsewhere does not wait");
+    assert!(source.join("a").exists() && source.join("b").exists());
+    c.send(Request::Cancel { id: 3 });
+    assert_eq!(c.done(3), (Some(flit_platform::CANCELLED.into()), Vec::new()));
+    c.send(Request::ConflictAnswers { id: 1, choices: Some(vec![flit_core::provider::Resolve::Replace; 2]) });
+    let mut finished = Vec::new();
+    while finished.len() < 2 {
+        if let Event::OpDone { id, error, .. } = c.next() {
+            finished.push((id, error));
+        }
+    }
+    assert_eq!(finished, [(1, None), (2, None)]);
+    assert!(!source.exists());
+    assert_eq!([1, 3], ["a", "b"].map(|name| std::fs::metadata(t.path().join("backup/photos").join(name)).unwrap().len()));
+    c.shutdown();
+}
+
+#[test]
+fn a_queued_operation_can_be_cancelled_and_never_outlives_the_session() {
+    let (_t, mut c, source) = held_copy("agent-queue-cancel");
+    c.op(2, FileOp::Delete(vec![fs_path(&source)]));
+    queued(&c, 2);
+    c.send(Request::Cancel { id: 2 });
+    assert_eq!(c.done(2), (Some(flit_platform::CANCELLED.into()), Vec::new()));
+    c.op(3, FileOp::Delete(vec![fs_path(&source)]));
+    queued(&c, 3);
+    c.send(Request::Shutdown);
+    c.agent.join().unwrap().unwrap();
+    assert!(source.join("a").exists() && source.join("b").exists());
 }

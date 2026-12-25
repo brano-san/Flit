@@ -3,6 +3,7 @@ mod indexer;
 mod local;
 mod platform;
 pub mod parse_process;
+pub mod path_queue;
 mod segments;
 pub mod dedup;
 mod companions;

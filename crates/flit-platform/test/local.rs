@@ -1651,3 +1651,221 @@ fn reserved_paths_follow_filesystem_case_roots_and_component_boundaries() {
         }
     }
 }
+
+#[test]
+fn a_paused_transfer_waiting_for_a_volume_holds_up_nobody_else() {
+    let gate = Arc::new(Gate::default());
+    let job = || Job::detached(flit_core::provider::Resolve::Skip);
+    let first = gate.enter(b"d".to_vec(), &job()).unwrap();
+    let ctl = OpCtl::default();
+    ctl.pause(true);
+    let (queued, stages) = unbounded();
+    let (entered, turns) = unbounded();
+    let waiting = {
+        let (gate, ctl) = (gate.clone(), ctl.clone());
+        std::thread::spawn(move || {
+            let job = Job::new(ctl, Box::new(move |p| queued.send(p.stage).unwrap()), Box::new(|_| {}));
+            entered.send(gate.enter(b"d".to_vec(), &job).is_some()).unwrap();
+        })
+    };
+    std::thread::sleep(Duration::from_millis(150));
+    let (freed, done) = unbounded();
+    let others = {
+        let gate = gate.clone();
+        std::thread::scope(|s| {
+            let released = freed.clone();
+            s.spawn(move || {
+                drop(first);
+                released.send("released").unwrap();
+            });
+            s.spawn(move || {
+                let turn = gate.enter(b"e".to_vec(), &job());
+                freed.send(if turn.is_some() { "entered" } else { "refused" }).unwrap();
+            });
+            let limit = Instant::now() + Duration::from_secs(1);
+            let mut seen = Vec::from_iter(std::iter::from_fn(|| done.recv_deadline(limit).ok()).take(2));
+            ctl.pause(false);
+            seen.sort_unstable();
+            seen
+        })
+    };
+    assert_eq!(others, ["entered", "released"]);
+    assert_eq!(stages.recv_timeout(Duration::from_secs(5)), Ok(Stage::Queued));
+    assert_eq!(turns.recv_timeout(Duration::from_secs(5)), Ok(true));
+    waiting.join().unwrap();
+}
+
+#[test]
+fn a_mount_waiting_for_the_user_does_not_hold_up_opening_files() {
+    use std::sync::LazyLock;
+    static ANSWER: LazyLock<(Sender<()>, crossbeam_channel::Receiver<()>)> = LazyLock::new(unbounded);
+
+    struct AskingShell;
+    impl Shell for AskingShell {
+        fn new() -> Result<Self, PlatformError> {
+            Ok(Self)
+        }
+        fn icon(&mut self, _: &IconRequest) -> Option<Bitmap> {
+            None
+        }
+        fn type_name(&mut self, _: &[u8]) -> Option<String> {
+            None
+        }
+        fn open(&mut self, path: &FsPath) -> Result<(), PlatformError> {
+            Err(PlatformError::new(1, format!("opened {}", path.display())))
+        }
+        fn mount(&mut self, device: &FsPath) -> Result<FsPath, PlatformError> {
+            ANSWER.1.recv_timeout(Duration::from_secs(5)).unwrap();
+            Ok(device.join(b"mounted"))
+        }
+        fn launch(&mut self, launch: &Launch) -> Result<(), PlatformError> {
+            Err(PlatformError::new(1, format!("{launch:?}")))
+        }
+    }
+    impl FileOps for AskingShell {
+        fn file_op(&mut self, _: &FileOp, _: &Job) -> OpOutcome {
+            OpOutcome::default()
+        }
+        fn clipboard_files(&mut self) -> Result<(Vec<FsPath>, bool), PlatformError> {
+            Err(PlatformError::new(-1, "empty"))
+        }
+        fn clear_clipboard(&mut self) {}
+    }
+    let (tx, rx) = unbounded();
+    let provider = LocalProvider::new::<_, NoWatch, AskingShell>(fs(), 1, tx, Arc::new(|| {})).unwrap();
+    let next = || rx.recv_timeout(Duration::from_secs(3)).unwrap();
+    let failed = |event: ProviderEvent, tab, text: &str| assert!(matches!(&event, ProviderEvent::OpDone { tab: t, id: 0, error: Some(e), .. } if *t == tab && e.message.starts_with(text)), "{event:?}");
+    let launch = |tab, launch| provider.submit(ProviderRequest::Launch { tab, launch });
+    launch(1, Launch::Mount(p("/dev/sdb1")));
+    launch(1, Launch::Mount(p("/dev/sdc1")));
+    launch(1, Launch::Eject(p("/dev/sdc1")));
+    provider.submit(ProviderRequest::Open { tab: 2, path: p(r"C:\r\a.txt") });
+    launch(2, Launch::Display(p(r"C:\r\a.txt")));
+    failed(next(), 2, r"opened C:\r\a.txt");
+    failed(next(), 2, "Display");
+    assert!(rx.try_recv().is_err());
+    ANSWER.0.send(()).unwrap();
+    assert_eq!(next(), ProviderEvent::Navigate { tab: 1, path: p("/dev/sdb1/mounted") });
+    ANSWER.0.send(()).unwrap();
+    assert_eq!(next(), ProviderEvent::Navigate { tab: 1, path: p("/dev/sdc1/mounted") });
+    failed(next(), 1, "Eject");
+}
+
+#[test]
+fn a_blocked_watch_delays_only_the_watching_of_other_folders() {
+    use std::sync::LazyLock;
+    type Signal = (Sender<String>, crossbeam_channel::Receiver<String>);
+    static ASKED: LazyLock<Signal> = LazyLock::new(unbounded);
+    static RELEASE: LazyLock<Signal> = LazyLock::new(unbounded);
+
+    struct StuckWatch;
+    impl Watcher for StuckWatch {
+        fn new(_: Sender<ProviderEvent>, _: Wake) -> Result<Self, PlatformError> {
+            Ok(Self)
+        }
+        fn watch(&mut self, tab: TabId, gen: u64, dir: Option<&FsPath>) {
+            ASKED.0.send(format!("{tab} {gen} {}", dir.map_or("-".into(), |d| d.display()))).unwrap();
+            let slow = dir.is_some_and(|d| d.file_name() == b"slow");
+            if slow || dir.is_some_and(|d| d.kind() == PathKind::RecycleBin) {
+                RELEASE.1.recv_timeout(Duration::from_secs(5)).unwrap();
+            }
+            if slow {
+                std::thread::sleep(ARM_LIMIT);
+            }
+        }
+    }
+    let (tx, rx) = unbounded();
+    let provider = LocalProvider::new::<_, StuckWatch, NoShell>(HangFs(Mutex::new(None)), 1, tx, Arc::new(|| {})).unwrap();
+    let show = |tab, path: &str| {
+        let (slot, cancel) = (Arc::new(SnapshotSlot::default()), GenToken::default());
+        cancel.set(1);
+        provider.submit(ProviderRequest::Watch { tab, gen: 1, path: Some(p(path)) });
+        provider.submit(request(tab, path, &slot, &cancel));
+        slot
+    };
+    provider.watch_bin();
+    assert!(ASKED.1.recv_timeout(Duration::from_secs(5)).unwrap().starts_with(&LocalProvider::BIN_WATCH.to_string()));
+    let start = Instant::now();
+    assert_eq!(wait_for(&show(2, r"C:\here")).listing.len(), 1);
+    assert!(start.elapsed() < Duration::from_secs(1), "{:?}", start.elapsed());
+    assert!(rx.try_recv().is_err());
+    RELEASE.0.send(String::new()).unwrap();
+    assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(ProviderEvent::Rescan { tab: 2, gen: 1 }));
+    assert_eq!(ASKED.1.recv_timeout(Duration::from_secs(5)).unwrap(), r"2 1 C:\here");
+    let show_slow = || {
+        assert_eq!(wait_for(&show(3, r"C:\slow")).listing.len(), 1);
+        RELEASE.0.send(String::new()).unwrap();
+        assert_eq!(ASKED.1.recv_timeout(Duration::from_secs(5)).unwrap(), r"3 1 C:\slow");
+    };
+    show_slow();
+    assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(ProviderEvent::Rescan { tab: 3, gen: 1 }), "changes made before the slow watch was set must appear");
+    show_slow();
+    assert_eq!(wait_for(&show(4, r"C:\next")).listing.len(), 1);
+    assert_eq!(ASKED.1.recv_timeout(Duration::from_secs(5)).unwrap(), r"4 1 C:\next");
+    assert!(!rx.try_iter().any(|e| matches!(e, ProviderEvent::Rescan { tab: 3, .. })), "a folder that is slow by itself must not reload forever");
+}
+
+#[test]
+fn a_network_folder_is_watched_unless_its_share_fails() {
+    struct Answer(Option<FsErrorKind>);
+    impl Fs for Answer {
+        fn read_dir(&self, _: &FsPath, _: &mut ListingBuilder<'_>) -> Result<(), FsError> {
+            self.0.map_or(Ok(()), |kind| Err(FsError { kind, code: 1 }))
+        }
+        fn seek_penalty(&self, _: &FsPath) -> Option<bool> {
+            None
+        }
+    }
+    let answers = [(None, true), (Some(FsErrorKind::NotFound), true), (Some(FsErrorKind::AccessDenied), true), (Some(FsErrorKind::NotADirectory), true), (Some(FsErrorKind::Unavailable), false), (Some(FsErrorKind::Other), false)];
+    let (watch, commands) = unbounded();
+    for (error, watched) in answers {
+        let mut job = remote_test_job();
+        let dir = job.path.clone();
+        job.watch = Some(dir.clone());
+        list_remote(Arc::new(Answer(error)), job, watch.clone(), Arc::new(|| {}), REMOTE_TIMEOUT).unwrap();
+        match commands.recv_timeout(Duration::from_secs(5)).unwrap() {
+            WatchCmd::Arm { tab: 1, gen: 1, path, .. } => assert_eq!(path, watched.then_some(dir), "{error:?}"),
+            _ => panic!("unexpected watch command"),
+        }
+    }
+}
+
+#[test]
+fn a_late_network_failure_leaves_the_watch_of_the_next_folder() {
+    use std::sync::LazyLock;
+    type Asked = (u64, bool);
+    static ASKED: LazyLock<(Sender<Asked>, crossbeam_channel::Receiver<Asked>)> = LazyLock::new(unbounded);
+
+    struct LogWatch;
+    impl Watcher for LogWatch {
+        fn new(_: Sender<ProviderEvent>, _: Wake) -> Result<Self, PlatformError> {
+            Ok(Self)
+        }
+        fn watch(&mut self, _: TabId, gen: u64, dir: Option<&FsPath>) {
+            ASKED.0.send((gen, dir.is_some())).unwrap();
+        }
+    }
+    struct Dead;
+    impl Fs for Dead {
+        fn read_dir(&self, _: &FsPath, _: &mut ListingBuilder<'_>) -> Result<(), FsError> {
+            Err(FsError { kind: FsErrorKind::Unavailable, code: 64 })
+        }
+        fn seek_penalty(&self, _: &FsPath) -> Option<bool> {
+            None
+        }
+    }
+    let (held, late) = unbounded();
+    let mut job = remote_test_job();
+    let cancel = job.cancel.clone();
+    job.watch = Some(job.path.clone());
+    list_remote(Arc::new(Dead), job, held, Arc::new(|| {}), REMOTE_TIMEOUT).unwrap();
+    let failure = late.recv_timeout(Duration::from_secs(5)).unwrap();
+    cancel.set(2);
+    let watch = start_watcher::<LogWatch>(unbounded().0, Arc::new(|| {})).unwrap();
+    let show = |gen| WatchCmd::Arm { tab: 1, gen, path: Some(p(r"C:\next")), cancel: cancel.clone(), armed: None };
+    watch.send(show(2)).unwrap();
+    watch.send(failure).unwrap();
+    watch.send(WatchCmd::Stop { tab: 1, gen: 3 }).unwrap();
+    let asked: Vec<_> = (0..2).map(|_| ASKED.1.recv_timeout(Duration::from_secs(5)).unwrap()).collect();
+    assert_eq!(asked, [(2, true), (3, false)]);
+}
