@@ -14,6 +14,10 @@ pub fn restore_crash(startup: &Startup, unix: bool, settled: bool) -> bool {
     unix && settled && matches!(startup, Startup::Continue)
 }
 
+pub fn restore_declined(unanswered: bool, leaving: bool, mut offers: impl Iterator<Item = bool>) -> bool {
+    unanswered && !leaving && !offers.any(|offer| offer)
+}
+
 pub fn startup_windows(startup: &Startup, previous: Option<&Session>, restore_allowed: bool, restarted: bool) -> VecDeque<(WindowSession, Option<Placement>)> {
     if !restore_allowed {
         return VecDeque::new();
@@ -141,7 +145,14 @@ impl Files {
         let _ = std::fs::remove_file(&self.marker);
     }
 
-    pub fn finish(&self, snapshot: Option<&Session>) {
+    pub fn writer(&self, unanswered: bool) -> Option<Writer> {
+        (!unanswered).then(|| Writer::start(self.session.clone()))
+    }
+
+    pub fn finish(&self, snapshot: Option<&Session>, unopened: bool, unanswered: bool) {
+        if unopened || unanswered {
+            return;
+        }
         if snapshot.is_none_or(|s| write(&self.session, s)) {
             self.unmark();
         }

@@ -309,12 +309,13 @@ impl<P: Platform> Handler<P> {
 
     fn start_writer(&mut self) {
         if self.writer.is_none() {
-            self.writer = self.files.as_ref().map(|f| Writer::start(f.session.clone()));
+            self.writer = self.files.as_ref().and_then(|f| f.writer(self.crashed.is_some()));
         }
     }
 
     fn forget_declined_session(&mut self) {
-        if self.crashed.is_none() || self.ending || self.quit_session.is_some() || self.windows.values().map(|st| &st.app).chain(&self.pending).any(App::offers_restore) {
+        let offers = self.windows.values().map(|st| &st.app).chain(&self.pending).map(App::offers_restore);
+        if !session::restore_declined(self.crashed.is_some(), self.ending || self.quit_session.is_some(), offers) {
             return;
         }
         self.crashed = None;
@@ -347,8 +348,8 @@ impl<P: Platform> Handler<P> {
         }
         self.writer = None;
         self.kept.finish();
-        if let Some(f) = self.files.take().filter(|_| self.background_startup.is_none() && self.crashed.is_none()) {
-            f.finish(s.as_ref());
+        if let Some(f) = self.files.take() {
+            f.finish(s.as_ref(), self.background_startup.is_some(), self.crashed.is_some());
         }
     }
 

@@ -47,12 +47,45 @@ fn quitting_in_the_tray_keeps_the_closed_session_and_quitting_before_opening_kee
     files.mark();
     writer.send(Session::new(vec![(window(&["/tmp"], 0), None)], Vec::new()));
     drop(writer);
-    files.finish(Some(&snapshot));
+    files.finish(Some(&snapshot), false, false);
     assert_eq!(load(&files.session).unwrap(), Some(saved.clone()));
     assert!(!files.crashed());
 
-    files.finish(None);
+    files.finish(None, false, false);
     assert_eq!(load(&files.session).unwrap(), Some(saved));
+}
+
+#[test]
+fn a_crashed_session_stays_on_disk_until_its_question_is_answered() {
+    let d = temp("unanswered");
+    let files = Files { session: d.0.join("session.bin"), marker: d.0.join("running") };
+    let crashed = Session::new(vec![(window(&["/tmp", "/usr", "/etc"], 1), None)], Vec::new());
+    let current = Session::new(vec![(window(&["/home"], 0), None)], Vec::new());
+    files.mark();
+    assert!(write(&files.session, &crashed));
+
+    assert!(files.writer(true).is_none());
+    for (unopened, unanswered) in [(false, true), (true, false), (true, true)] {
+        files.finish(Some(&current), unopened, unanswered);
+        assert_eq!(load(&files.session).unwrap(), Some(crashed.clone()));
+        assert!(files.crashed());
+    }
+
+    let mut writer = files.writer(false).unwrap();
+    writer.send(current.clone());
+    writer.finish();
+    assert_eq!(load(&files.session).unwrap(), Some(current.clone()));
+    assert!(files.crashed());
+    files.finish(Some(&current), false, false);
+    assert!(!files.crashed());
+}
+
+#[test]
+fn the_restore_question_counts_as_declined_only_when_no_window_asks_it() {
+    assert!(restore_declined(true, false, [false, false].into_iter()));
+    assert!(!restore_declined(true, false, [false, true].into_iter()), "another window still asks");
+    assert!(!restore_declined(true, true, [false].into_iter()), "quitting is not an answer");
+    assert!(!restore_declined(false, false, [false].into_iter()), "nothing to forget");
 }
 
 #[test]
@@ -208,6 +241,6 @@ fn a_session_that_cannot_be_written_keeps_the_crash_marker() {
     let files = Files { session: d.0.join("session.bin"), marker: d.0.join("running") };
     files.mark();
     std::fs::create_dir_all(files.session.join("occupied")).unwrap();
-    files.finish(Some(&Session::new(vec![(window(&["/tmp"], 0), None)], Vec::new())));
+    files.finish(Some(&Session::new(vec![(window(&["/tmp"], 0), None)], Vec::new())), false, false);
     assert!(files.crashed());
 }

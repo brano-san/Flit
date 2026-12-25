@@ -261,7 +261,7 @@ pub fn run<P: Platform>(open: Open, instance: Option<P::Instance>, metrics: Opti
         graphics,
         device_gen: 0,
         search,
-        writer: files.as_ref().filter(|_| crashed_session.is_none()).map(|f| Writer::start(f.session.clone())),
+        writer: files.as_ref().and_then(|f| f.writer(crashed_session.is_some())),
         files,
         crashed: crashed_session,
         typed,
