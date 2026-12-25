@@ -27,6 +27,7 @@ const C_WORD: usize = 5;
 const C_THREADS: usize = 6;
 const C_PASSWORD: usize = 7;
 const C_NAMES: usize = 8;
+const C_SHOW: usize = 9;
 
 const E_DEST: usize = 0;
 const E_RECENT: usize = 1;
@@ -342,6 +343,7 @@ impl App {
             Control::choice(S::ArchiveCpuThreads.t(), labels(&THREADS, S::ArchiveAutomatic), position(&THREADS, c.threads)),
             Control::secret(S::ArchivePassword.t(), S::ArchivePasswordCompressHint.t()),
             Control::check(S::ArchiveEncryptNames.t(), c.encrypt_names),
+            Control::check(S::ArchiveShowPassword.t(), false),
         ];
         let mut f = Form::new(Kind::Compress { items, dir, single }, S::ArchiveAddToArchive.t(), controls, vec![S::ArchiveCompress.t(), S::SettingsPageDialogCancel.t()]);
         f.say(format_note(c.format), false);
@@ -391,6 +393,12 @@ impl App {
     fn compress_changed(&mut self, k: usize) {
         let Some(f) = &mut self.dialogs.form else { return };
         let Kind::Compress { single, .. } = f.kind else { return };
+        if k == C_SHOW {
+            let hidden = !f.checked(C_SHOW);
+            if let Some(Control::Text { field, .. }) = f.controls.get_mut(C_PASSWORD) {
+                field.secret = hidden;
+            }
+        }
         if k != C_FORMAT {
             return;
         }

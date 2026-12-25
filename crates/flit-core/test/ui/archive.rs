@@ -153,6 +153,26 @@ fn the_compress_dialog_starts_a_background_job_and_remembers_its_choices_without
 }
 
 #[test]
+fn a_typed_password_can_be_shown_before_the_archive_is_made() {
+    let mut app = app_at(r"C:\cmp");
+    deliver(&mut app, &[("a.txt", FILE)]);
+    select(&mut app, &["a.txt"]);
+    app.compress_dialog();
+    app.dialogs.form.as_mut().unwrap().focus = C_PASSWORD;
+    typed(&mut app, "pw");
+    assert!(app.form_text(C_PASSWORD).unwrap().secret);
+    for secret in [false, true, false] {
+        app.dialogs.form.as_mut().unwrap().focus = C_SHOW;
+        key(&mut app, Key::Space, NO);
+        assert_eq!(app.form_text(C_PASSWORD).unwrap().secret, secret);
+    }
+    assert!(!form(&app).checked(C_NAMES));
+    key(&mut app, Key::Enter, NO);
+    let (_, FileOp::Archive(ArchiveOp::Compress { options, .. })) = only(&mut app) else { panic!("no compress op") };
+    assert_eq!(options.password, Some(Secret("pw".into())));
+}
+
+#[test]
 fn a_password_for_tar_is_refused_inside_the_dialog() {
     let mut app = app_at(r"C:\cmp_tar");
     deliver(&mut app, &[("a.txt", FILE)]);
