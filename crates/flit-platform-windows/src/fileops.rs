@@ -716,6 +716,10 @@ impl FileOps for ShellCom {
         Ok(())
     }
 
+    fn release_previews(&mut self, op: &FileOp) {
+        crate::prevhost::release(crate::prevhost::releasing(op));
+    }
+
     fn keep_dedup_backup(&mut self, path: &FsPath, original: &FsPath) -> Option<FsPath> {
         crate::recycle::keep_dedup_backup(path, original)
     }
@@ -739,7 +743,7 @@ impl FileOps for ShellCom {
         if let Err(e) = check_names(op) {
             return OpOutcome { items: Vec::new(), error: Some(e) };
         }
-        crate::prevhost::release(crate::prevhost::releasing(op));
+        self.release_previews(op);
         if job.ctl().replay().is_some() {
             return checked_op(op, job, &SystemRecycle);
         }

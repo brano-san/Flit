@@ -157,6 +157,8 @@ pub(crate) fn releasing(op: &FileOp) -> Vec<FsPath> {
         FileOp::Move { items, .. } => items.clone(),
         FileOp::Rename { item, .. } => vec![item.clone()],
         FileOp::MoveTo(pairs) | FileOp::Restore(pairs) | FileOp::Purge(pairs) => pairs.iter().map(|(from, _)| from.clone()).collect(),
+        FileOp::Dedup { keep, candidates, .. } => std::iter::once(keep).chain(candidates).cloned().collect(),
+        FileOp::RestoreDedup { keep, backups } => std::iter::once(keep).chain(backups.iter().map(|backup| &backup.target)).cloned().collect(),
         _ => Vec::new(),
     }
 }

@@ -176,6 +176,9 @@ fn begin(job: &Job, count: usize, bytes: u64) {
 
 pub fn run(sh: &mut impl FileOps, op: &FileOp, job: &Job) -> Option<OpOutcome> {
     let mut out = OpOutcome::default();
+    if matches!(op, FileOp::Dedup { .. } | FileOp::RestoreDedup { .. }) {
+        sh.release_previews(op);
+    }
     match op {
         FileOp::Dedup { keep, candidates, .. } => {
             let total = fs::metadata(std_path(keep)).map_or(0, |m| m.len()).saturating_mul(candidates.len() as u64);

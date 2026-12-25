@@ -727,6 +727,7 @@ pub trait FileOps {
     fn file_identity(&mut self, _path: &FsPath) -> Option<flit_core::tags::FileKey> {
         None
     }
+    fn release_previews(&mut self, _op: &FileOp) {}
     fn keep_dedup_backup(&mut self, _path: &FsPath, _original: &FsPath) -> Option<FsPath> {
         None
     }
