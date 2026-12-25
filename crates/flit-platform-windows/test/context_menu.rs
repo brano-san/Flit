@@ -182,6 +182,10 @@ fn wait_done(owner: isize) -> Vec<(Option<u64>, Event)> {
     }
 }
 
+fn worker_window() -> isize {
+    worker().as_ref().unwrap().hwnd
+}
+
 fn wait_ready() -> bool {
     let started = Instant::now();
     while started.elapsed() < Duration::from_secs(20) {
@@ -262,25 +266,47 @@ fn a_shell_extension_that_never_answers_leaves_an_empty_menu_and_later_menus_sti
     std::fs::write(t.0.join("a.txt"), "x").unwrap();
     HUNG_MS.store(300, Ordering::SeqCst);
     let (quick, quick_until) = std::sync::mpsc::channel();
-    let before = worker().hwnd;
+    let before = worker_window();
     let gen = CURRENT.fetch_add(1, Ordering::SeqCst) + 1;
-    send_job(Job::Hang { owner: 0, gen, until: quick_until });
+    send_job(Job::Hang { owner: 0, gen: Some(gen), until: quick_until });
     std::thread::sleep(Duration::from_millis(50));
     let _ = quick.send(());
     std::thread::sleep(Duration::from_millis(500));
     assert!(DONE.lock().unwrap().iter().all(|d| d.0 != 0), "a slow menu that finishes in time is not cut short");
-    assert_eq!(worker().hwnd, before, "and keeps its thread");
+    assert_eq!(worker_window(), before, "and keeps its thread");
     let (release, until) = std::sync::mpsc::channel();
     let gen = CURRENT.fetch_add(1, Ordering::SeqCst) + 1;
-    send_job(Job::Hang { owner: 0, gen, until });
+    send_job(Job::Hang { owner: 0, gen: Some(gen), until });
     let done = wait_done(0);
     assert!(matches!(&done[..], [(Some(g), Event::ShellItems { items, shell, terminals })] if *g == gen && items.is_empty() && shell.is_empty() && terminals.is_empty()), "the waiting menu gets an empty answer instead of placeholders forever: {done:?}");
-    assert_ne!(worker().hwnd, before, "menus move to a fresh thread");
+    assert_ne!(worker_window(), before, "menus move to a fresh thread");
     HUNG_MS.store(8000, Ordering::SeqCst);
     let latest = CURRENT.fetch_add(1, Ordering::SeqCst) + 1;
     send_job(Job::Menu { owner: 0, gen: latest, menu: flit_menu(&t, false), pt: POINT::default() });
     let done = wait_done(0);
     assert!(matches!(&done[..], [(Some(g), Event::ShellItems { shell, .. })] if *g == latest && !shell.is_empty()), "the next menu is complete again: {done:?}");
+    let _ = release.send(());
+}
+
+#[test]
+fn a_menu_queued_behind_a_hung_preparation_is_answered_by_the_next_worker() {
+    let _serial = serial();
+    let t = TempDir::new("hung-queue");
+    std::fs::write(t.0.join("a.txt"), "x").unwrap();
+    let before = worker_window();
+    let (release, until) = std::sync::mpsc::channel();
+    HUNG_MS.store(300, Ordering::SeqCst);
+    send_job(Job::Hang { owner: 0, gen: None, until });
+    let gen = CURRENT.fetch_add(1, Ordering::SeqCst) + 1;
+    send_job(Job::Menu { owner: 0, gen, menu: flit_menu(&t, false), pt: POINT::default() });
+    let started = Instant::now();
+    while worker_window() == before && started.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    HUNG_MS.store(8000, Ordering::SeqCst);
+    let done = wait_done(0);
+    assert!(matches!(&done[..], [(Some(g), Event::ShellItems { shell, .. })] if *g == gen && !shell.is_empty()), "{done:?}");
+    assert_ne!(worker_window(), before);
     let _ = release.send(());
 }
 
@@ -574,6 +600,61 @@ fn shell_data_objects_carry_the_dragged_paths() {
     let data: IDataObject = Pidls::parse(&paths).unwrap().ui_object(HWND::default()).unwrap();
     assert_eq!(crate::dragdrop::data_paths(&data), paths);
     assert!(Pidls::parse(&[t.path("missing.txt")]).is_err());
+}
+
+fn two_folders(tag: &str) -> (TempDir, Vec<FsPath>) {
+    let t = TempDir::new(tag);
+    for n in ["a", "b", "b/inner"] {
+        std::fs::create_dir(t.0.join(n)).unwrap();
+    }
+    let names = [r"a\one.txt", r"b\two.txt", r"b\inner", r"a\three.txt"];
+    for n in names.iter().filter(|n| n.ends_with(".txt")) {
+        std::fs::write(t.0.join(n), n).unwrap();
+    }
+    let paths = names.iter().map(|n| t.path(n)).collect();
+    (t, paths)
+}
+
+#[test]
+fn shell_data_objects_carry_items_of_several_folders() {
+    crate::com_sta();
+    let (_t, paths) = two_folders("mixed-data");
+    let data: IDataObject = Pidls::parse(&paths).unwrap().ui_object(HWND::default()).unwrap();
+    assert_eq!(crate::dragdrop::data_paths(&data), paths);
+    use windows::Win32::System::{
+        Com::{DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL},
+        DataExchange::RegisterClipboardFormatW,
+    };
+    let id_lists = FORMATETC { cfFormat: unsafe { RegisterClipboardFormatW(CFSTR_SHELLIDLIST) } as u16, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
+    assert_eq!(unsafe { data.QueryGetData(&id_lists) }, windows::Win32::Foundation::S_OK, "the Properties window reads the items from this format");
+}
+
+#[test]
+fn a_shell_command_for_items_of_several_folders_is_refused_and_the_menu_says_why() {
+    let _serial = serial();
+    crate::com_sta();
+    let (t, paths) = two_folders("mixed-menu");
+    let refused = Pidls::parse(&paths[..2]).unwrap().ui_object::<IContextMenu>(HWND::default()).unwrap_err();
+    assert_eq!(refused.message, S::ErrorsEngineSeveralFolders.en());
+    for inline in [false, true] {
+        let m = ShellMenu { items: paths[..2].to_vec(), ..flit_menu(&t, inline) };
+        let hmenu = popup().unwrap();
+        let shown = unsafe {
+            let active = fill(HWND::default(), &m, *hmenu).unwrap();
+            shell_items(active.menu.as_ref(), *hmenu)
+        };
+        assert!(matches!(&shown.items[..], [MenuItem::Command { label, disabled: true, .. }] if label == S::ErrorsEngineSeveralFolders.t()), "{:?}", shown.items);
+    }
+    let gen = CURRENT.fetch_add(1, Ordering::SeqCst) + 1;
+    send_job(Job::Palette { owner: 0, gen, ticket: 7, menu: ShellMenu { items: paths[..2].to_vec(), ..flit_menu(&t, true) }, pt: POINT::default() });
+    let mut answers = wait_done(0);
+    if answers.len() < 2 {
+        answers.extend(wait_done(0));
+    }
+    assert!(matches!(&answers[..], [(_, Event::ShellError(text)), (_, Event::PaletteShell { ticket: 7, .. })] if text == S::ErrorsEngineSeveralFolders.t()), "{answers:?}");
+    let seen = std::cell::RefCell::new(Vec::new());
+    run(HWND::default(), ShellUi::Verb(paths, SHARE_VERB), &|ev| seen.borrow_mut().push(ev));
+    assert!(matches!(&seen.borrow()[..], [Event::ShellError(text)] if text.ends_with(S::ErrorsEngineSeveralFolders.en())), "{seen:?}");
 }
 
 struct Recycled(Vec<(FsPath, FsPath)>);

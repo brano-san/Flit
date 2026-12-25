@@ -333,6 +333,51 @@ fn a_primary_conflict_can_skip_rename_or_replace_a_group_and_sidecar_collisions_
     }
 }
 
+fn job_counting_conflicts() -> (Job, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    let ctl = flit_core::provider::OpCtl::new(None);
+    let answer = ctl.clone();
+    let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = asked.clone();
+    let conflict = move |_| {
+        seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        answer.answer(Resolve::Replace, true);
+    };
+    (Job::new(ctl, Box::new(|_| {}), Box::new(conflict)), asked)
+}
+
+#[test]
+fn a_case_change_of_a_non_ascii_name_carries_its_companion_without_a_conflict() {
+    with_companions("cyrillic-case", |dir, _, owner, sidecar| {
+        let (small, small_side) = (dir.join("фото.jpg".as_bytes()), dir.join("фото.jpg.xmp".as_bytes()));
+        std::fs::rename(flit_platform::std_path(owner), flit_platform::std_path(&small)).unwrap();
+        std::fs::rename(flit_platform::std_path(sidecar), flit_platform::std_path(&small_side)).unwrap();
+        let (job, asked) = job_counting_conflicts();
+        let op = job.prepare_companions(&NtFs, FileOp::Rename { item: small.clone(), name: "Фото.jpg".as_bytes().to_vec() }).unwrap();
+        assert!(matches!(op, FileOp::MoveTo(_)));
+        let out = run(&op, &job);
+        assert!(out.error.is_none(), "{:?}", out.error);
+        assert_eq!(asked.load(std::sync::atomic::Ordering::Relaxed), 0);
+        assert_eq!(out.items, [(small, dir.join("Фото.jpg".as_bytes())), (small_side, dir.join("Фото.jpg.xmp".as_bytes()))]);
+        let mut names: Vec<_> = std::fs::read_dir(flit_platform::std_path(dir)).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).filter(|n| n != "to").collect();
+        names.sort();
+        assert_eq!(names, ["Фото.jpg", "Фото.jpg.xmp"]);
+    });
+}
+
+#[test]
+fn a_case_change_of_a_file_in_use_reports_the_reason_instead_of_a_conflict_with_itself() {
+    use std::os::windows::fs::OpenOptionsExt;
+    with_companions("case-in-use", |dir, _, owner, _| {
+        let held = std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ.0).open(flit_platform::std_path(owner)).unwrap();
+        let (job, asked) = job_counting_conflicts();
+        let out = run(&FileOp::MoveTo(vec![(owner.clone(), dir.join(b"Photo.jpg"))]), &job);
+        assert_eq!(asked.load(std::sync::atomic::Ordering::Relaxed), 0);
+        assert!(out.items.is_empty());
+        assert!(out.error.is_some_and(|e| e.message.contains("photo.jpg")));
+        drop(held);
+    });
+}
+
 #[test]
 fn cancellation_after_the_main_file_moves_finishes_its_companion_group() {
     with_companions("cancel", |_, dest, owner, sidecar| {

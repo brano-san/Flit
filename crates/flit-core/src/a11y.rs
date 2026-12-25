@@ -27,6 +27,16 @@ pub enum Role {
     Alert,
 }
 
+impl Role {
+    pub fn selectable(self) -> bool {
+        matches!(self, Role::Tab | Role::TreeItem | Role::ListItem | Role::DataItem)
+    }
+
+    pub fn container(self) -> bool {
+        matches!(self, Role::TabList | Role::List | Role::Tree | Role::DataGrid)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Node {
     pub id: u64,
@@ -38,6 +48,7 @@ pub struct Node {
     pub parent: usize,
     pub children: Vec<usize>,
     pub selected: bool,
+    pub multiple: bool,
     pub enabled: bool,
     pub level: Option<u32>,
     pub expanded: Option<bool>,
@@ -53,13 +64,13 @@ pub const ROOT_ID: u64 = 1;
 
 impl Tree {
     pub fn new(name: impl Into<String>, bounds: Rect) -> Self {
-        let root = Node { id: ROOT_ID, role: Role::Window, name: name.into(), help: String::new(), value: String::new(), bounds, parent: 0, children: Vec::new(), selected: false, enabled: true, level: None, expanded: None };
+        let root = Node { id: ROOT_ID, role: Role::Window, name: name.into(), help: String::new(), value: String::new(), bounds, parent: 0, children: Vec::new(), selected: false, multiple: false, enabled: true, level: None, expanded: None };
         Self { nodes: vec![root], focus: None }
     }
 
     pub fn add(&mut self, parent: usize, id: u64, role: Role, name: impl Into<String>, bounds: Rect) -> usize {
         let k = self.nodes.len();
-        self.nodes.push(Node { id, role, name: name.into(), help: String::new(), value: String::new(), bounds, parent, children: Vec::new(), selected: false, enabled: true, level: None, expanded: None });
+        self.nodes.push(Node { id, role, name: name.into(), help: String::new(), value: String::new(), bounds, parent, children: Vec::new(), selected: false, multiple: false, enabled: true, level: None, expanded: None });
         self.nodes[parent].children.push(k);
         k
     }

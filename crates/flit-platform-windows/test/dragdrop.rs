@@ -384,3 +384,29 @@ fn a_drop_on_a_file_without_a_drop_handler_falls_back_to_flit() {
     assert_eq!(events, ["enter", "over", "drop"]);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+unsafe fn moving_view_call(_: *const (), _: DragEvent) -> DropReply {
+    DropReply { effect: DROPEFFECT_MOVE.0, ..Default::default() }
+}
+
+#[test]
+fn a_move_that_flit_runs_itself_is_not_reported_to_the_source_as_done() {
+    crate::com_sta();
+    let root = temp_root("move");
+    let data: IDataObject = Pidls::parse(&[as_fs(&root.join("note.txt"))]).unwrap().ui_object(HWND::default()).unwrap();
+    let target = Target::interface(HWND::default(), std::ptr::null(), moving_view_call, None);
+    let (held, pt) = (MODIFIERKEYS_FLAGS(MK_LBUTTON.0), POINTL { x: 10, y: 10 });
+    for (allowed, reported) in [(DROPEFFECT_COPY | DROPEFFECT_MOVE, DROPEFFECT_COPY), (DROPEFFECT_MOVE, DROPEFFECT_NONE)] {
+        let mut effect = allowed;
+        unsafe {
+            target.DragEnter(&data, held, pt, &mut effect).unwrap();
+            effect = allowed;
+            target.DragOver(held, pt, &mut effect).unwrap();
+            assert_eq!(effect, DROPEFFECT_MOVE, "the cursor still shows a move");
+            effect = allowed;
+            target.Drop(&data, MODIFIERKEYS_FLAGS(0), pt, &mut effect).unwrap();
+        }
+        assert_eq!(effect, reported, "a source that deletes after a move must keep its files while the move is queued");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}

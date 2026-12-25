@@ -67,6 +67,15 @@ fn duplicating_a_file_or_using_a_previous_policy_does_not_open_review() {
     assert!(collect(&fs, &op("/other"), &OpCtl::new(Some(Resolve::Replace))).is_empty());
 }
 
+#[test]
+fn a_case_change_of_a_non_ascii_name_is_not_a_conflict_with_itself() {
+    let folder = Meta { attrs: attr::DIR, ..Meta::default() };
+    let names = [(r"C:\d\фото.jpg", Meta::default()), (r"C:\d\Фото.jpg", Meta::default()), (r"C:\d\папка", folder), (r"C:\d\Папка", folder), (r"C:\d\папка\a", Meta::default()), (r"C:\d\Папка\a", Meta::default())];
+    let fs = Files { items: names.into_iter().map(|(name, meta)| (path(name), meta)).collect() };
+    let op = FileOp::MoveTo(vec![(path(r"C:\d\фото.jpg"), path(r"C:\d\Фото.jpg")), (path(r"C:\d\папка"), path(r"C:\d\Папка"))]);
+    assert_eq!(collect(&fs, &op, &OpCtl::default()), []);
+}
+
 #[derive(Default)]
 struct Probes(std::sync::Mutex<Vec<FsPath>>);
 

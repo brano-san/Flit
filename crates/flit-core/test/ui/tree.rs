@@ -838,6 +838,10 @@ fn a_folder_selected_with_its_own_children_is_one_item_for_file_operations() {
     app.drain_effects().for_each(drop);
     app.run_action("file.copy", Instant::now());
     assert!(app.drain_effects().any(|e| matches!(e, Effect::SetClipboardFiles { paths, .. } if paths == all)));
+    app.run_action("file.share", Instant::now());
+    assert!(app.drain_effects().any(|e| matches!(e, Effect::Share(paths) if paths == all)));
+    let menu = app.shell_target(&app.selected_items(), true, false).unwrap();
+    assert_eq!(menu.items, all, "a shell command gets a folder once, without the files inside it");
     let items = vec![all[0].clone(), all[0].join(b"a.txt"), all[2].clone()];
     app.start_confirmed(crate::location::ProviderId::Local, FileOp::Move { items, dest: FsPath::parse(r"C:\D").unwrap() });
     let moved = app.drain_effects().find_map(|e| if let Effect::Provider { req: ProviderRequest::Op { op: FileOp::Move { items, .. }, .. }, .. } = e { Some(items) } else { None });

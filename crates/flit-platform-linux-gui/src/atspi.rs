@@ -282,21 +282,13 @@ pub(crate) fn closed(win: WindowId) {
     }
 }
 
-fn selectable(role: Role) -> bool {
-    matches!(role, Role::Tab | Role::TreeItem | Role::ListItem | Role::DataItem)
-}
-
-fn container(role: Role) -> bool {
-    matches!(role, Role::TabList | Role::List | Role::Tree | Role::DataGrid)
-}
-
 pub(crate) fn changes(win: WindowId, old: Option<&Tree>, new: &Tree, out: &mut Vec<Ev>) {
     let node = |id| Ref::Node(win, id);
     let mut picked = Vec::new();
     let index: HashMap<u64, usize> = old.map(|t| t.nodes.iter().enumerate().map(|(k, n)| (n.id, k)).collect()).unwrap_or_default();
     for n in &new.nodes {
         let Some((old, o)) = old.zip(index.get(&n.id)).map(|(t, &k)| (t, &t.nodes[k])) else {
-            if old.is_some() && n.selected && selectable(n.role) {
+            if old.is_some() && n.selected && n.role.selectable() {
                 out.push(state_event(node(n.id), "selected", true));
                 picked.push(n.parent);
             }
@@ -323,7 +315,7 @@ pub(crate) fn changes(win: WindowId, old: Option<&Tree>, new: &Tree, out: &mut V
             }
         }
         if o.selected != n.selected {
-            if selectable(n.role) {
+            if n.role.selectable() {
                 out.push(state_event(node(n.id), "selected", n.selected));
                 picked.push(n.parent);
             }
@@ -393,8 +385,8 @@ fn states(t: &Tree, k: usize) -> [u32; 2] {
         (state::FOCUSABLE, !matches!(n.role, Role::Text | Role::Status | Role::Alert)),
         (state::FOCUSED, t.focus == Some(k)),
         (state::ACTIVE, k == 0 && t.focus.is_some()),
-        (state::SELECTABLE, selectable(n.role)),
-        (state::SELECTED, selectable(n.role) && n.selected),
+        (state::SELECTABLE, n.role.selectable()),
+        (state::SELECTED, n.role.selectable() && n.selected),
         (state::EXPANDABLE, n.expanded.is_some()),
         (state::EXPANDED, n.expanded == Some(true)),
         (state::COLLAPSED, n.expanded == Some(false)),
@@ -448,7 +440,7 @@ fn interfaces(role: Role) -> Vec<&'static str> {
     if !actions(role).is_empty() {
         out.push(ACTION);
     }
-    if container(role) {
+    if role.container() {
         out.push(SELECTION);
     }
     if role == Role::DataGrid {
@@ -744,7 +736,7 @@ fn node_call(v: View, iface: &str, member: &str, args: &[Arg], act: &dyn Fn(Wind
         }
         (SELECTION, "GetSelectedChild") => refer(usize::try_from(first).ok().and_then(|i| n.children.iter().copied().filter(|&c| t.nodes[c].selected).nth(i))).into_vec(),
         (SELECTION, "SelectChild") => {
-            let pick = v.child(first).filter(|&c| selectable(t.nodes[c].role));
+            let pick = v.child(first).filter(|&c| t.nodes[c].role.selectable());
             if let Some(c) = pick {
                 act(v.win.id, Event::A11ySelect(t.nodes[c].id));
             }

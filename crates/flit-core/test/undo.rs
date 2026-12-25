@@ -167,6 +167,14 @@ fn checks_keep_first_spelling_and_existence_across_steps() {
     assert!(check_paths(&[FileOp::EmptyBin]).is_none());
 }
 
+#[test]
+fn a_case_change_of_a_non_ascii_name_needs_no_free_target() {
+    let steps = [FileOp::Rename { item: p(r"C:\d\Фото.jpg"), name: "фото.jpg".as_bytes().to_vec() }, FileOp::MoveTo(vec![(p(r"C:\d\ÄRGER"), p(r"C:\d\ärger")), (p(r"C:\d\Ж"), p(r"C:\e\ж"))])];
+    assert_eq!(check_paths(&steps).unwrap(), [(p(r"C:\d\Фото.jpg"), true), (p(r"C:\d\ÄRGER"), true), (p(r"C:\d\Ж"), true), (p(r"C:\e\ж"), false)]);
+    let unix = [FileOp::Rename { item: p("/d/Ж"), name: "ж".as_bytes().to_vec() }];
+    assert_eq!(check_paths(&unix).unwrap(), [(p("/d/Ж"), true), (p("/d/ж"), false)]);
+}
+
 struct Past {
     id: u64,
     provider: ProviderId,

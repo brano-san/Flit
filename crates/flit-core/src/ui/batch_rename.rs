@@ -145,10 +145,10 @@ pub fn new_names(items: &[(&[u8], bool)], spec: &Spec) -> Vec<Vec<u8>> {
 }
 
 pub fn fold(name: &[u8], windows: bool) -> Vec<u8> {
-    match (windows, std::str::from_utf8(name)) {
-        (true, Ok(s)) => s.to_lowercase().into_bytes(),
-        (true, Err(_)) => name.to_ascii_lowercase(),
-        (false, _) => name.to_vec(),
+    if windows {
+        crate::name::folded(name)
+    } else {
+        name.to_vec()
     }
 }
 

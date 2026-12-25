@@ -134,6 +134,28 @@ fn shell_next_errors_end_the_listing_and_ftp_next_errors_are_reported() {
     }
 }
 
+thread_local! {
+    static LAST_FAKE: LastFolder<u32> = const { RefCell::new(None) };
+}
+
+#[test]
+fn a_device_folder_is_listed_again_after_a_change_or_for_an_unknown_name() {
+    let camera = FsPath::device(b"Pixel 7").unwrap().join(b"Camera");
+    let (listed, changes) = (Cell::new(0), Cell::new(0));
+    let find = |name: &str, now: &[(&str, u32)]| {
+        child(&LAST_FAKE, changes.get(), camera.clone(), name.as_bytes(), |_| {
+            listed.set(listed.get() + 1);
+            Ok(now.iter().map(|(n, id)| (n.as_bytes().to_vec(), *id)).collect())
+        })
+    };
+    assert_eq!(find("a.jpg", &[("a.jpg", 1), ("z.jpg", 2)]), Ok(1));
+    assert_eq!((find("Z.jpg", &[]), listed.get()), (Ok(2), 1), "a known folder is not listed for every item");
+    assert_eq!(find("b.jpg", &[("b.jpg", 1), ("z.jpg", 2)]), Ok(1), "a name that appeared later is found");
+    assert_eq!(find("gone.jpg", &[("b.jpg", 1)]), Err(not_found()));
+    changes.set(1);
+    assert_eq!(find("b.jpg", &[("b.jpg", 2)]), Ok(2), "a name that passed to another file does not lead to the old one");
+}
+
 #[test]
 fn network_root_resolves_through_the_real_shell() {
     let net = Item { raw: item(&FsPath::network()).expect("the Network folder exists on every Windows"), ftp: false };

@@ -347,22 +347,25 @@ impl IDropTarget_Impl for DropTarget_Impl {
             _ => None,
         };
         unsafe {
-            *effect = if source_extracts {
+            let allowed = *effect;
+            let mut done = if source_extracts {
                 this.finish(DragEvent::Leave);
                 shown
             } else {
-                this.finish(DragEvent::Drop { x, y, mods: mods(keys), allowed: (*effect).0 })
+                this.finish(DragEvent::Drop { x, y, mods: mods(keys), allowed: allowed.0 })
             };
             if let Some(ticket) = ticket {
-                if *effect == DROPEFFECT_NONE {
+                if done == DROPEFFECT_NONE {
                     crate::transfer::release_drop(ticket);
                 } else {
-                    *effect = DROPEFFECT_COPY;
+                    done = DROPEFFECT_COPY;
                 }
             }
             if let (Some(h), Some(d)) = (&this.helper, data.as_ref()) {
-                let _ = h.Drop(d, &POINT { x: pt.x, y: pt.y }, *effect);
+                let _ = h.Drop(d, &POINT { x: pt.x, y: pt.y }, done);
             }
+            let only_queued = done == DROPEFFECT_MOVE && !source_extracts;
+            *effect = if only_queued { allowed & DROPEFFECT_COPY } else { done };
         }
         Ok(())
     }

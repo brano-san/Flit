@@ -621,7 +621,7 @@ impl App {
         if items.is_empty() {
             return self.status(S::UiOpsSelectShare.t());
         }
-        match self.item_paths(&items) {
+        match self.item_roots(&items) {
             Ok(paths) => self.effects.push(Effect::Share(paths)),
             Err(e) => self.status(e),
         }

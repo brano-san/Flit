@@ -16,6 +16,22 @@ fn property_values_have_the_expected_variant_types() {
     assert_eq!(int(-1).vt(), VT_I4);
 }
 
+#[test]
+fn toggled_boxes_edited_fields_and_opened_branches_report_their_new_state() {
+    let old = sample();
+    assert!(changed_properties(&old, &old).is_empty());
+    let mut new = sample();
+    let at = |id| old.find(id).unwrap();
+    new.nodes[at(21)].selected = false;
+    new.nodes[at(5)].value = "*.rs".into();
+    new.nodes[at(40)].expanded = Some(true);
+    new.nodes[at(30)].selected = true;
+    new.add(0, 6, Role::Edit, "New field", Rect::default());
+    let changes: Vec<_> = changed_properties(&old, &new).into_iter().map(|(id, property, was, is)| (id, property, was.to_string(), is.to_string())).collect();
+    let expected = [(21, UIA_ToggleToggleStatePropertyId, "1", "0"), (5, UIA_ValueValuePropertyId, "*.txt", "*.rs"), (40, UIA_ExpandCollapseExpandCollapseStatePropertyId, "0", "1")];
+    assert_eq!(changes, expected.map(|(id, property, was, is)| (id, property, was.to_owned(), is.to_owned())));
+}
+
 const WM_TEST_FOCUS: u32 = WM_APP + 20;
 const WM_TEST_GROW: u32 = WM_APP + 21;
 
@@ -33,7 +49,14 @@ fn sample() -> Tree {
     let hidden = t.add(bar, 21, Role::CheckBox, "Hidden files", Rect::new(60.0, 0.0, 60.0, 30.0));
     t.nodes[hidden].selected = true;
     let files = t.add(0, 3, Role::List, "Files", Rect::new(0.0, 30.0, 400.0, 270.0));
+    t.nodes[files].multiple = true;
     t.add(files, 30, Role::ListItem, "a.txt", Rect::new(0.0, 30.0, 400.0, 20.0));
+    for (id, name) in [(32, "c.txt"), (33, "d.txt")] {
+        let row = t.add(files, id, Role::ListItem, name, Rect::new(0.0, 70.0, 400.0, 20.0));
+        t.nodes[row].selected = true;
+    }
+    let filter = t.add(0, 5, Role::Edit, "Filter", Rect::new(0.0, 270.0, 400.0, 30.0));
+    t.nodes[filter].value = "*.txt".into();
     let tree = t.add(0, 4, Role::Tree, "JSON", Rect::new(0.0, 90.0, 400.0, 100.0));
     let items = t.add(tree, 40, Role::TreeItem, "items: [3]", Rect::new(0.0, 90.0, 400.0, 20.0));
     t.nodes[items].level = Some(2);
@@ -115,6 +138,7 @@ fn a_hidden_window_exposes_names_roles_and_help_through_ui_automation() {
         assert!(seen.contains(&("Commands".into(), UIA_ToolBarControlTypeId, String::new())), "{seen:?}");
         assert!(seen.contains(&("Copy".into(), UIA_ButtonControlTypeId, "Copy the selection".into())), "{seen:?}");
         assert!(seen.contains(&("Files".into(), UIA_ListControlTypeId, String::new())), "{seen:?}");
+        assert!(seen.contains(&("Filter".into(), UIA_EditControlTypeId, String::new())), "the text of a field is its value, not also its help: {seen:?}");
         assert!(seen.iter().any(|(n, t, _)| n == "Hidden files" && *t == UIA_CheckBoxControlTypeId), "{seen:?}");
 
         let by_name = |name: &str| root.FindFirst(TreeScope_Descendants, &uia.CreatePropertyCondition(UIA_NamePropertyId, &text(name)).unwrap()).unwrap();
@@ -126,6 +150,18 @@ fn a_hidden_window_exposes_names_roles_and_help_through_ui_automation() {
         let row: IUIAutomationSelectionItemPattern = by_name("a.txt").GetCurrentPatternAs(UIA_SelectionItemPatternId).unwrap();
         row.Select().unwrap();
         wait_for((WM_A11Y_SELECT, 30));
+
+        let list: IUIAutomationSelectionPattern = by_name("c.txt").GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId).unwrap().CurrentSelectionContainer().unwrap().GetCurrentPatternAs(UIA_SelectionPatternId).unwrap();
+        let selected = list.GetCurrentSelection().unwrap();
+        let selected: Vec<_> = (0..selected.Length().unwrap()).map(|i| selected.GetElement(i).unwrap().CurrentName().unwrap().display().to_string()).collect();
+        assert_eq!(selected, ["c.txt", "d.txt"]);
+        assert!(list.CurrentCanSelectMultiple().unwrap().as_bool());
+        let tree: IUIAutomationSelectionPattern = by_name("JSON").GetCurrentPatternAs(UIA_SelectionPatternId).unwrap();
+        assert_eq!((tree.GetCurrentSelection().unwrap().Length().unwrap(), tree.CurrentCanSelectMultiple().unwrap().as_bool()), (0, false));
+        let filter: IUIAutomationValuePattern = by_name("Filter").GetCurrentPatternAs(UIA_ValuePatternId).unwrap();
+        assert_eq!(filter.CurrentValue().unwrap().display().to_string(), "*.txt");
+        assert!(!filter.CurrentIsReadOnly().unwrap().as_bool(), "a screen reader must not call a field that takes typing read-only");
+        assert!(filter.SetValue(&BSTR::from("x")).is_err());
 
         let items = by_name("items: [3]");
         assert_eq!(items.CurrentControlType().unwrap(), UIA_TreeItemControlTypeId);
