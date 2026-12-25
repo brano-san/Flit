@@ -1493,7 +1493,7 @@ impl App {
             return true;
         }
         let line = ROW * self.scale;
-        if matches!(h, PaneHit::Card | PaneHit::Tag(_) | PaneHit::NewTag | PaneHit::Properties) {
+        if self.preview.look.card && matches!(h, PaneHit::Card | PaneHit::Tag(_) | PaneHit::NewTag | PaneHit::Properties) {
             let step = self.wheel_px(line, self.preview.r.card.h);
             let p = &mut self.preview;
             p.card_scroll = (p.card_scroll - dy * step).clamp(0.0, (p.card_extent - p.r.card.h).max(0.0));

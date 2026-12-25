@@ -2623,3 +2623,50 @@ fn folders_and_extensionless_files_have_distinct_types() {
     assert_eq!(a.preview.types.len(), 2);
     assert_ne!(a.preview.types[0].dir, a.preview.types[1].dir);
 }
+
+#[test]
+fn tags_in_the_basic_view_can_be_clicked_and_do_not_catch_the_wheel() {
+    use crate::tags::{TagRequest, TagStore, Tags, COLORS};
+    let mut a = app((1200, 260));
+    let mut store = TagStore { tags: Vec::new(), files: Default::default() };
+    store.add("Work", COLORS[0].1).unwrap();
+    store.add("Old", COLORS[1].1).unwrap();
+    a.set_tags(Arc::new(Tags::new(1, &store, &Default::default())));
+    a.set_pane_state(PaneState { visible: true, ..Default::default() });
+    select(&mut a, "c.docx");
+    frame(&mut a);
+    let gen = requests(&mut a).pop().unwrap().gen;
+    a.on_preview(gen, PreviewData::Basic { poster: None, note: None });
+    let rows = (0..20).map(|i| (format!("Field {i}"), "value".to_owned())).collect();
+    a.on_preview(gen, PreviewData::Facts { poster: None, groups: vec![PropGroup { title: "Book".into(), rows }] });
+    frame(&mut a);
+    a.preview.scroll = 60.0;
+    frame(&mut a);
+    a.drain_effects().for_each(drop);
+    let click = |a: &mut App, hit: PaneHit| {
+        let r = a.preview_rect(hit).unwrap();
+        mouse(a, (r.x + r.w / 2.0, r.y + r.h / 2.0), MouseButton::Left, 1);
+    };
+    click(&mut a, PaneHit::Tag(1));
+    let set: Vec<TagRequest> = a.drain_effects().filter_map(|e| if let Effect::Tags(r) = e { Some(r) } else { None }).collect();
+    assert_eq!(set, [TagRequest::Set { items: vec![FsPath::parse(r"C:\work\c.docx").unwrap()], tag: 1, on: true }]);
+    let r = a.preview_rect(PaneHit::Tag(0)).unwrap();
+    a.on_event(&Event::MouseMove { x: r.x + 4.0, y: r.y + 4.0 }, Instant::now());
+    assert_eq!(a.hover, Hit::Preview(PaneHit::Tag(0)));
+    let before = a.preview.scroll;
+    assert!(a.preview_wheel(0.0, -1.0, false, Instant::now()));
+    assert!(a.preview.scroll > before, "the wheel over a tag scrolls the text under it");
+    a.preview.scroll = f32::MAX;
+    frame(&mut a);
+    frame(&mut a);
+    assert!(a.preview.scroll > 60.0 && a.preview_rect(PaneHit::Tag(0)).is_none(), "a tag scrolled out of sight takes no clicks");
+    a.preview.scroll = 60.0;
+    frame(&mut a);
+    click(&mut a, PaneHit::NewTag);
+    assert!(a.nav.palette.is_some());
+    a.nav.palette = None;
+    a.preview_click(PaneHit::Title);
+    frame(&mut a);
+    assert!(a.preview_rect(PaneHit::Tag(0)).is_none(), "the card shows its own tags");
+    assert_eq!(a.preview.chips.len(), 3);
+}

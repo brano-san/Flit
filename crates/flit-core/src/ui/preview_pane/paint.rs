@@ -746,6 +746,14 @@ impl App {
             self.tag_row(g, &s, &mut y, t);
             self.draw_facts(g, t, &mut y);
         }
+            let p = &mut self.preview;
+            if !p.look.card {
+                p.buttons.extend(p.chips.drain(..).filter_map(|(r, hit)| {
+                    let top = r.y.max(b.y);
+                    let seen = Rect { y: top, h: r.bottom().min(b.bottom()) - top, ..r };
+                    (seen.h > 0.0).then_some((seen, hit))
+                }));
+            }
         if let Some(n) = note {
             y += self.s(6.0);
             for l in n.lines() {
