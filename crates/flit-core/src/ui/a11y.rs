@@ -369,7 +369,7 @@ impl App {
         match self.a11y_hit(id) {
             Some(Hit::SearchRow(row)) => {
                 self.focus_search_result(Some(row));
-                self.open_search_row(row, now);
+                self.open_search_row(now);
             }
             Some(Hit::SearchField) => self.focus_search_result(None),
             Some(Hit::FilterField) => self.open_focused_filter(),

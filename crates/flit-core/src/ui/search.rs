@@ -83,6 +83,23 @@ pub struct SearchRow {
     pub meta: Meta,
 }
 
+impl SearchRow {
+    fn same_item(&self, other: &Self) -> bool {
+        self.name == other.name && self.dir == other.dir
+    }
+
+    fn location(&self) -> Option<Location> {
+        if self.dir.is_empty() {
+            return None;
+        }
+        Some(Location::parse_exact(&self.dir)?.join(&self.name))
+    }
+
+    fn is_dir(&self) -> bool {
+        self.meta.attrs & attr::DIR != 0
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum IndexState {
     Scanning(f32),
@@ -237,6 +254,7 @@ pub(super) struct SearchView {
     groups: Vec<u64>,
     requested: HashSet<u64>,
     focus: Option<u64>,
+    anchor: Option<SearchRow>,
     scroll: f64,
     hover: SHit,
     pressed: SHit,
@@ -386,6 +404,39 @@ impl SearchView {
 
     fn row(&self, r: u64) -> Option<&SearchRow> {
         self.rows.get(&r).or_else(|| self.stale.get(&r))
+    }
+
+    fn set_focus(&mut self, row: Option<u64>) {
+        self.focus = row;
+        self.anchor = row.filter(|r| !self.rows.contains_key(r)).and_then(|r| self.stale.get(&r)).cloned();
+    }
+
+    fn focused_row(&self) -> Option<&SearchRow> {
+        self.anchor.as_ref().or_else(|| self.row(self.focus?))
+    }
+
+    fn picked(&self, row: u64) -> bool {
+        self.focus == Some(row) && self.anchor.as_ref().is_none_or(|anchor| self.row(row).is_some_and(|r| r.same_item(anchor)))
+    }
+
+    fn replace_rows(&mut self, total: u64) {
+        self.anchor = self.focused_row().filter(|_| total > 0).cloned();
+        self.focus = if self.anchor.is_some() { self.focus.map(|f| f.min(total - 1)) } else { self.focus.filter(|&f| f < total) };
+        self.total = total;
+        self.stale.extend(self.rows.drain());
+        self.requested.clear();
+    }
+
+    fn find_anchor(&mut self) {
+        let (Some(anchor), Some(focus)) = (&self.anchor, self.focus) else { return };
+        let found = match self.rows.get(&focus) {
+            Some(r) if r.same_item(anchor) => Some(focus),
+            _ => self.rows.iter().find(|(_, r)| r.same_item(anchor)).map(|(&row, _)| row),
+        };
+        if found.is_some() {
+            self.focus = found;
+            self.anchor = None;
+        }
     }
 
     fn has_facet_filters(&self) -> bool {
@@ -598,25 +649,18 @@ impl App {
                 if !summary_due {
                     return;
                 }
-                s.total = total;
+                s.replace_rows(total);
                 s.phase = SearchPhase::Complete { warning: None };
-                s.rows.clear();
-                s.stale.clear();
                 s.groups.clear();
-                s.requested.clear();
-                s.focus = s.focus.filter(|&f| f < total);
                 if let Some(t) = s.started.take() {
                     s.elapsed = Some(now.saturating_duration_since(t));
                 }
             }
             SearchEvent::Found { gen, total, folders, done, source, warning } if gen == s.gen => {
-                s.total = total;
+                s.replace_rows(total);
                 s.phase = if done { SearchPhase::Complete { warning } } else { SearchPhase::Streaming };
                 s.folders = folders;
                 s.source = Some(source);
-                s.stale = std::mem::take(&mut s.rows);
-                s.requested.clear();
-                s.focus = s.focus.filter(|&f| f < total);
                 if done {
                     s.elapsed = s.started.take().map(|t| now.saturating_duration_since(t));
                 }
@@ -631,6 +675,7 @@ impl App {
                 for (k, r) in rows.into_iter().enumerate() {
                     s.rows.insert(from + k as u64, r);
                 }
+                s.find_anchor();
                 if n > 0 {
                     for p in from / PAGE..=(from + n - 1) / PAGE {
                         s.requested.remove(&p);
@@ -888,12 +933,12 @@ impl App {
 
     fn resume_query(&mut self, now: Instant) {
         let s = &mut self.search;
-        let (total, scroll, focus, groups) = (s.total, s.scroll, s.focus, std::mem::take(&mut s.groups));
+        let (total, scroll, focus, anchor, groups) = (s.total, s.scroll, s.focus, s.focused_row().cloned(), std::mem::take(&mut s.groups));
         let mut rows = std::mem::take(&mut s.stale);
         rows.extend(s.rows.drain());
         self.search_query(now);
         let s = &mut self.search;
-        (s.total, s.scroll, s.focus, s.groups, s.stale) = (total, scroll, focus, groups, rows);
+        (s.total, s.scroll, s.focus, s.anchor, s.groups, s.stale) = (total, scroll, focus, anchor, groups, rows);
     }
 
     fn search_query(&mut self, now: Instant) {
@@ -910,7 +955,7 @@ impl App {
         s.stale.clear();
         s.groups.clear();
         s.requested.clear();
-        s.focus = None;
+        s.set_focus(None);
         s.scroll = 0.0;
         s.started = Some(now);
         s.elapsed = None;
@@ -998,9 +1043,11 @@ impl App {
             self.search.requested.extend(a..=b);
             self.effects.push(Effect::Search(SearchRequest::Rows { gen, from: a * PAGE, to: ((b + 1) * PAGE).min(total) }));
         }
-        if self.search.rows.len() > KEEP_ROWS {
-            let (lo, hi) = (first.saturating_sub(KEEP_AROUND), last + KEEP_AROUND);
-            self.search.rows.retain(|&r, _| r >= lo && r < hi);
+        let (kept, s) = (first.saturating_sub(KEEP_AROUND)..last + KEEP_AROUND, &mut self.search);
+        for rows in [&mut s.rows, &mut s.stale] {
+            if rows.len() > KEEP_ROWS {
+                rows.retain(|r, _| kept.contains(r) || s.focus == Some(*r));
+            }
         }
     }
 }
