@@ -69,7 +69,7 @@ pub const GLYPHS: [(&str, &str, S); 32] = [
     ("arrow", "\u{E72A}", S::UserMenuGlyphArrow),
 ];
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UserEntry {
     pub name: String,
     pub icon: String,
@@ -596,9 +596,15 @@ impl App {
     }
 
     pub(super) fn ask_delete_user_entry(&mut self, at: EntryAt) {
-        let Some((name, n)) = self.user_entry(at).and_then(|e| Some((&e.name, e.submenu.as_ref()?.len()))).filter(|&(_, n)| n > 0) else { return self.delete_user_entry(at) };
-        let items = vec![(crate::tr!(S::UserMenuDeleteSubmenu, name = name), crate::trn!(P::UserMenuDeleteCommands, n)), (S::SettingsPageDialogCancel.t().to_owned(), String::new())];
-        self.open_pick(Palette::new(Pick::Setting(SettingPick::DeleteSubmenu(at.top)), items, ""));
+        let Some((entry, n)) = self.user_entry(at).and_then(|e| Some((e.clone(), e.submenu.as_ref()?.len()))).filter(|&(_, n)| n > 0) else { return self.delete_user_entry(at) };
+        let items = vec![(crate::tr!(S::UserMenuDeleteSubmenu, name = entry.name), crate::trn!(P::UserMenuDeleteCommands, n)), (S::SettingsPageDialogCancel.t().to_owned(), String::new())];
+        self.open_pick(Palette::new(Pick::Setting(SettingPick::DeleteSubmenu(Box::new(entry))), items, ""));
+    }
+
+    pub(super) fn delete_user_submenu(&mut self, entry: &UserEntry) {
+        if let Some(top) = self.settings.opts.user_menu.iter().position(|e| e == entry) {
+            self.delete_user_entry(EntryAt { top, child: None });
+        }
     }
 
     pub(super) fn delete_user_entry(&mut self, at: EntryAt) {

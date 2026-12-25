@@ -327,7 +327,7 @@ pub(super) enum SettingPick {
     Capture { action: usize, old: Option<Chord>, chord: Option<Chord> },
     Color(usize),
     Font(usize),
-    DeleteSubmenu(usize),
+    DeleteSubmenu(Box<super::user_menu::UserEntry>),
 }
 
 impl SettingPick {
@@ -876,7 +876,7 @@ impl App {
             SettingPick::RegisterArchive if id == 0 => self.effects.push(Effect::Settings(SettingsCmd::RegisterArchive)),
             SettingPick::Capture { action, old, chord } => self.capture_choose(action, old, chord, id),
             SettingPick::Font(i) => self.choose_font(i, id),
-            SettingPick::DeleteSubmenu(top) if id == 0 => self.delete_user_entry(super::user_menu::EntryAt { top, child: None }),
+            SettingPick::DeleteSubmenu(entry) if id == 0 => self.delete_user_submenu(&entry),
             _ => {}
         }
     }
@@ -1056,6 +1056,9 @@ impl App {
                 _ => &[],
             };
             for b in extra.iter().filter(|b| !changed_only && b.iter().any(|b| matches(query, &b.label().to_lowercase()))) {
+                if let Some(kind) = settings::index(settings::MENU_KIND).filter(|&i| **b == [Btn::MenuReset] && !out.contains(&Line::Setting(i))) {
+                    self.setting_lines(kind, out);
+                }
                 out.push(Line::Buttons(None, b));
             }
             if out.len() > start {

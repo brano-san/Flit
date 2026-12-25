@@ -1328,7 +1328,8 @@ fn deleting_a_submenu_with_commands_asks_first() {
     use crate::ui::user_menu::{EntryAt, UserEntry};
     let named = |name: &str, submenu| UserEntry { name: name.into(), command: "x".into(), submenu, ..UserEntry::default() };
     let mut a = app();
-    a.settings.opts.user_menu = vec![named("Tools", Some(vec![named("Hash", None)])), named("Empty", Some(Vec::new())), named("Code", None)];
+    let tools = named("Tools", Some(vec![named("Hash", None)]));
+    a.settings.opts.user_menu = vec![tools.clone(), named("Empty", Some(Vec::new())), named("Code", None)];
     a.open_settings(Some(Page::Menu));
     let press = |a: &mut App, top: usize| {
         let l = Line::Entry(EntryAt { top, child: None });
@@ -1342,6 +1343,18 @@ fn deleting_a_submenu_with_commands_asks_first() {
     assert_eq!(p.titles, ["Delete the submenu “Tools”", "Cancel"]);
     a.run_palette_item(1, Instant::now());
     assert_eq!(names(&a), ["Tools", "Empty", "Code"], "Cancel keeps it");
+    press(&mut a, 0);
+    a.settings.opts.user_menu.remove(0);
+    key(&mut a, Key::Enter, NO);
+    assert_eq!(names(&a), ["Empty", "Code"], "the answer never deletes another entry");
+    a.settings.opts.user_menu.insert(0, tools.clone());
+    a.layout();
+    press(&mut a, 0);
+    a.settings.opts.user_menu.swap(0, 2);
+    key(&mut a, Key::Enter, NO);
+    assert_eq!(names(&a), ["Code", "Empty"], "the entry in question is deleted where it is now");
+    a.settings.opts.user_menu = vec![tools.clone(), named("Empty", Some(Vec::new())), named("Code", None)];
+    a.layout();
     press(&mut a, 0);
     key(&mut a, Key::Enter, NO);
     assert_eq!(names(&a), ["Empty", "Code"]);
@@ -1567,6 +1580,9 @@ fn search_finds_every_button_of_the_menu_and_shortcut_sections() {
     for &button in USER_BUTTONS.iter().chain(&[Btn::MenuReset]) {
         found(button, Page::Menu);
     }
+    let kind = index(settings::MENU_KIND).unwrap();
+    let (a, k) = found(Btn::MenuReset, Page::Menu);
+    assert_eq!(ui(&a).lines[k - 1], Line::Setting(kind), "the search shows which menu the button resets");
     let (mut a, k) = found(Btn::Shortcuts, Page::Advanced);
     let l = ui(&a).lines[k].clone();
     a.press_button(&l, 0);
