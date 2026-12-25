@@ -458,6 +458,7 @@ impl Source {
     }
 
     fn settle(&self, t: &mut Target) -> R<()> {
+        self.conn.flush()?;
         let until = Instant::now() + STATUS_WAIT;
         while t.waiting && Instant::now() < until {
             match self.conn.poll_for_event()? {
