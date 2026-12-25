@@ -1574,7 +1574,8 @@ impl App {
             stale.retain(|&i| v.listing().entries[i as usize].is_dir());
             stale.sort_unstable();
             stale.dedup();
-            v.invalidate_dir_stats_many(stale);
+            v.invalidate_dir_stats_many(stale.iter().copied());
+            t.count_again(&stale);
         });
         self.compute_dir_sizes();
         if self.archive_then(tab, &p.then, &report, error_kind, now) {
