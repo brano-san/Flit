@@ -138,6 +138,7 @@ fn a_hidden_window_exposes_names_roles_and_help_through_ui_automation() {
         assert!(seen.contains(&("Commands".into(), UIA_ToolBarControlTypeId, String::new())), "{seen:?}");
         assert!(seen.contains(&("Copy".into(), UIA_ButtonControlTypeId, "Copy the selection".into())), "{seen:?}");
         assert!(seen.contains(&("Files".into(), UIA_ListControlTypeId, String::new())), "{seen:?}");
+        assert!(seen.contains(&("Filter".into(), UIA_EditControlTypeId, String::new())), "the text of a field is its value, not also its help: {seen:?}");
         assert!(seen.iter().any(|(n, t, _)| n == "Hidden files" && *t == UIA_CheckBoxControlTypeId), "{seen:?}");
 
         let by_name = |name: &str| root.FindFirst(TreeScope_Descendants, &uia.CreatePropertyCondition(UIA_NamePropertyId, &text(name)).unwrap()).unwrap();

@@ -190,7 +190,7 @@ impl IRawElementProviderSimple_Impl for Element_Impl {
             match prop {
                 UIA_NamePropertyId => text(&n.name),
                 UIA_ControlTypePropertyId => int(control_type(n.role).0),
-                UIA_HelpTextPropertyId if !n.help.is_empty() => text(&n.help),
+                UIA_HelpTextPropertyId if !n.help.is_empty() || n.role == Role::Edit => text(&n.help),
                 UIA_HelpTextPropertyId => text(&n.value),
                 UIA_ValueValuePropertyId => text(&n.value),
                 UIA_IsEnabledPropertyId => flag(n.enabled),
