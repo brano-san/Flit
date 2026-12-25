@@ -529,6 +529,9 @@ impl App {
         let reopening = !s.active;
         let requery = reopening || s.within != within;
         let resume = reopening && s.within == within && !s.reset_on_open && s.phase.pageable();
+        if s.within != within {
+            s.result_folder = None;
+        }
         s.within = within;
         if reopening {
             s.active = true;
@@ -558,7 +561,7 @@ impl App {
         if self.search.active {
             self.remember_query();
             self.effects.push(Effect::Search(SearchRequest::Close));
-            self.search.reset_on_open |= self.search.clear_facet_filters();
+            self.search.reset_on_open |= self.search.clear_facet_filters() | self.search.result_folder.take().is_some();
             self.search.active = false;
             self.search.edit.primary_id = 0;
             self.search.drag = SDrag::None;
@@ -686,6 +689,11 @@ impl App {
             SearchEvent::FacetTags { gen, counts } if gen == s.gen && s.facets_open => s.facet_tags = counts,
             SearchEvent::Folders { gen, counts } if gen == s.gen && s.folders_open => {
                 s.folders_summary = counts;
+                if let Some(folder) = s.result_folder.as_ref().map(crate::FsPath::as_bytes) {
+                    if !s.folders_summary.iter().any(|(path, _)| path == folder) {
+                        s.folders_summary.insert(0, (folder.to_vec(), 0));
+                    }
+                }
                 s.folders_scroll = s.folders_scroll.min(s.folders_summary.len().saturating_sub(1));
             }
             SearchEvent::Groups { gen, starts } if gen == s.gen => {
@@ -1002,6 +1010,7 @@ impl App {
             return;
         }
         self.search.within = within;
+        self.search.result_folder = None;
         self.effects.push(Effect::Title(self.search_title()));
         self.search_query(Instant::now());
     }

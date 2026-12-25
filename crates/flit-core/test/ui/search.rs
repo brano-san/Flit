@@ -1240,3 +1240,44 @@ fn a_refresh_of_the_index_keeps_the_rows_below_the_first_page_on_screen() {
     assert!(a.search.stale.len() <= KEEP_ROWS + 1 + 8 * PAGE as usize, "{} old rows", a.search.stale.len());
     assert_eq!(a.search_target().unwrap().0.display(), r"C:\data\newer.txt", "scrolling away does not lose the chosen file");
 }
+
+#[test]
+fn the_chosen_result_folder_stays_visible_and_ends_with_the_search_or_its_scope() {
+    let parent = |a: &mut App| {
+        requests(a).into_iter().rev().find_map(|r| match r {
+            SearchRequest::Query { paths, .. } => Some(paths.parent.map(|p| p.display().into_owned())),
+            _ => None,
+        })
+    };
+    let chosen = || {
+        let mut a = app();
+        a.open_search();
+        a.toggle_search_folders();
+        let gen = gen_of(&a);
+        a.on_search_event(SearchEvent::Done { gen, total: 3, version: 0 }, t0());
+        a.on_search_event(SearchEvent::Folders { gen, counts: vec![(br"C:\Work".to_vec(), 2), (br"C:\Old".to_vec(), 1)] }, t0());
+        a.choose_result_folder(0, t0());
+        a
+    };
+    let mut a = chosen();
+    assert_eq!(parent(&mut a), Some(Some(r"C:\Work".into())));
+    a.search_paste("photo");
+    assert_eq!(parent(&mut a), Some(Some(r"C:\Work".into())), "other words keep the folder");
+    let gen = gen_of(&a);
+    a.on_search_event(SearchEvent::Done { gen, total: 0, version: 0 }, t0());
+    a.on_search_event(SearchEvent::Folders { gen, counts: Vec::new() }, t0());
+    assert_eq!(a.search.folders_summary, [(br"C:\Work".to_vec(), 0)]);
+    requests(&mut a);
+    a.choose_result_folder(0, t0());
+    assert_eq!(parent(&mut a), Some(None));
+    let mut a = chosen();
+    a.close_search();
+    a.open_search();
+    assert_eq!(parent(&mut a), Some(None), "a search opened again covers every folder");
+    let mut a = chosen();
+    a.toggle_scope();
+    assert_eq!(parent(&mut a), Some(None), "another scope");
+    let mut a = chosen();
+    a.open_folder_search();
+    assert_eq!(parent(&mut a), Some(None), "another folder");
+}
