@@ -1,5 +1,5 @@
 use super::context::{MenuKind, PATH_SEP};
-use super::menu_keys::{action_key, join, label_of, EDIT_TAGS};
+use super::menu_keys::{action_key, join, label_of, EDIT_TAGS, NAMED};
 use super::settings_page::SHit;
 use super::widgets::{faded, Paint};
 use super::{centered, App, Hit};
@@ -143,7 +143,8 @@ impl App {
         let builtins = self.builtin_menu_keys(k);
         let mut all: Vec<&str> = Vec::new();
         let mut known = std::collections::HashSet::new();
-        for p in m.seen[k].iter().chain(&builtins).chain(&self.settings.opts.pins[k]).chain(&m.hidden[k]) {
+        let saved = self.settings.opts.pins[k].iter().chain(&m.hidden[k]).filter(|p| !p.starts_with(NAMED));
+        for p in m.seen[k].iter().chain(&builtins).chain(saved) {
             if known.insert(p.as_str()) {
                 all.push(p);
             }

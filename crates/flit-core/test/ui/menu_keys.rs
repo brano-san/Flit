@@ -19,7 +19,7 @@ fn an_old_label_shared_by_two_commands_keeps_its_effect_on_both() {
         }
     }
     let map = read(serde_json::json!({ "general.language": "ru", "menu.hidden_folder": ["Отключить"] }));
-    assert_eq!(map["menu.hidden_folder"], serde_json::json!(["@drive.disconnect", "@drive.unmount"]));
+    assert_eq!(map["menu.hidden_folder"], serde_json::json!(["@drive.disconnect", "@=Отключить", "@drive.unmount"]));
 }
 
 #[test]
@@ -66,7 +66,10 @@ fn old_labels_of_every_language_give_the_same_keys_once_and_for_all() {
             }
             let new = read(old);
             for (key, list) in expected.as_object().unwrap() {
-                assert_eq!(&new[key], list, "{key} from {lang:?}, language in the file: {named}");
+                let of_flit: Vec<&Json> = new[key].as_array().unwrap().iter().filter(|k| !k.as_str().unwrap().starts_with(NAMED)).collect();
+                assert_eq!(of_flit, list.as_array().unwrap().iter().collect::<Vec<_>>(), "{key} from {lang:?}, language in the file: {named}");
+                let (of_shell, hidden) = (new[key].as_array().unwrap().len() - of_flit.len(), key.contains("hidden"));
+                assert_eq!(of_shell > 0, hidden, "a hidden label also hides the shell command named like that: {key} from {lang:?}");
             }
             assert_eq!(read(Json::Object(new.clone())), new, "a second reading changes nothing");
         }
@@ -79,4 +82,26 @@ fn keys_and_values_that_are_not_lists_of_names_stay_as_they_are() {
     let mut expected = odd.clone();
     expected["menu.hidden_folder"][1] = "@future.command › @file.rename".into();
     assert_eq!(Json::Object(read(odd)), expected);
+}
+
+#[test]
+fn an_old_entry_with_the_name_of_an_own_command_stays_with_that_command() {
+    let own = |name: S| serde_json::json!({ "name": name.t(), "command": "run {path}" });
+    let compress = format!("{}{PATH_SEP}", S::MenuCompress.t());
+    let of_other_system = OF_OTHER_SYSTEM[0];
+    let copy = format!("@={}", of_other_system.t());
+    let old = serde_json::json!({
+        "general.language": "en",
+        "menu.custom": [own(of_other_system), own(S::ActionsFilePrint), { "name": S::MenuCompress.t(), "items": [own(S::MenuRename)] }, { "name": "@home", "command": "run" }],
+        "menu.pins_file": [of_other_system.t(), format!("{compress}{}", S::MenuRename.t()), format!("{compress}{}", S::MenuAddToArchive.t())],
+        "menu.hidden_file": [of_other_system.t(), S::ActionsFilePrint.t(), "@file.rename"],
+        "menu.order_file": [of_other_system.t(), S::MenuRename.t()],
+        "menu.pins_folder": [S::MenuOpenInTerminal.t()]
+    });
+    let new = read(old);
+    assert_eq!(new["menu.pins_file"], serde_json::json!([copy, "@=Compress › Rename", "@menu.compress › @archive.compress"]));
+    assert_eq!(new["menu.hidden_file"], serde_json::json!([copy, "@file.print", "@=Print", "@file.rename"]), "Flit shows Print as well, so both stay hidden");
+    assert_eq!(new["menu.order_file"], serde_json::json!([copy, "@file.rename"]));
+    assert_eq!(new["menu.pins_folder"], serde_json::json!(["@app.terminal", "@=Open in terminal"]), "the shell command that replaces the one of Flit stays pinned");
+    assert_eq!(read(Json::Object(new.clone())), new, "a second reading changes nothing");
 }
