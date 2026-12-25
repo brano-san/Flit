@@ -66,6 +66,7 @@ pub(super) struct Status {
     pub text: String,
     pub error: bool,
     pub issued: Instant,
+    pub waiting: bool,
 }
 
 pub struct Tab {
@@ -143,7 +144,11 @@ impl Tab {
 
     fn set_status(&mut self, message: &str, error: bool) {
         let text = crate::redact::passwords(&crate::i18n::localize(message)).into_owned();
-        self.status = Some(Status { text, error, issued: Instant::now() });
+        self.status = Some(Status { text, error, issued: Instant::now(), waiting: false });
+    }
+
+    pub(super) fn waiting_notice(&mut self) {
+        self.status = Some(Status { text: crate::i18n::S::UiJobWaitingDrive.t().to_owned(), error: false, issued: Instant::now(), waiting: true });
     }
 
     pub(super) fn new(id: TabId, at: Location, view_spec: ViewSpec) -> Self {

@@ -2646,6 +2646,32 @@ fn an_operation_without_a_job_row_says_that_it_waits() {
 }
 
 #[test]
+fn the_waiting_notice_leaves_with_the_last_operation_that_waits() {
+    use crate::provider::Stage;
+    let waiting = "Waiting for another operation on this drive";
+    let mut app = app_at(r"C:\x");
+    deliver(&mut app, &[("a.txt", false), ("b.txt", false)]);
+    let tab = app.tab().id;
+    let rename = |app: &mut App, name: &str| {
+        app.start_op(FileOp::Rename { item: p(r"C:\x").join(name.as_bytes()), name: b"new.txt".to_vec() }, Origin::Fresh, Then::Nothing);
+        let [(id, op)] = ops(app).try_into().unwrap();
+        (id, op)
+    };
+    let reach = |app: &mut App, id, stage| app.on_provider_event(ProviderEvent::OpProgress { tab, id, progress: crate::provider::OpProgress { stage, ..Default::default() } }, t0());
+    let ((first, op), (second, _)) = (rename(&mut app, "a.txt"), rename(&mut app, "b.txt"));
+    reach(&mut app, first, Stage::Queued);
+    reach(&mut app, second, Stage::Queued);
+    done(&mut app, first, op, &[]);
+    assert_eq!(app.tab().status_text(), Some(waiting), "the second operation still waits");
+    reach(&mut app, second, Stage::Running);
+    assert_eq!(app.tab().status_text(), None, "an operation that runs does not wait");
+    reach(&mut app, second, Stage::Queued);
+    app.status_error("the folder went away");
+    reach(&mut app, second, Stage::Running);
+    assert_eq!(app.tab().status_text(), Some("the folder went away"), "a newer message stays");
+}
+
+#[test]
 fn the_undo_bar_belongs_to_its_tab_and_yields_to_status_errors() {
     let mut app = app_at(r"C:\x");
     deliver(&mut app, &[("a.txt", false)]);
