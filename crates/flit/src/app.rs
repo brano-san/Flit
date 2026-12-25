@@ -58,11 +58,32 @@ fn refreshes_placement(event: &Event) -> bool {
     matches!(event, Event::Resized { .. } | Event::Focus(_))
 }
 
+fn close_inbox(sink: &OpenSink, ending: bool, mut accepted: impl FnMut() -> bool) -> bool {
+    let inbox = || sink.lock().unwrap_or_else(|e| e.into_inner());
+    let sender = inbox().take();
+    if ending || !accepted() {
+        return true;
+    }
+    *inbox() = sender;
+    false
+}
+
 fn take_idle_open(queued: &mut Vec<Open>) -> Open {
     if queued.first().is_some_and(crate::system_link::handles) {
         return Open::default();
     }
     queued.remove(0)
+}
+
+fn ask_again<'a>(apps: impl Iterator<Item = &'a mut App>) -> bool {
+    let mut first = None;
+    for app in apps {
+        if app.offers_restore() {
+            return false;
+        }
+        first.get_or_insert(app);
+    }
+    first.map(App::offer_restore).is_some()
 }
 
 fn tools(app: &App) -> Tools {
@@ -224,13 +245,19 @@ impl<P: Platform> Handler<P> {
     }
 
     fn finish_idle(&mut self) -> bool {
-        let Some(sink) = self.sink.lock().unwrap_or_else(|e| e.into_inner()).take() else { return true };
-        if !self.ending && self.quit_session.is_none() {
+        let sink = self.sink.clone();
+        if sink.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
+            return true;
+        }
+        let closed = close_inbox(&sink, self.ending, || {
             self.take_opens();
-            if !self.queued_opens.is_empty() {
-                *self.sink.lock().unwrap_or_else(|e| e.into_inner()) = Some(sink);
-                return false;
+            !self.queued_opens.is_empty()
+        });
+        if !closed {
+            if let Some(previous) = self.quit_session.take() {
+                self.background_startup = Some(StartupRestore { previous: Some(previous), allowed: self.crashed.is_none(), dump: None });
             }
+            return false;
         }
         self.save_state();
         self.settings.finish();
@@ -313,15 +340,14 @@ impl<P: Platform> Handler<P> {
         }
     }
 
-    fn forget_declined_session(&mut self) {
-        let offers = self.windows.values().map(|st| &st.app).chain(&self.pending).map(App::offers_restore);
-        if !session::restore_declined(self.crashed.is_some(), self.ending || self.quit_session.is_some(), offers) {
+    fn keep_restore_question(&mut self) {
+        if self.crashed.is_none() || self.ending || self.quit_session.is_some() {
             return;
         }
-        self.crashed = None;
-        self.start_writer();
-        if let Some(w) = &self.writer {
-            w.send(self.session());
+        let active = self.active;
+        let (front, rest): (Vec<_>, Vec<_>) = self.windows.iter_mut().partition(|(id, _)| Some(**id) == active);
+        if ask_again(front.into_iter().chain(rest).map(|(_, st)| &mut st.app).chain(&mut self.pending)) {
+            (self.wake)();
         }
     }
 
@@ -454,7 +480,7 @@ impl<P: Platform> Handler<P> {
     }
 
     fn apply_opens(&mut self, window: &Win<P>) {
-        if self.queued_opens.is_empty() || !self.windows.contains_key(&window.id()) {
+        if self.queued_opens.is_empty() || self.quit_session.is_some() || !self.windows.contains_key(&window.id()) {
             return;
         }
         let ids: Vec<WindowId> = self.windows.keys().copied().collect();
@@ -565,6 +591,7 @@ impl<P: Platform> WindowHandler<Ws<P>> for Handler<P> {
         self.flush(window);
         self.apply_opens(window);
         self.open_next(window);
+        self.keep_restore_question();
         window.request_redraw();
     }
 
@@ -624,7 +651,11 @@ impl<P: Platform> WindowHandler<Ws<P>> for Handler<P> {
             self.raise = None;
             window.activate();
         }
+        let waiting = self.queued_opens.len();
         self.drain();
+        if self.quit_session.is_some() && self.queued_opens.len() > waiting {
+            window.activate();
+        }
         self.update_replies();
         if self.restarting {
             return window.close();
@@ -696,7 +727,7 @@ impl<P: Platform> WindowHandler<Ws<P>> for Handler<P> {
                 }
             }
         } else {
-            self.forget_declined_session();
+            self.keep_restore_question();
             if let Some(w) = self.writer.as_ref().filter(|_| !self.ending && self.quit_session.is_none()) {
                 w.send(self.session());
             }
@@ -718,7 +749,7 @@ impl<P: Platform> WindowHandler<Ws<P>> for Handler<P> {
             Idle::Open | Idle::Exit => {
                 let mut open = take_idle_open(&mut self.queued_opens);
                 let last_window = self.closed_session.as_ref().filter(|_| open.target == OpenTarget::Default && open.is_empty() && matches!(self.saved.persisted.startup, Startup::Continue)).and_then(|s| s.windows().next());
-                let (mut app, placement) = if let Some(restore) = self.background_startup.take() {
+                let (app, placement) = if let Some(restore) = self.background_startup.take() {
                     if let Some(files) = &self.files {
                         files.mark();
                     }
@@ -733,9 +764,6 @@ impl<P: Platform> WindowHandler<Ws<P>> for Handler<P> {
                     }
                     (app, self.saved.placement())
                 };
-                if self.crashed.is_some() && !app.offers_restore() {
-                    app.offer_restore();
-                }
                 let opts = WindowOptions { title: app.window_title(), placement, dark: app.is_dark(), server_decorations: app.system_title_wanted() };
                 self.requested = Some(Instant::now());
                 self.pending.push_back(app);

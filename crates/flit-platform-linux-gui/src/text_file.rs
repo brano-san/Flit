@@ -20,10 +20,7 @@ pub(crate) fn update(file: &Path, current: Option<&str>, text: &str) -> Result<(
 
 pub(crate) fn write(file: &Path, text: &str) -> Result<()> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    let target = match std::fs::canonicalize(file) {
-        Err(e) if e.kind() == ErrorKind::NotFound => std::fs::read_link(file).map_or_else(|_| file.to_path_buf(), |link| file.with_file_name(link)),
-        found => found?,
-    };
+    let target = flit_platform::link_target(file)?;
     let perms = match std::fs::metadata(&target) {
         Ok(m) => Some(m.permissions()),
         Err(e) if e.kind() == ErrorKind::NotFound => None,

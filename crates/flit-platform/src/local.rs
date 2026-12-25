@@ -207,7 +207,7 @@ fn start_watcher<W: Watcher>(events: Sender<ProviderEvent>, wake: Wake) -> Resul
     spawn("flit-watch-ctl".into(), move || {
         let mut deadline = None;
         let mut generation = 0;
-        let mut slow = HashSet::new();
+        let mut slow = HashMap::new();
         loop {
             let cmd = if let Some(at) = deadline {
                 if Instant::now() >= at {
@@ -245,7 +245,7 @@ fn start_watcher<W: Watcher>(events: Sender<ProviderEvent>, wake: Wake) -> Resul
                         slow.remove(&tab);
                         true
                     } else {
-                        slow.insert(tab)
+                        slow.insert(tab, path.clone()) != Some(path)
                     };
                     let listed_first = armed.is_some_and(|armed| armed.send(()).is_err());
                     if listed_first && reload && cancel.is_current(gen) {
@@ -369,7 +369,7 @@ fn start_hashes<F: Fs>(fs: Arc<F>, events: Sender<ProviderEvent>, wake: Wake) ->
     Ok(hashes)
 }
 
-fn run_transfer<S: Shell + FileOps>(fs: &dyn Fs, gate: &Gate, path_turn: &PathTurn, op: FileOp, cut: bool, job: &Job) -> Finished {
+fn run_transfer<S: Shell + FileOps>(fs: &dyn Fs, gate: &Gate, path_turn: &PathTurn, op: FileOp, cut: Option<u64>, job: &Job) -> Finished {
     let cancelled = |op| (Some(OpError::new(crate::PlatformErrorKind::Cancelled, CANCELLED)), Some(OpReport::new(op, Vec::new())), Vec::new());
     if !path_turn.wait(job) {
         return cancelled(op);
@@ -398,7 +398,7 @@ fn run_transfer<S: Shell + FileOps>(fs: &dyn Fs, gate: &Gate, path_turn: &PathTu
 fn start_operations<F: Fs, S: Shell + FileOps + 'static>(fs: Arc<F>, events: Sender<ProviderEvent>, wake: Wake) -> Result<Sender<OpMsg>, PlatformError> {
     let gate = Arc::new(Gate::default());
     let (ops, ops_rx) = unbounded::<OpMsg>();
-    let (quick_ops, quick_rx) = unbounded::<(FileOp, bool, Job, Reply, PathTurn)>();
+    let (quick_ops, quick_rx) = unbounded::<(FileOp, Option<u64>, Job, Reply, PathTurn)>();
     spawn("flit-quick-ops".into(), move || {
         let mut sh = S::new();
         for (op, cut, job, reply, turn) in quick_rx {
@@ -623,26 +623,26 @@ fn same_dir(item: &FsPath, dir: &FsPath) -> bool {
     item.parent().is_some_and(|p| p.as_bytes().eq_ignore_ascii_case(dir.as_bytes()))
 }
 
-fn resolve_paste<S: FileOps>(sh: &mut S, op: FileOp) -> Result<(FileOp, bool), OpError> {
+fn resolve_paste<S: FileOps>(sh: &mut S, op: FileOp) -> Result<(FileOp, Option<u64>), OpError> {
     Ok(match op {
         FileOp::Paste { dest } => match sh.clipboard_files() {
-            Ok((items, true)) => (FileOp::Move { items: items.into_iter().filter(|i| !same_dir(i, &dest)).collect(), dest }, true),
-            Ok((items, false)) => (FileOp::Copy { items, dest }, false),
-            Err(_) if sh.clipboard_content() => (FileOp::Paste { dest }, false),
+            Ok((items, cut @ Some(_))) => (FileOp::Move { items: items.into_iter().filter(|i| !same_dir(i, &dest)).collect(), dest }, cut),
+            Ok((items, None)) => (FileOp::Copy { items, dest }, None),
+            Err(_) if sh.clipboard_content() => (FileOp::Paste { dest }, None),
             Err(e) => match sh.clipboard_data(&dest) {
-                Some(op) => (op, false),
+                Some(op) => (op, None),
                 None => return Err(e.operation_error()),
             },
         },
-        FileOp::PasteLink { dest } => (FileOp::Link { items: sh.clipboard_files().map_err(|e| e.operation_error())?.0, dest }, false),
-        FileOp::PasteLinkAs { dest, kind } => (FileOp::LinkAs { items: sh.clipboard_files().map_err(|e| e.operation_error())?.0, dest, kind }, false),
-        op => (op, false),
+        FileOp::PasteLink { dest } => (FileOp::Link { items: sh.clipboard_files().map_err(|e| e.operation_error())?.0, dest }, None),
+        FileOp::PasteLinkAs { dest, kind } => (FileOp::LinkAs { items: sh.clipboard_files().map_err(|e| e.operation_error())?.0, dest, kind }, None),
+        op => (op, None),
     })
 }
 
 type Finished = (Option<OpError>, Option<OpReport>, Vec<FsPath>);
 
-fn perform<S: FileOps>(sh: &mut S, op: FileOp, cut: bool, job: &Job) -> Finished {
+fn perform<S: FileOps>(sh: &mut S, op: FileOp, cut: Option<u64>, job: &Job) -> Finished {
     if matches!(&op, FileOp::Move { items, .. } if items.is_empty()) {
         return (None, Some(OpReport::new(op, Vec::new())), Vec::new());
     }
@@ -657,8 +657,8 @@ fn perform<S: FileOps>(sh: &mut S, op: FileOp, cut: bool, job: &Job) -> Finished
         FileOp::Segments { source, dest, part_size } => crate::segments::run(sh, source, dest, *part_size, job),
         _ => crate::dedup::run(sh, &op, job).unwrap_or_else(|| sh.file_op(&op, job)),
     };
-    if cut && out.error.is_none() {
-        sh.clear_clipboard();
+    if let Some(cut) = cut.filter(|_| out.error.is_none()) {
+        sh.clear_clipboard(cut);
     }
     let untrashable = out.error.as_ref().map(|e| e.untrashable.clone()).unwrap_or_default();
     (out.error.map(|e| e.operation_error()), Some(crate::replay::report(op, out.items, fs, job)), untrashable)

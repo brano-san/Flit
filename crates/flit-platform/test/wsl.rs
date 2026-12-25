@@ -280,7 +280,7 @@ fn queued_messages_do_not_postpone_an_expired_agent_greeting() {
         conns: 1,
         next_id: 0,
         queue: Vec::new(),
-        clears: HashSet::new(),
+        clears: HashMap::new(),
         pending: HashMap::new(),
         watches: HashMap::new(),
         crashes: VecDeque::new(),
@@ -648,14 +648,14 @@ fn reports_outside_the_operation_drop_the_connection() {
     until("stop", || s.fake.stops.load(Ordering::SeqCst) == 1);
 }
 
-static CLEARED: AtomicUsize = AtomicUsize::new(0);
+static CLEARED: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 
-fn cut_inside() -> Result<(Vec<FsPath>, bool), PlatformError> {
-    Ok((vec![FsPath::parse(r"\\wsl.localhost\Ubuntu\src\a").unwrap(), FsPath::parse(r"\\wsl$\ubuntu\src\b").unwrap(), FsPath::parse(r"\\wsl.localhost\Ubuntu\dst\c").unwrap()], true))
+fn cut_inside() -> Result<(Vec<FsPath>, Option<u64>), PlatformError> {
+    Ok((vec![FsPath::parse(r"\\wsl.localhost\Ubuntu\src\a").unwrap(), FsPath::parse(r"\\wsl$\ubuntu\src\b").unwrap(), FsPath::parse(r"\\wsl.localhost\Ubuntu\dst\c").unwrap()], Some(41)))
 }
 
-fn copied_from_windows() -> Result<(Vec<FsPath>, bool), PlatformError> {
-    Ok((vec![FsPath::parse(r"\\wsl.localhost\Ubuntu\src\a").unwrap(), FsPath::parse(r"C:\x").unwrap()], false))
+fn copied_from_windows() -> Result<(Vec<FsPath>, Option<u64>), PlatformError> {
+    Ok((vec![FsPath::parse(r"\\wsl.localhost\Ubuntu\src\a").unwrap(), FsPath::parse(r"C:\x").unwrap()], None))
 }
 
 #[test]
@@ -666,19 +666,17 @@ fn paste_inside_the_distro_runs_on_the_agent_and_clears_a_cut() {
             _ => Vec::new(),
         })
     });
-    let clear = || {
-        CLEARED.fetch_add(1, Ordering::SeqCst);
-    };
+    let clear = |cut| CLEARED.lock().unwrap().push(cut);
     let s = setup_with(fake, Timing::default(), Clipboard { files: cut_inside, clear });
     s.wsl.submit(ProviderRequest::Op { tab: 1, id: 7, op: FileOp::Paste { dest: unix("/dst") }, ctl: OpCtl::default() });
     let report = event(&s.events, |e| if let ProviderEvent::OpDone { id: 7, report, .. } = e { report } else { None });
     assert_eq!(report.op, FileOp::Move { items: vec![unix("/src/a"), unix("/src/b")], dest: unix("/dst") });
-    assert_eq!(CLEARED.load(Ordering::SeqCst), 1);
+    assert_eq!(*CLEARED.lock().unwrap(), [41]);
 }
 
 #[test]
 fn paste_from_outside_the_distro_goes_to_the_share() {
-    let s = setup_with(Fake::new(op_events), Timing::default(), Clipboard { files: copied_from_windows, clear: || {} });
+    let s = setup_with(Fake::new(op_events), Timing::default(), Clipboard { files: copied_from_windows, clear: |_| {} });
     s.wsl.submit(ProviderRequest::Op { tab: 1, id: 8, op: FileOp::Paste { dest: unix("/dst") }, ctl: OpCtl::default() });
     until("share", || s.local.0.lock().unwrap().len() == 1);
     assert!(matches!(&s.local.0.lock().unwrap()[0], ProviderRequest::Op { id: 8, op: FileOp::Paste { dest }, .. } if dest.as_bytes() == br"\\wsl.localhost\Ubuntu\dst"));
@@ -826,8 +824,8 @@ fn admin_operations_run_on_the_agent_and_the_rest_stay_local_without_share_paths
     assert!(matches!(&s.local.0.lock().unwrap()[0], ProviderRequest::Open { path, .. } if path.as_bytes() == b"/etc/x:y"));
 }
 
-fn copied_on_linux() -> Result<(Vec<FsPath>, bool), PlatformError> {
-    Ok((vec![FsPath::parse("/home/u/a").unwrap()], false))
+fn copied_on_linux() -> Result<(Vec<FsPath>, Option<u64>), PlatformError> {
+    Ok((vec![FsPath::parse("/home/u/a").unwrap()], None))
 }
 
 #[test]
@@ -838,7 +836,7 @@ fn admin_paste_copies_through_the_agent() {
             _ => Vec::new(),
         })
     });
-    let s = admin_setup(fake, Timing::default(), Clipboard { files: copied_on_linux, clear: || {} });
+    let s = admin_setup(fake, Timing::default(), Clipboard { files: copied_on_linux, clear: |_| {} });
     s.wsl.submit(ProviderRequest::Op { tab: 1, id: 7, op: FileOp::Paste { dest: unix("/etc") }, ctl: OpCtl::default() });
     let report = event(&s.events, |e| if let ProviderEvent::OpDone { id: 7, report, .. } = e { report } else { None });
     assert_eq!(report.op, FileOp::Copy { items: vec![unix("/home/u/a")], dest: unix("/etc") });
@@ -868,7 +866,7 @@ fn done_ops(req: &Request) -> Option<Vec<Event>> {
 
 #[test]
 fn no_operation_in_an_admin_tab_runs_as_the_user() {
-    let s = admin_setup(Fake::new(done_ops), Timing::default(), Clipboard { files: copied_from_windows, clear: || {} });
+    let s = admin_setup(Fake::new(done_ops), Timing::default(), Clipboard { files: copied_from_windows, clear: |_| {} });
     let on_agent = [FileOp::NewFile { dir: unix("/etc"), name: b"n".to_vec(), template: Template::Empty }, FileOp::Link { items: vec![unix("/etc/a")], dest: unix("/etc/b") }, FileOp::Flatten(vec![unix("/etc/d")])];
     let refused = [
         FileOp::LinkAs { items: vec![unix("/etc/a")], dest: unix("/etc/b"), kind: LinkKind::Symbolic },

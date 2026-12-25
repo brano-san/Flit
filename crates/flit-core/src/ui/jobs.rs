@@ -1138,6 +1138,7 @@ impl App {
                         self.push_ask(Ask::Restore { session, dump: None });
                     }
                 }
+                _ if session => self.effects.push(super::Effect::DeclineSession),
                 _ => {}
             },
             Ask::ReplaceExport { path, text, .. } if button == 0 => {

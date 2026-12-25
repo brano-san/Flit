@@ -81,14 +81,6 @@ fn a_crashed_session_stays_on_disk_until_its_question_is_answered() {
 }
 
 #[test]
-fn the_restore_question_counts_as_declined_only_when_no_window_asks_it() {
-    assert!(restore_declined(true, false, [false, false].into_iter()));
-    assert!(!restore_declined(true, false, [false, true].into_iter()), "another window still asks");
-    assert!(!restore_declined(true, true, [false].into_iter()), "quitting is not an answer");
-    assert!(!restore_declined(false, false, [false].into_iter()), "nothing to forget");
-}
-
-#[test]
 fn linux_last_session_resumes_with_a_settled_crash_marker() {
     assert!(restore_crash(&Startup::Continue, true, true));
     assert!(!restore_crash(&Startup::Continue, true, false), "a run that died early keeps the recovery prompt");

@@ -12,6 +12,7 @@ fn the_picker_accepts_listing_and_selection_but_cannot_launch_files_or_manage_wi
     assert!(!picker_allows(&Effect::NewWindow(Vec::new())));
     assert!(!picker_allows(&Effect::NewNetworkWindow(Vec::new())));
     assert!(!picker_allows(&Effect::RestoreSession));
+    assert!(!picker_allows(&Effect::DeclineSession));
     assert!(!picker_allows(&Effect::Settings(SettingsCmd::CacheSize)));
     assert!(!picker_allows(&Effect::Update(UpdateRequest::Check { manual: true })));
 }

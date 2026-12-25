@@ -46,10 +46,10 @@ impl FileOps for Publisher {
         unreachable!()
     }
 
-    fn clipboard_files(&mut self) -> Result<(Vec<FsPath>, bool), PlatformError> {
+    fn clipboard_files(&mut self) -> Result<(Vec<FsPath>, Option<u64>), PlatformError> {
         unreachable!()
     }
-    fn clear_clipboard(&mut self) {
+    fn clear_clipboard(&mut self, _cut: u64) {
         unreachable!()
     }
 }
@@ -150,10 +150,10 @@ impl FileOps for Interrupted<'_> {
     fn file_op(&mut self, _: &FileOp, _: &Job) -> OpOutcome {
         unreachable!()
     }
-    fn clipboard_files(&mut self) -> Result<(Vec<FsPath>, bool), PlatformError> {
+    fn clipboard_files(&mut self) -> Result<(Vec<FsPath>, Option<u64>), PlatformError> {
         unreachable!()
     }
-    fn clear_clipboard(&mut self) {
+    fn clear_clipboard(&mut self, _cut: u64) {
         unreachable!()
     }
 }

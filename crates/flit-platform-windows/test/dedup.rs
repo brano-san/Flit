@@ -50,10 +50,10 @@ impl FileOps for Recovery {
         OpOutcome { items: pairs.clone(), error: None }
     }
 
-    fn clipboard_files(&mut self) -> Result<(Vec<FsPath>, bool), PlatformError> {
+    fn clipboard_files(&mut self) -> Result<(Vec<FsPath>, Option<u64>), PlatformError> {
         unreachable!()
     }
-    fn clear_clipboard(&mut self) {
+    fn clear_clipboard(&mut self, _cut: u64) {
         unreachable!()
     }
 }

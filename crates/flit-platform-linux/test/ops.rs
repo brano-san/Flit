@@ -637,11 +637,11 @@ fn replacing_a_linux_file_can_restore_both_versions_in_their_original_paths() {
             run(op, job, Some(&self.0))
         }
 
-        fn clipboard_files(&mut self) -> Result<(Vec<FsPath>, bool), PlatformError> {
+        fn clipboard_files(&mut self) -> Result<(Vec<FsPath>, Option<u64>), PlatformError> {
             unreachable!()
         }
 
-        fn clear_clipboard(&mut self) {}
+        fn clear_clipboard(&mut self, _cut: u64) {}
 
         fn can_restore(&self, backup: &FsPath, original: &FsPath) -> bool {
             let (Some(backup), Some(original)) = (host(backup), host(original)) else { return false };
@@ -1092,11 +1092,11 @@ fn undo_without_an_exclusive_rename_links_files_and_refuses_what_it_cannot_do_ex
             run(op, job, None)
         }
 
-        fn clipboard_files(&mut self) -> Result<(Vec<FsPath>, bool), PlatformError> {
+        fn clipboard_files(&mut self) -> Result<(Vec<FsPath>, Option<u64>), PlatformError> {
             unreachable!()
         }
 
-        fn clear_clipboard(&mut self) {}
+        fn clear_clipboard(&mut self, _cut: u64) {}
     }
 
     for (refused, folder, undone) in [(Refused::Rename, false, true), (Refused::Rename, true, false), (Refused::RenameAndLink, false, false)] {

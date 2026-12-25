@@ -52,6 +52,27 @@ fn a_second_launch_wakes_the_background_instance_and_requests_its_window() {
 }
 
 #[test]
+fn a_start_accepted_while_the_last_window_closes_keeps_the_instance_running() {
+    use flit_platform::single_instance::deliver;
+    use flit_proto::instance::{Reply, Request};
+
+    let (sink, opens) = open_inbox(None::<TestInstance>, Arc::new(|| {}));
+    let open = Open::location(&Location::parse("/tmp").unwrap(), OpenTarget::Default);
+    assert_eq!(deliver(&sink, Request::Open(open.clone())), Reply::Accepted);
+    let mut taken = Vec::new();
+    let closed = close_inbox(&sink, false, || {
+        assert_eq!(deliver(&sink, Request::Open(Open::default())), Reply::Exiting, "nothing is accepted after the last look");
+        taken.extend(opens.try_iter());
+        !taken.is_empty()
+    });
+    assert!(!closed);
+    assert_eq!(taken, std::slice::from_ref(&open));
+    assert_eq!(deliver(&sink, Request::Probe), Reply::Accepted);
+    assert!(close_inbox(&sink, false, || !opens.is_empty()));
+    assert_eq!(deliver(&sink, Request::Open(open)), Reply::Exiting);
+}
+
+#[test]
 fn startup_defers_servers_before_system_links_and_keeps_launch_metadata() {
     let server = b"smb://host/share".to_vec();
     let link = b"flit:folder?path=tmp".to_vec();
@@ -117,4 +138,15 @@ fn an_update_restarts_only_when_no_window_has_running_file_operations() {
     assert!(restart_ready([].into_iter()));
     assert!(restart_ready([0, 0].into_iter()));
     assert!(!restart_ready([0, 2].into_iter()));
+}
+
+#[test]
+fn the_restore_question_moves_to_another_window_when_its_window_closes() {
+    let app = || App::new(Persisted::default(), Vec::new(), 0, false, 1.0, (1100, 720), Instant::now());
+    let mut apps = [app(), app(), app()];
+    apps[0].offer_restore();
+    assert!(!ask_again(apps.iter_mut()), "one window still asks");
+    assert!(ask_again(apps[1..].iter_mut()));
+    assert_eq!(apps.each_ref().map(App::offers_restore), [true, true, false]);
+    assert!(!ask_again([].into_iter()));
 }
