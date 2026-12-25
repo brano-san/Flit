@@ -100,6 +100,7 @@ login_answer = "Answer"
 login_continue = "Continue"
 label_prompt = "New label of the drive"
 label_enter = "Enter renames the drive"
+passphrase_enter = "Enter the passphrase"
 
 [quick]
 created = "Created:"

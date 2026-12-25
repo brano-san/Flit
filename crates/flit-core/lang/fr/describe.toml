@@ -50,7 +50,7 @@
 "nav.address" = "Ouvrir le chemin du dossier actuel dans la fenêtre GoTo."
 "view.columns.fit" = "Ajuster la largeur de toutes les colonnes à leur contenu."
 "view.filter" = "Filtrer le contenu du dossier actuel."
-"search.folder" = "Filtre les fichiers du dossier actuel et de tous ses sous-dossiers dans le champ du bas. À la racine d’un lecteur et dans les très grands dossiers, ouvre la fenêtre de recherche."
+"search.folder" = "Filtre les fichiers du dossier actuel et de tous ses sous-dossiers dans le champ du bas. À la racine d’un lecteur, dans les très grands dossiers, les bibliothèques, les archives, l’arborescence, les dossiers WSL et les dossiers ouverts en tant qu’administrateur, ouvre la fenêtre de recherche."
 "folder.refresh_stats" = "Actualiser la taille totale et le nombre d’éléments des dossiers sélectionnés."
 "nav.refresh" = "Recharger le contenu du dossier actuel."
 "nav.back" = "Ouvrir le dossier précédent de l’historique."

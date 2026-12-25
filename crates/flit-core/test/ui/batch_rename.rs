@@ -121,6 +121,14 @@ fn a_batch_rename_without_anything_to_rename_says_why() {
     assert!(app.run_action("file.batch_rename", Instant::now()));
     assert!(app.dialogs.form.is_none());
     assert_eq!(app.tab().status_text(), Some("Select the items to rename"));
+    for place in [crate::FsPath::recycle_bin(), crate::FsPath::computer()] {
+        let mut app = App::new(Persisted { path: Location::from_local(place), ..Default::default() }, Vec::new(), 0, false, 1.0, (1000, 600), Instant::now());
+        let t = app.tab();
+        t.slot.publish(Arc::new(DirSnapshot { gen: t.gen, path: t.location().path().clone(), listing: Listing::default(), keys: SortKeys::new(CaseMode::Insensitive), order: Vec::new(), view: t.view_spec, done: true, error: None, elapsed: Duration::ZERO }));
+        app.poll();
+        app.run_action("file.batch_rename", Instant::now());
+        assert_eq!(app.tab().status_text(), Some("Items cannot be renamed here"));
+    }
 }
 
 fn app_with(names: &[&str]) -> App {

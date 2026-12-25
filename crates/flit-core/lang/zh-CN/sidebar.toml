@@ -100,6 +100,7 @@ login_answer = "答复"
 login_continue = "继续"
 label_prompt = "新卷标"
 label_enter = "按 Enter 更改卷标"
+passphrase_enter = "请输入密码短语"
 
 [quick]
 created = "创建时间："
