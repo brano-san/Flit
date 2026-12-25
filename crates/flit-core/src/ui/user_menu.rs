@@ -118,15 +118,14 @@ fn ext_of(name: &[u8]) -> String {
 
 const CATEGORY_IDS: [&str; 7] = ["folder", "audio", "video", "image", "text", "other", "background"];
 
-fn category(dir: bool, ext: &str) -> &'static str {
-    use crate::preview::Kind;
-    let kind = crate::preview::kind(ext.as_bytes());
+fn category(dir: bool, name: &[u8]) -> &'static str {
+    use crate::preview::{is_picture, kind_of, Kind};
     if dir {
         "folder"
-    } else if crate::preview::is_picture(ext.as_bytes()) {
+    } else if is_picture(ext_of(name).as_bytes()) {
         "image"
     } else {
-        match kind {
+        match kind_of(name) {
             Kind::Audio => "audio",
             Kind::Video => "video",
             Kind::Text | Kind::Code(_) | Kind::Markdown | Kind::Rtf => "text",
@@ -335,7 +334,7 @@ impl UserEntry {
         !items.is_empty()
             && items.iter().all(|&(dir, name)| {
                 let ext = ext_of(name);
-                shows(category(dir, &ext)) && (dir || exts.is_empty() || exts.contains(&ext)) && (patterns.is_empty() || patterns.iter().any(|p| p.matches(dir, name, &ext)))
+                shows(category(dir, name)) && (dir || exts.is_empty() || exts.contains(&ext)) && (patterns.is_empty() || patterns.iter().any(|p| p.matches(dir, name, &ext)))
             })
     }
 

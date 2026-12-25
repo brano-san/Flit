@@ -730,9 +730,16 @@ fn requested_icon_check(a: &mut App) -> (u64, FsPath) {
 #[test]
 fn menu_categories_agree_with_what_the_inspector_shows() {
     for (ext, expected) in [("jpg", "image"), ("dng", "image"), ("svg", "image"), ("cr3", "image"), ("oga", "audio"), ("m2ts", "video"), ("ts", "text"), ("zip", "other"), ("exe", "other"), ("pdf", "other")] {
-        assert_eq!(category(false, ext), expected, "{ext}");
+        assert_eq!(category(false, format!("a.{ext}").as_bytes()), expected, "{ext}");
     }
     for ext in ["txt", "md", "rs", "toml", "json", "yaml", "ini", "log", "cpp", "java", "go", "sh", "ps1", "srt", "rtf"] {
-        assert_eq!(category(false, ext), "text", "{ext}");
+        assert_eq!(category(false, format!("a.{ext}").as_bytes()), "text", "{ext}");
     }
+    let (text, other) = (["text"], ["other"]);
+    for name in ["Makefile", "Dockerfile", "Jenkinsfile", "PKGBUILD", ".gitmodules", ".npmrc"] {
+        let offered = |to: [&str; 1]| UserEntry { categories: to.map(str::to_owned).to_vec(), ..command("Edit", "", "edit {path}") }.wants(Some(&[(false, name.as_bytes())]));
+        assert!(offered(text) && !offered(other), "the Inspector shows {name} as code");
+        assert_eq!(category(true, name.as_bytes()), "folder");
+    }
+    assert_eq!(category(false, b"data"), "other");
 }
