@@ -285,3 +285,10 @@ fn the_words_of_the_search_work_in_the_folder_filter() {
         assert_eq!(found, expected, "{query}");
     }
 }
+
+#[test]
+fn a_condition_that_cannot_be_read_marks_the_filter_as_invalid() {
+    for (text, invalid) in [("size:10x", true), ("kind:pic", true), ("regex:[", true), ("dm:", true), ("a dm:", true), ("size:>1", false), ("zzz", false), ("dm:2020", false)] {
+        assert_eq!(NameFilter::new(text).unwrap().invalid(), invalid, "{text}");
+    }
+}

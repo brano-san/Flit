@@ -375,3 +375,5 @@
 "filter.save" = "Den aktuellen Ordnerfilter speichern."
 "filter.saved" = "Einen gespeicherten Filter auswählen. Mit Entf lässt er sich löschen."
 "edit.undo_history" = "Einen Vorgang aus dem Verlauf rückgängig machen oder wiederholen"
+"filter.retain" = "Festlegen, ob der Ordnerfilter bestehen bleibt, wenn im Tab ein anderer Ordner geöffnet wird."
+"folder.raise_watch_limit" = "Das Systemlimit fs.inotify.max_user_watches erhöhen, damit sich dieser Ordner wieder selbst aktualisiert. Dafür wird Ihr Kennwort abgefragt."

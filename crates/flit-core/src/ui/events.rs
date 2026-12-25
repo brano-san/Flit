@@ -180,6 +180,7 @@ impl App {
             Event::Timer => {
                 self.timer_at = None;
                 self.listing_retry_timer(now);
+                self.recount_timer(now);
                 self.ops_timer(now);
                 self.job_notice_timer(now);
                 self.hover_timer(now);

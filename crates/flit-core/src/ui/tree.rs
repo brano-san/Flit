@@ -481,9 +481,7 @@ impl App {
             let t = self.tab_mut();
             let probe = Probe { rel: rel.clone(), gen, slot: Arc::default(), cancel: GenToken::default(), all };
             probe.cancel.set(gen);
-            let mut view = t.view_spec;
-            (view.deep, view.tree) = (false, false);
-            let req = ProviderRequest::List { tab: 0, gen, path: loc.path().clone(), view, case: self.case, out: probe.slot.clone(), cancel: probe.cancel.clone() };
+            let req = ProviderRequest::List { tab: 0, gen, path: loc.path().clone(), view: t.flat_spec(), case: self.case, out: probe.slot.clone(), cancel: probe.cancel.clone() };
             self.tab_mut().tree.probes.push(probe);
             self.effects.push(Effect::Provider { provider: loc.provider(), req });
         }
@@ -575,20 +573,26 @@ impl App {
     }
 
     pub(super) fn toggle_subfolders(&mut self) {
-        let on = !self.tab().subfolders;
+        if !self.tab().lists_subfolders() {
+            return;
+        }
+        let on = !self.tab().deep();
         self.tab_mut().deep_search = None;
         self.change_view(|t| t.subfolders = on);
-        self.show_subfolders();
+        if self.tab().loading.is_some() || on && !self.tab().deep_loaded() {
+            self.reload_from_top();
+        }
+        self.shape_view();
     }
 
     pub(super) fn search_subfolders(&mut self) {
         if !self.subfolders_searchable() {
             return self.open_folder_search();
         }
-        if !self.tab().subfolders {
+        if !self.tab().deep() {
             self.tab_mut().deep_search = Some(self.current_location().clone());
-            self.apply_view(|t| t.subfolders = true);
-            self.show_subfolders();
+            self.reload_from_top();
+            self.shape_view();
         }
         self.open_filter();
     }
@@ -597,23 +601,32 @@ impl App {
         if self.tab_mut().deep_search.take().is_none() {
             return;
         }
-        self.apply_view(|t| t.subfolders = false);
-        if self.tab().loading.is_some() {
-            self.reload_focused();
+        let k = self.tabs.cur;
+        self.sync_spec(k);
+        let t = self.tab_mut();
+        if t.loading.is_some() {
+            self.reload_from_top();
+        } else if let Some(v) = &mut t.view {
+            v.drop_nested();
+            if v.snap().view != t.view_spec {
+                self.resort(k);
+            }
         }
         self.shape_view();
     }
 
-    fn show_subfolders(&mut self) {
-        if self.tab().subfolders && !self.tab().deep_loaded() {
-            self.reload_focused();
+    fn reload_from_top(&mut self) {
+        let (k, t) = (self.tabs.cur, self.tab_mut());
+        let mut kept = t.keep_place();
+        let shown = t.view.as_ref().filter(|_| t.view_loc == *t.history.current());
+        let select = kept.select.or_else(|| shown.and_then(|v| Some(v.listing().key(v.focus?))));
+        if let Some(place) = &mut kept.restore {
+            (place.scroll, place.scroll_target) = (0.0, 0.0);
         }
-        self.shape_view();
-    }
-
-    fn reload_focused(&mut self) {
-        let focused = self.tab().view.as_ref().and_then(|v| Some(v.listing().key(v.focus?)));
-        self.load_tab_restored(self.tabs.cur, focused, None, std::time::Instant::now());
+        self.load_tab_restored(k, select, kept.restore, std::time::Instant::now());
+        if let Some(l) = &mut self.tabs.items[k].loading {
+            l.properties = kept.properties;
+        }
     }
 
     pub(super) fn toggle_kind(&mut self, dirs: bool) {

@@ -66,20 +66,30 @@ pub(super) enum BottomHit {
     LiveOff,
 }
 
-impl BottomHit {
-    pub(super) fn command(self) -> &'static str {
-        match self {
+impl App {
+    pub(super) fn bottom_command(&self, b: BottomHit) -> &'static str {
+        match b {
             BottomHit::Subfolders => "subfolders.toggle",
             BottomHit::Folders => "view.toggle_folders",
             BottomHit::Files => "view.toggle_files",
             BottomHit::Order => "view.sort.cycle_folders",
             BottomHit::Undo => "edit.undo",
-            BottomHit::Retain | BottomHit::Layout | BottomHit::Zoom | BottomHit::Elapsed | BottomHit::LiveOff => "",
+            BottomHit::Retain => "filter.retain",
+            BottomHit::LiveOff if self.tab().live_off == Some(LiveOff::Limit) => "folder.raise_watch_limit",
+            BottomHit::LiveOff | BottomHit::Layout | BottomHit::Zoom | BottomHit::Elapsed => "",
         }
     }
-}
 
-impl App {
+    pub(super) fn bottom_live(&self, b: BottomHit) -> bool {
+        let drawn = self.layout.status.h > 0.0 && !self.search.active && self.dialogs.picker.is_none();
+        drawn
+            && match b {
+                BottomHit::Undo => self.tab().undo.is_some(),
+                BottomHit::LiveOff => self.tab().live_off.is_some(),
+                _ => true,
+            }
+    }
+
     pub(super) fn bottom_hit(&self, x: f32, y: f32) -> Option<Hit> {
         self.layout.bar.iter().find(|(_, r)| r.contains(x, y)).map(|&(b, _)| Hit::Bottom(b)).or_else(|| self.layout.status_text.contains(x, y).then_some(Hit::StatusText))
     }
@@ -87,12 +97,7 @@ impl App {
     pub(super) fn bottom_click(&mut self, b: BottomHit) {
         match b {
             BottomHit::Subfolders => self.toggle_subfolders(),
-            BottomHit::Retain => {
-                self.prefs.retain_filter = !self.prefs.retain_filter;
-                for t in self.tabs.all_mut() {
-                    t.retain_filter = self.prefs.retain_filter;
-                }
-            }
+            BottomHit::Retain => self.toggle_retain_filter(),
             BottomHit::Folders => self.toggle_kind(true),
             BottomHit::Files => self.toggle_kind(false),
             BottomHit::Order => {
@@ -100,11 +105,7 @@ impl App {
             }
             BottomHit::Undo => self.undo_shown(),
             BottomHit::Elapsed => {}
-            BottomHit::LiveOff => {
-                if self.tab().live_off == Some(LiveOff::Limit) {
-                    self.raise_watch_limit();
-                }
-            }
+            BottomHit::LiveOff => self.raise_watch_limit(),
             BottomHit::Layout | BottomHit::Zoom => {
                 let r = self.layout.bar.iter().find(|x| x.0 == b).map_or(Rect::default(), |x| x.1);
                 let menu = self.build_layout_menu();
@@ -115,6 +116,23 @@ impl App {
             }
         }
         self.dirty = true;
+    }
+
+    pub(super) fn toggle_retain_filter(&mut self) {
+        self.prefs.retain_filter = !self.prefs.retain_filter;
+        for t in self.tabs.all_mut() {
+            t.retain_filter = self.prefs.retain_filter;
+        }
+    }
+
+    pub(super) fn bottom_on(&self, b: BottomHit) -> Option<bool> {
+        match b {
+            BottomHit::Subfolders => Some(self.tab().deep()),
+            BottomHit::Retain => Some(self.prefs.retain_filter),
+            BottomHit::Folders => Some(!self.tab().view_spec.hide_dirs),
+            BottomHit::Files => Some(!self.tab().view_spec.hide_files),
+            _ => None,
+        }
     }
 
     pub(super) fn bottom_wheel(&mut self, dx: f32, dy: f32, now: std::time::Instant) -> bool {
@@ -132,7 +150,7 @@ impl App {
     pub(super) fn bottom_tip(&self, b: BottomHit) -> S {
         let spec = self.tab().view_spec;
         match b {
-            BottomHit::Subfolders if self.tab().subfolders => S::TooltipSubfoldersOn,
+            BottomHit::Subfolders if self.tab().deep() => S::TooltipSubfoldersOn,
             BottomHit::Subfolders => S::TooltipSubfoldersOff,
             BottomHit::Retain if self.prefs.retain_filter => S::TooltipRetainFilter,
             BottomHit::Retain => S::TooltipResetFilter,
@@ -159,7 +177,7 @@ impl App {
     pub(super) fn filter_placeholder<'a>(&self, arena: &'a Bump) -> &'a str {
         let Some(v) = current_view(self) else { return S::FilterIdle.t() };
         let c = v.all_counts();
-        let n = if self.tab().subfolders { c.dirs + c.files } else { v.snap().order.len() };
+        let n = if self.tab().deep() { c.dirs + c.files } else { v.snap().order.len() };
         let mut label = bumpalo::collections::String::new_in(arena);
         crate::trn_into!(&mut label, P::FilterFiles, n);
         label.into_bump_str()
@@ -428,10 +446,11 @@ impl App {
         let left_from = g.dl.instances.len();
         self.draw_filter(g, t, arena);
         let mut x = self.nav.filter.field.right() + self.s(4.0);
-        let (subfolders, retain) = (self.tab().subfolders, self.prefs.retain_filter);
-        self.bar_button(g, t, br(x), BottomHit::Subfolders, G_SUBFOLDERS, subfolders);
-        x += bw + self.s(2.0);
-        self.bar_button(g, t, br(x), BottomHit::Retain, G_RETAIN, retain);
+        if self.tab().lists_subfolders() {
+            self.bar_button(g, t, br(x), BottomHit::Subfolders, G_SUBFOLDERS, self.tab().deep());
+            x += bw + self.s(2.0);
+        }
+        self.bar_button(g, t, br(x), BottomHit::Retain, G_RETAIN, self.prefs.retain_filter);
         x += bw + self.s(4.0);
         let left_end = x;
         x += pad;
@@ -479,7 +498,7 @@ impl App {
     }
 
     pub(super) fn raise_watch_limit(&mut self) {
-        if !std::mem::replace(&mut self.raising_watch_limit, true) {
+        if self.tab().live_off == Some(LiveOff::Limit) && !std::mem::replace(&mut self.raising_watch_limit, true) {
             self.effects.push(super::Effect::Settings(super::SettingsCmd::RaiseWatchLimit));
         }
     }

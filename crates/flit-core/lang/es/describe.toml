@@ -375,3 +375,5 @@
 "filter.save" = "Guardar el filtro actual de la carpeta."
 "filter.saved" = "Elegir un filtro guardado. Pulsar Supr para eliminarlo."
 "edit.undo_history" = "Elegir una operación para deshacerla o rehacerla"
+"filter.retain" = "Elegir si el filtro se mantiene cuando se abre otra carpeta en la pestaña."
+"folder.raise_watch_limit" = "Subir el límite del sistema fs.inotify.max_user_watches para que esta carpeta vuelva a actualizarse sola. Se pedirá su contraseña."

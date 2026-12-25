@@ -71,6 +71,7 @@ impl App {
         }
         t.apply_shape();
         (t.scroll, t.scroll_target) = (0.0, 0.0);
+        self.compute_dir_sizes();
         self.dirty = true;
     }
 }

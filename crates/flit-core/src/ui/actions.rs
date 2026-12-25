@@ -214,6 +214,7 @@ pub static ACTIONS: &[Action] = &[
     Action::new("options.open", G::Quick, S::ActionsOptionsOpen, S::DescribeOptionsOpen, &[ctrl(c(','))], |a, _| a.open_settings(None)),
     Action::new("folder.explorer", G::Quick, S::ActionsFolderExplorer, S::DescribeFolderExplorer, &[], |a, _| a.open_explorer()),
     Action::new("folder.file_manager", G::Flit, S::ActionsFolderFileManager, S::DescribeFolderFileManager, &[], |a, _| a.open_file_manager()),
+    Action::new("folder.raise_watch_limit", G::Flit, S::ActionsFolderRaiseWatchLimit, S::DescribeFolderRaiseWatchLimit, &[], |a, _| a.raise_watch_limit()),
     Action::new("folder.open_admin", G::Flit, S::ActionsFolderOpenAdmin, S::DescribeFolderOpenAdmin, &[], |a, now| a.open_admin(now)),
     Action::new("app.terminal", G::Quick, S::ActionsAppTerminal, S::DescribeAppTerminal, &[], |a, _| a.open_terminal(false)),
     Action::new("view.extensions", G::Quick, S::ActionsViewExtensions, S::DescribeViewExtensions, &[], |a, _| a.toggle_pref(|p| &mut p.show_extensions)),
@@ -536,6 +537,7 @@ pub static ACTIONS: &[Action] = &[
     Action::new("tags.manage", G::Flit, S::ActionsTagsManage, S::DescribeTagsManage, &[], |a, _| a.open_tag_pick(TagPick::Manage, "")),
     Action::new("tags.quick", G::Flit, S::ActionsTagsQuick, S::DescribeTagsQuick, &[ctrl_shift(c('G'))], |a, _| a.toggle_quick_tags()),
     Action::new("filter.save", G::Flit, S::ActionsFilterSave, S::DescribeFilterSave, &[], |a, _| a.save_current_filter()),
+    Action::new("filter.retain", G::Flit, S::ActionsFilterRetain, S::DescribeFilterRetain, &[], |a, _| a.toggle_retain_filter()),
     Action::new("filter.saved", G::Flit, S::ActionsFilterSaved, S::DescribeFilterSaved, &[], |a, _| a.open_saved_filters()),
     Action::new("tags.open_all", G::Flit, S::ActionsTagsOpenAll, S::DescribeTagsOpenAll, &[], |a, _| a.open_tag_pick(TagPick::OpenAll, "")),
     Action::new("tags.settings", G::Flit, S::ActionsTagsSettings, S::DescribeTagsSettings, &[], |a, _| a.open_settings(Some(Page::Tags))),
@@ -748,8 +750,10 @@ impl App {
             _ if matches!(id, "git.abort" | "git.show_conflicts") => self.git_sequence().is_some(),
             _ if id.ends_with("origin") || id.ends_with(".deleted") => bin,
             _ if id == "home.clear_recent" => true,
+            _ if id == "subfolders.toggle" => self.tab().lists_subfolders(),
             _ if id == "layout.load" => !self.settings.opts.layouts.is_empty(),
             _ if id.starts_with("tab.select_") => id == "tab.select_last" || id.trim_start_matches("tab.select_").parse::<usize>().is_ok_and(|n| n <= self.tabs.items.len()),
+            _ if id == "folder.raise_watch_limit" => self.tab().live_off == Some(super::tab::LiveOff::Limit),
             "filter" if id == "filter.save" => !no_files && self.tab().filter.as_ref().is_some_and(|f| !f.text().trim().is_empty()),
             "filter" => !no_files,
             "bin" => bin,
@@ -869,6 +873,10 @@ impl App {
     }
 
     fn clear_selection(&mut self) {
+        let t = self.tab();
+        if t.deep_search.is_some() && t.view.as_ref().is_none_or(|v| v.selected_count() == 0) {
+            return self.close_filter();
+        }
         if let Some(v) = &mut self.tab_mut().view {
             v.clear_selection();
         }

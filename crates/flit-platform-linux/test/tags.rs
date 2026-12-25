@@ -127,6 +127,26 @@ fn listings_carry_tags_across_renames() {
 }
 
 #[test]
+fn listings_with_subfolders_carry_the_tags_of_nested_entries() {
+    let t = Temp::new("tags-deep");
+    std::fs::create_dir_all(t.path().join("sub/inner")).unwrap();
+    t.file("sub/plain.txt", 1);
+    let tagged = fs_path(&t.file("sub/inner/tagged.txt", 1));
+    let Some(key) = file_key(&tagged) else { return skip(SKIP) };
+    let mut store = TagStore::default();
+    store.add("Work", 0).unwrap();
+    store.update(key, tagged, |_| 0b10);
+    let mut on_batch = |_: &ListingBuilder<'_>| true;
+    let mut lb = ListingBuilder::new(CaseMode::Sensitive, &mut on_batch).with_tags(Arc::new(Tags::new(1, &store, &FxHashMap::default())));
+    LinuxFs.read_dir(&fs_path(t.path()), &mut lb).unwrap();
+    LinuxFs.read_deep(&fs_path(t.path()), &mut lb, &Default::default(), &|| true);
+    let l = &lb.listing;
+    let mut got: Vec<(&[u8], u32)> = (0..l.len() as u32).map(|i| (l.name(i), l.entries[i as usize].tags)).collect();
+    got.sort();
+    assert_eq!(got, [(&b"inner"[..], 0), (b"plain.txt", 0), (b"sub", 0), (b"tagged.txt", 0b10)]);
+}
+
+#[test]
 fn virtual_and_missing_places_are_not_taggable() {
     for p in ["/proc/self/status", "/proc", "/sys/kernel", "/dev/null"] {
         assert_eq!(file_key(&FsPath::parse(p).unwrap()), None, "{p}");

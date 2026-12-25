@@ -373,3 +373,5 @@
 "filter.save" = "Enregistrer le filtre du dossier"
 "filter.saved" = "Filtres de dossier enregistrés"
 "edit.undo_history" = "Historique des opérations"
+"filter.retain" = "Conserver ou réinitialiser le filtre au changement de dossier"
+"folder.raise_watch_limit" = "Relever la limite de dossiers surveillés"

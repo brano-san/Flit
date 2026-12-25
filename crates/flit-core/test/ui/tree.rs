@@ -215,6 +215,8 @@ fn subfolders_mode_lists_nested_items_and_marks_the_tab() {
     assert!(app.run_action("subfolders.toggle", Instant::now()));
     resort(&mut app);
     assert_eq!(rows(&app), ["alpha", "z.txt"], "nested items hide without a reload");
+    let c = app.tab().view.as_ref().unwrap().all_counts();
+    assert_eq!((c.dirs, c.files), (1, 1), "hidden nested items are not counted");
     assert!(!app.tab().title().ends_with(" [...]"));
 }
 
@@ -924,15 +926,19 @@ fn ctrl_shift_f_filters_subfolders_until_the_filter_closes_and_never_saves_that_
     app.close_filter();
     resort(&mut app);
     assert_eq!(rows(&app), ["alpha", "z.txt"]);
-    assert!(!app.tab().subfolders);
+    assert!(!app.tab().view_spec.deep);
 }
 
 #[test]
 fn a_subfolder_search_ends_on_navigation_and_stops_reading_when_closed_early() {
-    for same_for_all in [false, true] {
+    for (same_for_all, columns) in [(false, false), (true, false), (false, true)] {
         let mut app = app();
         app.prefs.same_for_all = same_for_all;
         deliver(&mut app, &["alpha", "z.txt"], &[]);
+        if columns {
+            app.set_layout(LayoutMode::Columns);
+            resort(&mut app);
+        }
         app.drain_effects().for_each(drop);
         search_subfolders(&mut app);
         assert_eq!(listed_deep(&mut app), Some(true));
@@ -942,7 +948,7 @@ fn a_subfolder_search_ends_on_navigation_and_stops_reading_when_closed_early() {
         search_subfolders(&mut app);
         app.drain_effects().for_each(drop);
         app.navigate(Location::parse(r"C:\Other").unwrap(), Instant::now());
-        assert_eq!(listed_deep(&mut app), Some(false), "same view for all folders: {same_for_all}");
+        assert_eq!(listed_deep(&mut app), Some(false), "same view for all folders: {same_for_all}, columns: {columns}");
         assert!(!app.tab().subfolders && app.tab().deep_search.is_none());
     }
 }
@@ -989,6 +995,166 @@ fn drive_roots_and_huge_folders_search_in_the_window_and_keep_the_typed_text() {
     assert_eq!(listed_deep(&mut app), Some(false), "the long listing is given up");
     app.on_event(&Event::Char('o'), Instant::now());
     assert_eq!(app.search_text(), "repo", "typing goes on where it was");
+}
+
+#[test]
+fn a_tree_searches_subfolders_in_the_window_because_closed_branches_hide_the_matches() {
+    let mut app = tree_app();
+    app.drain_effects().for_each(drop);
+    search_subfolders(&mut app);
+    assert!(app.search_active());
+    assert_eq!(listed_deep(&mut app), None);
+    app.close_search();
+    app.set_layout(LayoutMode::Details);
+    search_subfolders(&mut app);
+    assert!(app.tab().view_spec.deep);
+    app.set_layout(LayoutMode::Tree);
+    assert!(!app.tab().view_spec.deep, "a tree ends the search below");
+}
+
+#[test]
+fn folders_served_by_an_agent_search_in_the_window_and_load_branches_one_by_one() {
+    let mut saved = Persisted { path: Location::parse("wsl://Ubuntu/home/u").unwrap(), ..Default::default() };
+    saved.prefs.defaults.subfolders = true;
+    let mut app = App::new(saved, Vec::new(), 0, false, 1.0, (1000, 600), Instant::now());
+    assert_eq!(listed_deep(&mut app), Some(false), "the agent lists one folder at a time");
+    deliver(&mut app, &["alpha", "z.txt"], &[]);
+    assert!(!app.tab().title().ends_with(" [...]"));
+    search_subfolders(&mut app);
+    assert!(app.search_active());
+    app.close_search();
+    app.set_layout(LayoutMode::Tree);
+    resort(&mut app);
+    app.drain_effects().for_each(drop);
+    focus(&mut app, "alpha");
+    app.tree_open(false);
+    assert_eq!(listed_deep(&mut app), Some(false), "the branch is asked for");
+    assert!(!app.available("subfolders.toggle"));
+}
+
+#[test]
+fn an_archive_inside_wsl_still_lists_its_subfolders() {
+    let mut saved = Persisted { path: Location::parse("wsl://Ubuntu/home/u/project.zip").unwrap(), ..Default::default() };
+    saved.prefs.defaults.subfolders = true;
+    let mut app = App::new(saved, Vec::new(), 0, false, 1.0, (1000, 600), Instant::now());
+    assert_eq!(listed_deep(&mut app), Some(true), "archives are read by Flit itself, not by the agent");
+    deliver(&mut app, &["alpha", "z.txt"], &[("alpha", "a.txt")]);
+    assert!(app.available("subfolders.toggle") && app.tab().title().ends_with(" [...]"));
+    app.run_action("subfolders.toggle", Instant::now());
+    assert!(!app.tab().deep());
+    search_subfolders(&mut app);
+    assert!(app.search_active());
+}
+
+#[test]
+fn suggestions_and_parent_columns_never_list_subfolders() {
+    let mut app = app();
+    deliver(&mut app, &["alpha", "z.txt"], &[]);
+    app.drain_effects().for_each(drop);
+    app.run_action("subfolders.toggle", Instant::now());
+    app.set_layout(LayoutMode::Columns);
+    deliver(&mut app, &["alpha", "z.txt"], &[("alpha", "a.txt")]);
+    let listed: Vec<_> = app.drain_effects().filter_map(|e| if let Effect::Provider { req: ProviderRequest::List { path, view, .. }, .. } = e { Some((path.display().into_owned(), view.deep)) } else { None }).collect();
+    assert!(listed.contains(&(r"C:\".to_owned(), false)), "the column of the parent shows its own items: {listed:?}");
+    assert!(listed.iter().all(|(path, deep)| *deep == (path == r"C:\Work")), "{listed:?}");
+    let work = Location::parse(r"C:\Work").unwrap();
+    assert!(matches!(app.listing(&work), crate::ui::address::Listed::Pending), "rows of subfolders are not items of the folder itself");
+    assert_eq!(listed_deep(&mut app), Some(false));
+    app.navigate(work.join(b"alpha"), Instant::now());
+    app.drain_effects().for_each(drop);
+    deliver(&mut app, &["a.txt"], &[]);
+    let parent = app.tab().panes.iter().find(|p| p.loc == work).unwrap();
+    assert!(parent.view.is_none(), "the column lists the folder again without its subfolders");
+    assert_eq!(listed_deep(&mut app), Some(false));
+}
+
+#[test]
+fn turning_hidden_items_on_reads_a_listing_with_subfolders_again() {
+    let mut app = app();
+    deliver(&mut app, &["alpha"], &[]);
+    app.drain_effects().for_each(drop);
+    app.run_action("view.hidden", Instant::now());
+    assert_eq!(listed_deep(&mut app), None, "a plain listing already holds its hidden items");
+    app.run_action("view.hidden", Instant::now());
+    resort(&mut app);
+    app.run_action("subfolders.toggle", Instant::now());
+    deliver(&mut app, &["alpha"], &[("alpha", "a.txt")]);
+    app.drain_effects().for_each(drop);
+    app.run_action("view.hidden", Instant::now());
+    assert_eq!(listed_deep(&mut app), Some(true), "folders hidden before were not read");
+    deliver(&mut app, &["alpha"], &[("alpha", "a.txt")]);
+    app.run_action("view.hidden", Instant::now());
+    assert_eq!(listed_deep(&mut app), None, "hiding needs no reading");
+    resort(&mut app);
+    app.run_action("view.dotfiles", Instant::now());
+    resort(&mut app);
+    app.run_action("view.dotfiles", Instant::now());
+    assert_eq!(listed_deep(&mut app), Some(true));
+}
+
+#[test]
+fn every_subfolder_search_reads_the_subfolders_again() {
+    let mut app = app();
+    deliver(&mut app, &["alpha", "z.txt"], &[]);
+    search_subfolders(&mut app);
+    deliver(&mut app, &["alpha", "z.txt"], &[("alpha", "old.txt")]);
+    app.close_filter();
+    resort(&mut app);
+    search_subfolders(&mut app);
+    assert_eq!(listed_deep(&mut app), Some(true), "nothing watches subfolders, so their items may be stale");
+}
+
+#[test]
+fn closing_a_subfolder_search_keeps_the_focused_row_in_view() {
+    let mut app = app();
+    let (top, nested): (Vec<_>, Vec<_>) = ((0..200).map(|i| format!("m{i:03}.txt")).collect(), (0..2000).map(|i| format!("a{i:04}.txt")).collect());
+    let (top, nested): (Vec<_>, Vec<_>) = (top.iter().map(String::as_str).collect(), nested.iter().map(|n| ("alpha", n.as_str())).collect());
+    deliver(&mut app, &top, &[]);
+    search_subfolders(&mut app);
+    deliver(&mut app, &top, &nested);
+    focus(&mut app, "m100.txt");
+    app.drain_effects().for_each(drop);
+    app.close_filter();
+    frame(&mut app);
+    assert_eq!(rows(&app).len(), 200, "the long list is gone at once");
+    assert!(!app.drain_effects().any(|e| matches!(e, Effect::Resort { .. })));
+    app.tab_mut().scroll = app.tab().scroll_target;
+    let row = app.row_rect(100).unwrap();
+    assert!(row.y >= app.layout.list.y && row.bottom() <= app.layout.list.bottom(), "{row:?}");
+}
+
+#[test]
+fn a_subfolder_search_keeps_the_selection_the_awaited_item_and_the_top_of_the_results() {
+    let mut app = app();
+    let names = ["a.txt", "b.txt", "c.txt", "z.txt"];
+    deliver(&mut app, &names, &[]);
+    focus(&mut app, "a.txt");
+    for i in [1, 2] {
+        app.tab_mut().view.as_mut().unwrap().set_selected(i, true);
+    }
+    search_subfolders(&mut app);
+    deliver(&mut app, &names, &[]);
+    app.close_filter();
+    resort(&mut app);
+    assert_eq!(picked(&app), ["/a.txt", "/b.txt", "/c.txt"]);
+    let other = Location::parse(r"C:\Other").unwrap();
+    app.dispatch(vec![crate::open::Route { folder: other, select: Some(b"b.txt".to_vec()) }], crate::open::OpenTarget::CurrentTab, Instant::now());
+    search_subfolders(&mut app);
+    deliver(&mut app, &names, &[]);
+    assert_eq!(picked(&app), ["/b.txt"], "an item to show survives a search started before the folder arrives");
+    let many: Vec<_> = (0..300).map(|i| format!("f{i:03}.txt")).collect();
+    let many: Vec<_> = many.iter().map(String::as_str).collect();
+    app.navigate(Location::parse(r"C:\Many").unwrap(), Instant::now());
+    deliver(&mut app, &many, &[]);
+    (app.tab_mut().scroll, app.tab_mut().scroll_target) = (3000.0, 3000.0);
+    search_subfolders(&mut app);
+    let t = app.tab();
+    let mut part = snapshot(t.gen, t.location(), t.view_spec, &many, &[]);
+    part.done = false;
+    publish(&mut app, part);
+    app.filter_insert("f");
+    deliver(&mut app, &many, &[]);
+    assert_eq!(app.tab().scroll_target, 0.0, "the end of the reading does not move the results");
 }
 
 fn publish(app: &mut App, snap: DirSnapshot) {

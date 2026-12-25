@@ -123,7 +123,8 @@ fn touched(app: &mut App) -> Vec<String> {
 
 fn each(mut check: impl FnMut(&mut App, &str)) {
     for (place, unix) in PLACES {
-        for shape in [Shape::Tree, Shape::Deep] {
+        let agent = Location::parse(place).unwrap().provider() != crate::location::ProviderId::Local;
+        for shape in [Shape::Tree, Shape::Deep].into_iter().filter(|shape| !agent || *shape == Shape::Tree) {
             let mut app = nested_app(place, unix, shape);
             check(&mut app, &format!("{place} {shape:?}"));
         }

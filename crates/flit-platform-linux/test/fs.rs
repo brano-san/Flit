@@ -158,7 +158,7 @@ fn deep(root: &Path, walls: &HashMap<Vec<u8>, bool>, limit: usize, keep_going: &
     let mut go = |_: &ListingBuilder<'_>| true;
     let mut b = ListingBuilder::new(flit_core::sort::CaseMode::Sensitive, &mut go);
     LinuxFs.read_dir(&FsPath::parse(root.to_str().unwrap()).unwrap(), &mut b).unwrap();
-    read_deep(root, &mut b, walls, limit, keep_going);
+    read_deep(root, &mut b, &ViewSpec::default(), walls, limit, keep_going);
     let l = &b.listing;
     let full = |i: u32| if l.folder(i).is_empty() { l.name(i).to_vec() } else { [l.folder(i), b"/", l.name(i)].concat() };
     let mut names: Vec<String> = (0..l.len() as u32).map(|i| String::from_utf8_lossy(&full(i)).into_owned()).collect();
@@ -180,6 +180,18 @@ fn subfolders_never_follow_links_or_enter_walled_mounts_and_stop_on_cancel_or_li
     assert_eq!(deep(t.path(), &walls, 4, &|| true).len(), 4);
     assert_eq!(deep(t.path(), &walls, usize::MAX, &|| false), ["a", "c", "proc"]);
     assert_eq!(deep(&t.path().join("proc"), &walls, usize::MAX, &|| true), ["1"], "a walled folder lists only its own entries");
+}
+
+#[test]
+fn hidden_folders_are_not_entered_unless_hidden_items_show() {
+    let t = Temp::new("deep-hidden");
+    for dir in [".git/objects", "a/.cache"] {
+        std::fs::create_dir_all(t.path().join(dir)).unwrap();
+    }
+    t.file(".git/objects/pack", 1);
+    t.file("a/.cache/x", 1);
+    t.file("a/f.txt", 1);
+    assert_eq!(deep(t.path(), &HashMap::new(), usize::MAX, &|| true), [".git", "a", "a/.cache", "a/f.txt"]);
 }
 
 #[test]
@@ -216,7 +228,7 @@ fn names_listed_in_a_dot_hidden_file_are_hidden_in_listings_scans_and_deep_reads
     let mut keep = |_: &ListingBuilder<'_>| true;
     let mut b = ListingBuilder::new(flit_core::sort::CaseMode::Sensitive, &mut keep);
     LinuxFs.read_dir(&FsPath::parse(t.path().to_str().unwrap()).unwrap(), &mut b).unwrap();
-    read_deep(t.path(), &mut b, &HashMap::new(), DEEP_LIMIT, &|| true);
+    read_deep(t.path(), &mut b, &ViewSpec { show_hidden: true, ..ViewSpec::default() }, &HashMap::new(), DEEP_LIMIT, &|| true);
     let l = b.listing;
     let attrs = |n: &[u8]| (0..l.len() as u32).filter(|&i| l.name(i) == n).map(|i| l.entries[i as usize].attrs & attr::HIDDEN != 0).collect::<Vec<_>>();
     assert_eq!(attrs(b"snap"), [true]);

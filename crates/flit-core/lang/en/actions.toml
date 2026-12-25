@@ -373,3 +373,5 @@
 "filter.save" = "Save folder filter"
 "filter.saved" = "Saved folder filters"
 "edit.undo_history" = "Undo History"
+"filter.retain" = "Keep or reset the filter on folder change"
+"folder.raise_watch_limit" = "Raise the limit on watched folders"

@@ -231,6 +231,7 @@ pub struct DirView {
     hidden_companions: Option<FxHashSet<u32>>,
     shaped: Option<Vec<u32>>,
     pos: Vec<u32>,
+    stale_sizes: FxHashSet<u32>,
     dirs: Memo,
     selected_size: Memo,
     live_size: Memo,
@@ -259,6 +260,7 @@ impl DirView {
             hidden_companions: None,
             shaped: None,
             pos: Vec::new(),
+            stale_sizes: FxHashSet::default(),
             dirs: Memo::default(),
             selected_size: Memo::default(),
             live_size: Memo::default(),
@@ -312,6 +314,20 @@ impl DirView {
         self.hidden_types.contains(&key)
     }
 
+    pub(crate) fn shows_nested(&self) -> bool {
+        let view = &self.snap.view;
+        self.snap.listing.nested > 0 && (view.deep || view.tree)
+    }
+
+    pub(crate) fn drop_nested(&mut self) {
+        let snap = Arc::make_mut(&mut self.snap);
+        snap.view.deep = false;
+        let (listing, order) = (&snap.listing, &mut snap.order);
+        order.retain(|&i| listing.is_root(i));
+        self.rows_changed();
+        self.prune();
+    }
+
     pub fn separator(&self) -> u8 {
         let l = &self.snap.listing;
         match self.snap.path.kind() {
@@ -342,7 +358,7 @@ impl DirView {
 
     pub fn all_counts(&self) -> Counts {
         let packed = self.all.get(|| {
-            let (l, v) = (self.listing(), ViewSpec { deep: true, hide_dirs: false, hide_files: false, ..self.snap.view });
+            let (l, v) = (self.listing(), ViewSpec { hide_dirs: false, hide_files: false, ..self.snap.view });
             let (mut d, mut f) = (0u64, 0u64);
             for i in 0..l.len() as u32 {
                 if sort::visible(l, i, &v) {
@@ -835,7 +851,12 @@ impl DirView {
                     i
                 }
                 Some(i) => {
-                    let meta = c.meta.unwrap_or_default();
+                    let mut meta = c.meta.unwrap_or_default();
+                    let known = snap.listing.entries[i as usize];
+                    if known.is_dir() && known.attrs & attr::SIZE_KNOWN != 0 && meta.attrs & (attr::DIR | attr::LINK | attr::SIZE_KNOWN) == attr::DIR {
+                        (meta.size, meta.attrs) = (known.size, meta.attrs | attr::SIZE_KNOWN);
+                        self.stale_sizes.insert(i);
+                    }
                     let relevant = attr::DIR | attr::DELETED | attr::STREAM;
                     let changed_attrs = snap.listing.entries[i as usize].attrs ^ meta.attrs;
                     stable &= changed_attrs == 0;
@@ -983,6 +1004,19 @@ impl DirView {
         }
     }
 
+    pub(crate) fn stale_sizes(&self) -> &FxHashSet<u32> {
+        &self.stale_sizes
+    }
+
+    pub(crate) fn recounting(&mut self, i: u32) {
+        self.stale_sizes.remove(&i);
+    }
+
+    pub(crate) fn recount_cancelled(&mut self, rows: impl IntoIterator<Item = u32>) {
+        let l = &self.snap.listing;
+        self.stale_sizes.extend(rows.into_iter().filter(|&i| l.entries[i as usize].attrs & attr::SIZE_KNOWN != 0));
+    }
+
     pub fn set_dir_stats_many(&mut self, items: &[(u32, DirStats)]) {
         self.update_stats(items.iter().map(|&(i, stats)| (i, Some(stats))));
     }
@@ -1022,6 +1056,7 @@ impl DirView {
                 }
                 meta.size = 0;
                 meta.attrs &= !attr::SIZE_KNOWN;
+                self.stale_sizes.remove(&i);
             }
             if reorder {
                 if touched.is_empty() && sort::incremental(&view) && sort::visible(self.listing(), i, &view) {
@@ -1074,6 +1109,7 @@ impl DirView {
                 reserve_change(&mut snap.listing.entries, 1);
                 reserve_change(&mut snap.listing.names, name.len() + folder.len());
                 let i = snap.listing.push_nested(name, e.meta(), e.accessed, folder);
+                snap.listing.set_tags(i, e.tags);
                 if let Some(mime) = child.picker_mime.get(&k) {
                     snap.listing.picker_mime.insert(i, mime.clone());
                 }
@@ -1235,6 +1271,10 @@ impl DirView {
         }
         self.regroup();
         self.prune();
+    }
+
+    pub(crate) fn filter_invalid(&self) -> bool {
+        self.filter.as_ref().is_some_and(NameFilter::invalid)
     }
 
     pub fn is_filtered(&self) -> bool {

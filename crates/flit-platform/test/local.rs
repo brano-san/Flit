@@ -1112,6 +1112,53 @@ fn a_deep_listing_walks_every_subfolder_and_marks_nested_items_with_their_folder
 }
 
 #[test]
+fn a_deep_listing_enters_hidden_folders_only_when_hidden_items_show() {
+    struct HiddenFs(MemFs);
+    impl Fs for HiddenFs {
+        fn read_dir(&self, dir: &FsPath, out: &mut ListingBuilder<'_>) -> Result<(), FsError> {
+            self.0.read_dir(dir, out)?;
+            for i in 0..out.listing.len() {
+                let hidden = match out.listing.name(i as u32) {
+                    b"hidden" => attr::HIDDEN,
+                    b"system" => attr::HIDDEN | attr::SYSTEM,
+                    _ => 0,
+                };
+                out.listing.entries[i].attrs |= hidden;
+            }
+            Ok(())
+        }
+        fn seek_penalty(&self, _: &FsPath) -> Option<bool> {
+            None
+        }
+        fn cluster_size(&self, _: &FsPath) -> u64 {
+            4
+        }
+    }
+    let folders = ["", r"\sub", r"\hidden", r"\system", r"\.dot", r"\sub\hidden"];
+    let inner = |k: usize| match k {
+        0 => vec![("sub", true, 0), ("hidden", true, 0), ("system", true, 0), (".dot", true, 0)],
+        1 => vec![("hidden", true, 0), ("s.txt", false, 1)],
+        _ => vec![("in.txt", false, 1)],
+    };
+    let fs = HiddenFs(MemFs(folders.iter().enumerate().map(|(k, f)| (p(&format!(r"C:\r{f}")).as_bytes().to_vec(), inner(k))).collect()));
+    let read = |show_hidden, show_system, hide_dotfiles| {
+        let mut go = |_: &ListingBuilder<'_>| true;
+        let mut b = ListingBuilder::new(CaseMode::Insensitive, &mut go);
+        fs.read_dir(&p(r"C:\r"), &mut b).unwrap();
+        fs.read_deep(&p(r"C:\r"), &mut b, &ViewSpec { deep: true, show_hidden, show_system, hide_dotfiles, ..ViewSpec::default() }, &|| true);
+        let l = &b.listing;
+        let mut found: Vec<String> = (0..l.len() as u32).filter(|&i| !l.folder(i).is_empty()).map(|i| String::from_utf8_lossy(l.folder(i)).into_owned()).collect();
+        found.sort();
+        found.dedup();
+        found
+    };
+    assert_eq!(read(false, false, true), ["sub"]);
+    assert_eq!(read(false, false, false), [".dot", "sub"]);
+    assert_eq!(read(true, false, true), ["hidden", "sub", r"sub\hidden"]);
+    assert_eq!(read(true, true, false), [".dot", "hidden", "sub", r"sub\hidden", "system"]);
+}
+
+#[test]
 fn paste_shortcut_links_the_clipboard_items_into_the_folder() {
     let files = vec![p(r"C:\a\x.txt"), p(r"C:\a\y")];
     let mut clip = Clip { files: files.clone(), cut: true, ..Default::default() };

@@ -286,4 +286,36 @@ fn the_folder_filter_is_an_edit_with_its_text_and_an_empty_result_is_announced()
     let field = &t.nodes[t.focus.unwrap()];
     assert_eq!((field.id, field.role, field.value.as_str()), (id, Role::Edit, "zzz"));
     assert_eq!(t.announcement(None).map(|n| n.name.as_str()), Some(S::UiEmptyFiltered.t()));
+    type_text(&mut a, " size:10x");
+    let t = a.accessibility();
+    assert_eq!(t.announcement(None).map(|n| n.name.as_str()), Some(S::FilterInvalid.t()), "a broken condition is not an empty result");
+}
+
+#[test]
+fn the_status_bar_buttons_are_controls_with_their_state() {
+    use crate::ui::{Effect, SettingsCmd};
+    let mut a = app(&["a.txt"]);
+    let retain = |a: &mut App| a.accessibility().by_name(action_title("filter.retain")).map(|n| (n.id, n.role, n.selected)).unwrap();
+    let (id, role, on) = retain(&mut a);
+    assert_eq!((role, on), (Role::CheckBox, false), "only a check box has a state for screen readers");
+    a.on_event(&Event::Invoke(id), Instant::now());
+    frame(&mut a);
+    assert!(retain(&mut a).2 && a.prefs.retain_filter);
+    let subfolders = a.accessibility().by_name(action_title("subfolders.toggle")).unwrap().id;
+    a.on_event(&Event::Invoke(subfolders), Instant::now());
+    assert!(a.accessibility().by_name(action_title("subfolders.toggle")).unwrap().selected);
+    let state = |a: &mut App, id: &str| a.accessibility().by_name(action_title(id)).map(|n| (n.role, n.selected)).unwrap();
+    assert_eq!(state(&mut a, "view.toggle_files"), (Role::CheckBox, true));
+    a.toggle_kind(false);
+    assert_eq!((state(&mut a, "view.toggle_files"), state(&mut a, "view.toggle_folders")), ((Role::CheckBox, false), (Role::CheckBox, true)));
+    assert_eq!(state(&mut a, "view.sort.cycle_folders").0, Role::Button);
+    let mut a = app(&["a.txt"]);
+    assert!(a.accessibility().by_name(action_title("folder.raise_watch_limit")).is_none());
+    let (tab, gen) = (a.tab().id, a.tab().gen);
+    a.on_provider_event(crate::provider::ProviderEvent::Unwatched { tab, gen, limit: true }, Instant::now());
+    frame(&mut a);
+    let warning = a.accessibility().by_name(action_title("folder.raise_watch_limit")).map(|n| (n.id, n.help.clone())).unwrap();
+    assert_eq!(warning.1, S::TooltipLiveOffLimit.t());
+    a.on_event(&Event::Invoke(warning.0), Instant::now());
+    assert!(a.drain_effects().any(|e| matches!(e, Effect::Settings(SettingsCmd::RaiseWatchLimit))));
 }

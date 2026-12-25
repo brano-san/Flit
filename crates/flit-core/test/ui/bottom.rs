@@ -379,3 +379,21 @@ fn the_filter_shows_no_number_without_a_listing() {
     app.go_home_page(false, Instant::now());
     assert_eq!(app.filter_placeholder(&Bump::new()), "Filter...");
 }
+
+#[test]
+fn keeping_the_filter_and_raising_the_watch_limit_are_commands() {
+    let mut app = harness::app(&["a.txt"]);
+    let now = Instant::now();
+    assert!(app.run_action("filter.retain", now));
+    assert!(app.prefs.retain_filter && app.tab().retain_filter);
+    assert!(app.run_action("filter.retain", now));
+    assert!(!app.prefs.retain_filter && !app.tab().retain_filter);
+    let asks = |app: &mut App| app.drain_effects().filter(|e| matches!(e, Effect::Settings(crate::ui::SettingsCmd::RaiseWatchLimit))).count();
+    app.caps.unix_paths = true;
+    app.run_action("folder.raise_watch_limit", now);
+    assert_eq!(asks(&mut app), 0, "a watched folder needs no higher limit");
+    let (tab, gen) = (app.tab().id, app.tab().gen);
+    app.on_provider_event(crate::provider::ProviderEvent::Unwatched { tab, gen, limit: true }, now);
+    assert!(app.run_action("folder.raise_watch_limit", now));
+    assert_eq!(asks(&mut app), 1);
+}

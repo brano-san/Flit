@@ -457,7 +457,7 @@ impl Tab {
         if self.suspended_tag_group {
             group.field = GroupField::Tag;
         }
-        FolderView { layout: self.mode, sort, group, columns: self.columns, sizes: self.sizes, zoom: self.zoom, subfolders: self.subfolders && self.deep_search.is_none() }
+        FolderView { layout: self.mode, sort, group, columns: self.columns, sizes: self.sizes, zoom: self.zoom, subfolders: self.subfolders }
     }
 
     pub(super) fn set_folder_view(&mut self, f: FolderView) {
@@ -624,16 +624,9 @@ impl App {
             let loc = self.tabs.items[k].location().clone();
             self.count_visit(&loc);
         }
-        let searched = self.tabs.items[k].deep_search.take();
         if !self.prefs.same_for_all {
             let fv = self.view_for(&self.tabs.items[k]);
             self.tabs.items[k].set_folder_view(fv);
-        } else if searched.is_some() {
-            self.tabs.items[k].subfolders = false;
-        }
-        if searched.as_ref() == Some(self.tabs.items[k].location()) {
-            self.tabs.items[k].subfolders = true;
-            self.tabs.items[k].deep_search = searched;
         }
         if fresh && self.tabs.items[k].location().is_root() {
             self.tabs.items[k].subfolders = false;
@@ -653,7 +646,9 @@ impl App {
         let (p, tz) = (&self.prefs, self.utc_offset_min);
         let tags_enabled = self.tags_enabled();
         let t = &mut self.tabs.items[k];
-        let (deep, tree) = (t.subfolders, t.mode == LayoutMode::Tree);
+        let tree = t.mode == LayoutMode::Tree;
+        t.deep_search.take_if(|searched| tree || *searched != *t.history.current());
+        let deep = t.deep();
         let hide_companions = self.settings.hide_companions && t.location().provider() == crate::location::ProviderId::Local;
         let v = &mut t.view_spec;
         if t.suspended_tag_sort || v.sort.field == SortField::Tag {
@@ -687,11 +682,6 @@ impl App {
     }
 
     pub(super) fn change_view(&mut self, f: impl FnOnce(&mut Tab)) {
-        self.apply_view(f);
-        self.remember_view();
-    }
-
-    pub(super) fn apply_view(&mut self, f: impl FnOnce(&mut Tab)) {
         let k = self.tabs.cur;
         let before = self.tabs.items[k].view_spec;
         f(&mut self.tabs.items[k]);
@@ -703,6 +693,7 @@ impl App {
         if !self.folder_stats_visible() {
             self.tab_mut().stop_sizes();
         }
+        self.remember_view();
         self.dirty = true;
     }
 

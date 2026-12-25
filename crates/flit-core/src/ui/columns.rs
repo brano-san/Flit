@@ -57,7 +57,7 @@ impl App {
         let gen = self.gen();
         let pane = Pane { loc, gen, slot: Arc::default(), cancel: GenToken::default(), view: None, scroll: None };
         pane.cancel.set(gen);
-        let req = ProviderRequest::List { tab: 0, gen, path: pane.loc.path().clone(), view: self.tab().view_spec, case: self.case, out: pane.slot.clone(), cancel: pane.cancel.clone() };
+        let req = ProviderRequest::List { tab: 0, gen, path: pane.loc.path().clone(), view: self.tab().flat_spec(), case: self.case, out: pane.slot.clone(), cancel: pane.cancel.clone() };
         self.effects.push(Effect::Provider { provider: pane.loc.provider(), req });
         pane
     }
@@ -93,7 +93,7 @@ impl App {
     pub(super) fn keep_as_pane(&mut self, k: usize) {
         let t = &mut self.tabs.items[k];
         t.save_tree_paths();
-        if let Some(v) = t.view.take() {
+        if let Some(v) = t.view.take().filter(|v| !v.shows_nested()) {
             t.panes.push(Pane::shown(t.view_loc.clone(), v));
         }
     }
