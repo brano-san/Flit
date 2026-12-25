@@ -450,8 +450,11 @@ mod service {
         let latest = window_search(1);
         query_gen(&mut w, &latest, 1);
         w.request(1, latest.clone(), SearchRequest::Close);
+        assert!(service_answered(&events, 1));
         w.lost(1, "the service was updated".into());
         assert!(w.links.is_empty() && w.local.is_none(), "a closed search needs no index in Flit");
+        let gone = SearchEvent::Status { backend: SearchBackend::Fallback, volumes: Vec::new(), note: Some("the service was updated".into()) };
+        assert_eq!(events.try_iter().filter(|(_, e)| matches!(e, SearchEvent::Status { .. })).collect::<Vec<_>>(), [(1, gone)], "the window no longer takes its drives for indexed");
         w.retry = Duration::ZERO;
         query_gen(&mut w, &latest, 2);
         assert!(service_answered(&events, 2));
@@ -697,6 +700,30 @@ fn a_junction_searches_the_index_under_the_folder_it_points_to() {
     std::fs::remove_dir(&link).unwrap();
 }
 
+#[cfg(windows)]
+#[test]
+fn a_folder_is_walked_until_the_index_in_flit_has_read_its_drive() {
+    let dir = crate::find::tests::Scratch::new("scope-unread", &["one.txt"]);
+    let folder = Location::from_local(dir.path());
+    let id = String::from_utf8(dir.path().as_bytes()[..2].to_vec()).unwrap();
+    let (me, rx) = unbounded();
+    let mut w = Worker::<crate::P>::new(rx, me, unbounded().0, Arc::new(|| {}), || 0, TagCell::default());
+    let index = SharedIndex::new();
+    w.local = Some(index.clone());
+    w.fail_service("no service".into());
+    let mut walked = |gen, state: Option<VolumeState>| {
+        if let Some(state) = state {
+            index.set_volume(VolumeInfo { id: id.clone(), label: String::new(), file_system: "NTFS".into(), files: 1, state });
+        }
+        w.request(3, window_search(gen), SearchRequest::Query { gen, text: "one".into(), conditions: Vec::new(), sort: SearchSort::default(), scope: SearchScope::Indexed(folder.clone()), paths: Default::default() });
+        assert!(w.links.contains_key(&3), "the index is started and followed");
+        w.hits.get(&3).is_some_and(|hits| hits.gen == gen && matches!(hits.kind, Kind::Live(SearchSource::Walk)))
+    };
+    assert!(walked(1, None));
+    assert!(walked(2, Some(VolumeState::Scanning { progress: 0.5 })));
+    assert!(!walked(3, Some(VolumeState::Ready)));
+}
+
 #[test]
 fn superseded_walks_do_not_start_or_wake_the_window() {
     let dir = crate::find::tests::Scratch::new("superseded", &["one.txt"]);
@@ -725,7 +752,8 @@ fn superseded_walks_do_not_start_or_wake_the_window() {
 #[test]
 fn only_active_searches_and_local_subscriptions_need_a_timer() {
     let (me, rx) = unbounded();
-    let mut w = Worker::<crate::P>::new(rx, me, unbounded().0, Arc::new(|| {}), || 0, tag_cell(&[r"C:\a.txt"]));
+    let (out, events) = unbounded();
+    let mut w = Worker::<crate::P>::new(rx, me, out, Arc::new(|| {}), || 0, tag_cell(&[r"C:\a.txt"]));
     let latest = window_search(1);
     assert_eq!(w.tick_interval(), None);
     w.request(7, latest.clone(), SearchRequest::Query { gen: 1, text: "tag:important".into(), conditions: Vec::new(), sort: SearchSort::default(), scope: SearchScope::All, paths: Default::default() });
@@ -738,6 +766,7 @@ fn only_active_searches_and_local_subscriptions_need_a_timer() {
     for window in [7, 8] {
         w.links.insert(window, Link::Local { session: Session::new(index.clone(), || 0), latest: latest.clone() });
         w.last_query.insert(window, SearchRequest::Query { gen: 1, text: "report".into(), conditions: Vec::new(), sort: SearchSort::default(), scope: SearchScope::All, paths: Default::default() });
+        w.latests.insert(window, latest.clone());
     }
     assert_eq!(w.tick_interval(), Some(TICK));
     w.request(7, latest.clone(), SearchRequest::Close);
@@ -748,7 +777,12 @@ fn only_active_searches_and_local_subscriptions_need_a_timer() {
     assert!(w.tick_interval().is_some_and(|wait| wait > INDEX_IDLE / 2), "a closed search asks nothing of the index");
     w.idle = Duration::ZERO;
     assert_eq!(w.tick_interval(), Some(Duration::ZERO));
+    events.try_iter().for_each(drop);
     w.tick();
+    let mut told: Vec<_> = events.try_iter().collect();
+    told.sort_by_key(|(window, _)| *window);
+    let gone = SearchEvent::Status { backend: SearchBackend::Fallback, volumes: Vec::new(), note: Some("no service".into()) };
+    assert_eq!(told, [(7, gone.clone()), (8, gone)], "no window takes its drives for indexed any more");
     assert_eq!((w.links.len(), w.tick_interval()), (0, None));
     assert_eq!(Arc::strong_count(&index), 1, "nothing holds the index any more");
 }

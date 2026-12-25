@@ -449,7 +449,20 @@ impl<P: SearchPlatform + FilePlatform + ProfilePlatform + 'static> Worker<P> {
             self.links.retain(|_, link| !matches!(link, Link::Local { .. }));
             self.local = None;
             self.idle_since = None;
+            for &window in self.latests.keys().filter(|window| !self.links.contains_key(window)) {
+                self.report_empty_index(window);
+            }
         }
+    }
+
+    fn report_empty_index(&self, window: WindowId) {
+        self.send(window, SearchEvent::Status { backend: SearchBackend::Fallback, volumes: Vec::new(), note: self.remote_failed.clone() });
+    }
+
+    fn index_in_flit_lacks(&self, folder: &Location) -> bool {
+        let Some(path) = folder.to_windows() else { return true };
+        let ready = |v: &VolumeInfo| v.state == VolumeState::Ready && path.as_bytes().get(..v.id.len()).is_some_and(|drive| drive.eq_ignore_ascii_case(v.id.as_bytes()));
+        !self.local.as_ref().is_some_and(|index| index.status().1.iter().any(ready))
     }
 
     fn release(&mut self, window: WindowId) {
@@ -489,11 +502,10 @@ impl<P: SearchPlatform + FilePlatform + ProfilePlatform + 'static> Worker<P> {
         if self.service_due() && self.try_service(window) {
             return;
         }
-        let note = self.remote_failed.clone();
         match self.local_link(latest) {
             Ok(link) => {
                 self.links.insert(window, link);
-                self.send(window, SearchEvent::Status { backend: SearchBackend::Fallback, volumes: Vec::new(), note });
+                self.report_empty_index(window);
             }
             Err(e) => {
                 let message = tr!(S::SearchErrorUnavailable, error = e);
@@ -573,12 +585,21 @@ impl<P: SearchPlatform + FilePlatform + ProfilePlatform + 'static> Worker<P> {
             return self.retire_local();
         }
         if !self.links.contains_key(&window) {
-            self.open(window, latest, if let SearchRequest::Query { gen, .. } = &req { Some(*gen) } else { None });
+            self.open(window, latest.clone(), if let SearchRequest::Query { gen, .. } = &req { Some(*gen) } else { None });
         } else if self.indexing && matches!(req, SearchRequest::Query { .. }) && matches!(self.links.get(&window), Some(Link::Local { .. })) && self.service_due() {
             self.try_service(window);
         }
         if let (false, SearchRequest::Query { gen, .. }) = (self.indexing, &req) {
             return self.send(window, SearchEvent::Done { gen: *gen, total: 0, version: 0 });
+        }
+        if let (Some(Link::Local { .. }), SearchRequest::Query { scope, .. }) = (self.links.get(&window), &mut req) {
+            if let SearchScope::Indexed(folder) = scope {
+                if self.index_in_flit_lacks(folder) {
+                    *scope = SearchScope::Walk(folder.clone());
+                    self.local_request(window, &latest, &req);
+                    return self.release(window);
+                }
+            }
         }
         let Some(msg) = to_message(&req) else { return };
         let note = self.remote_failed.clone();
@@ -801,7 +822,7 @@ impl<P: SearchPlatform + FilePlatform + ProfilePlatform + 'static> Worker<P> {
         tracing::warn!("{why}; switching to the in-process index");
         self.links.remove(&window);
         self.fail_service(why);
-        let Some(query) = self.last_query.get(&window).cloned() else { return };
+        let Some(query) = self.last_query.get(&window).cloned() else { return self.report_empty_index(window) };
         let latest = self.latests.get(&window).cloned().unwrap_or_default();
         self.open(window, latest.clone(), None);
         if !self.hits.contains_key(&window) {
