@@ -14,6 +14,19 @@ fn only_global_notices_can_fall_back_to_the_active_window() {
 }
 
 #[test]
+fn a_recovery_error_without_a_window_waits_for_the_first_one() {
+    let failed = |tab, id, error: Option<&str>| ProviderEvent::OpDone { tab, id, error: error.map(Into::into), report: None };
+    let mut kept = None;
+    keep_recovery_error(&mut kept, &failed(0, 0, None));
+    keep_recovery_error(&mut kept, &failed(1, 0, Some("a closed tab")));
+    keep_recovery_error(&mut kept, &failed(0, 3, Some("an operation")));
+    assert_eq!(kept, None);
+    keep_recovery_error(&mut kept, &failed(0, 0, Some("first")));
+    keep_recovery_error(&mut kept, &failed(0, 0, Some("second")));
+    assert_eq!(kept.as_deref(), Some("first\nsecond"));
+}
+
+#[test]
 fn every_provider_event_reaches_the_window_that_owns_its_tab() {
     let path = || FsPath::parse("/tmp").unwrap();
     let (tab, id, gen) = (7, 3, 1);

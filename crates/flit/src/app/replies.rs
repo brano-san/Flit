@@ -42,6 +42,15 @@ fn recipient(event: &ProviderEvent, owner: impl Fn(TabId) -> Option<WindowId>, a
     }
 }
 
+fn keep_recovery_error(kept: &mut Option<String>, event: &ProviderEvent) {
+    let ProviderEvent::OpDone { tab: 0, id: 0, error: Some(error), .. } = event else { return };
+    let error = flit_core::i18n::localize(&error.to_string()).into_owned();
+    *kept = Some(match kept.take() {
+        Some(earlier) => format!("{earlier}\n{error}"),
+        None => error,
+    });
+}
+
 fn deliver_git<'a>(mut apps: impl Iterator<Item = &'a mut App>, event: GitEvent) {
     if let Some(app) = apps.find(|app| owns_tab(app, event.tab())) {
         app.on_git(event);
@@ -97,6 +106,9 @@ impl<P: Platform> Handler<P> {
             _ => {}
         }
         let target = recipient(&ev, |tab| self.window_of_tab(tab), self.active);
+        if target.is_none() {
+            keep_recovery_error(&mut self.load_error, &ev);
+        }
         if let Some(st) = target.and_then(|id| self.windows.get_mut(&id)) {
             st.app.on_provider_event(ev, now);
         }
