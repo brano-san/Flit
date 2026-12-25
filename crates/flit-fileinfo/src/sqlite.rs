@@ -17,6 +17,8 @@ struct Pages<'f> {
     usable: usize,
     count: u32,
     visits: usize,
+    limit: usize,
+    count_limit: usize,
     utf16: Option<bool>,
 }
 
@@ -53,7 +55,7 @@ fn varint(b: &[u8]) -> Option<(u64, usize)> {
 
 impl Pages<'_> {
     fn page(&mut self, n: u32) -> Option<Vec<u8>> {
-        if n == 0 || n > self.count || self.visits >= MAX_PAGE_VISITS {
+        if n == 0 || n > self.count || self.visits >= self.limit {
             return None;
         }
         self.visits += 1;
@@ -95,7 +97,8 @@ impl Pages<'_> {
     }
 
     fn walk(&mut self, n: u32, depth: usize, seen: &mut HashSet<u32>, w: &mut Walk) {
-        if depth > MAX_TREE_DEPTH || !seen.insert(n) || self.walk_page(n, depth, seen, w).is_none() {
+        let counted_enough = w.rows.len() >= w.want && self.visits >= self.count_limit;
+        if counted_enough || depth > MAX_TREE_DEPTH || !seen.insert(n) || self.walk_page(n, depth, seen, w).is_none() {
             w.complete = false;
         }
     }
@@ -426,6 +429,10 @@ fn arranged(columns: &Columns, values: Vec<Option<String>>, rowid: Option<i64>) 
 }
 
 pub(crate) fn read(file: &mut File) -> Option<Database> {
+    read_within(file, MAX_PAGE_VISITS)
+}
+
+fn read_within(file: &mut File, limit: usize) -> Option<Database> {
     let len = file.metadata().ok()?.len();
     let head = crate::read_at(file, 0, 100)?;
     if !head.starts_with(MAGIC) {
@@ -443,10 +450,10 @@ pub(crate) fn read(file: &mut File) -> Option<Database> {
         _ => None,
     };
     let count = u32::try_from(len / page_size as u64).unwrap_or(u32::MAX);
-    let mut pages = Pages { file, page_size, usable, count, visits: 0, utf16 };
+    let mut pages = Pages { file, page_size, usable, count, visits: 0, limit, count_limit: limit, utf16 };
     let schema = pages.tree(1, MAX_SCHEMA_ROWS);
     let mut db = Database { truncated: !schema.complete, ..Database::default() };
-    let mut budget = CELL_BUDGET;
+    let mut tables = Vec::new();
     for (_, payload) in &schema.rows {
         let row = pages.record(payload);
         let field = |i: usize| row.get(i).cloned().flatten().unwrap_or_default();
@@ -458,10 +465,21 @@ pub(crate) fn read(file: &mut File) -> Option<Database> {
         if kind != "table" || root == 0 || name.starts_with("sqlite_") {
             continue;
         }
-        if db.tables.len() >= MAX_TABLES || budget == 0 {
+        if tables.len() >= MAX_TABLES {
             db.truncated = true;
             continue;
         }
+        tables.push((name, root, sql));
+    }
+    let mut budget = CELL_BUDGET;
+    let mut left = tables.len();
+    for (name, root, sql) in tables {
+        if budget == 0 {
+            db.truncated = true;
+            break;
+        }
+        pages.count_limit = pages.visits + (limit - pages.visits) / left;
+        left -= 1;
         let columns = columns(&sql);
         let walk = pages.tree(root, MAX_ROWS);
         let rows: Vec<Vec<String>> = walk.rows.iter().map(|(rowid, payload)| arranged(&columns, pages.record(payload), *rowid)).collect();
