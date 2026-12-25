@@ -27,7 +27,7 @@ pub(crate) struct Source {
     required: bool,
 }
 
-fn collect(items: &[FsPath], prefix: &str, whole_roots: bool, job: &Job) -> Result<Vec<Source>, PlatformError> {
+fn collect(items: &[FsPath], prefix: &str, whole_roots: bool, occupied: &dyn Fn(&str) -> bool, job: &Job) -> Result<Vec<Source>, PlatformError> {
     let key = |name: &str| if cfg!(windows) { fold(name) } else { name.to_owned() };
     let mut taken: HashSet<String> = items.iter().map(|i| key(&flit_core::name::display(i.file_name()))).collect();
     let mut used = HashSet::new();
@@ -37,7 +37,7 @@ fn collect(items: &[FsPath], prefix: &str, whole_roots: bool, job: &Job) -> Resu
         let before = out.len();
         let root = std_path(item);
         if !used.insert(key(&name)) {
-            name = numbered_by(&name, root.is_dir(), |n| taken.contains(&key(n)));
+            name = numbered_by(&name, root.is_dir(), |n| taken.contains(&key(n)) || occupied(n));
             taken.insert(key(&name));
         }
         while let Err((path, error)) = walk(root.clone(), item.clone(), format!("{prefix}{name}"), !whole_roots, &mut Followed::new(&root), job, &mut out) {
@@ -619,7 +619,7 @@ pub fn compress(items: &[FsPath], archive: &FsPath, options: &Compression, job: 
     if items.is_empty() {
         return Ok(Vec::new());
     }
-    let sources = collect(items, "", false, job).map_err(fail)?;
+    let sources = collect(items, "", false, &|_| false, job).map_err(fail)?;
     if sources.is_empty() {
         return Ok(Vec::new());
     }
@@ -711,13 +711,14 @@ pub fn add(items: &[FsPath], archive: &FsPath, inner: &str, job: &Job, env: &Env
         return Err(fail(PlatformError::new(-1, "Items inside archives cannot be added to an archive; extract them first")));
     }
     let prefix = if inner.is_empty() { String::new() } else { format!("{inner}/") };
-    let mut sources = collect(items, &prefix, true, job).map_err(fail)?;
     let key_prefix = fold(&prefix);
     let mut drop_roots: HashSet<String> = HashSet::new();
     let mut rename: HashMap<String, String> = HashMap::new();
     let mut skip: HashSet<String> = HashSet::new();
     let links: Vec<String> = index.links.iter().map(|l| fold(l)).collect();
     let taken = |k: &str| index.items.iter().map(|i| &i.key).chain(&links).any(|key| key == k || (key.starts_with(k) && key.as_bytes().get(k.len()) == Some(&b'/')));
+    let occupied = |name: &str| taken(&format!("{key_prefix}{}", fold(name)));
+    let mut sources = collect(items, &prefix, true, &occupied, job).map_err(fail)?;
     let mut roots: HashSet<String> = sources.iter().map(|s| fold(root_of(s, &prefix))).collect();
     for item in items {
         let Some(name) = sources.iter().find(|s| s.from == *item).map(|s| root_of(s, &prefix).to_owned()) else { continue };
@@ -732,7 +733,7 @@ pub fn add(items: &[FsPath], archive: &FsPath, inner: &str, job: &Job, env: &Env
                 drop_roots.insert(key);
             }
             Some(Resolve::KeepBoth) => {
-                let fresh = numbered_by(&name, from.attrs & flit_core::listing::attr::DIR != 0, |n| roots.contains(&fold(n)) || taken(&format!("{key_prefix}{}", fold(n))));
+                let fresh = numbered_by(&name, from.attrs & flit_core::listing::attr::DIR != 0, |n| roots.contains(&fold(n)) || occupied(n));
                 roots.insert(fold(&fresh));
                 rename.insert(name, fresh);
             }

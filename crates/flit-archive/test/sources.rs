@@ -65,6 +65,35 @@ fn added_items_with_one_name_from_different_folders_are_all_packed() {
     }
 }
 
+#[test]
+fn numbers_given_to_added_items_step_over_the_names_already_in_the_archive() {
+    for (format, ext, _) in PACKED.into_iter().filter(|(.., password)| password.is_none()) {
+        let t = Temp::new("add-numbered");
+        t.write("old/x.txt", b"old");
+        t.write("old/x (2).txt", b"unrelated");
+        t.write("one/x.txt", b"first");
+        t.write("two/x.txt", b"second");
+        for inner in ["", "in"] {
+            let archive = t.fs(&format!("a{inner}.{ext}"));
+            fs::create_dir_all(t.path("in")).unwrap();
+            for name in ["x.txt", "x (2).txt"] {
+                fs::copy(t.path("old").join(name), t.path("in").join(name)).unwrap();
+            }
+            compress(if inner.is_empty() { vec![t.fs("old/x.txt"), t.fs("old/x (2).txt")] } else { vec![t.fs("in")] }, archive.clone(), format, None);
+            let dest = if inner.is_empty() { archive.clone() } else { archive.join(inner.as_bytes()) };
+            let out = run(FileOp::Copy { items: vec![t.fs("one/x.txt"), t.fs("two/x.txt")], dest }, Resolve::Replace);
+            assert!(out.error.is_none(), "{ext}: {:?}", out.error);
+            let met = format!("met{inner}");
+            assert!(extract(&archive, &t.fs(&met), Place::Here).error.is_none());
+            let folder = t.path(&met).join(inner);
+            for (name, content) in [("x.txt", &b"first"[..]), ("x (2).txt", b"unrelated"), ("x (3).txt", b"second")] {
+                assert_eq!(fs::read(folder.join(name)).unwrap(), content, "{ext} {inner}: {name}");
+            }
+            assert_eq!(fs::read_dir(folder).unwrap().count(), 3, "{ext} {inner}");
+        }
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn names_that_differ_only_by_case_are_not_renumbered() {
