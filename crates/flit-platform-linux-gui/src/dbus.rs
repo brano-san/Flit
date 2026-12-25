@@ -340,8 +340,8 @@ impl Message<'_> {
         }
     }
 
-    fn refuse(&self, conn: &Connection<'_>, reason: &CStr) {
-        let raw = unsafe { (self.api.new_error)(self.raw.as_ptr(), c"org.freedesktop.DBus.Error.Failed".as_ptr(), reason.as_ptr()) };
+    fn refuse(&self, conn: &Connection<'_>, error: &CStr, reason: &CStr) {
+        let raw = unsafe { (self.api.new_error)(self.raw.as_ptr(), error.as_ptr(), reason.as_ptr()) };
         if let Some(raw) = NonNull::new(raw) {
             conn.send(&Message { api: self.api, raw });
             conn.flush();
@@ -351,14 +351,6 @@ impl Message<'_> {
     fn reply(&self, conn: &Connection<'_>, xml: Option<&CStr>) {
         if let Some(r) = self.method_return(xml) {
             conn.send(&r);
-            conn.flush();
-        }
-    }
-
-    fn refuse(&self, conn: &Connection<'_>) {
-        let raw = unsafe { (self.api.new_error)(self.raw.as_ptr(), c"org.freedesktop.DBus.Error.UnknownMethod".as_ptr(), c"Unknown file manager request".as_ptr()) };
-        if let Some(raw) = NonNull::new(raw) {
-            conn.send(&Message { api: self.api, raw });
             conn.flush();
         }
     }
@@ -394,14 +386,14 @@ pub fn serve(address: &str, opens: OpenSink, wake: Wake, ready: impl FnOnce(bool
                 if let Some(open) = request(&member, &uris) {
                     crate::window::startup_token(startup_id);
                     if deliver(&opens, Request::Open(open)) == Reply::Exiting {
-                        msg.refuse(&conn, c"Flit is exiting");
+                        msg.refuse(&conn, c"org.freedesktop.DBus.Error.Failed", c"Flit is exiting");
                         continue;
                     }
                     wake();
                 }
                 msg.reply(&conn, None);
             } else {
-                msg.refuse(&conn);
+                msg.refuse(&conn, c"org.freedesktop.DBus.Error.UnknownMethod", c"Unknown file manager request");
             }
         }
         if !conn.wait(-1) {

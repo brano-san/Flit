@@ -537,7 +537,7 @@ fn every_listing_skips_items_flit_is_working_on_and_shows_what_a_crash_left() {
         let mut keep = |_: &ListingBuilder<'_>| true;
         let mut b = ListingBuilder::new(flit_core::sort::CaseMode::Sensitive, &mut keep);
         LinuxFs.read_dir(&fs_path(t.path()), &mut b).unwrap();
-        read_deep(t.path(), &mut b, &HashMap::new(), DEEP_LIMIT, &|| true);
+        read_deep(t.path(), &mut b, &ViewSpec { show_hidden: true, ..ViewSpec::default() }, &HashMap::new(), DEEP_LIMIT, &|| true);
         let l = b.listing;
         let mut found: Vec<_> = (0..l.len() as u32).map(|i| (l.name(i).to_vec(), l.entries[i as usize].attrs & attr::HIDDEN != 0)).filter(|(name, _)| name.windows(6).any(|part| part == b".flit-")).collect();
         found.sort();
