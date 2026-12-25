@@ -1,3 +1,4 @@
+use crate::path_queue::{ActiveOp, PathQueue, PathTurn, QUEUE_POLL};
 use crate::{FileOps, Fs, Job, MountPrompt, PlatformError, Provider, Shell, Wake, Watcher};
 use crate::scheduler::{LaneKey, Priority, Progress, Scheduler};
 use crossbeam_channel::{bounded, unbounded, Sender};
@@ -20,7 +21,6 @@ use std::time::{Duration, Instant};
 
 pub(crate) const PARTIAL_EVERY: Duration = Duration::from_millis(16);
 pub(crate) const PARTIAL_COST_FACTOR: u32 = 4;
-const QUEUE_POLL: Duration = Duration::from_millis(50);
 
 type PickerMime = fn(&FsPath) -> Option<Arc<[String]>>;
 
@@ -164,10 +164,6 @@ fn transfer_volume(fs: &dyn Fs, op: &FileOp) -> Option<Vec<u8>> {
 fn quick(op: &FileOp) -> bool {
     matches!(op, FileOp::Rename { .. } | FileOp::NewFolder { .. } | FileOp::NewFile { .. } | FileOp::NewStream { .. } | FileOp::Link { .. } | FileOp::Restore(_) | FileOp::FolderIcon { .. })
 }
-
-#[path = "path_queue.rs"]
-mod path_queue;
-use path_queue::{ActiveOp, PathQueue, PathTurn};
 
 enum WatchCmd {
     Bin,
