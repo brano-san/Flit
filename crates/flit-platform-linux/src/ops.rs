@@ -15,7 +15,7 @@ use rustix::process::{self, Gid, Uid};
 use std::cell::{OnceCell, RefCell};
 use std::ffi::{CStr, CString};
 use std::io::{self, Write};
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, IntoRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::rc::Rc;
@@ -150,6 +150,17 @@ fn errno(code: i32) -> io::Error {
 
 fn unlink_at(dir: BorrowedFd<'_>, name: &CStr, folder: bool) -> io::Result<()> {
     Ok(fs::unlinkat(dir, name, if folder { AtFlags::REMOVEDIR } else { AtFlags::empty() })?)
+}
+
+fn close(file: OwnedFd) -> io::Result<()> {
+    #[cfg(test)]
+    if tests::REFUSED.get() == tests::Refused::Close {
+        return Err(Errno::DQUOT.into());
+    }
+    if unsafe { libc::close(file.into_raw_fd()) } == 0 {
+        return Ok(());
+    }
+    Err(io::Error::last_os_error())
 }
 
 fn no_exclusive_rename() -> io::Error {
@@ -970,10 +981,10 @@ impl<'a> Engine<'a> {
                 }
                 Ok(dev.filter(|_| writeback == writeback::CopyMode::Deferred))
             })();
-            if r.is_ok() {
+            let r = r.and_then(|deferred| {
                 keep_meta(src.as_fd(), dst.as_fd(), node, mode);
-            }
-            drop(dst);
+                close(dst).map(|()| deferred)
+            });
             if r.is_err() {
                 let _ = unlink_at(ddir, dname, false);
             }
@@ -1403,7 +1414,7 @@ impl<'a> Engine<'a> {
                 (_, Some(mut src)) => io::copy(&mut src, &mut &file).map(drop),
                 _ => Ok(()),
             };
-            match written {
+            match written.and_then(|()| close(file.into())) {
                 Ok(()) => self.done.push((to.clone(), to)),
                 Err(e) => self.fail(&to, &e),
             }

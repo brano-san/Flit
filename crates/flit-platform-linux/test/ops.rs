@@ -18,6 +18,7 @@ pub(super) enum Refused {
     Probe,
     ProbeAndSource,
     ProbeAndIdentity,
+    Close,
 }
 
 impl Refused {
@@ -1189,6 +1190,10 @@ fn snapshot(dir: &Path) -> std::collections::BTreeMap<PathBuf, Option<Vec<u8>>> 
     found
 }
 
+fn snapshot_of(file: &Path, text: &str) -> std::collections::BTreeMap<PathBuf, Option<Vec<u8>>> {
+    [(file.to_path_buf(), Some(text.as_bytes().to_vec()))].into()
+}
+
 fn transfer(engine: &mut Engine<'_>, from: &Path, to: &Path, mode: Mode) -> Res {
     let (src, dest) = (fp(from), Parent::new(open_dir(to.parent().unwrap()).unwrap()));
     let source = top(&src).unwrap();
@@ -1252,10 +1257,6 @@ fn a_folder_merged_onto_itself_through_another_name_keeps_files_and_empty_folder
     }
 }
 
-#[test]
-fn moving_through_a_second_mount_of_the_same_folder_keeps_everything() {
-    const CHILD: &str = "FLIT_TEST_SECOND_MOUNT";
-    if let Some(dir) = std::env::var_os(CHILD) {
 fn mount(args: &[&OsStr]) -> bool {
     std::process::Command::new("mount").args(args).status().is_ok_and(|status| status.success())
 }
@@ -1329,6 +1330,10 @@ fn delete_never_enters_a_mount_and_takes_a_tree_of_several_devices() {
     run_with_private_mounts("delete_never_enters_a_mount_and_takes_a_tree_of_several_devices", CHILD, t.path());
 }
 
+#[test]
+fn moving_through_a_second_mount_of_the_same_folder_keeps_everything() {
+    const CHILD: &str = "FLIT_TEST_SECOND_MOUNT";
+    if let Some(dir) = std::env::var_os(CHILD) {
         let dir = PathBuf::from(dir);
         let (folder, bound, layered) = (dir.join("folder"), dir.join("bound"), dir.join("layered"));
         assert!(mount(&["--bind".as_ref(), folder.as_ref(), bound.as_ref()]));
@@ -1470,6 +1475,42 @@ fn a_full_disk_ends_the_operation_instead_of_failing_file_by_file() {
     assert!(matches!(transfer(&mut engine, &item, &t.path().join("copy"), Mode::Copy), Res::Nothing));
     assert!(!t.path().join("copy").exists());
     assert_eq!(engine.failed, 1);
+}
+
+#[test]
+fn a_write_error_reported_on_close_keeps_the_source_and_the_old_target() {
+    for mode in [Mode::Copy, Mode::Across] {
+        for (replace, recycling) in [(false, false), (true, false), (true, true)] {
+            let t = Temp::new("ops-close");
+            let trash = recycling.then(|| trash_in(&t));
+            let (source, into) = (t.path().join("source"), t.path().join("into"));
+            write(&source.join("held"), "incoming");
+            std::fs::create_dir(&into).unwrap();
+            if replace {
+                write(&into.join("held"), "old");
+            }
+            let job = quiet(Resolve::Replace);
+            let mut engine = Engine { trash: trash.as_ref(), ..Engine::new(&job) };
+            REFUSED.set(Refused::Close);
+            let result = transfer(&mut engine, &source.join("held"), &into.join("held"), mode);
+            REFUSED.set(Refused::Nothing);
+            assert!(matches!(result, Res::Nothing), "{mode:?}");
+            assert!(engine.error().is_some() && engine.fatal);
+            assert_eq!(read(&source.join("held")), "incoming");
+            assert_eq!(snapshot(&into), if replace { snapshot_of(&into.join("held"), "old") } else { Default::default() });
+            assert!(job.take_replaced().is_empty());
+            assert_eq!(pending_records_about(t.path()), 0);
+        }
+    }
+}
+
+#[test]
+fn a_new_file_whose_data_fails_on_close_is_not_reported_as_created() {
+    let t = Temp::new("ops-close-new");
+    REFUSED.set(Refused::Close);
+    let out = run(&FileOp::NewFile { dir: fp(t.path()), name: b"n".to_vec(), template: Template::Data(b"text".to_vec()) }, &quiet(Resolve::Skip), None);
+    REFUSED.set(Refused::Nothing);
+    assert!(out.items.is_empty() && out.error.is_some());
 }
 
 #[test]
