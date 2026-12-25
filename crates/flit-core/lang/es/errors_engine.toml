@@ -46,3 +46,4 @@ admin_tool = "{tool} no es un programa del sistema que pertenezca a root, así q
 admin_not_started = "El agente de administrador no pudo iniciarse: {why}"
 admin_unavailable = "Este comando no está disponible en una pestaña de administrador"
 same_item = "{path}: el origen y el destino son el mismo elemento"
+several_folders = "El shell de Windows solo ejecuta comandos en elementos de una misma carpeta"

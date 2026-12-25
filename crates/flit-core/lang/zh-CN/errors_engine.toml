@@ -46,3 +46,4 @@ admin_tool = "{tool} 不是归 root 所有的系统程序，Flit 不会以管理
 admin_not_started = "管理员代理无法启动：{why}"
 admin_unavailable = "此命令在管理员标签页中不可用"
 same_item = "{path}：源和目标是同一个项目"
+several_folders = "Windows 外壳只能对同一文件夹中的项目执行命令"
