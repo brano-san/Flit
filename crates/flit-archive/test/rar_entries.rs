@@ -5,6 +5,7 @@ const UNIX: u8 = 3;
 const SPLIT_BEFORE: u16 = 0x01;
 const SPLIT_AFTER: u16 = 0x02;
 const ENCRYPTED_WITH_SALT: u16 = 0x404;
+const SOLID: u16 = 0x08;
 const VOLUME: u16 = 0x11;
 const FIRST_VOLUME: u16 = 0x111;
 
@@ -54,20 +55,28 @@ fn raw_rar5(files: &[(&str, &[u8])], redirects: &[Redirect<'_>], last: &[(&str, 
     out
 }
 
-fn split_set(t: &Temp) {
+fn volume_folder(t: &Temp) -> FsPath {
+    let levels = if cfg!(windows) { 11 } else { 1 };
+    let folder = (0..levels).fold(t.fs(""), |folder, _| folder.join("volumes".repeat(28).as_bytes()));
+    fs::create_dir_all(std_path(&folder)).unwrap();
+    folder
+}
+
+fn split_set(folder: &FsPath) {
     let whole = b"the first file spans both volumes";
     let (head, tail) = whole.split_at(15);
     let first = Packed { flags: SPLIT_AFTER, size: whole.len() as u32, ..packed("a.txt", head) };
     let rest = Packed { flags: SPLIT_BEFORE, size: whole.len() as u32, crc: crc32fast::hash(whole), ..packed("a.txt", tail) };
-    t.write("x.part1.rar", &volume(FIRST_VOLUME, &[first], true));
-    t.write("x.part2.rar", &volume(VOLUME, &[rest, packed("b.txt", b"second"), packed("c.txt", b"third!")], false));
+    fs::write(std_path(&folder.join(b"x.part1.rar")), volume(FIRST_VOLUME, &[first], true)).unwrap();
+    fs::write(std_path(&folder.join(b"x.part2.rar")), volume(VOLUME, &[rest, packed("b.txt", b"second"), packed("c.txt", b"third!")], false)).unwrap();
 }
 
 #[test]
 fn files_after_a_split_file_keep_their_own_content_when_volumes_are_skipped() {
     let t = Temp::new("volumes");
-    split_set(&t);
-    let archive = t.fs("x.part1.rar");
+    let folder = volume_folder(&t);
+    split_set(&folder);
+    let archive = folder.join(b"x.part1.rar");
     assert_eq!(names(&archive).unwrap().into_iter().map(|(n, ..)| n).collect::<Vec<_>>(), ["a.txt", "b.txt", "c.txt"]);
     for (name, content) in [("a.txt", &b"the first file spans both volumes"[..]), ("b.txt", b"second"), ("c.txt", b"third!")] {
         let out = run(FileOp::Copy { items: vec![archive.join(name.as_bytes())], dest: t.fs(&format!("only-{name}")) }, Resolve::Replace);
@@ -78,10 +87,23 @@ fn files_after_a_split_file_keep_their_own_content_when_volumes_are_skipped() {
     let out = run(FileOp::Archive(ArchiveOp::Extract { archives: vec![archive], dest: Some(t.fs("kept")), place: Place::Here }), Resolve::Skip);
     assert!(out.error.is_some_and(|e| e.message.contains("a.txt")));
     assert_eq!((t.read("kept/a.txt"), t.read("kept/b.txt"), t.read("kept/c.txt")), (b"mine".to_vec(), b"second".to_vec(), b"third!".to_vec()));
-    let out = extract(&t.fs("x.part2.rar"), &t.fs("second"), Place::Here);
+    let out = extract(&folder.join(b"x.part2.rar"), &t.fs("second"), Place::Here);
     assert!(out.error.is_none(), "{:?}", out.error);
     assert!(!t.path("second/a.txt").exists());
     assert_eq!((t.read("second/b.txt"), t.read("second/c.txt")), (b"second".to_vec(), b"third!".to_vec()));
+}
+
+#[cfg(unix)]
+#[test]
+fn unrar_gets_a_path_as_long_as_the_volume_name_it_reads() {
+    let t = Temp::new("rar-path");
+    t.write("x.rar", b"x");
+    let path = index::rar_path(&t.path("x.rar"));
+    assert!(path.as_os_str().len() > 2048);
+    assert_eq!(fs::read(&path).unwrap(), b"x");
+    for kept in [PathBuf::from("x.rar"), PathBuf::from(format!("/{}x.rar", "long/".repeat(600)))] {
+        assert_eq!(index::rar_path(&kept).as_os_str(), kept.as_os_str());
+    }
 }
 
 #[test]
@@ -96,6 +118,38 @@ fn a_wrong_password_for_an_old_rar_is_not_reported_as_damage() {
     archive::set_password(&archive, None);
     assert_eq!((error.kind, error.code), (PlatformErrorKind::WrongPassword, PASSWORD_CODE));
     assert!(!t.path("wrong/secret.txt").exists());
+}
+
+#[test]
+fn a_wrong_password_is_recognised_when_a_solid_rar_unpacks_the_files_before_the_chosen_one() {
+    let t = Temp::new("rar-solid");
+    let secret = |name| Packed { flags: ENCRYPTED_WITH_SALT, size: 10, crc: 1, salt: b"saltsalt", ..packed(name, &[7; 16]) };
+    let damaged = Packed { crc: 1, ..packed("first.txt", b"damaged") };
+    t.write("secret.rar", &volume(SOLID, &[secret("first.txt"), secret("second.txt")], false));
+    t.write("damaged.rar", &volume(SOLID, &[damaged, secret("second.txt")], false));
+    let copy = |name: &str| {
+        let archive = t.fs(name);
+        archive::set_password(&archive, Some(Secret("wrong".into())));
+        let out = run(FileOp::Copy { items: vec![archive.join(b"second.txt")], dest: t.fs("out") }, Resolve::Replace);
+        archive::set_password(&archive, None);
+        assert!(!t.path("out/second.txt").exists());
+        out.error.unwrap().kind
+    };
+    assert_eq!(copy("secret.rar"), PlatformErrorKind::WrongPassword);
+    assert_ne!(copy("damaged.rar"), PlatformErrorKind::WrongPassword);
+}
+
+#[test]
+fn windows_attributes_are_not_taken_for_unix_links() {
+    const INTEGRITY_NOT_INDEXED_ARCHIVE: u32 = 0xA020;
+    const INTEGRITY_REPARSE_ARCHIVE: u32 = 0x8420;
+    let t = Temp::new("rar-windows-attributes");
+    let entries = [Packed { attr: INTEGRITY_NOT_INDEXED_ARCHIVE, ..packed("file.txt", b"content") }, Packed { attr: INTEGRITY_REPARSE_ARCHIVE, ..packed("link", b"") }, unix("group.txt", b"group", 0o102755)];
+    t.write("old.rar", &volume(0, &entries, false));
+    let index = index::open(&t.fs("old.rar"), 0).unwrap();
+    assert_eq!((index.items.iter().map(|i| i.path.as_str()).collect::<Vec<_>>(), &index.links), (vec!["file.txt", "group.txt"], &vec!["link".to_owned()]));
+    assert!(extract(&t.fs("old.rar"), &t.fs("out"), Place::Here).error.is_some_and(|e| e.message.contains("link")));
+    assert_eq!(t.read("out/file.txt"), b"content");
 }
 
 #[test]

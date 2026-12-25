@@ -7,7 +7,7 @@ use flit_platform::PlatformError;
 use std::collections::hash_map::{Entry, HashMap};
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::SystemTime;
 
@@ -402,7 +402,25 @@ pub fn fuzz_archive_headers(bytes: &[u8]) -> Result<(Format, Vec<Vec<u8>>), Plat
     Ok((format, names))
 }
 
+#[cfg(unix)]
+pub(crate) fn rar_path(path: &Path) -> PathBuf {
+    const CHARS_READ_FROM_A_VOLUME_NAME: usize = 2048;
+    let (Some(dir), Some(name)) = (path.parent().filter(|dir| dir.is_absolute()), path.file_name()) else { return path.to_owned() };
+    let padded = [dir.as_os_str(), "/".repeat(CHARS_READ_FROM_A_VOLUME_NAME).as_ref(), name].into_iter().collect::<std::ffi::OsString>();
+    if padded.len() < libc::PATH_MAX as usize {
+        padded.into()
+    } else {
+        path.to_owned()
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn rar_path(path: &Path) -> PathBuf {
+    path.to_owned()
+}
+
 pub(crate) fn rar_index(path: &Path, password: Option<&Secret>, offset_min: i32) -> Result<Vec<Raw>, PlatformError> {
+    let path = &rar_path(path);
     let list = match password {
         Some(p) => unrar_ng::Archive::with_password(path, p.0.as_bytes()).open_for_listing(),
         None => unrar_ng::Archive::new(path).open_for_listing(),
@@ -419,9 +437,10 @@ pub(crate) fn rar_index(path: &Path, password: Option<&Secret>, offset_min: i32)
 }
 
 fn rar_link(attributes: u32) -> bool {
+    let readable = attributes & 0o400 != 0;
     match attributes & 0o170_000 {
-        0o120_000 => true,
-        0o040_000 | 0o100_000 => false,
+        0o120_000 if readable => true,
+        0o040_000 | 0o100_000 if readable => false,
         _ => attributes & 0x400 != 0,
     }
 }

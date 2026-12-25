@@ -462,11 +462,19 @@ fn stored_by_reference(entry: &unrar_ng::FileHeader) -> bool {
 type RarEntry = unrar_ng::OpenArchive<unrar_ng::Process, unrar_ng::CursorBeforeFile>;
 type RarCursor = unrar_ng::OpenArchive<unrar_ng::Process, unrar_ng::CursorBeforeHeader>;
 
+fn rar_data_error(e: unrar_ng::error::UnrarError, encrypted: bool, had_password: bool) -> PlatformError {
+    if encrypted && had_password && e.code == unrar_ng::error::Code::BadData {
+        password_error(true)
+    } else {
+        rar_error(e, had_password)
+    }
+}
+
 fn rar_file(entry: RarEntry, item: &Item, rel: &str, dest: Destination, out: &mut Out<'_>, had_password: bool) -> Result<RarCursor, PlatformError> {
     let part = Out::part(&dest.path);
     File::create_new(&part).map_err(io_error)?;
-    let guessed = had_password && entry.entry().is_encrypted();
-    let extracted = entry.extract_to(&part).map_err(|e| if guessed && e.code == unrar_ng::error::Code::BadData { password_error(true) } else { rar_error(e, had_password) });
+    let encrypted = entry.entry().is_encrypted();
+    let extracted = entry.extract_to(&part).map_err(|e| rar_data_error(e, encrypted, had_password));
     let checked = extracted.and_then(|next| Ok((next, crate::security::own_file(&part).map_err(io_error)?)));
     let Ok((next, true)) = checked else {
         let _ = fs::remove_file(&part).or_else(|_| fs::remove_dir(&part));
@@ -484,9 +492,12 @@ fn rar_file(entry: RarEntry, item: &Item, rel: &str, dest: Destination, out: &mu
 }
 
 fn rar(plan: &Plan<'_>, out: &mut Out<'_>, by_ordinal: &HashMap<usize, (usize, &str)>, last: usize, password: Option<&Secret>) -> Result<(), PlatformError> {
-    let path = std_path(plan.archive);
+    let path = index::rar_path(&std_path(plan.archive));
     let had = password.is_some();
-    let skip = |entry: RarEntry| entry.skip().map_err(|e| rar_error(e, had));
+    let skip = |entry: RarEntry| {
+        let encrypted = entry.entry().is_encrypted();
+        entry.skip().map_err(|e| rar_data_error(e, encrypted, had))
+    };
     let mut cursor = match password {
         Some(p) => unrar_ng::Archive::with_password(&path, p.0.as_bytes()).open_for_processing(),
         None => unrar_ng::Archive::new(&path).open_for_processing(),
