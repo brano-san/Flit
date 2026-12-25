@@ -27,11 +27,18 @@ pub(crate) struct Source {
 }
 
 fn collect(items: &[FsPath], prefix: &str, whole_roots: bool, job: &Job) -> Result<Vec<Source>, PlatformError> {
+    let key = |name: &str| if cfg!(windows) { fold(name) } else { name.to_owned() };
+    let mut taken: HashSet<String> = items.iter().map(|i| key(&flit_core::name::display(i.file_name()))).collect();
+    let mut used = HashSet::new();
     let mut out = Vec::new();
     for item in items {
-        let name = flit_core::name::display(item.file_name()).into_owned();
+        let mut name = flit_core::name::display(item.file_name()).into_owned();
         let before = out.len();
         let root = std_path(item);
+        if !used.insert(key(&name)) {
+            name = numbered_by(&name, root.is_dir(), |n| taken.contains(&key(n)));
+            taken.insert(key(&name));
+        }
         while let Err((path, error)) = walk(root.clone(), item.clone(), format!("{prefix}{name}"), !whole_roots, &mut Followed::new(&root), job, &mut out) {
             if !whole_roots {
                 return Err(error);
@@ -660,6 +667,11 @@ pub fn compress(items: &[FsPath], archive: &FsPath, options: &Compression, job: 
     }
 }
 
+fn root_of<'a>(source: &'a Source, prefix: &str) -> &'a str {
+    let rest = &source.name[prefix.len()..];
+    rest.split('/').next().unwrap_or(rest)
+}
+
 pub fn add(items: &[FsPath], archive: &FsPath, inner: &str, job: &Job, env: &Env<'_>) -> Outcome {
     let fail = |e| (Vec::new(), e);
     let path = std_path(archive);
@@ -694,10 +706,11 @@ pub fn add(items: &[FsPath], archive: &FsPath, inner: &str, job: &Job, env: &Env
     let mut skip: HashSet<String> = HashSet::new();
     let links: Vec<String> = index.links.iter().map(|l| fold(l)).collect();
     let taken = |k: &str| index.items.iter().map(|i| &i.key).chain(&links).any(|key| key == k || (key.starts_with(k) && key.as_bytes().get(k.len()) == Some(&b'/')));
+    let mut roots: HashSet<String> = sources.iter().map(|s| fold(root_of(s, &prefix))).collect();
     for item in items {
-        let name = flit_core::name::display(item.file_name()).into_owned();
+        let Some(name) = sources.iter().find(|s| s.from == *item).map(|s| root_of(s, &prefix).to_owned()) else { continue };
         let key = format!("{key_prefix}{}", fold(&name));
-        if !sources.iter().any(|s| s.from == *item) || !taken(&key) {
+        if !taken(&key) {
             continue;
         }
         let existing = Meta { attrs: 0, ..Meta::default() };
@@ -707,7 +720,8 @@ pub fn add(items: &[FsPath], archive: &FsPath, inner: &str, job: &Job, env: &Env
                 drop_roots.insert(key);
             }
             Some(Resolve::KeepBoth) => {
-                let fresh = numbered_by(&name, from.attrs & flit_core::listing::attr::DIR != 0, |n| taken(&format!("{key_prefix}{}", fold(n))));
+                let fresh = numbered_by(&name, from.attrs & flit_core::listing::attr::DIR != 0, |n| roots.contains(&fold(n)) || taken(&format!("{key_prefix}{}", fold(n))));
+                roots.insert(fold(&fresh));
                 rename.insert(name, fresh);
             }
             Some(Resolve::Skip | Resolve::SkipSame | Resolve::ReplaceOlder) => {
@@ -716,14 +730,14 @@ pub fn add(items: &[FsPath], archive: &FsPath, inner: &str, job: &Job, env: &Env
             None => return Err(fail(cancelled())),
         }
     }
-    sources.retain(|s| !skip.contains(s.name[prefix.len()..].split('/').next().unwrap_or("")));
+    sources.retain(|s| !skip.contains(root_of(s, &prefix)));
     for s in &mut sources {
-        let rest = &s.name[prefix.len()..];
-        let root = rest.split('/').next().unwrap_or(rest);
-        s.required = drop_roots.contains(&format!("{key_prefix}{}", fold(root)));
+        let root = root_of(s, &prefix);
+        let required = drop_roots.contains(&format!("{key_prefix}{}", fold(root)));
         if let Some(new) = rename.get(root) {
-            s.name = format!("{prefix}{new}{}", &rest[root.len()..]);
+            s.name = format!("{prefix}{new}{}", &s.name[prefix.len() + root.len()..]);
         }
+        s.required = required;
     }
     if sources.is_empty() {
         return Ok(Vec::new());

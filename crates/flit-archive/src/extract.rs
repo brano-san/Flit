@@ -58,7 +58,7 @@ pub fn numbered_by(name: &str, is_dir: bool, taken: impl Fn(&str) -> bool) -> St
 }
 
 pub fn numbered(dir: &Path, name: &str, is_dir: bool) -> String {
-    numbered_by(name, is_dir, |n| dir.join(n).exists())
+    numbered_by(name, is_dir, |n| dir.join(n).symlink_metadata().is_ok())
 }
 
 fn first(rel: &str) -> &str {

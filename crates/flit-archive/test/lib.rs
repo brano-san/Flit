@@ -811,6 +811,9 @@ fn gzip_and_tar_gz_compress_in_parallel_chunks_and_extract_intact() {
 #[path = "add.rs"]
 mod add;
 
+#[path = "sources.rs"]
+mod sources;
+
 fn stamp(path: &Path) {
     fs::File::options().write(true).open(path).unwrap().set_modified(UNIX_EPOCH + std::time::Duration::from_secs(981_173_106)).unwrap();
 }
