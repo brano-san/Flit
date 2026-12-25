@@ -22,7 +22,7 @@ use crate::render::Rect;
 use crate::sort::ViewSpec;
 use crate::text::{Gfx, TextBackend};
 use crate::theme::Theme;
-use crate::undo::{Journal, Origin, Step};
+use crate::undo::{Entry, Journal, Origin, Step};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -601,9 +601,9 @@ impl App {
     }
 
     pub(super) fn expire_undo_bar(&mut self, now: Instant) {
-        let Some((_, since)) = self.tab().undo else { return };
-        let until = since + UNDO_BAR_FOR;
-        if now >= until {
+        let Some(bar) = self.tab().undo else { return };
+        let until = bar.since + UNDO_BAR_FOR;
+        if now >= until || !self.ops.journal.entries(Origin::Undo).iter().any(|entry| entry.id == bar.entry) {
             self.tab_mut().undo = None;
             self.dirty = true;
         } else {
@@ -1343,6 +1343,19 @@ impl App {
         use super::menu::{Cmd, Mark};
         let menu = self.collect(|a, menu| {
             let journal = &a.ops.journal;
+    pub(super) fn undo_shown(&mut self) {
+        if self.ops.journal.running() {
+            return;
+        }
+        let Some(bar) = self.tab_mut().undo.take() else { return };
+        let journal = &self.ops.journal;
+        let blocker = journal.blockers(Origin::Undo, bar.entry).first().and_then(|&id| journal.entries(Origin::Undo).iter().find(|entry| entry.id == id)).map(Entry::label);
+        match blocker {
+            Some(operation) => self.status(crate::tr!(S::UiOpsUndoHistoryBlock, operation = operation)),
+            None => self.undo_history_command(bar.entry, Origin::Undo, false),
+        }
+    }
+
             for (origin, label) in [(Origin::Undo, S::UiOpsUndoHistoryUndo), (Origin::Redo, S::UiOpsUndoHistoryRedo)] {
                 menu.separator();
                 for (entry, blocked) in journal.entries(origin).iter().zip(journal.all_blockers(origin)).rev() {
@@ -1501,14 +1514,6 @@ impl App {
             }
             return;
         };
-        if error.is_none() {
-            if let FileOp::Trash(items) = &report.op {
-                let owner = k.unwrap_or(self.tabs.cur);
-                self.tabs.items[owner].undo = Some((items.len(), now));
-                self.arm_timer(now, now + UNDO_BAR_FOR);
-                self.dirty = true;
-            }
-        }
         let incomplete_removal = p.optimistic_removal && (error.is_some() || report.items.len() != removal_count(&report.op));
         let composite = p.ctl.replay().is_some_and(|plan| plan.steps.len() > 1);
         if incomplete_removal || (composite && any_done) {
@@ -1521,8 +1526,12 @@ impl App {
             }
         }
         self.settle_nested(&p.provider, &report, now);
-        if !matches!(p.then, Then::Clipboard | Then::Drag) {
-            self.ops.journal.record(p.origin, p.provider.clone(), &report);
+        let recorded = if matches!(p.then, Then::Clipboard | Then::Drag) { None } else { self.ops.journal.record(p.origin, p.provider.clone(), &report) };
+        if let (None, FileOp::Trash(items), Some(entry)) = (&error, &report.op, recorded.filter(|_| p.origin != Origin::Undo)) {
+            let owner = k.unwrap_or(self.tabs.cur);
+            self.tabs.items[owner].undo = Some(super::tab::UndoBar { count: items.len(), since: now, entry });
+            self.arm_timer(now, now + UNDO_BAR_FOR);
+            self.dirty = true;
         }
         if p.origin == Origin::Undo {
             if error.is_none() && any_done {

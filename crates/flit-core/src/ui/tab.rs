@@ -42,7 +42,12 @@ pub(super) struct Kept {
     pub properties: bool,
 }
 
-pub(super) type UndoBar = (usize, Instant);
+#[derive(Clone, Copy, Debug)]
+pub(super) struct UndoBar {
+    pub count: usize,
+    pub since: Instant,
+    pub entry: u64,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum LiveOff {

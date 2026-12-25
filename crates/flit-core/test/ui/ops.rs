@@ -2499,7 +2499,7 @@ fn trashing_shows_an_undo_bar_that_untrashes_and_disappears() {
     assert!(app.tab().undo.is_none(), "nothing shows until the trash is done");
     done(&mut app, id, op.clone(), &[(r"C:\x\a.txt", r"C:\$Recycle.Bin\S\$R1"), (r"C:\x\b.txt", r"C:\$Recycle.Bin\S\$R2")]);
     app.frame(&mut Gfx::new(Mono, 1024), t0());
-    assert_eq!(app.tab().undo.map(|(n, _)| n), Some(2));
+    assert_eq!(app.tab().undo.map(|bar| bar.count), Some(2));
     let a11y = app.accessibility();
     assert!(a11y.nodes.iter().any(|node| node.role == crate::a11y::Role::Button && node.name == "Undo"), "accessibility sees the bar");
     let r = app.layout.bar.iter().find(|(b, _)| *b == crate::ui::bottom::BottomHit::Undo).map(|(_, r)| *r).unwrap();
@@ -2515,17 +2515,17 @@ fn trashing_shows_an_undo_bar_that_untrashes_and_disappears() {
     key(&mut app, Key::Delete, NO);
     let [(id, op)] = ops(&mut app).try_into().unwrap();
     done(&mut app, id, op, &[(r"C:\x\a.txt", r"C:\$Recycle.Bin\S\$R3")]);
-    assert_eq!(app.tab().undo.map(|(n, _)| n), Some(1));
+    assert_eq!(app.tab().undo.map(|bar| bar.count), Some(1));
     select(&mut app, &["b.txt"]);
     key(&mut app, Key::Delete, NO);
     assert!(app.tab().undo.is_none(), "a new operation clears the bar");
     let [(id, op)] = ops(&mut app).try_into().unwrap();
     done(&mut app, id, op, &[(r"C:\x\b.txt", r"C:\$Recycle.Bin\S\$R4")]);
     app.frame(&mut Gfx::new(Mono, 1024), t0());
-    assert_eq!(app.tab().undo.map(|(n, _)| n), Some(1));
+    assert_eq!(app.tab().undo.map(|bar| bar.count), Some(1));
     select(&mut app, &["c.txt"]);
     key(&mut app, Key::Delete, SHIFT);
-    assert_eq!(app.tab().undo.map(|(n, _)| n), Some(1), "the delete is still waiting for the confirmation");
+    assert_eq!(app.tab().undo.map(|bar| bar.count), Some(1), "the delete is still waiting for the confirmation");
     key(&mut app, Key::Enter, NO);
     assert!(app.tab().undo.is_none(), "starting the permanent delete clears the bar");
     let [(id, op)] = ops(&mut app).try_into().unwrap();
@@ -2533,11 +2533,80 @@ fn trashing_shows_an_undo_bar_that_untrashes_and_disappears() {
     done(&mut app, id, op, &[(r"C:\x\c.txt", r"C:\x\c.txt")]);
     assert!(app.tab().undo.is_none(), "a permanent delete shows no bar");
 
+    let entry = app.ops.journal.entries(Origin::Undo).last().unwrap().id;
     if let Some(t) = app.tabs.items.get_mut(app.tabs.cur) {
-        t.undo = Some((1, t0() - Duration::from_secs(6)));
+        t.undo = Some(crate::ui::tab::UndoBar { count: 1, since: t0() - Duration::from_secs(6), entry });
     }
     app.frame(&mut Gfx::new(Mono, 1024), t0());
     assert!(app.tab().undo.is_none(), "the bar expires after five seconds");
+}
+
+#[test]
+fn undoing_a_copy_offers_no_undo_bar_and_redoing_a_delete_offers_a_working_one() {
+    let mut app = app_at(r"C:\x");
+    app.start_op(FileOp::Copy { items: vec![p(r"C:\s\y")], dest: p(r"C:\x") }, Origin::Fresh, Then::Select);
+    let [(id, op)] = ops(&mut app).try_into().unwrap();
+    done(&mut app, id, op, &[(r"C:\s\y", r"C:\x\y")]);
+    app.undo();
+    let [(id, op)] = ops(&mut app).try_into().unwrap();
+    assert_eq!(op, FileOp::Trash(vec![p(r"C:\x\y")]));
+    done(&mut app, id, op, &[(r"C:\x\y", r"C:\$Recycle.Bin\S\$R1")]);
+    assert!(app.tab().undo.is_none(), "Undo itself is taken back with Redo");
+
+    app.start_op(FileOp::Trash(vec![p(r"C:\x\a")]), Origin::Fresh, Then::Nothing);
+    let mut trashed = (r"C:\x\a", r"C:\$Recycle.Bin\S\$R2");
+    for next in [Some(App::undo as fn(&mut App)), Some(App::redo), None] {
+        let [(id, op)] = ops(&mut app).try_into().unwrap();
+        done(&mut app, id, op, &[trashed]);
+        trashed = (trashed.1, trashed.0);
+        if let Some(next) = next {
+            next(&mut app);
+        }
+    }
+    assert_eq!(app.tab().undo.map(|bar| bar.count), Some(1));
+    app.bottom_click(crate::ui::bottom::BottomHit::Undo);
+    assert_eq!(op_list(&mut app), [FileOp::Restore(vec![(p(trashed.0), p(trashed.1))])]);
+}
+
+#[test]
+fn the_undo_bar_restores_its_own_items_when_an_earlier_copy_finishes_meanwhile() {
+    let mut app = app_at(r"C:\x");
+    app.start_op(FileOp::Copy { items: vec![p(r"C:\s\big")], dest: p(r"C:\x") }, Origin::Fresh, Then::Select);
+    app.start_op(FileOp::Trash(vec![p(r"C:\x\a")]), Origin::Fresh, Then::Nothing);
+    let [(copy, copying), (trash, trashing)] = ops(&mut app).try_into().unwrap();
+    done(&mut app, trash, trashing, &[(r"C:\x\a", r"C:\$Recycle.Bin\S\$R1")]);
+    done(&mut app, copy, copying, &[(r"C:\s\big", r"C:\x\big")]);
+    draw(&mut app);
+    app.bottom_click(crate::ui::bottom::BottomHit::Undo);
+    assert_eq!(op_list(&mut app), [FileOp::Restore(vec![(p(r"C:\$Recycle.Bin\S\$R1"), p(r"C:\x\a"))])]);
+}
+
+#[test]
+fn the_undo_bar_explains_a_newer_operation_in_the_way_and_leaves_with_its_entry() {
+    let mut app = app_at(r"C:\x");
+    app.start_op(FileOp::NewFolder { dir: p(r"C:\x"), name: b"a".to_vec() }, Origin::Fresh, Then::Nothing);
+    app.start_op(FileOp::Trash(vec![p(r"C:\x\a")]), Origin::Fresh, Then::Nothing);
+    let [(folder, making), (trash, trashing)] = ops(&mut app).try_into().unwrap();
+    let trashed = [(r"C:\x\a", r"C:\$Recycle.Bin\S\$R1")];
+    done(&mut app, trash, trashing, &trashed);
+    let bar = app.tab().undo;
+    done(&mut app, folder, making, &[(r"C:\x\a", r"C:\x\a")]);
+    app.bottom_click(crate::ui::bottom::BottomHit::Undo);
+    assert!(op_list(&mut app).is_empty());
+    assert!(app.tab().status_text().is_some_and(|text| text.starts_with("Depends on")), "{:?}", app.tab().status_text());
+
+    app.tab_mut().undo = bar;
+    draw(&mut app);
+    assert!(app.tab().undo.is_some());
+    app.undo();
+    let [(id, op)] = ops(&mut app).try_into().unwrap();
+    done(&mut app, id, op, &[(r"C:\x\a", r"C:\$Recycle.Bin\S\$R2")]);
+    app.undo();
+    let [(id, op)] = ops(&mut app).try_into().unwrap();
+    done(&mut app, id, op, &[(r"C:\$Recycle.Bin\S\$R1", r"C:\x\a")]);
+    app.tab_mut().undo = bar;
+    draw(&mut app);
+    assert!(app.tab().undo.is_none(), "an entry undone elsewhere takes its bar along");
 }
 
 #[test]
@@ -2548,7 +2617,7 @@ fn the_undo_bar_belongs_to_its_tab_and_yields_to_status_errors() {
     key(&mut app, Key::Delete, NO);
     let [(id, op)] = ops(&mut app).try_into().unwrap();
     done(&mut app, id, op, &[(r"C:\x\a.txt", r"C:\$Recycle.Bin\S\$R1")]);
-    assert_eq!(app.tab().undo.map(|(n, _)| n), Some(1));
+    assert_eq!(app.tab().undo.map(|bar| bar.count), Some(1));
     app.status_error("the folder went away");
     assert_eq!(app.tab().status_text(), Some("the folder went away"), "the error stays visible while the bar waits");
     key(&mut app, Key::Char('T'), CTRL);
@@ -2557,7 +2626,7 @@ fn the_undo_bar_belongs_to_its_tab_and_yields_to_status_errors() {
     let a11y = app.accessibility();
     assert!(!a11y.nodes.iter().any(|node| node.name == "Undo"), "the bar does not follow into another tab");
     key(&mut app, Key::Tab, CTRL);
-    assert_eq!(app.tab().undo.map(|(n, _)| n), Some(1), "the bar waits in its own tab");
+    assert_eq!(app.tab().undo.map(|bar| bar.count), Some(1), "the bar waits in its own tab");
 }
 
 #[test]
@@ -3145,6 +3214,61 @@ fn a_finished_rename_leaves_the_editor_of_the_next_item_alone() {
     assert_eq!(selected(&app), ["b.txt"]);
 }
 
+fn deliver_part(app: &mut App, names: &[&str], done: bool) {
+    let t = app.tab();
+    let mut listing = Listing::default();
+    let mut keys = SortKeys::new(CaseMode::Insensitive);
+    for name in names {
+        let i = listing.push(name.as_bytes(), Meta { size: 1, ..Default::default() });
+        keys.push(listing.name(i));
+    }
+    let mut order = Vec::new();
+    sort::sort(&listing, &keys, ViewSpec::default(), &mut order);
+    let snap = DirSnapshot { gen: t.gen, path: t.location().path().clone(), listing, keys, order, view: ViewSpec::default(), done, error: None, elapsed: Duration::ZERO };
+    t.slot.publish(Arc::new(snap));
+    app.poll();
+}
+
+fn tab_rename_on_a_share() -> App {
+    let mut app = app_at(r"\\server\share");
+    deliver(&mut app, &TRIO);
+    select(&mut app, &["a.txt"]);
+    key(&mut app, Key::F(2), NO);
+    typed(&mut app, "q");
+    key(&mut app, Key::Tab, NO);
+    let (id, op) = ops(&mut app).remove(0);
+    typed(&mut app, "typed");
+    let gen = app.tab().gen;
+    done(&mut app, id, op, &[(r"\\server\share\a.txt", r"\\server\share\q.txt")]);
+    assert_ne!(app.tab().gen, gen, "an unwatched folder is read again");
+    app
+}
+
+#[test]
+fn a_reload_keeps_the_open_editor_on_its_file() {
+    let mut app = tab_rename_on_a_share();
+    draw(&mut app);
+    deliver_part(&mut app, &["q.txt"], false);
+    draw(&mut app);
+    assert_eq!(app.rename_text(), Some("typed.txt"), "the rest of the folder is still on its way");
+    key(&mut app, Key::Enter, NO);
+    assert!(app.is_renaming() && ops(&mut app).is_empty());
+    deliver_part(&mut app, &["q.txt", "c.txt", "b.txt"], true);
+    key(&mut app, Key::Enter, NO);
+    let [(_, op)] = ops(&mut app).try_into().unwrap();
+    assert_eq!(op, FileOp::Rename { item: p(r"\\server\share\b.txt"), name: b"typed.txt".to_vec() });
+    assert!(!app.is_renaming());
+}
+
+#[test]
+fn a_reload_without_the_edited_file_closes_its_editor() {
+    let mut app = tab_rename_on_a_share();
+    deliver_part(&mut app, &["q.txt", "c.txt"], true);
+    draw(&mut app);
+    assert!(!app.is_renaming());
+    assert!(ops(&mut app).is_empty());
+}
+
 #[test]
 fn a_folder_created_while_another_item_is_renamed_does_not_replace_the_typed_text() {
     let mut app = app_at(r"C:\x");
@@ -3230,61 +3354,6 @@ fn a_finished_operation_forgets_folder_sizes_on_the_way_to_every_changed_path_in
             }
         }
         assert_eq!(known(&app), [all.clone(), all.clone(), all.clone()]);
-fn deliver_part(app: &mut App, names: &[&str], done: bool) {
-    let t = app.tab();
-    let mut listing = Listing::default();
-    let mut keys = SortKeys::new(CaseMode::Insensitive);
-    for name in names {
-        let i = listing.push(name.as_bytes(), Meta { size: 1, ..Default::default() });
-        keys.push(listing.name(i));
-    }
-    let mut order = Vec::new();
-    sort::sort(&listing, &keys, ViewSpec::default(), &mut order);
-    let snap = DirSnapshot { gen: t.gen, path: t.location().path().clone(), listing, keys, order, view: ViewSpec::default(), done, error: None, elapsed: Duration::ZERO };
-    t.slot.publish(Arc::new(snap));
-    app.poll();
-}
-
-fn tab_rename_on_a_share() -> App {
-    let mut app = app_at(r"\\server\share");
-    deliver(&mut app, &TRIO);
-    select(&mut app, &["a.txt"]);
-    key(&mut app, Key::F(2), NO);
-    typed(&mut app, "q");
-    key(&mut app, Key::Tab, NO);
-    let (id, op) = ops(&mut app).remove(0);
-    typed(&mut app, "typed");
-    let gen = app.tab().gen;
-    done(&mut app, id, op, &[(r"\\server\share\a.txt", r"\\server\share\q.txt")]);
-    assert_ne!(app.tab().gen, gen, "an unwatched folder is read again");
-    app
-}
-
-#[test]
-fn a_reload_keeps_the_open_editor_on_its_file() {
-    let mut app = tab_rename_on_a_share();
-    draw(&mut app);
-    deliver_part(&mut app, &["q.txt"], false);
-    draw(&mut app);
-    assert_eq!(app.rename_text(), Some("typed.txt"), "the rest of the folder is still on its way");
-    key(&mut app, Key::Enter, NO);
-    assert!(app.is_renaming() && ops(&mut app).is_empty());
-    deliver_part(&mut app, &["q.txt", "c.txt", "b.txt"], true);
-    key(&mut app, Key::Enter, NO);
-    let [(_, op)] = ops(&mut app).try_into().unwrap();
-    assert_eq!(op, FileOp::Rename { item: p(r"\\server\share\b.txt"), name: b"typed.txt".to_vec() });
-    assert!(!app.is_renaming());
-}
-
-#[test]
-fn a_reload_without_the_edited_file_closes_its_editor() {
-    let mut app = tab_rename_on_a_share();
-    deliver_part(&mut app, &["q.txt", "c.txt"], true);
-    draw(&mut app);
-    assert!(!app.is_renaming());
-    assert!(ops(&mut app).is_empty());
-}
-
         app.select_tab(0);
         let tab = app.tab().id;
         app.start_op_with_ctl(ProviderId::Local, tab, source(copy), Origin::Fresh, Then::Nothing, OpCtl::default());
