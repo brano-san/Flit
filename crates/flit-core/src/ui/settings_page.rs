@@ -323,6 +323,7 @@ pub(super) enum SettingPick {
     Capture { action: usize, old: Option<Chord>, chord: Option<Chord> },
     Color(usize),
     Font(usize),
+    DeleteSubmenu(usize),
 }
 
 impl SettingPick {
@@ -338,6 +339,7 @@ impl SettingPick {
             SettingPick::Capture { .. } => S::SettingsPagePickCapture.t(),
             SettingPick::Color(_) => S::SettingsPagePickColor.t(),
             SettingPick::Font(_) => S::SettingsPagePickFont.t(),
+            SettingPick::DeleteSubmenu(_) => S::UserMenuDeletePrompt.t(),
         }
     }
 
@@ -347,14 +349,14 @@ impl SettingPick {
             SettingPick::AddPath(_) => S::SettingsPageHintAddPath.t(),
             SettingPick::Export => S::SettingsPageHintExport.t(),
             SettingPick::Import => S::SettingsPageHintImport.t(),
-            SettingPick::Reset | SettingPick::ResetKeys | SettingPick::RegisterArchive | SettingPick::Capture { .. } => "",
+            SettingPick::Reset | SettingPick::ResetKeys | SettingPick::RegisterArchive | SettingPick::Capture { .. } | SettingPick::DeleteSubmenu(_) => "",
             SettingPick::Color(_) => S::SettingsPageHintColor.t(),
             SettingPick::Font(_) => S::SettingsPageHintFont.t(),
         }
     }
 
     pub(super) fn is_input(&self) -> bool {
-        !matches!(self, SettingPick::Reset | SettingPick::ResetKeys | SettingPick::RegisterArchive | SettingPick::Capture { .. } | SettingPick::Font(_))
+        !matches!(self, SettingPick::Reset | SettingPick::ResetKeys | SettingPick::RegisterArchive | SettingPick::Capture { .. } | SettingPick::Font(_) | SettingPick::DeleteSubmenu(_))
     }
 }
 
@@ -856,6 +858,7 @@ impl App {
             SettingPick::RegisterArchive if id == 0 => self.effects.push(Effect::Settings(SettingsCmd::RegisterArchive)),
             SettingPick::Capture { action, old, chord } => self.capture_choose(action, old, chord, id),
             SettingPick::Font(i) => self.choose_font(i, id),
+            SettingPick::DeleteSubmenu(top) if id == 0 => self.delete_user_entry(super::user_menu::EntryAt { top, child: None }),
             _ => {}
         }
     }
@@ -896,7 +899,7 @@ impl App {
                 Some(path) => self.effects.push(Effect::Settings(SettingsCmd::Import(path))),
                 None => self.status_error(S::SettingsPageStatusBadFile.t()),
             },
-            SettingPick::Reset | SettingPick::ResetKeys | SettingPick::RegisterArchive | SettingPick::Capture { .. } | SettingPick::Font(_) => {}
+            SettingPick::Reset | SettingPick::ResetKeys | SettingPick::RegisterArchive | SettingPick::Capture { .. } | SettingPick::Font(_) | SettingPick::DeleteSubmenu(_) => {}
         }
     }
 
@@ -1250,7 +1253,7 @@ impl App {
             return match btn {
                 Btn::Up => self.raise_user_entry(*at),
                 Btn::Edit => self.edit_user_entry(*at),
-                _ => self.delete_user_entry(*at),
+                _ => self.ask_delete_user_entry(*at),
             };
         }
         let owner = match line {

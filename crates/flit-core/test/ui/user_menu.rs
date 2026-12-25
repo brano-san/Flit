@@ -370,6 +370,26 @@ fn the_options_editor_adds_moves_edits_and_deletes_entries() {
 }
 
 #[test]
+fn a_command_that_the_settings_file_cannot_hold_is_refused_and_nothing_is_lost() {
+    let mut a = app(&[]);
+    a.settings.opts.user_menu = entries();
+    let before = a.settings.opts.user_menu.clone();
+    a.new_user_entry(false);
+    form_texts(&mut a, &[(NAME, "Long"), (COMMAND, &"x".repeat(5000))], &[]);
+    a.form_submit(0);
+    assert!(a.dialogs.form.as_ref().is_some_and(|f| f.error), "the editor stays open with the text");
+    assert_eq!(a.settings.opts.user_menu, before);
+    form_texts(&mut a, &[(COMMAND, &"x".repeat(MAX_TEXT))], &[]);
+    a.form_submit(0);
+    assert!(a.dialogs.form.is_none());
+    let text = crate::ui::settings::render(&a.setting_values(), &serde_json::Map::new(), None);
+    let mut b = app(&[]);
+    b.apply_doc(&crate::ui::settings::parse(&text));
+    assert_eq!(b.settings.opts.user_menu.len(), before.len() + 1);
+    assert_eq!(b.settings.opts.user_menu, a.settings.opts.user_menu);
+}
+
+#[test]
 fn action_urls_keep_the_original_bytes_of_unix_names() {
     let path = FsPath::parse_exact(b"/tmp/\xff").unwrap();
     let mut a = app_at(Location::Local(path), &[(b"a\x80#%.txt", false)]);
@@ -709,7 +729,10 @@ fn requested_icon_check(a: &mut App) -> (u64, FsPath) {
 
 #[test]
 fn menu_categories_agree_with_what_the_inspector_shows() {
-    for (ext, expected) in [("jpg", "image"), ("dng", "image"), ("svg", "image"), ("cr3", "image"), ("oga", "audio"), ("m2ts", "video"), ("ts", "text"), ("zip", "other")] {
+    for (ext, expected) in [("jpg", "image"), ("dng", "image"), ("svg", "image"), ("cr3", "image"), ("oga", "audio"), ("m2ts", "video"), ("ts", "text"), ("zip", "other"), ("exe", "other"), ("pdf", "other")] {
         assert_eq!(category(false, ext), expected, "{ext}");
+    }
+    for ext in ["txt", "md", "rs", "toml", "json", "yaml", "ini", "log", "cpp", "java", "go", "sh", "ps1", "srt", "rtf"] {
+        assert_eq!(category(false, ext), "text", "{ext}");
     }
 }

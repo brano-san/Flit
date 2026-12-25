@@ -5,10 +5,12 @@ pub(super) use icon_picker::tile;
 use super::archive::Kind;
 use super::form::{Control, Form};
 use super::menu::{Menu, MenuImage, MenuItem};
+use super::palette::{Palette, Pick};
+use super::settings_page::SettingPick;
 use super::widgets::baseline;
 use super::{App, IconKind, IconRequest};
 use crate::cmdline::{self, Places};
-use crate::i18n::S;
+use crate::i18n::{P, S};
 use crate::path::FsPath;
 use crate::provider::Launch;
 use crate::render::Rect;
@@ -117,19 +119,19 @@ fn ext_of(name: &[u8]) -> String {
 const CATEGORY_IDS: [&str; 7] = ["folder", "audio", "video", "image", "text", "other", "background"];
 
 fn category(dir: bool, ext: &str) -> &'static str {
+    use crate::preview::Kind;
     let kind = crate::preview::kind(ext.as_bytes());
     if dir {
         "folder"
-    } else if kind == crate::preview::Kind::Audio {
-        "audio"
-    } else if kind == crate::preview::Kind::Video {
-        "video"
     } else if crate::preview::is_picture(ext.as_bytes()) {
         "image"
-    } else if ["txt", "md", "markdown", "csv", "json", "xml", "html", "css", "js", "ts", "rs", "py", "toml", "yaml", "yml", "log", "ini", "conf"].contains(&ext) {
-        "text"
     } else {
-        "other"
+        match kind {
+            Kind::Audio => "audio",
+            Kind::Video => "video",
+            Kind::Text | Kind::Code(_) | Kind::Markdown | Kind::Rtf => "text",
+            _ => "other",
+        }
     }
 }
 
@@ -594,6 +596,12 @@ impl App {
         self.open_user_form(Some(at), submenu);
     }
 
+    pub(super) fn ask_delete_user_entry(&mut self, at: EntryAt) {
+        let Some((name, n)) = self.user_entry(at).and_then(|e| Some((&e.name, e.submenu.as_ref()?.len()))).filter(|&(_, n)| n > 0) else { return self.delete_user_entry(at) };
+        let items = vec![(crate::tr!(S::UserMenuDeleteSubmenu, name = name), crate::trn!(P::UserMenuDeleteCommands, n)), (S::SettingsPageDialogCancel.t().to_owned(), String::new())];
+        self.open_pick(Palette::new(Pick::Setting(SettingPick::DeleteSubmenu(at.top)), items, ""));
+    }
+
     pub(super) fn delete_user_entry(&mut self, at: EntryAt) {
         let list = &mut self.settings.opts.user_menu;
         match at.child {
@@ -718,6 +726,10 @@ impl App {
         let destination_len = parent.and_then(|p| self.settings.opts.user_menu.get(p)).and_then(|p| p.submenu.as_ref()).map_or(self.settings.opts.user_menu.len(), Vec::len);
         if !same_parent && destination_len >= MAX_ENTRIES {
             f.say(S::UserMenuTooMany.t(), true);
+            return Some(f);
+        }
+        if UserEntry::from_json(&e.to_json(), parent.is_some()).is_none() {
+            f.say(S::UserMenuTooLong.t(), true);
             return Some(f);
         }
         if !submenu && !e.icon.is_empty() && glyph(&e.icon).is_none() && !image_checked {

@@ -1324,6 +1324,34 @@ fn reset_restores_one_menu_and_leaves_the_others() {
 }
 
 #[test]
+fn deleting_a_submenu_with_commands_asks_first() {
+    use crate::ui::user_menu::{EntryAt, UserEntry};
+    let named = |name: &str, submenu| UserEntry { name: name.into(), command: "x".into(), submenu, ..UserEntry::default() };
+    let mut a = app();
+    a.settings.opts.user_menu = vec![named("Tools", Some(vec![named("Hash", None)])), named("Empty", Some(Vec::new())), named("Code", None)];
+    a.open_settings(Some(Page::Menu));
+    let press = |a: &mut App, top: usize| {
+        let l = Line::Entry(EntryAt { top, child: None });
+        let at = l.buttons().iter().position(|b| *b == Btn::Delete).unwrap();
+        a.press_button(&l, at);
+    };
+    let names = |a: &App| a.settings.opts.user_menu.iter().map(|e| e.name.clone()).collect::<Vec<_>>();
+    press(&mut a, 0);
+    assert_eq!(names(&a), ["Tools", "Empty", "Code"], "nothing is deleted before the answer");
+    let p = a.nav.palette.as_ref().expect("a question opens");
+    assert_eq!(p.titles, ["Delete the submenu “Tools”", "Cancel"]);
+    a.run_palette_item(1, Instant::now());
+    assert_eq!(names(&a), ["Tools", "Empty", "Code"], "Cancel keeps it");
+    press(&mut a, 0);
+    key(&mut a, Key::Enter, NO);
+    assert_eq!(names(&a), ["Empty", "Code"]);
+    press(&mut a, 0);
+    assert!(a.nav.palette.is_none(), "an empty submenu goes at once");
+    press(&mut a, 0);
+    assert!(a.nav.palette.is_none() && names(&a).is_empty(), "a command goes at once");
+}
+
+#[test]
 fn the_editor_has_accessible_rows_and_draws_in_both_themes() {
     let mut a = menu_app();
     let k = menu_row(&mut a, "Open");

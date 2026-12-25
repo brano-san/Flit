@@ -83,3 +83,7 @@ glyph_library = "Biblioteca"
 glyph_history = "Historial"
 glyph_pin = "Fijar"
 glyph_arrow = "Flecha derecha"
+too_long = "El nombre, el icono, el comando, la descripción o los patrones de archivo son demasiado largos"
+delete_prompt = "¿Eliminar el submenú?"
+delete_submenu = "Eliminar el submenú «{name}»"
+delete_commands = ["También elimina {n} comando que contiene", "También elimina {n} comandos que contiene", "También elimina {n} comandos que contiene"]

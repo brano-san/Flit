@@ -83,3 +83,7 @@ glyph_library = "Bibliothèque"
 glyph_history = "Historique"
 glyph_pin = "Épingler"
 glyph_arrow = "Flèche droite"
+too_long = "Le nom, l’icône, la commande, la description ou les motifs de noms de fichiers sont trop longs"
+delete_prompt = "Supprimer le sous-menu ?"
+delete_submenu = "Supprimer le sous-menu « {name} »"
+delete_commands = ["Supprime aussi {n} commande qu’il contient", "Supprime aussi {n} commandes qu’il contient", "Supprime aussi {n} commandes qu’il contient"]
