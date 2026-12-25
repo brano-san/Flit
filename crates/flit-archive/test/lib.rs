@@ -831,6 +831,9 @@ fn gzip_and_tar_gz_compress_in_parallel_chunks_and_extract_intact() {
 #[path = "add.rs"]
 mod add;
 
+#[path = "rar_entries.rs"]
+mod rar_entries;
+
 #[path = "sources.rs"]
 mod sources;
 

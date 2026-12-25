@@ -202,15 +202,19 @@ impl Out<'_> {
                 Ok(Some(Destination { path: parent.join(name), replace: None }))
             }
             Some(Resolve::Skip | Resolve::SkipSame | Resolve::ReplaceOlder) => {
-                self.skipped.push(rel);
-                self.job.update(|p| {
-                    p.items += 1;
-                    p.bytes = p.bytes.saturating_add(item.size);
-                });
+                self.skip(rel, item);
                 Ok(None)
             }
             None => Err(cancelled()),
         }
+    }
+
+    fn skip(&mut self, rel: String, item: &Item) {
+        self.skipped.push(rel);
+        self.job.update(|p| {
+            p.items += 1;
+            p.bytes = p.bytes.saturating_add(item.size);
+        });
     }
 
     fn part(dest: &Path) -> PathBuf {
@@ -449,9 +453,40 @@ impl Read for Checked<'_> {
     }
 }
 
+fn stored_by_reference(entry: &unrar_ng::FileHeader) -> bool {
+    const EMPTY_CRC32: u32 = 0;
+    const EMPTY_BLAKE2SP: u32 = 0x1789_0EDD;
+    entry.unpacked_size > 0 && matches!(entry.file_crc, EMPTY_CRC32 | EMPTY_BLAKE2SP)
+}
+
+type RarEntry = unrar_ng::OpenArchive<unrar_ng::Process, unrar_ng::CursorBeforeFile>;
+type RarCursor = unrar_ng::OpenArchive<unrar_ng::Process, unrar_ng::CursorBeforeHeader>;
+
+fn rar_file(entry: RarEntry, item: &Item, rel: &str, dest: Destination, out: &mut Out<'_>, had_password: bool) -> Result<RarCursor, PlatformError> {
+    let part = Out::part(&dest.path);
+    File::create_new(&part).map_err(io_error)?;
+    let guessed = had_password && entry.entry().is_encrypted();
+    let extracted = entry.extract_to(&part).map_err(|e| if guessed && e.code == unrar_ng::error::Code::BadData { password_error(true) } else { rar_error(e, had_password) });
+    let checked = extracted.and_then(|next| Ok((next, crate::security::own_file(&part).map_err(io_error)?)));
+    let Ok((next, true)) = checked else {
+        let _ = fs::remove_file(&part).or_else(|_| fs::remove_dir(&part));
+        return checked.map(|(next, _)| {
+            out.skip(rel.to_owned(), item);
+            next
+        });
+    };
+    if let Ok(f) = File::options().write(true).open(&part) {
+        stamp(&f, item.modified);
+    }
+    out.job.update(|p| p.bytes = p.bytes.saturating_add(item.size));
+    out.commit(&part, dest, Ok(()))?;
+    Ok(next)
+}
+
 fn rar(plan: &Plan<'_>, out: &mut Out<'_>, by_ordinal: &HashMap<usize, (usize, &str)>, last: usize, password: Option<&Secret>) -> Result<(), PlatformError> {
     let path = std_path(plan.archive);
     let had = password.is_some();
+    let skip = |entry: RarEntry| entry.skip().map_err(|e| rar_error(e, had));
     let mut cursor = match password {
         Some(p) => unrar_ng::Archive::with_password(&path, p.0.as_bytes()).open_for_processing(),
         None => unrar_ng::Archive::new(&path).open_for_processing(),
@@ -462,34 +497,29 @@ fn rar(plan: &Plan<'_>, out: &mut Out<'_>, by_ordinal: &HashMap<usize, (usize, &
         if o > last {
             break;
         }
-        cursor = match by_ordinal.get(&o) {
-            Some(&(i, rel)) if !plan.index.items[i].dir => {
-                let item = &plan.index.items[i];
-                match out.prepare(item, rel)? {
-                    Some(dest) => {
-                        let part = Out::part(&dest.path);
-                        File::create_new(&part).map_err(io_error)?;
-                        let (next, result) = match header.extract_to(&part) {
-                            Ok(next) => (next, File::options().write(true).open(&part).map(|f| stamp(&f, item.modified)).map_err(io_error)),
-                            Err(e) => {
-                                let _ = fs::remove_file(&part);
-                                return Err(rar_error(e, had));
-                            }
-                        };
-                        if result.is_ok() {
-                            out.job.update(|p| p.bytes = p.bytes.saturating_add(item.size));
-                        }
-                        out.commit(&part, dest, result)?;
-                        next
-                    }
-                    None => header.skip().map_err(|e| rar_error(e, had))?,
-                }
-            }
-            Some(&(_, rel)) => {
+        let entry = header.entry();
+        if entry.is_split_before() {
+            cursor = skip(header)?;
+            continue;
+        }
+        let step = by_ordinal.get(&o).map(|&(i, rel)| (&plan.index.items[i], rel));
+        if step.is_some_and(|(item, _)| crate::names::safe_path(&entry.filename.to_string_lossy()).as_ref() != Some(&item.path)) {
+            return Err(corrupt(DAMAGED));
+        }
+        cursor = match step {
+            Some((item, rel)) if item.dir => {
                 out.dir(rel)?;
-                header.skip().map_err(|e| rar_error(e, had))?
+                skip(header)?
             }
-            None => header.skip().map_err(|e| rar_error(e, had))?,
+            Some((item, rel)) if stored_by_reference(entry) => {
+                out.skip(rel.to_owned(), item);
+                skip(header)?
+            }
+            Some((item, rel)) => match out.prepare(item, rel)? {
+                Some(dest) => rar_file(header, item, rel, dest, out, had)?,
+                None => skip(header)?,
+            },
+            None => skip(header)?,
         };
         if out.job.cancelled() {
             return Err(cancelled());

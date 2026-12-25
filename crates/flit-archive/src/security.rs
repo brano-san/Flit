@@ -30,6 +30,28 @@ pub(crate) fn hard_links(file: &File) -> io::Result<u64> {
     Ok(info.nNumberOfLinks as u64)
 }
 
+#[cfg(unix)]
+pub(crate) fn own_file(path: &Path) -> io::Result<bool> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let meta = match path.symlink_metadata() {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        meta => meta?,
+    };
+    let own = meta.is_file() && meta.nlink() == 1;
+    if own && meta.mode() & 0o7000 != 0 {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(meta.mode() & 0o777))?;
+    }
+    Ok(own)
+}
+
+#[cfg(windows)]
+pub(crate) fn own_file(path: &Path) -> io::Result<bool> {
+    match path.symlink_metadata() {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        meta => Ok(meta?.is_file() && hard_links(&File::open(path)?)? == 1),
+    }
+}
+
 #[cfg(target_os = "linux")]
 pub(crate) fn preserve(from: &File, path: &Path) -> io::Result<()> {
     use std::os::fd::AsRawFd;

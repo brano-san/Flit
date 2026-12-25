@@ -413,9 +413,17 @@ pub(crate) fn rar_index(path: &Path, password: Option<&Secret>, offset_min: i32)
         let h = h.map_err(|e| rar_error(e, password.is_some()))?;
         let name = h.filename.to_string_lossy().into_owned().into_bytes();
         let modified = dos_ticks((h.file_time >> 16) as u16, h.file_time as u16, offset_min);
-        out.push(Raw { name, utf8: true, size: h.unpacked_size, modified, dir: h.is_directory(), mode: None, link: h.file_attr & 0x400 != 0 });
+        out.push(Raw { name, utf8: true, size: h.unpacked_size, modified, dir: h.is_directory(), mode: None, link: rar_link(h.file_attr) });
     }
     Ok(out)
+}
+
+fn rar_link(attributes: u32) -> bool {
+    match attributes & 0o170_000 {
+        0o120_000 => true,
+        0o040_000 | 0o100_000 => false,
+        _ => attributes & 0x400 != 0,
+    }
 }
 
 pub fn lzh_error(e: impl std::fmt::Display) -> PlatformError {
