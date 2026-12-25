@@ -758,8 +758,8 @@ pub trait FileOps {
         Err(PlatformError::new(-1, flit_core::i18n::S::ErrorsEngineBadName.en()))
     }
     fn file_op(&mut self, op: &FileOp, job: &Job) -> OpOutcome;
-    fn clipboard_files(&mut self) -> Result<(Vec<FsPath>, bool), PlatformError>;
-    fn clear_clipboard(&mut self);
+    fn clipboard_files(&mut self) -> Result<(Vec<FsPath>, Option<u64>), PlatformError>;
+    fn clear_clipboard(&mut self, cut: u64);
     fn undo_fs(&self) -> Option<replay::FileSystem> {
         None
     }

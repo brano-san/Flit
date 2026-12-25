@@ -44,21 +44,21 @@ pub trait AgentLauncher: Send + 'static {
     fn deliver(&self) -> io::Result<()>;
 }
 
-pub type ClipboardFiles = Result<(Vec<FsPath>, bool), PlatformError>;
+pub type ClipboardFiles = Result<(Vec<FsPath>, Option<u64>), PlatformError>;
 
 #[derive(Clone, Copy)]
 pub struct Clipboard {
     pub files: fn() -> ClipboardFiles,
-    pub clear: fn(),
+    pub clear: fn(u64),
 }
 
 impl Clipboard {
     pub fn of<S: Shell + FileOps>() -> Self {
         Self {
             files: || S::new()?.clipboard_files(),
-            clear: || {
+            clear: |cut| {
                 if let Ok(mut s) = S::new() {
-                    s.clear_clipboard();
+                    s.clear_clipboard(cut);
                 }
             },
         }
@@ -67,7 +67,7 @@ impl Clipboard {
 
 impl Default for Clipboard {
     fn default() -> Self {
-        Self { files: || Err(PlatformError::unsupported("clipboard")), clear: || {} }
+        Self { files: || Err(PlatformError::unsupported("clipboard")), clear: |_| {} }
     }
 }
 
@@ -166,7 +166,7 @@ struct OpState {
     cancelled: bool,
     paused: bool,
     copy_limit: u32,
-    clear: bool,
+    clear: Option<u64>,
     performed: Option<FileOp>,
     undo: Option<Step>,
     replaced: Vec<(FsPath, Option<FsPath>)>,
@@ -192,7 +192,7 @@ struct Ctl {
     conns: u64,
     next_id: ReqId,
     queue: Vec<ProviderRequest>,
-    clears: HashSet<OpId>,
+    clears: HashMap<OpId, u64>,
     pending: HashMap<ReqId, Pending>,
     watches: HashMap<TabId, (u64, ReqId)>,
     crashes: VecDeque<Instant>,
@@ -234,7 +234,7 @@ impl WslProvider {
             conns: 0,
             next_id: 0,
             queue: Vec::new(),
-            clears: HashSet::new(),
+            clears: HashMap::new(),
             pending: HashMap::new(),
             watches: HashMap::new(),
             crashes: VecDeque::new(),
@@ -529,8 +529,8 @@ impl Ctl {
             self.fallback(ProviderRequest::Op { tab, id, op: FileOp::Paste { dest }, ctl });
             return None;
         };
-        let op = if cut {
-            self.clears.insert(id);
+        let op = if let Some(cut) = cut {
+            self.clears.insert(id, cut);
             FileOp::Move { items: items.into_iter().filter(|i| i.parent().as_ref() != Some(&dest)).collect(), dest }
         } else {
             FileOp::Copy { items, dest }
@@ -821,8 +821,8 @@ impl Ctl {
             self.emit(ProviderEvent::OpDone { tab: o.tab, id: o.op, error: Some(self.lost().into()), report: None });
             return self.crashed("a reported path lies outside the operation");
         }
-        if o.clear && error.is_none() {
-            (self.clipboard.clear)();
+        if let Some(cut) = o.clear.filter(|_| error.is_none()) {
+            (self.clipboard.clear)(cut);
         }
         let mut report = OpReport::new(o.performed.unwrap_or(o.request), items);
         report.undo.replaced = o.replaced;

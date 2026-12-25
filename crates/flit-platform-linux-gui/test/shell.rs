@@ -58,8 +58,8 @@ fn missing_clipboard_reader_names_its_package_only_after_native_and_internal_fal
         assert_missing(&clipboard_files_from(None, None).unwrap_err(), "xclip");
         assert_missing(&empty_clipboard(false, true), "wl-paste");
         assert_eq!(empty_clipboard(true, true).message, S::ErrorsEngineClipboardNoFiles.en());
-        assert_eq!(clipboard_files_from(Some((uri_list(&paths), true)), None).unwrap(), (paths.clone(), true));
-        assert_eq!(clipboard_files_from(None, Some(crate::clipboard::payload(&paths, false))).unwrap(), (paths, false));
+        assert_eq!(clipboard_files_from(Some(OwnFiles { list: uri_list(&paths), cut: true, copy: 7 }), None).unwrap(), (paths.clone(), Some(7)));
+        assert_eq!(clipboard_files_from(None, Some(crate::clipboard::payload(&paths, false))).unwrap(), (paths, None));
         assert_eq!(clipboard_files_from(None, Some(Vec::new())).unwrap_err().message, S::ErrorsEngineClipboardNoFiles.en());
     });
     crate::temp::with_tools(&["xclip"], || {
@@ -169,13 +169,17 @@ fn files_copied_while_a_cut_is_still_being_moved_stay_on_the_clipboard() {
     let _one_at_a_time = CLIPBOARD_USERS.lock().unwrap_or_else(|e| e.into_inner());
     let file = |name: &str| [FsPath::parse(name).unwrap()];
     let mut sh = LinuxShell;
+    let read = || crate::temp::with_tools(&[], || clipboard_files_from(OWN_FILES.lock().unwrap().clone(), Some(Vec::new())).unwrap());
     remember_files(&file("/tmp/moved"), true);
-    let _ = sh.clipboard_files();
+    let (_, moved) = read();
+    remember_files(&file("/tmp/moved"), true);
+    assert!(read().1.is_some_and(|again| Some(again) != moved), "cutting the same file again starts another cut");
     let copied = remember_files(&file("/tmp/copied meanwhile"), false);
-    sh.clear_clipboard();
-    assert_eq!(*OWN_FILES.lock().unwrap(), Some((copied, false)));
-    let _ = sh.clipboard_files();
-    sh.clear_clipboard();
+    assert_eq!(read(), (file("/tmp/copied meanwhile").to_vec(), None), "the copied file is pasted while the move still runs");
+    sh.clear_clipboard(moved.unwrap());
+    let current = OWN_FILES.lock().unwrap().clone().unwrap();
+    assert_eq!((current.list, current.cut), (copied, false));
+    sh.clear_clipboard(current.copy);
     assert!(!holds_files());
 }
 
@@ -191,10 +195,11 @@ fn file_lists_round_trip_through_uri_lists_and_gnome_cut_markers() {
     let _one_at_a_time = CLIPBOARD_USERS.lock().unwrap_or_else(|e| e.into_inner());
     remember_files(&paths, true);
     let mut sh = LinuxShell;
+    let copy = OWN_FILES.lock().unwrap().as_ref().unwrap().copy;
     if clipboard_bytes("text/uri-list").is_none() {
-        assert_eq!(sh.clipboard_files().unwrap(), (paths, true));
+        assert_eq!(sh.clipboard_files().unwrap(), (paths, Some(copy)));
     }
-    sh.clear_clipboard();
+    sh.clear_clipboard(copy);
     if clipboard_bytes("text/uri-list").is_none() {
         assert!(sh.clipboard_files().is_err());
     }

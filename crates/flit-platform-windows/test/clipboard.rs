@@ -53,12 +53,18 @@ fn files_written_to_the_clipboard_read_back_with_their_effect() {
         let paths = vec![p(r"C:\flit\a.txt"), p(r"C:\flit\b c")];
         let cut = write_files(owner, &paths, true).then(read_files);
         let copy = write_files(owner, &paths, false).then(read_files);
-        clear_if_unchanged();
+        let read = sequence();
+        clear_if_unchanged(read - 1);
+        let kept = read_files();
+        clear_if_unchanged(read);
         let cleared = read_files();
         restore_text(owner, before);
         let _ = DestroyWindow(owner);
-        assert_eq!(cut.unwrap().unwrap(), (paths.clone(), true));
-        assert_eq!(copy.unwrap().unwrap(), (paths, false));
+        let (cut, token) = cut.unwrap().unwrap();
+        assert_eq!(cut, paths);
+        assert!(token.is_some_and(|token| token < read));
+        assert_eq!(copy.unwrap().unwrap(), (paths.clone(), None));
+        assert_eq!(kept.unwrap(), (paths, None));
         assert!(cleared.is_err());
     }
 }

@@ -782,7 +782,7 @@ impl FileOps for ShellCom {
         }
     }
 
-    fn clipboard_files(&mut self) -> Result<(Vec<FsPath>, bool), PlatformError> {
+    fn clipboard_files(&mut self) -> Result<(Vec<FsPath>, Option<u64>), PlatformError> {
         clipboard::read_files()
     }
 
@@ -801,8 +801,8 @@ impl FileOps for ShellCom {
         clipboard::read_content()?.file(dest, |p| std_path(p).symlink_metadata().is_ok())
     }
 
-    fn clear_clipboard(&mut self) {
-        clipboard::clear_if_unchanged();
+    fn clear_clipboard(&mut self, cut: u64) {
+        clipboard::clear_if_unchanged(cut);
     }
 }
 

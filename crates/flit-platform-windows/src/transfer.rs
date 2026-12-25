@@ -391,9 +391,10 @@ pub(crate) fn paste(dest: &FsPath, job: &Job) -> OpOutcome {
         };
         let Some(kind) = content_of(&data) else { return failed(nothing()) };
         let moving = kind == Content::Items && bytes(&data, CFSTR_PREFERREDDROPEFFECT).and_then(|b| word(&b, 0)).is_some_and(effect_is_move);
+        let read = crate::clipboard::sequence();
         let out = transfer(&data, kind, dest, moving, job, None);
         if moving && out.error.is_none() {
-            crate::clipboard::clear_if_unchanged();
+            crate::clipboard::clear_if_unchanged(read);
         }
         out
     }

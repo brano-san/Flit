@@ -13,11 +13,11 @@ impl FileOps for Operations {
         OpOutcome { items: pairs[..self.reported].to_vec(), ..Default::default() }
     }
 
-    fn clipboard_files(&mut self) -> Result<(Vec<FsPath>, bool), PlatformError> {
+    fn clipboard_files(&mut self) -> Result<(Vec<FsPath>, Option<u64>), PlatformError> {
         unreachable!()
     }
 
-    fn clear_clipboard(&mut self) {}
+    fn clear_clipboard(&mut self, _cut: u64) {}
 
     fn can_restore(&self, _: &FsPath, _: &FsPath) -> bool {
         self.restorable

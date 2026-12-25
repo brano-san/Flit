@@ -99,11 +99,11 @@ impl FileOps for TransferFixture {
         crate::fileops::checked_op(op, job, self)
     }
 
-    fn clipboard_files(&mut self) -> Result<(Vec<FsPath>, bool), PlatformError> {
+    fn clipboard_files(&mut self) -> Result<(Vec<FsPath>, Option<u64>), PlatformError> {
         unreachable!()
     }
 
-    fn clear_clipboard(&mut self) {}
+    fn clear_clipboard(&mut self, _cut: u64) {}
 
     fn undo_fs(&self) -> Option<replay::FileSystem> {
         Some(undo_fs())

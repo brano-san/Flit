@@ -207,11 +207,11 @@ impl FileOps for AgentOps<'_> {
         self.trash.zip(host(backup)).zip(host(original)).is_some_and(|((trash, backup), original)| trash.entry(backup).is_ok_and(|(_, stored)| crate::trash::same_origin(&stored, original)))
     }
 
-    fn clipboard_files(&mut self) -> Result<(Vec<FsPath>, bool), PlatformError> {
+    fn clipboard_files(&mut self) -> Result<(Vec<FsPath>, Option<u64>), PlatformError> {
         Err(PlatformError::unsupported("clipboard"))
     }
 
-    fn clear_clipboard(&mut self) {}
+    fn clear_clipboard(&mut self, _cut: u64) {}
 }
 
 fn job(ctx: &Ctx, id: ReqId, ctl: OpCtl) -> Job {
