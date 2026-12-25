@@ -58,21 +58,21 @@ fn refreshes_placement(event: &Event) -> bool {
     matches!(event, Event::Resized { .. } | Event::Focus(_))
 }
 
+fn close_inbox(sink: &OpenSink, ending: bool, mut accepted: impl FnMut() -> bool) -> bool {
+    let inbox = || sink.lock().unwrap_or_else(|e| e.into_inner());
+    let sender = inbox().take();
+    if ending || !accepted() {
+        return true;
+    }
+    *inbox() = sender;
+    false
+}
+
 fn take_idle_open(queued: &mut Vec<Open>) -> Open {
     if queued.first().is_some_and(crate::system_link::handles) {
         return Open::default();
     }
     queued.remove(0)
-}
-
-fn tools(app: &App) -> Tools {
-    let mut tools = Tools::new(app.search_history().to_vec());
-    tools.commands = app.command_usage();
-    tools
-}
-
-fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> Result<(), PlatformError> {
-    std::thread::Builder::new().name(name.into()).spawn(f).map(drop).map_err(|e| PlatformError::new(-1, format!("cannot start {name}: {e}")))
 }
 
 fn ask_again<'a>(apps: impl Iterator<Item = &'a mut App>) -> bool {
@@ -84,6 +84,16 @@ fn ask_again<'a>(apps: impl Iterator<Item = &'a mut App>) -> bool {
         first.get_or_insert(app);
     }
     first.map(App::offer_restore).is_some()
+}
+
+fn tools(app: &App) -> Tools {
+    let mut tools = Tools::new(app.search_history().to_vec());
+    tools.commands = app.command_usage();
+    tools
+}
+
+fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> Result<(), PlatformError> {
+    std::thread::Builder::new().name(name.into()).spawn(f).map(drop).map_err(|e| PlatformError::new(-1, format!("cannot start {name}: {e}")))
 }
 
 struct WinState<P: Platform> {
@@ -235,13 +245,19 @@ impl<P: Platform> Handler<P> {
     }
 
     fn finish_idle(&mut self) -> bool {
-        let Some(sink) = self.sink.lock().unwrap_or_else(|e| e.into_inner()).take() else { return true };
-        if !self.ending && self.quit_session.is_none() {
+        let sink = self.sink.clone();
+        if sink.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
+            return true;
+        }
+        let closed = close_inbox(&sink, self.ending, || {
             self.take_opens();
-            if !self.queued_opens.is_empty() {
-                *self.sink.lock().unwrap_or_else(|e| e.into_inner()) = Some(sink);
-                return false;
+            !self.queued_opens.is_empty()
+        });
+        if !closed {
+            if let Some(previous) = self.quit_session.take() {
+                self.background_startup = Some(StartupRestore { previous: Some(previous), allowed: self.crashed.is_none(), dump: None });
             }
+            return false;
         }
         self.save_state();
         self.settings.finish();
@@ -464,7 +480,7 @@ impl<P: Platform> Handler<P> {
     }
 
     fn apply_opens(&mut self, window: &Win<P>) {
-        if self.queued_opens.is_empty() || !self.windows.contains_key(&window.id()) {
+        if self.queued_opens.is_empty() || self.quit_session.is_some() || !self.windows.contains_key(&window.id()) {
             return;
         }
         let ids: Vec<WindowId> = self.windows.keys().copied().collect();
@@ -575,6 +591,7 @@ impl<P: Platform> WindowHandler<Ws<P>> for Handler<P> {
         self.flush(window);
         self.apply_opens(window);
         self.open_next(window);
+        self.keep_restore_question();
         window.request_redraw();
     }
 
@@ -591,7 +608,6 @@ impl<P: Platform> WindowHandler<Ws<P>> for Handler<P> {
         }
         if event == Event::SessionEnding && !self.ending {
             if let Some(st) = self.windows.get_mut(&id) {
-        self.keep_restore_question();
                 st.placement = Some(window.placement());
                 self.saved = st.snapshot(window);
             }
@@ -635,7 +651,11 @@ impl<P: Platform> WindowHandler<Ws<P>> for Handler<P> {
             self.raise = None;
             window.activate();
         }
+        let waiting = self.queued_opens.len();
         self.drain();
+        if self.quit_session.is_some() && self.queued_opens.len() > waiting {
+            window.activate();
+        }
         self.update_replies();
         if self.restarting {
             return window.close();

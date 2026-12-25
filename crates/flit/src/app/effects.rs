@@ -321,6 +321,7 @@ impl<P: Platform> Handler<P> {
                     if let Some(w) = &self.writer {
                         w.send(self.session());
                     }
+                    (self.wake)();
                 }
             }
         }

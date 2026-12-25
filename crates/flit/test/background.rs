@@ -52,6 +52,27 @@ fn a_second_launch_wakes_the_background_instance_and_requests_its_window() {
 }
 
 #[test]
+fn a_start_accepted_while_the_last_window_closes_keeps_the_instance_running() {
+    use flit_platform::single_instance::deliver;
+    use flit_proto::instance::{Reply, Request};
+
+    let (sink, opens) = open_inbox(None::<TestInstance>, Arc::new(|| {}));
+    let open = Open::location(&Location::parse("/tmp").unwrap(), OpenTarget::Default);
+    assert_eq!(deliver(&sink, Request::Open(open.clone())), Reply::Accepted);
+    let mut taken = Vec::new();
+    let closed = close_inbox(&sink, false, || {
+        assert_eq!(deliver(&sink, Request::Open(Open::default())), Reply::Exiting, "nothing is accepted after the last look");
+        taken.extend(opens.try_iter());
+        !taken.is_empty()
+    });
+    assert!(!closed);
+    assert_eq!(taken, [open.clone()]);
+    assert_eq!(deliver(&sink, Request::Probe), Reply::Accepted);
+    assert!(close_inbox(&sink, false, || !opens.is_empty()));
+    assert_eq!(deliver(&sink, Request::Open(open)), Reply::Exiting);
+}
+
+#[test]
 fn startup_defers_servers_before_system_links_and_keeps_launch_metadata() {
     let server = b"smb://host/share".to_vec();
     let link = b"flit:folder?path=tmp".to_vec();
