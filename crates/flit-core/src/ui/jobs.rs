@@ -92,7 +92,7 @@ impl ConflictReview {
     }
 }
 
-const BULK_FILE_CHOICES: [Resolve; 5] = [Resolve::Replace, Resolve::Skip, Resolve::KeepBoth, Resolve::SkipSame, Resolve::ReplaceOlder];
+const BULK_CHOICES: [&[Resolve]; 2] = [&[Resolve::Replace, Resolve::Skip, Resolve::KeepBoth, Resolve::SkipSame, Resolve::ReplaceOlder], &REVIEW_CHOICES];
 const CONFLICT_ANSWERS: [S; 3] = [S::UiButtonReplace, S::UiButtonKeepBoth, S::UiButtonSkip];
 const POLICY_BUTTONS: [S; 2] = [S::UiButtonSkipSame, S::UiButtonReplaceOlder];
 const UNREADABLE_BUTTONS: [S; 2] = [S::UiButtonSkip, S::UiButtonCancel];
@@ -626,9 +626,9 @@ impl App {
             return;
         }
         let Some((id, conflicts)) = self.dialogs.conflict_batches.pop_front() else { return };
-        let bulk = |choices: &[Resolve], folders| std::iter::once(S::UiConflictPerItem.t().to_owned()).chain(choices.iter().map(|&choice| review_label(choice, folders))).collect();
+        let bulk = |control: usize| std::iter::once(S::UiConflictPerItem.t().to_owned()).chain(BULK_CHOICES[control].iter().map(|&choice| review_label(choice, control == 1))).collect();
         let review = ConflictReview::new(conflicts);
-        let mut controls = vec![Control::choice(S::UiConflictAllFiles.t(), bulk(&BULK_FILE_CHOICES, false), 0), Control::choice(S::UiConflictAllFolders.t(), bulk(&REVIEW_CHOICES, true), 0)];
+        let mut controls = vec![Control::choice(S::UiConflictAllFiles.t(), bulk(0), 0), Control::choice(S::UiConflictAllFolders.t(), bulk(1), 0)];
         controls.extend(review.controls());
         self.dialogs.form = Some(Form::new(super::archive::Kind::ConflictTable { id, review }, S::UiConflictReviewTitle.t(), controls, vec![S::ArchiveOk.t(), S::UiButtonCancel.t()]));
     }
@@ -650,7 +650,7 @@ impl App {
         }
         let mut folder_change = index == 1;
         if index < 2 && selected > 0 {
-            let choice = BULK_FILE_CHOICES[selected - 1];
+            let choice = BULK_CHOICES[index][selected - 1];
             for (c, selection) in review.conflicts.iter().zip(&mut review.choices) {
                 if usize::from(review_folder(c)) == index && (index == 0 || choice != Resolve::Replace || review_merge(c)) {
                     let Some(action) = choice.decide(c) else { continue };
