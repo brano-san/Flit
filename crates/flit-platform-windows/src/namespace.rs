@@ -5,7 +5,9 @@ use flit_core::path::PathKind;
 use flit_core::{FsError, FsErrorKind, FsPath, Meta};
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread::LocalKey;
 use windows::core::{Interface, GUID, PCWSTR};
 use windows::Win32::Foundation::{PROPERTYKEY, WIN32_ERROR};
 use windows::Win32::System::SystemServices::{SFGAO_FOLDER, SFGAO_HIDDEN, SFGAO_STREAM};
@@ -167,13 +169,34 @@ fn parse_ftp(uri: &str) -> Result<IShellItem, FsError> {
     result.map_err(hr_error)
 }
 
-struct Folder {
+struct Folder<I> {
     path: FsPath,
-    items: Vec<(Vec<u8>, IShellItem)>,
+    changes: u64,
+    items: Vec<(Vec<u8>, I)>,
 }
 
+type LastFolder<I> = RefCell<Option<Folder<I>>>;
+
 thread_local! {
-    static LAST: RefCell<Option<Folder>> = const { RefCell::new(None) };
+    static LAST: LastFolder<IShellItem> = const { RefCell::new(None) };
+}
+
+static CHANGES: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn changed() {
+    CHANGES.fetch_add(1, Ordering::SeqCst);
+}
+
+fn child<I: Clone>(last: &'static LocalKey<LastFolder<I>>, parent: FsPath, name: &[u8], list: impl FnOnce(&FsPath) -> Result<Vec<(Vec<u8>, I)>, FsError>) -> Result<I, FsError> {
+    let named = |items: &[(Vec<u8>, I)]| items.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, i)| i.clone());
+    let changes = CHANGES.load(Ordering::SeqCst);
+    if let Some(known) = last.with_borrow(|last| last.as_ref().filter(|f| f.changes == changes && f.path == parent).and_then(|f| named(&f.items))) {
+        return Ok(known);
+    }
+    let items = list(&parent)?;
+    let found = named(&items);
+    last.set(Some(Folder { path: parent, changes, items }));
+    found.ok_or_else(not_found)
 }
 
 pub(crate) fn item(p: &FsPath) -> Result<IShellItem, FsError> {
@@ -186,20 +209,16 @@ pub(crate) fn item(p: &FsPath) -> Result<IShellItem, FsError> {
         let (raw, rest) = start(p)?;
         return walk(Item { raw, ftp: p.is_ftp() }, &rest).map(|i| i.raw);
     };
-    let cached = LAST.with_borrow(|last| last.as_ref().filter(|f| f.path == parent).map(|f| f.items.iter().find(|(n, _)| n.eq_ignore_ascii_case(p.file_name())).map(|(_, i)| i.clone())));
-    if let Some(found) = cached {
-        return found.ok_or_else(not_found);
-    }
-    let (raw, rest) = start(&parent)?;
-    let folder = walk(Item { raw, ftp: p.is_ftp() }, &rest)?;
-    let mut items = Vec::new();
-    folder.children(&mut |child| {
-        items.push((child.name(), child.raw));
-        true
-    })?;
-    let found = items.iter().find(|(n, _)| n.eq_ignore_ascii_case(p.file_name())).map(|(_, i)| i.clone());
-    LAST.set(Some(Folder { path: parent, items }));
-    found.ok_or_else(not_found)
+    child(&LAST, parent, p.file_name(), |parent| {
+        let (raw, rest) = start(parent)?;
+        let folder = walk(Item { raw, ftp: p.is_ftp() }, &rest)?;
+        let mut items = Vec::new();
+        folder.children(&mut |child| {
+            items.push((child.name(), child.raw));
+            true
+        })?;
+        Ok(items)
+    })
 }
 
 #[derive(Default)]

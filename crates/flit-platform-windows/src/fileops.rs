@@ -648,7 +648,11 @@ fn free_space(dir: &Path) -> Option<u64> {
 
 fn device_op(op: &FileOp, job: &Job) -> OpOutcome {
     match op {
-        FileOp::Copy { .. } | FileOp::Move { .. } | FileOp::MoveTo(_) | FileOp::Delete(_) | FileOp::Trash(_) | FileOp::Rename { .. } | FileOp::NewFolder { .. } => unsafe { perform(op, job) },
+        FileOp::Copy { .. } | FileOp::Move { .. } | FileOp::MoveTo(_) | FileOp::Delete(_) | FileOp::Trash(_) | FileOp::Rename { .. } | FileOp::NewFolder { .. } => {
+            let out = unsafe { perform(op, job) };
+            crate::namespace::changed();
+            out
+        }
         _ => OpOutcome { items: Vec::new(), error: Some(PlatformError::new(-1, S::ErrorsFsDeviceUnsupported.en())) },
     }
 }
