@@ -800,6 +800,10 @@ impl App {
         self.push_ask(Ask::Restore { session: true, dump: None });
     }
 
+    pub fn offers_restore(&self) -> bool {
+        self.dialogs.asks.iter().any(|ask| matches!(ask, Ask::Restore { session: true, .. }))
+    }
+
     pub fn offer_crash_report(&mut self, session: bool, dump: FsPath) {
         self.push_ask(Ask::Restore { session, dump: Some(dump) });
     }

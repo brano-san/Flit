@@ -99,6 +99,7 @@ impl<P: Platform> Handler<P> {
                 window.request_redraw();
             }
         }
+        self.forget_declined_session();
         self.note_session(window);
         self.stay_awake();
         self.taskbar_progress(window);
@@ -168,6 +169,7 @@ impl<P: Platform> Handler<P> {
             Effect::TabOver(at) => self.tab_over(window, at),
             Effect::RestoreSession => {
                 if let Some(s) = self.crashed.take() {
+                    self.start_writer();
                     self.queued_windows.extend(s.windows());
                     self.open_next(window);
                 }

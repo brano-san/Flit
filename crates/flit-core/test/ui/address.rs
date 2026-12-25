@@ -491,8 +491,10 @@ fn restoring_a_crashed_session_is_offered_and_never_forced() {
     let mut app = app_at(r"C:\x");
     app.offer_restore();
     assert_eq!(app.asking(), Some("restore"));
+    assert!(app.offers_restore(), "the old session is kept until the question is answered");
     key(&mut app, Key::Escape, NO);
     assert_eq!(app.asking(), None);
+    assert!(!app.offers_restore());
     assert!(!app.drain_effects().any(|e| matches!(e, Effect::RestoreSession)));
     app.offer_restore();
     key(&mut app, Key::Enter, NO);
