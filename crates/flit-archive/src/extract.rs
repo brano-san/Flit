@@ -95,6 +95,7 @@ struct Plan<'a> {
     index: &'a Index,
     steps: Vec<(usize, String)>,
     target: FsPath,
+    modes: u32,
 }
 
 impl Plan<'_> {
@@ -122,6 +123,7 @@ struct Out<'a> {
     skipped: Vec<String>,
     made: HashSet<PathBuf>,
     zone: Option<Vec<u8>>,
+    modes: u32,
 }
 
 impl Out<'_> {
@@ -254,7 +256,7 @@ impl Out<'_> {
         let Some(dest) = self.prepare(item, rel)? else { return Ok(()) };
         let part = if dest.replace.is_none() && declared && item.size <= DIRECT { dest.path.clone() } else { Self::part(&dest.path) };
         let mode = item.mode.map_or(0, |m| u32::from(m) & 0o777);
-        let file = crate::security::create(&part, if mode == 0 { 0o666 } else { mode | 0o600 }).map_err(io_error)?;
+        let file = crate::security::create(&part, if mode == 0 { 0o666 } else { (mode | 0o600) & self.modes }).map_err(io_error)?;
         let result = self.write(file, item, declared, reader, read_failure);
         self.commit(&part, dest, result)
     }
@@ -472,10 +474,10 @@ fn rar_data_error(e: unrar_ng::error::UnrarError, encrypted: bool, had_password:
 
 fn rar_file(entry: RarEntry, item: &Item, rel: &str, dest: Destination, out: &mut Out<'_>, had_password: bool) -> Result<RarCursor, PlatformError> {
     let part = Out::part(&dest.path);
-    File::create_new(&part).map_err(io_error)?;
+    let created = crate::security::create(&part, out.modes).and_then(|f| f.metadata()).map_err(io_error)?;
     let encrypted = entry.entry().is_encrypted();
     let extracted = entry.extract_to(&part).map_err(|e| rar_data_error(e, encrypted, had_password));
-    let checked = extracted.and_then(|next| Ok((next, crate::security::own_file(&part).map_err(io_error)?)));
+    let checked = extracted.and_then(|next| Ok((next, crate::security::own_file(&part, &created).map_err(io_error)?)));
     let Ok((next, true)) = checked else {
         let _ = fs::remove_file(&part).or_else(|_| fs::remove_dir(&part));
         return checked.map(|(next, _)| {
@@ -573,7 +575,7 @@ fn run(plan: &Plan<'_>, job: &Job, env: &Env<'_>, own: bool, made_target: &mut b
         *made_target = true;
     }
     let zone = crate::zone::read(&std_path(plan.archive));
-    let mut out = Out { created: Vec::new(), job, target: target.clone(), target_fs: plan.target.clone(), archive: plan.archive, renamed: HashMap::new(), cap, free, written: 0, buffer: Vec::new(), skipped: Vec::new(), made: HashSet::new(), zone };
+    let mut out = Out { created: Vec::new(), job, target: target.clone(), target_fs: plan.target.clone(), archive: plan.archive, renamed: HashMap::new(), cap, free, written: 0, buffer: Vec::new(), skipped: Vec::new(), made: HashSet::new(), zone, modes: plan.modes };
     let result = fs::create_dir_all(&target).map_err(io_error).and_then(|()| stream(plan, &mut out, archive::password(plan.archive).as_ref()));
     let created = out.created;
     match result {
@@ -630,7 +632,7 @@ pub fn archives(list: &[FsPath], dest: Option<&FsPath>, place: Place, job: &Job,
     let mut notes = Vec::new();
     for (a, index, target, own) in &work {
         let mut made_target = false;
-        let plan = Plan { archive: a, index, steps: index.items.iter().enumerate().map(|(i, it)| (i, it.path.clone())).collect(), target: target.clone() };
+        let plan = Plan { archive: a, index, steps: index.items.iter().enumerate().map(|(i, it)| (i, it.path.clone())).collect(), target: target.clone(), modes: crate::security::RESTORED };
         let result = run(&plan, job, env, *own, &mut made_target);
         let (created, outcome) = match result {
             Ok((created, skipped)) => (created, Ok(skipped)),
@@ -705,10 +707,10 @@ fn select(archive: &FsPath, items: &[FsPath], members: &[Item], job: &Job) -> Re
     Ok(Selection { steps, sources })
 }
 
-pub fn entries(archive: &FsPath, items: &[FsPath], dest: &FsPath, job: &Job, env: &Env<'_>) -> Outcome {
+pub fn entries(archive: &FsPath, items: &[FsPath], dest: &FsPath, modes: u32, job: &Job, env: &Env<'_>) -> Outcome {
     let index = index::open(archive, env.utc_offset).map_err(|e| (Vec::new(), named(archive, e)))?;
     let Selection { steps, sources } = select(archive, items, &index.items, job).map_err(|e| (Vec::new(), e))?;
-    let plan = Plan { archive, index: &index, steps, target: dest.clone() };
+    let plan = Plan { archive, index: &index, steps, target: dest.clone(), modes };
     job.update(|p| {
         p.stage = Stage::Running;
         p.total_items = plan.steps.len() as u64;
