@@ -34,27 +34,19 @@ pub(crate) fn hard_links(file: &File) -> io::Result<u64> {
 }
 
 #[cfg(unix)]
-pub(crate) fn own_file(path: &Path, created: &std::fs::Metadata) -> io::Result<bool> {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    let meta = match path.symlink_metadata() {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
-        meta => meta?,
-    };
-    let own = meta.is_file() && meta.nlink() <= 1;
-    let mode = meta.mode() & 0o7777;
-    let kept = mode & created.mode() & 0o777;
-    if own && mode != kept {
+pub(crate) fn limit_mode(path: &Path, created: &std::fs::Metadata) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = path.symlink_metadata()?.permissions().mode() & 0o7777;
+    let kept = mode & created.permissions().mode() & 0o777;
+    if mode != kept {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(kept))?;
     }
-    Ok(own)
+    Ok(())
 }
 
 #[cfg(windows)]
-pub(crate) fn own_file(path: &Path, _: &std::fs::Metadata) -> io::Result<bool> {
-    match path.symlink_metadata() {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        meta => Ok(meta?.is_file() && hard_links(&File::open(path)?)? <= 1),
-    }
+pub(crate) fn limit_mode(_: &Path, _: &std::fs::Metadata) -> io::Result<()> {
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]

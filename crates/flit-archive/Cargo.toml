@@ -22,7 +22,7 @@ bzip2 = "0.6"
 crc32fast.workspace = true
 encoding_rs = "0.8.44"
 delharc = "0.8"
-unrar-ng = { version = "0.7", default-features = false }
+unrar-ng-sys = { version = "0.7.7", default-features = false, features = ["std"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc.workspace = true

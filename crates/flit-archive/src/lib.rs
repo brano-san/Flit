@@ -4,6 +4,7 @@ mod index;
 mod member;
 mod names;
 mod pzip;
+mod rar;
 mod security;
 mod tarball;
 pub mod zstd;
