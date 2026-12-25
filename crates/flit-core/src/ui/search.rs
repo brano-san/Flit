@@ -14,7 +14,7 @@ use crate::listing::{attr, Entry, Meta};
 use crate::location::Location;
 use crate::name;
 use crate::open::{OpenTarget, Route};
-use crate::path::PathKind;
+use crate::path::{FsPath, PathKind};
 use crate::provider::ProviderRequest;
 use crate::render::Rect;
 use crate::text::{FontFamily, FontStyle, Gfx, TextBackend};
@@ -1023,11 +1023,16 @@ impl App {
         self.search_query(Instant::now());
     }
 
+    pub(super) fn exclusion_refusal(listed: &[Location], location: &Location) -> Option<S> {
+        let excludable = |path: &FsPath| matches!(path.kind(), PathKind::Drive | PathKind::Unix | PathKind::Unc | PathKind::Verbatim);
+        let Some(path) = location.to_windows().filter(excludable) else { return Some(S::SettingsPageStatusBadExclusion) };
+        listed.iter().filter_map(Location::to_windows).any(|p| p.same(&path)).then_some(S::SettingsPageStatusPathListed)
+    }
+
     pub(super) fn set_search_exclusions(&mut self, paths: Vec<Location>) {
         let mut unique: Vec<Location> = Vec::new();
-        for location in paths.into_iter().take(256) {
-            let Some(path) = location.to_windows() else { continue };
-            if matches!(path.kind(), PathKind::Drive | PathKind::Unix | PathKind::Unc | PathKind::Verbatim) && !unique.iter().filter_map(Location::to_windows).any(|p| p.same(&path)) {
+        for location in paths.into_iter().take(super::settings::MAX_PATHS) {
+            if Self::exclusion_refusal(&unique, &location).is_none() {
                 unique.push(location);
             }
         }

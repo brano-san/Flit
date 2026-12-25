@@ -31,6 +31,7 @@ mod view_rules;
 mod marquee;
 mod menu;
 mod menu_editor;
+mod menu_keys;
 mod nav;
 pub use nav::PrimaryPaste;
 mod network;
@@ -298,6 +299,10 @@ const fn file_columns<const N: usize>(shell: &[Column], git: &[Column]) -> [Colu
 
 impl Column {
     pub(super) fn title(self) -> &'static str {
+        self.label().t()
+    }
+
+    pub(super) fn label(self) -> S {
         match self {
             Column::Name => S::DetailsColumnName,
             Column::Modified => S::DetailsColumnModified,
@@ -335,7 +340,6 @@ impl Column {
             Column::Comment => S::PortableMetaComment,
             Column::PortableTags => S::PortableMetaTags,
         }
-        .t()
     }
     pub(super) fn field(self) -> Option<SortField> {
         Some(match self {

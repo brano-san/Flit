@@ -238,10 +238,10 @@ pub fn refusal(c: Chord) -> Option<String> {
     }
 }
 
-fn clash(custom: &[Option<Vec<Chord>>], unix: bool) -> Option<(Chord, usize, usize)> {
+fn clash(custom: &[Option<Vec<Chord>>]) -> Option<(Chord, usize, usize)> {
     let mut seen = FxHashMap::default();
-    for (i, own) in custom.iter().enumerate().filter(|&(i, _)| ACTIONS[i].rebindable()) {
-        for &c in own.as_deref().unwrap_or(ACTIONS[i].defaults(unix)) {
+    for (i, own) in custom.iter().enumerate() {
+        for &c in own.iter().flatten() {
             if let Some(j) = seen.insert(c, i) {
                 return Some((c, j, i));
             }
@@ -287,16 +287,21 @@ pub fn parse_for(j: &Json, unix: bool) -> Option<(Arc<Keymap>, Vec<String>)> {
         }
         match bad {
             Some(p) => problems.push(p),
-            None => custom[i] = (keys != ACTIONS[i].defaults(unix)).then_some(keys),
+            None => custom[i] = Some(keys),
         }
     }
-    while let Some((c, a, b)) = clash(&custom, unix) {
-        if custom[a].is_none() && custom[b].is_none() {
-            break;
-        }
+    while let Some((c, a, b)) = clash(&custom) {
         problems.push(tr_en!(S::ErrorsKeymapClash, key = chord_text(&c), first = ACTIONS[a].id, second = ACTIONS[b].id));
         custom[a] = None;
         custom[b] = None;
+    }
+    let taken: Vec<Chord> = custom.iter().flatten().flatten().copied().collect();
+    for (i, own) in custom.iter_mut().enumerate().filter(|&(i, _)| ACTIONS[i].rebindable()) {
+        let defaults = ACTIONS[i].defaults(unix);
+        if own.is_none() {
+            *own = Some(defaults.iter().copied().filter(|c| !taken.contains(c)).collect());
+        }
+        own.take_if(|keys| keys == defaults);
     }
     match custom.iter().all(Option::is_none) && unknown.is_empty() {
         true => Some((defaults_for(unix), problems)),

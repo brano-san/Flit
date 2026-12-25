@@ -1,6 +1,6 @@
 use super::palette::{Palette, Pick};
 use super::settings::{self, Picker, Value, SETTINGS};
-use super::settings_page::{wrap, SettingPick};
+use super::settings_page::{excludes, path_refusal, wrap, SettingPick};
 use super::widgets::{baseline, G_CHECK_MARK, G_CROSS};
 use super::{centered, App, Effect, SettingsCmd};
 use crate::i18n::{P, S};
@@ -158,7 +158,7 @@ impl App {
                 let here = std::iter::once((S::SettingsPageRowCurrentFolder.t(), self.current_location().clone()));
                 let tabs = self.tabs.items.iter().map(|t| (S::SettingsPageRowOpenTab.t(), t.location().clone()));
                 for (title, loc) in home.chain(here).chain(tabs) {
-                    if listed.contains(&loc) || seen.contains(&loc) {
+                    if path_refusal(i, &listed, &loc).is_some() || seen.contains(&loc) {
                         continue;
                     }
                     let text = settings::path_text(&loc);
@@ -217,6 +217,7 @@ impl App {
             Editor::Image(_) => crate::tr!(S::SettingsPageGuideImage, example = example::IMAGE),
             Editor::Font(_) => crate::tr!(S::SettingsPageGuideFont, example = example::FONT, default = super::options::INSPECTOR_FONT),
             Editor::Text(i) => SETTINGS[i].help.t().to_owned(),
+            Editor::Folder(i) if excludes(i) => SETTINGS[i].help.t().to_owned(),
             Editor::Folder(_) => crate::tr!(S::SettingsPageGuideFolder, example = example::FOLDER),
             Editor::Export => crate::tr!(S::SettingsPageGuideExport, example = example::JSON),
             Editor::Import => crate::tr!(S::SettingsPageGuideImport, example = example::JSON),
@@ -227,6 +228,7 @@ impl App {
         let (value, swatch) = match e {
             Editor::Color(i) => (self.pick_text(i).unwrap_or_default(), self.swatch(i)),
             Editor::Image(i) | Editor::Font(i) | Editor::Text(i) => (self.text_value(i), None),
+            Editor::Folder(i) if excludes(i) => (crate::i18n::num(self.paths_of(i).len() as u64).to_string(), None),
             Editor::Folder(i) => (crate::trn!(P::SettingsPagePages, self.paths_of(i).len()), None),
             Editor::Export | Editor::Import => (self.about.file.as_ref().map_or_else(|| S::SettingsPageLineNone.t().to_owned(), |f| f.display().into_owned()), None),
         };
@@ -269,9 +271,12 @@ impl App {
             },
             Editor::Text(_) => good(S::SettingsPageHintText.t().to_owned()),
             Editor::Folder(i) => match settings::parse_path(text) {
+                None if excludes(i) => bad(S::SettingsPageStatusBadExclusion.t().to_owned()),
                 None => bad(S::SettingsPageStatusBadFolder.t().to_owned()),
-                Some(l) if self.paths_of(i).contains(&l) => bad(S::SettingsPageStatusPageListed.t().to_owned()),
-                Some(l) => good(crate::tr!(S::SettingsPageGuideFolderOk, path = settings::path_text(&l))),
+                Some(l) => match path_refusal(i, &self.paths_of(i), &l) {
+                    Some(why) => bad(why.t().to_owned()),
+                    None => good(crate::tr!(S::SettingsPageGuideFolderOk, path = settings::path_text(&l))),
+                },
             },
             Editor::Export | Editor::Import => match self.caps.native_path(text) {
                 None => bad(crate::tr!(S::SettingsPageGuideFullPath, example = example::JSON)),

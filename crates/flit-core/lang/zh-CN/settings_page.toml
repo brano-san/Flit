@@ -60,6 +60,8 @@ copied = "已复制版本信息"
 bad_color = "请以 # 加六位十六进制数字输入颜色，例如 #1D2533"
 bad_folder = "请输入文件夹的完整路径或 Home"
 bad_file = "请输入文件的完整路径"
+path_listed = "此路径已在列表中"
+bad_exclusion = "只能排除具有完整路径的文件夹，不能排除主页等页面"
 
 [line]
 title = "设置"

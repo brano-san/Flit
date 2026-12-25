@@ -60,6 +60,8 @@ copied = "Informations de version copiées"
 bad_color = "Entrez une couleur sous la forme # suivi de six chiffres hexadécimaux, par exemple #1D2533"
 bad_folder = "Entrez le chemin complet d’un dossier, ou Home"
 bad_file = "Entrez le chemin complet d’un fichier"
+path_listed = "Ce chemin est déjà dans la liste"
+bad_exclusion = "Seul un dossier avec un chemin complet peut être exclu, pas une page comme l’accueil"
 
 [line]
 title = "Paramètres"

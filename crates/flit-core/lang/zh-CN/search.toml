@@ -35,7 +35,7 @@ connecting = "正在连接索引"
 service = "索引服务"
 fallback = "本地索引（flit-indexd 不可用）"
 local = "本地索引"
-off = "索引功能已关闭（设置 › 高级）。按 Ctrl+Shift+F 可搜索当前打开的文件夹。"
+off = "索引功能已关闭（设置 › {page}）。按 Ctrl+Shift+F 可搜索当前打开的文件夹。"
 
 [index]
 default = "索引"

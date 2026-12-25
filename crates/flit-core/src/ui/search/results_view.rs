@@ -682,20 +682,18 @@ impl App {
         g.text(status.x + pad, baseline, &left, font, color, status.w / 2.0 - pad);
         let mut right = bumpalo::collections::String::new_in(arena);
         let tagged = self.tags_enabled() && crate::tags::has_tag_term(&s.edit.text);
-        right.push_str(
-            match (s.source, s.backend) {
-                (Some(SearchSource::Walk), _) => S::SearchSourceWalk,
-                (Some(SearchSource::Shell), _) if self.caps.unix_paths => S::SearchSourceContent,
-                (Some(SearchSource::Shell), _) => S::SearchSourceShell,
-                _ if tagged => S::SearchSourceTagged,
-                (None, SearchBackend::Connecting) => S::SearchSourceConnecting,
-                (None, SearchBackend::Service) => S::SearchSourceService,
-                (None, SearchBackend::Fallback) if self.caps.unix_paths => S::SearchSourceLocal,
-                (None, SearchBackend::Fallback) => S::SearchSourceFallback,
-                (None, SearchBackend::Off) => S::SearchSourceOff,
-            }
-            .t(),
-        );
+        let source = match (s.source, s.backend) {
+            (Some(SearchSource::Walk), _) => S::SearchSourceWalk,
+            (Some(SearchSource::Shell), _) if self.caps.unix_paths => S::SearchSourceContent,
+            (Some(SearchSource::Shell), _) => S::SearchSourceShell,
+            _ if tagged => S::SearchSourceTagged,
+            (None, SearchBackend::Connecting) => S::SearchSourceConnecting,
+            (None, SearchBackend::Service) => S::SearchSourceService,
+            (None, SearchBackend::Fallback) if self.caps.unix_paths => S::SearchSourceLocal,
+            (None, SearchBackend::Fallback) => S::SearchSourceFallback,
+            (None, SearchBackend::Off) => S::SearchSourceOff,
+        };
+        tr_into!(&mut right, source, page = crate::ui::Page::Data.title());
         for v in s.volumes.iter().filter(|_| !tagged && s.source.is_none()) {
             let label = if v.id.is_empty() { S::SearchIndexDefault.t() } else { &v.id };
             right.push_str(" · ");

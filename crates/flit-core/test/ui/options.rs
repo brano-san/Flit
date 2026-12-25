@@ -2,7 +2,7 @@ use super::*;
 use crate::input::{Event, Key, Mods, MouseButton};
 use crate::text::tests::Mono;
 use crate::text::Gfx;
-use crate::ui::menu::MenuItem;
+use crate::ui::menu::{Cmd, MenuItem};
 use crate::ui::settings::{self, Kind, Page, Value, SETTINGS};
 use crate::ui::{harness, ShellMenu};
 
@@ -120,6 +120,7 @@ fn the_background_menu_starts_with_own_sort_and_group_submenus() {
 fn pinning_asks_first_and_the_pins_persist_per_menu_kind() {
     let mut a = harness::app(&["a.txt"]);
     let menu = vec![MenuItem::command("Open", String::new()), MenuItem::command("Copy", String::new())];
+    a.menu = vec![Cmd::Action("item.open"), Cmd::Action("file.copy")];
     let dir = a.tab().view_loc.path().clone();
     show(&mut a, ShellMenu { dir, items: Vec::new(), x: 200.0, y: 150.0, extended: false, menu, inline: false, shell: false, kind: MenuKind::Folder });
     let c = a.context_menu_open().expect("folder menus are own context menus");
@@ -135,16 +136,16 @@ fn pinning_asks_first_and_the_pins_persist_per_menu_kind() {
     for ev in [Event::MouseMove { x, y }, Event::MouseDown { x, y, button: MouseButton::Left, clicks: 1 }, Event::MouseUp { x, y, button: MouseButton::Left }] {
         a.on_event(&ev, Instant::now());
     }
-    assert_eq!(a.settings.opts.pins, [Vec::<String>::new(), vec!["Copy".to_owned()], Vec::new()]);
+    assert_eq!(a.settings.opts.pins, [Vec::<String>::new(), vec!["@file.copy".to_owned()], Vec::new()]);
     assert_eq!(a.context_menu_open().unwrap().labels()[0], "* Copy");
     let k = settings::index("menu.pins_folder").unwrap();
     let text = settings::render(&a.setting_values(), &Default::default(), None);
     let doc = settings::parse(&text);
-    assert!(doc.values.contains(&(k, Value::Strings(vec!["Copy".into()]))));
+    assert!(doc.values.contains(&(k, Value::Strings(vec!["@file.copy".into()]))));
     let mut b = harness::app(&[]);
     b.apply_doc(&doc);
-    assert_eq!(b.settings.opts.pins[1], ["Copy"]);
-    a.set_pin(MenuKind::Folder, "Copy".into(), false);
+    assert_eq!(b.settings.opts.pins[1], ["@file.copy"]);
+    a.set_pin(MenuKind::Folder, "@file.copy".into(), false);
     assert!(a.settings.opts.pins[1].is_empty());
 }
 

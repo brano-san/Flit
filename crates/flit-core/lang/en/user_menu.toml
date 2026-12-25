@@ -83,3 +83,7 @@ glyph_library = "Library"
 glyph_history = "History"
 glyph_pin = "Pin"
 glyph_arrow = "Right arrow"
+too_long = "The name, icon, command, description or file patterns are too long"
+delete_prompt = "Delete the submenu?"
+delete_submenu = "Delete the submenu “{name}”"
+delete_commands = ["Deletes {n} command in it", "Deletes {n} commands in it"]
