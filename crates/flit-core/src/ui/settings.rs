@@ -898,6 +898,7 @@ pub fn parse(text: &str) -> Doc {
     } else if migrate(&mut map, doc.schema, SCHEMA, &MIGRATIONS) {
         doc.schema = SCHEMA;
     }
+    super::menu_keys::stabilise(&mut map);
     for (k, v) in map {
         if k == "tags" {
             let list = v.as_array().map(|a| a.iter().filter_map(|t| Some(Tag { name: t.get("name")?.as_str()?.to_owned(), color: parse_color(t.get("color")?.as_str()?)? })).collect::<Vec<_>>());
@@ -983,7 +984,6 @@ impl App {
                 applied += 1;
             }
         }
-        self.group_folder_opening();
         self.layout();
         self.dirty = true;
         applied

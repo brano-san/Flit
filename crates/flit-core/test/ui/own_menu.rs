@@ -208,7 +208,7 @@ fn windows_items_join_the_open_group_and_show_more_options_stays_last() {
 
 fn folder_terminal_menu(app: &mut App, hidden: &[&str]) {
     let k = crate::ui::MenuKind::Folder.pins().unwrap();
-    app.settings.opts.pins[k] = vec!["Flit Terminal".into()];
+    app.settings.opts.pins[k] = vec!["@app.terminal".into()];
     app.settings.opts.menu.hidden[k] = hidden.iter().map(|s| (*s).into()).collect();
     let items = vec![cmd("Flit Terminal"), cmd("Rename")];
     app.menu = vec![crate::ui::menu::Cmd::Action("app.terminal"), crate::ui::menu::Cmd::Action("file.rename")];

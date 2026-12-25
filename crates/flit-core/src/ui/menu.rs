@@ -259,10 +259,10 @@ pub(super) enum TypeCmd {
     All(bool),
 }
 
-const FOLDERS: [(Folders, &str, S); 4] =
+pub(super) const FOLDERS: [(Folders, &str, S); 4] =
     [(Folders::First, "view.sort.folders_first", S::MenuSortFoldersFirst), (Folders::Last, "view.sort.files_first", S::MenuSortFilesFirst), (Folders::Mixed, "view.sort.mixed", S::MenuSortMixed), (Folders::HiddenLast, "view.sort.hidden_last", S::MenuSortHiddenLast)];
 
-const GROUPS: [(GroupField, &str, S); 11] = [
+pub(super) const GROUPS: [(GroupField, &str, S); 11] = [
     (GroupField::None, "view.group.none", S::MenuGroupNone),
     (GroupField::Name, "view.group.name", S::MenuSortName),
     (GroupField::Size, "view.group.size", S::MenuSortSize),
@@ -276,14 +276,14 @@ const GROUPS: [(GroupField, &str, S); 11] = [
     (GroupField::Tag, "view.group.tag", S::MenuSortTags),
 ];
 
-const SHELL_GROUPS: [(GroupField, &str, S); 4] = [
+pub(super) const SHELL_GROUPS: [(GroupField, &str, S); 4] = [
     (GroupField::Dimensions, "view.group.dimensions", S::DetailsColumnDimensions),
     (GroupField::Duration, "view.group.duration", S::DetailsColumnDuration),
     (GroupField::Artist, "view.group.artist", S::DetailsColumnArtist),
     (GroupField::Version, "view.group.version", S::DetailsColumnVersion),
 ];
 
-const COMPUTER_GROUPS: [(GroupField, &str, S); 7] = [
+pub(super) const COMPUTER_GROUPS: [(GroupField, &str, S); 7] = [
     (GroupField::None, "view.group.none", S::MenuGroupNone),
     (GroupField::Name, "view.group.name", S::MenuSortName),
     (GroupField::Type, "view.group.type", S::MenuSortType),
@@ -293,7 +293,7 @@ const COMPUTER_GROUPS: [(GroupField, &str, S); 7] = [
     (GroupField::FileSystem, "view.group.file_system", S::DetailsColumnFileSystem),
 ];
 
-const BIN_GROUPS: [(GroupField, &str, S); 5] = [
+pub(super) const BIN_GROUPS: [(GroupField, &str, S); 5] = [
     (GroupField::None, "view.group.none", S::MenuGroupNone),
     (GroupField::Name, "view.group.name", S::MenuSortName),
     (GroupField::Origin, "view.group.origin", S::MenuSortOrigin),

@@ -432,7 +432,7 @@ fn disabling_tags_unchecks_the_menu_preferences_without_erasing_them() {
     assert!(a.settings_lines().iter().any(|s| s == "off general.menu_tags"));
     for kind in 0..=1 {
         a.settings.opts.menu.kind = kind;
-        let row = a.menu_rows().into_iter().find(|r| r.path == S::MenuEditTags.t()).unwrap();
+        let row = a.menu_rows().into_iter().find(|r| r.path == "@tags.edit").unwrap();
         assert!(row.disabled && row.hidden);
         a.toggle_menu_item(&row.path);
         assert!(a.settings.opts.menu.hidden[kind].is_empty());
@@ -1179,8 +1179,8 @@ fn menu_app() -> App {
     let mut a = wide();
     a.animations = false;
     let seen = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
-    a.settings.opts.menu.seen[0] = seen(&["Open", "Rename", "Send to", "Send to \u{203A} Desktop", "Properties"]);
-    a.settings.opts.menu.seen[1] = seen(&["Open in new tab"]);
+    a.settings.opts.menu.seen[0] = seen(&["@item.open", "@file.rename", "Send to", "Send to \u{203A} Desktop", "@item.properties"]);
+    a.settings.opts.menu.seen[1] = seen(&["@item.open_tab"]);
     a.open_settings(Some(Page::Menu));
     a.frame(&mut Gfx::new(Mono, 1024), Instant::now());
     a
@@ -1246,7 +1246,7 @@ fn space_hides_enter_pins_or_folds_and_the_mouse_does_the_same() {
     let mut a = menu_app();
     menu_row(&mut a, "Rename");
     key(&mut a, Key::Space, NO);
-    assert_eq!(a.settings.opts.menu.hidden[0], ["Rename"]);
+    assert_eq!(a.settings.opts.menu.hidden[0], ["@file.rename"]);
     assert!(menu_lines(&a).contains(&"menu [ ] Rename".to_owned()));
     let k = menu_row(&mut a, "Rename");
     let target = center(menu_editor::check_rect(rect(&a, k), 0, s));
@@ -1254,11 +1254,11 @@ fn space_hides_enter_pins_or_folds_and_the_mouse_does_the_same() {
     assert!(a.settings.opts.menu.hidden[0].is_empty(), "a click on the box shows it again");
     menu_row(&mut a, "Open");
     key(&mut a, Key::Enter, NO);
-    assert_eq!(a.settings.opts.pins[0], ["Open"]);
+    assert_eq!(a.settings.opts.pins[0], ["@item.open"]);
     let k = menu_row(&mut a, "Properties");
     let target = center(menu_editor::star_rect(rect(&a, k), s));
     click_at(&mut a, target);
-    assert_eq!(a.settings.opts.pins[0], ["Properties", "Open"]);
+    assert_eq!(a.settings.opts.pins[0], ["@item.properties", "@item.open"]);
     assert!(menu_lines(&a).contains(&"menu [x] Properties *".to_owned()));
     menu_row(&mut a, "Send to");
     key(&mut a, Key::Enter, NO);
@@ -1280,14 +1280,14 @@ fn rows_move_with_alt_arrows_and_by_dragging() {
     let mut a = menu_app();
     menu_row(&mut a, "Properties");
     key(&mut a, Key::Up, ALT);
-    assert_eq!(&a.settings.opts.menu.order[0][..4], ["Open", "Rename", "Properties", "Send to"]);
+    assert_eq!(&a.settings.opts.menu.order[0][..4], ["@item.open", "@file.rename", "@item.properties", "Send to"]);
     assert!(matches!(&ui(&a).lines[ui(&a).focus], Line::MenuItem(r) if r.label() == "Properties"), "the moved row keeps the focus");
     key(&mut a, Key::Up, ALT);
     key(&mut a, Key::Up, ALT);
     key(&mut a, Key::Up, ALT);
-    assert_eq!(&a.settings.opts.menu.order[0][..4], ["Properties", "Open", "Rename", "Send to"], "the top stops the row");
+    assert_eq!(&a.settings.opts.menu.order[0][..4], ["@item.properties", "@item.open", "@file.rename", "Send to"], "the top stops the row");
     key(&mut a, Key::Down, ALT);
-    assert_eq!(&a.settings.opts.menu.order[0][..4], ["Open", "Properties", "Rename", "Send to"]);
+    assert_eq!(&a.settings.opts.menu.order[0][..4], ["@item.open", "@item.properties", "@file.rename", "Send to"]);
     let at = menu_row(&mut a, "Send to");
     let from = rect(&a, at);
     let at = menu_row(&mut a, "Open");
@@ -1300,26 +1300,26 @@ fn rows_move_with_alt_arrows_and_by_dragging() {
     assert_eq!(a.drag, super::super::Drag::MenuMove { from: dragged, to: Some(0) });
     a.frame(&mut Gfx::new(Mono, 1024), Instant::now());
     a.on_event(&Event::MouseUp { x, y: onto.y + 3.0, button: MouseButton::Left }, Instant::now());
-    assert_eq!(&a.settings.opts.menu.order[0][..4], ["Send to", "Open", "Properties", "Rename"]);
+    assert_eq!(&a.settings.opts.menu.order[0][..4], ["Send to", "@item.open", "@item.properties", "@file.rename"]);
     let at = menu_row(&mut a, "Rename");
     let r = rect(&a, at);
     click_at(&mut a, center(r));
-    assert_eq!(&a.settings.opts.menu.order[0][..4], ["Send to", "Open", "Properties", "Rename"], "a click without a drag moves nothing");
+    assert_eq!(&a.settings.opts.menu.order[0][..4], ["Send to", "@item.open", "@item.properties", "@file.rename"], "a click without a drag moves nothing");
 }
 
 #[test]
 fn reset_restores_one_menu_and_leaves_the_others() {
     let mut a = menu_app();
-    a.settings.opts.menu.hidden = [vec!["Rename".into()], vec!["Open in new tab".into()], Vec::new()];
-    a.settings.opts.menu.order[0] = vec!["Properties".into()];
-    a.settings.opts.pins[0] = vec!["Open".into()];
+    a.settings.opts.menu.hidden = [vec!["@file.rename".into()], vec!["@item.open_tab".into()], Vec::new()];
+    a.settings.opts.menu.order[0] = vec!["@item.properties".into()];
+    a.settings.opts.pins[0] = vec!["@item.open".into()];
     a.layout();
     let k = ui(&a).lines.iter().position(|l| *l == Line::Buttons(None, &[Btn::MenuReset])).expect("the section has a reset button");
     reveal(&mut a, k);
     key(&mut a, Key::Enter, NO);
     assert!(a.settings.opts.menu.hidden[0].is_empty() && a.settings.opts.menu.order[0].is_empty());
-    assert_eq!(a.settings.opts.menu.hidden[1], ["Open in new tab"], "the folder menu keeps its layout");
-    assert_eq!(a.settings.opts.pins[0], ["Open"], "pins stay: they have their own star");
+    assert_eq!(a.settings.opts.menu.hidden[1], ["@item.open_tab"], "the folder menu keeps its layout");
+    assert_eq!(a.settings.opts.pins[0], ["@item.open"], "pins stay: they have their own star");
     assert_eq!(&menu_lines(&a)[..4], ["menu [x] Open *", "menu [x] Rename", "menu [x] Send to >", "menu [x] Properties"]);
 }
 

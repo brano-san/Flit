@@ -491,3 +491,80 @@ fn icons_of_an_expanded_submenu_start_where_the_top_level_text_starts() {
         assert!(child.x + ICON_W * scale >= image_x + IMAGE_PX * scale, "the child label stays clear of its icon");
     }
 }
+
+fn context_of(app: &mut App, name: &[u8]) -> Vec<String> {
+    let at = row_for(app, name);
+    let menu = right_click(app, at);
+    show_context(app, menu, Vec::new())
+}
+
+#[test]
+fn hidden_moved_and_pinned_commands_stay_so_in_another_language() {
+    use crate::i18n::{set_lang, Lang};
+    let mut before = file_list(false);
+    let zip = |name: &str| format!("{} \u{203A} {}", S::MenuCompress.t(), crate::tr!(S::MenuCompressTo, name = name));
+    let labels = serde_json::json!({
+        "general.language": "en",
+        "files.builtin_archives": true,
+        "menu.hidden_file": [S::MenuRename.t()],
+        "menu.pins_file": [zip("report.zip")],
+        "menu.order_file": [S::MenuProperties.t(), S::MenuOpen.t()]
+    });
+    before.apply_doc(&crate::ui::settings::parse(&labels.to_string()));
+    let saved = crate::ui::settings::render(&before.setting_values(), &serde_json::Map::new(), None).replace("\"general.language\": \"en\"", "\"general.language\": \"ru\"");
+    set_lang(Lang::Ru);
+    let mut after = file_list(false);
+    after.apply_doc(&crate::ui::settings::parse(&saved));
+    let shown = context_of(&mut after, b"file.txt");
+    let rows = after.menu_rows();
+    assert!(!shown.iter().any(|l| l == S::MenuRename.t()), "{shown:?}");
+    assert_eq!(shown[0], format!("* {} \u{203A} {}", S::MenuCompress.t(), crate::tr!(S::MenuCompressTo, name = "file.zip")), "the pin follows the command, not the name of one archive: {shown:?}");
+    let at = |label: S| shown.iter().position(|l| l == label.t()).unwrap();
+    assert!(at(S::MenuProperties) < at(S::MenuOpen));
+    assert_eq!(rows.iter().filter(|r| r.label() == S::MenuRename.t()).count(), 1, "the editor lists a command once");
+    assert!(rows.iter().find(|r| r.label() == S::MenuRename.t()).unwrap().hidden);
+    set_lang(Lang::En);
+}
+
+#[test]
+fn stored_menu_keys_never_reach_the_window() {
+    for unix_paths in [true, false] {
+        let mut app = file_list(unix_paths);
+        for name in [b"file.txt".as_slice(), b"folder".as_slice()] {
+            let shown = context_of(&mut app, name);
+            assert!(!shown.iter().any(|l| l.contains('@')), "{shown:?}");
+        }
+        let v = app.layout.list;
+        let menu = right_click(&mut app, (v.x + 60.0, v.bottom() - 8.0));
+        show_context(&mut app, menu, Vec::new());
+        for kind in 0..3 {
+            app.settings.opts.menu.kind = kind;
+            let seen = app.settings.opts.menu.seen[kind].clone();
+            assert!(!seen.is_empty());
+            let rows = app.menu_rows();
+            assert!(!rows.iter().any(|r| r.label().contains('@')), "kind {kind}");
+            for path in seen.iter().filter(|p| !p.contains('\u{203A}')) {
+                assert!(rows.iter().any(|r| r.path == *path), "{path} has a row in kind {kind}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_foreign_command_named_like_one_of_flit_is_hidden_on_its_own() {
+    let mut app = file_list(false);
+    let at = row_for(&app, b"file.txt");
+    let menu = right_click(&mut app, at);
+    let foreign = vec![cmd(S::MenuRename.in_lang(crate::i18n::Lang::Ru)), cmd(S::MenuProperties.t())];
+    show_context(&mut app, menu, foreign.clone());
+    let path = app.settings.opts.menu.seen[0].iter().find(|p| p.contains(S::MenuRename.in_lang(crate::i18n::Lang::Ru))).cloned().unwrap();
+    app.settings.opts.menu.hidden[0] = vec![path];
+    let saved = crate::ui::settings::render(&app.setting_values(), &serde_json::Map::new(), None);
+    let mut next = file_list(false);
+    next.apply_doc(&crate::ui::settings::parse(&saved));
+    let at = row_for(&next, b"file.txt");
+    let menu = right_click(&mut next, at);
+    let shown = show_context(&mut next, menu, foreign);
+    assert!(shown.iter().any(|l| l == S::MenuRename.t()), "the command of Flit stays: {shown:?}");
+    assert!(!shown.iter().any(|l| l == S::MenuRename.in_lang(crate::i18n::Lang::Ru)), "{shown:?}");
+}

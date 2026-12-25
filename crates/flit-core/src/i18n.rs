@@ -322,6 +322,10 @@ impl S {
         s_row(l)[self as usize]
     }
 
+    pub(crate) fn on_either_system(self, l: Lang) -> [&'static str; 2] {
+        [false, true].map(|unix| s_row_for(l, unix)[self as usize])
+    }
+
     pub fn key(self) -> &'static str {
         S_KEYS[self as usize]
     }
@@ -475,7 +479,7 @@ pub fn placeholders(template: &str) -> Vec<&str> {
     out
 }
 
-fn captures<'a>(template: &'static str, msg: &'a str) -> Option<Vec<(&'static str, &'a str)>> {
+pub(crate) fn captures<'a>(template: &'static str, msg: &'a str) -> Option<Vec<(&'static str, &'a str)>> {
     let mut pieces = Vec::new();
     let mut names = Vec::new();
     let mut rest = template;

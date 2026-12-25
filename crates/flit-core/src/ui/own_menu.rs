@@ -583,6 +583,7 @@ impl App {
             kind => {
                 let mut c = ContextMenu::new(&m.items, kind, pins.unwrap_or_default(), m.at, bounds, scale);
                 c.set_roles(roles);
+                c.set_keys(&self.menu);
                 if m.items.len() > m.own {
                     c.lift_shell(m.own, m.tail);
                 }
