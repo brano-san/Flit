@@ -139,9 +139,12 @@ impl Gate {
                 return None;
             }
             if job.progress().stage != Stage::Queued {
+                drop(busy);
                 job.update(|p| p.stage = Stage::Queued);
+                busy = self.busy.lock().unwrap_or_else(|e| e.into_inner());
+            } else {
+                busy = self.freed.wait_timeout(busy, QUEUE_POLL).unwrap_or_else(|e| e.into_inner()).0;
             }
-            busy = self.freed.wait_timeout(busy, QUEUE_POLL).unwrap_or_else(|e| e.into_inner()).0;
         }
         busy.insert(key.clone());
         Some(Turn { gate: self, key })

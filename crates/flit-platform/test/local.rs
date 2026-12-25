@@ -1653,6 +1653,49 @@ fn reserved_paths_follow_filesystem_case_roots_and_component_boundaries() {
 }
 
 #[test]
+fn a_paused_transfer_waiting_for_a_volume_holds_up_nobody_else() {
+    let gate = Arc::new(Gate::default());
+    let job = || Job::detached(flit_core::provider::Resolve::Skip);
+    let first = gate.enter(b"d".to_vec(), &job()).unwrap();
+    let ctl = OpCtl::default();
+    ctl.pause(true);
+    let (queued, stages) = unbounded();
+    let (entered, turns) = unbounded();
+    let waiting = {
+        let (gate, ctl) = (gate.clone(), ctl.clone());
+        std::thread::spawn(move || {
+            let job = Job::new(ctl, Box::new(move |p| queued.send(p.stage).unwrap()), Box::new(|_| {}));
+            entered.send(gate.enter(b"d".to_vec(), &job).is_some()).unwrap();
+        })
+    };
+    std::thread::sleep(Duration::from_millis(150));
+    let (freed, done) = unbounded();
+    let others = {
+        let gate = gate.clone();
+        std::thread::scope(|s| {
+            let released = freed.clone();
+            s.spawn(move || {
+                drop(first);
+                released.send("released").unwrap();
+            });
+            s.spawn(move || {
+                let turn = gate.enter(b"e".to_vec(), &job());
+                freed.send(if turn.is_some() { "entered" } else { "refused" }).unwrap();
+            });
+            let limit = Instant::now() + Duration::from_secs(1);
+            let mut seen = Vec::from_iter(std::iter::from_fn(|| done.recv_deadline(limit).ok()).take(2));
+            ctl.pause(false);
+            seen.sort_unstable();
+            seen
+        })
+    };
+    assert_eq!(others, ["entered", "released"]);
+    assert_eq!(stages.recv_timeout(Duration::from_secs(5)), Ok(Stage::Queued));
+    assert_eq!(turns.recv_timeout(Duration::from_secs(5)), Ok(true));
+    waiting.join().unwrap();
+}
+
+#[test]
 fn a_mount_waiting_for_the_user_does_not_hold_up_opening_files() {
     use std::sync::LazyLock;
     static ANSWER: LazyLock<(Sender<()>, crossbeam_channel::Receiver<()>)> = LazyLock::new(unbounded);
