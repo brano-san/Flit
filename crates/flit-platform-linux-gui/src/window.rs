@@ -153,6 +153,12 @@ pub(crate) fn devices_changed() {
     wake_loop();
 }
 
+fn prefer_dark(dark: bool) {
+    PREFERRED_DARK.store(if dark { DARK_YES } else { DARK_NO }, Ordering::Release);
+    THEME_CHANGED.store(true, Ordering::Release);
+    wake_loop();
+}
+
 fn wake_loop() {
     if let Some(proxy) = PROXY.get() {
         proxy.wake_up();
@@ -252,11 +258,7 @@ fn apply_look(change: crate::atspi::LookChange) {
 
 fn watch_desktop() {
     crate::shell::dark_preference(
-        |dark| {
-            PREFERRED_DARK.store(if dark { DARK_YES } else { DARK_NO }, Ordering::Release);
-            THEME_CHANGED.store(true, Ordering::Release);
-            wake_loop();
-        },
+        prefer_dark,
         |ms| {
             if !input::kde_desktop() && u32::try_from(ms).is_ok_and(input::probed_double_click) {
                 MOUSE_DIRTY.store(true, Ordering::Release);
@@ -1006,8 +1008,7 @@ impl WindowSystem for LinuxWindows {
                     crate::preferences::Change::IconTheme(name) => apply_look(crate::atspi::LookChange::IconTheme(name)),
                     crate::preferences::Change::Globals(text) => {
                         if let Some(dark) = crate::shell::kde_dark(&text) {
-                            PREFERRED_DARK.store(if dark { DARK_YES } else { DARK_NO }, Ordering::Release);
-                            THEME_CHANGED.store(true, Ordering::Release);
+                            prefer_dark(dark);
                         }
                         if let Some(accent) = kde_accent_change(&text, system_accent()) {
                             apply_look(crate::atspi::LookChange::Accent(accent));
@@ -1045,8 +1046,8 @@ impl WindowSystem for LinuxWindows {
             error: None,
             incoming: None,
             wl: None,
-            verify: None,
             x11_files: None,
+            verify: None,
             reading: None,
             pastes: HashMap::new(),
             clip_text: None,
@@ -1098,8 +1099,8 @@ struct Loop<H> {
     error: Option<PlatformError>,
     incoming: Option<Incoming>,
     wl: Option<crate::wl::Wl>,
-    verify: Option<(Instant, Unverified)>,
     x11_files: Option<u32>,
+    verify: Option<(Instant, Unverified)>,
     reading: Option<Reading>,
     pastes: HashMap<AsyncRequestSerial, (WindowId, Option<PrimaryPaste>)>,
     clip_text: Option<bool>,
@@ -1344,7 +1345,6 @@ impl<H: WindowHandler<LinuxWindows>> Loop<H> {
         winit_copy_files(el, paths, cut);
     }
 
-    fn copy_image(&mut self, el: &dyn ActiveEventLoop, image: Bitmap) {
     fn release_files(&mut self) {
         if !RELEASE_FILES.swap(false, Ordering::AcqRel) || crate::shell::holds_files() {
             return;
@@ -1357,6 +1357,7 @@ impl<H: WindowHandler<LinuxWindows>> Loop<H> {
         }
     }
 
+    fn copy_image(&mut self, el: &dyn ActiveEventLoop, image: Bitmap) {
         let wayland = el.is_wayland();
         background("flit-copy", move || {
             let Some(png) = crate::clipboard::png(&image) else { return };
@@ -1790,8 +1791,8 @@ impl<H: WindowHandler<LinuxWindows>> ApplicationHandler for Loop<H> {
     fn proxy_wake_up(&mut self, el: &dyn ActiveEventLoop) {
         self.pending.store(false, Ordering::Release);
         self.offer_encoded_image();
-        for node in &self.nodes {
         self.release_files();
+        for node in &self.nodes {
             self.handler.woken(&node.window);
         }
         if THEME_CHANGED.swap(false, Ordering::AcqRel) {
