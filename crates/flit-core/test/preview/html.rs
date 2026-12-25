@@ -165,6 +165,29 @@ fn cancellation_and_limits() {
 }
 
 #[test]
+fn blocks_inside_a_table_cell_stay_on_their_own_lines() {
+    let cells = |cell: &str| {
+        let doc = read(&format!("<table><tr><td>{cell}</td><td>next</td></tr></table>"));
+        let text = |runs: &std::ops::Range<u32>| runs.clone().map(|r| doc.run_text(&doc.runs[r as usize])).collect::<String>();
+        let row = &doc.tables[0].rows[0];
+        assert_eq!(text(&row[1]), "next", "{cell}");
+        (text(&row[0]), doc.links.first().map(|(at, _)| doc.text[at.start as usize..at.end as usize].to_owned()))
+    };
+    for (cell, expected) in [
+        ("<p>Hello</p><p>World</p>", "Hello\nWorld"),
+        ("<div>Order 1</div>\n<div>Total 100</div>", "Order 1\nTotal 100"),
+        ("lead<ul><li>a</li><li>b</li></ul>tail", "lead\n• a\n• b\ntail"),
+        ("<div>a<br></div><div>b</div>", "a\nb"),
+        ("<p></p> <div><p>one</p></div> ", "one"),
+        ("<p>text</p><pre>code</pre>", "text\ncode"),
+        ("<h2>title</h2>and <b>bold</b> text", "title\nand bold text"),
+    ] {
+        assert_eq!(cells(cell).0, expected, "{cell}");
+    }
+    assert_eq!(cells("<p>first</p><p><a href=x>link</a></p>"), ("first\nlink".into(), Some("link".into())));
+}
+
+#[test]
 fn a_utf16_meta_label_in_readable_markup_means_utf8() {
     for meta in ["<meta http-equiv=Content-Type content='text/html; charset=UTF-16'>", "<meta charset=unicode>", "<meta charset=utf-16be>"] {
         let html = format!("{meta}<p>Привет");
