@@ -1,4 +1,4 @@
-use crate::{colors, layers};
+use crate::{colors, comments, layers};
 use serde_json::json;
 
 fn metadata(bad_dependency: bool) -> layers::Metadata {
@@ -57,4 +57,33 @@ fn drag(user_color: u32) {
 use flit_core::render::{Color as Ink, Rect};
 "##;
     assert_eq!(colors::lines(source).unwrap(), [8, 11, 12, 13, 15, 17, 18]);
+}
+
+#[test]
+fn comment_check_reports_whole_line_comments_and_ignores_strings_and_shebangs() {
+    let found = |extension: &str, source: &str| comments::lines(source, comments::markers(extension).unwrap());
+    assert_eq!(found("rs", "// a\nlet url = \"https://site\";\n    /// b\n\t/* c */\nlet s = \"// d\";\n#[test]\n//! e\n"), [1, 3, 4, 7]);
+    assert_eq!(found("hlsl", "float a;\r\n  // b\r\n#define C 1\r\n"), [2]);
+    assert_eq!(found("yml", "# a\nname: x\n  # b\ncolor: \"#fff\"\n"), [1, 3]);
+    assert_eq!(found("sh", "#!/bin/sh\n# b\necho $#\ncat <<E\n#!/bin/sh\nE\n"), [2]);
+    assert_eq!(found("ps1", "<# a #>\n$b = 1\n"), [1]);
+    assert!(comments::markers("md").is_none());
+}
+
+#[test]
+fn comment_check_covers_new_files_and_leaves_ignored_and_deleted_ones_alone() {
+    let root = std::env::temp_dir().join(format!("flit-xtask-comments-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("ignored")).unwrap();
+    let git = |args: &[&str]| assert!(std::process::Command::new("git").current_dir(&root).args(args).status().unwrap().success());
+    git(&["init", "--quiet"]);
+    for (name, text) in [(".gitignore", &b"ignored/\n"[..]), ("ignored/a.py", b"# a\n"), ("deleted.rs", b"// a\n"), ("tracked.rs", b"fn a() {}\n// b\n"), ("new.sh", b"\xff\n# b\n")] {
+        std::fs::write(root.join(name), text).unwrap();
+    }
+    git(&["add", "--intent-to-add", "deleted.rs", "tracked.rs"]);
+    std::fs::remove_file(root.join("deleted.rs")).unwrap();
+    let mut problems = Vec::new();
+    comments::check(&root, &mut problems).unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    problems.sort();
+    assert_eq!(problems, ["new.sh:2: comments are not allowed", "tracked.rs:2: comments are not allowed"]);
 }

@@ -563,6 +563,7 @@ fn the_owner_is_given_to_the_temporary_archive_before_anything_is_written() {
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::MetadataExt;
     if unsafe { libc::geteuid() } != 0 {
+        assert!(std::env::var_os("FLIT_TEST_REQUIRE").is_none(), "FLIT_TEST_REQUIRE is set, but only root can give files away");
         return;
     }
     for (format, ext) in ALL_FORMATS {

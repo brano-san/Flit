@@ -1342,7 +1342,7 @@ fn moving_through_a_second_mount_of_the_same_folder_keeps_everything() {
         if mount(&["-t".as_ref(), "overlay".as_ref(), "-o".as_ref(), options.as_ref(), "overlay".as_ref(), layered.as_ref()]) {
             aliases.push((layered, false));
         } else {
-            eprintln!("skipped: an overlay cannot be mounted here");
+            skip("an overlay cannot be mounted here");
         }
         let before = snapshot(&folder);
         for (alias, one_device) in aliases {

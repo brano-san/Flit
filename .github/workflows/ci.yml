@@ -12,17 +12,24 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Rust stable with rust-toolchain from 2026-12-10
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
+          toolchain: stable
           components: clippy
           targets: x86_64-unknown-linux-musl
-      - uses: Swatinem/rust-cache@v2
+      - name: Restore the build cache with rust-cache 2.9.3
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           workspaces: |
             . -> target
             fuzz -> fuzz/target
           save-if: ${{ github.ref == 'refs/heads/master' }}
       - run: cargo test --workspace
+      - name: UI Automation scenario
+        continue-on-error: true
+        timeout-minutes: 5
+        run: ./scripts/gui-a11y.ps1 target/debug/flit.exe
       - run: ./crates/flit/test/build.ps1
       - run: ./crates/flit/test/installer.ps1
       - name: Replay parser corpora
@@ -34,10 +41,13 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Rust stable with rust-toolchain from 2026-12-10
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
+          toolchain: stable
           targets: x86_64-unknown-linux-musl
-      - uses: Swatinem/rust-cache@v2
+      - name: Restore the build cache with rust-cache 2.9.3
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
       - shell: pwsh
@@ -73,8 +83,12 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - name: Install Rust stable with rust-toolchain from 2026-12-10
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: stable
+      - name: Restore the build cache with rust-cache 2.9.3
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
       - run: cargo check --workspace
@@ -82,15 +96,26 @@ jobs:
       - run: bash scripts/test-check-glibc.sh /bin/ls
       - name: Test portable and Linux crates
         run: cargo test -p flit-core -p flit-search -p flit-platform -p flit-proto -p flit-platform-linux -p flit-indexd -p flit-archive -p flit-fileinfo
+      - name: Test as root that a rewritten archive keeps its owner
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo -E
+          FLIT_TEST_REQUIRE: "1"
+        shell: bash
+        run: |
+          cargo test -p flit-archive --lib the_owner_is_given_to_the_temporary_archive_before_anything_is_written | tee "$RUNNER_TEMP/owner-test.txt"
+          grep -q 'ok\. 1 passed' "$RUNNER_TEMP/owner-test.txt"
 
   linux-gui:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Rust stable with rust-toolchain from 2026-12-10
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
+          toolchain: stable
           components: clippy
-      - uses: Swatinem/rust-cache@v2
+      - name: Restore the build cache with rust-cache 2.9.3
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           key: ci
           save-if: ${{ github.ref == 'refs/heads/master' }}
@@ -113,8 +138,12 @@ jobs:
       FLIT_RUNS: "1"
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - name: Install Rust stable with rust-toolchain from 2026-12-10
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: stable
+      - name: Restore the build cache with rust-cache 2.9.3
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libxkbcommon-x11-0 libegl1 libgles2 libgl1-mesa-dri xvfb weston fonts-noto-cjk
@@ -125,8 +154,12 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - name: Install Rust stable with rust-toolchain from 2026-12-10
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: stable
+      - name: Restore the build cache with rust-cache 2.9.3
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
       - run: bash scripts/package-linux.sh
@@ -137,14 +170,17 @@ jobs:
 
   linux-gui-regressions:
     runs-on: ubuntu-22.04
-    continue-on-error: true
     timeout-minutes: 30
     env:
       LIBGL_ALWAYS_SOFTWARE: "1"
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - name: Install Rust stable with rust-toolchain from 2026-12-10
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: stable
+      - name: Restore the build cache with rust-cache 2.9.3
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           key: ci
           save-if: ${{ github.ref == 'refs/heads/master' }}
@@ -154,6 +190,8 @@ jobs:
       - name: AT-SPI scenarios
         run: bash scripts/gui-a11y.sh target/ci/flit
       - name: Golden screenshots
+        continue-on-error: true
+        timeout-minutes: 15
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         env:
           FLIT_SNAPSHOT_OUTPUT: ${{ runner.temp }}/flit-gui-snapshots
@@ -170,18 +208,20 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Rust stable with rust-toolchain from 2026-12-10
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
+          toolchain: stable
           components: rustfmt
-      - name: Audit dependencies
-        uses: EmbarkStudios/cargo-deny-action@v2.1.1
+      - name: Audit dependencies with cargo-deny-action 2.1.1
+        uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25
         with:
           arguments: --all-features --locked
           command-arguments: -D license-exception-not-encountered
           rust-version: stable
       - name: Test architecture checks
         run: cargo test -p xtask --locked
-      - name: Check dependency layers and theme colors
+      - name: Check dependency layers, theme colors and the ban on comments
         run: cargo run -p xtask --locked
       - name: Check workspace formatting
         run: cargo fmt --all --check
@@ -198,8 +238,12 @@ jobs:
       FUZZ_SHARDS: 2
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@nightly
-      - uses: Swatinem/rust-cache@v2
+      - name: Install Rust nightly with rust-toolchain from 2026-12-10
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: nightly
+      - name: Restore the build cache with rust-cache 2.9.3
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           workspaces: fuzz -> target
           save-if: ${{ matrix.shard == 0 }}
@@ -218,12 +262,14 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [windows, windows-dist, linux, linux-gui, linux-metrics, linux-dist, quality]
+    needs: [windows, windows-dist, linux, linux-gui, linux-gui-regressions, linux-metrics, linux-dist, quality]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
           pattern: flit-*
@@ -235,26 +281,38 @@ jobs:
           test -s "flit-$version-x86_64-windows.zip"
           test -s "flit-$version-x86_64-windows-setup.exe"
           test -s "flit-$version-x86_64-linux.tar.gz"
-      - env:
+      - name: Build the signing tool without access to secrets
+        run: cargo build --locked --profile ci -p flit-sign
+      - name: Attach the packages to the release or to a new draft
+        id: release
+        env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" *.zip *.tar.gz *.exe --clobber
           else
-            gh release create "$GITHUB_REF_NAME" *.zip *.tar.gz *.exe --title "Flit ${GITHUB_REF_NAME#v}" --generate-notes
+            gh release create "$GITHUB_REF_NAME" *.zip *.tar.gz *.exe --draft --title "Flit ${GITHUB_REF_NAME#v}" --generate-notes
+            echo "created=true" >> "$GITHUB_OUTPUT"
           fi
-      - env:
+      - name: Sign the archives and attach the update manifest
+        env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           FLIT_UPDATE_KEY: ${{ secrets.FLIT_UPDATE_KEY }}
         run: |
           if [ -z "$FLIT_UPDATE_KEY" ]; then
-            echo "::notice::No FLIT_UPDATE_KEY: archives are not signed and latest.json is not published"
-            exit 0
+            echo "::error::No FLIT_UPDATE_KEY: archives are not signed and latest.json is not attached"
+            exit 1
           fi
           gh release view "$GITHUB_REF_NAME" --json body --jq .body > notes.txt
           gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[] | select(.draft == false and .prerelease == false) | {version: .tag_name, notes: .body}' > history.jsonl
-          cargo run --quiet --profile ci -p flit-sign -- manifest "${GITHUB_REF_NAME#v}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "https://github.com/$GH_REPO/releases/download/$GITHUB_REF_NAME" notes.txt *.zip *.tar.gz > manifest.json
+          target/ci/flit-sign manifest "${GITHUB_REF_NAME#v}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "https://github.com/$GH_REPO/releases/download/$GITHUB_REF_NAME" notes.txt *.zip *.tar.gz > manifest.json
           jq --slurpfile history history.jsonl --arg tag "$GITHUB_REF_NAME" '.history = ($history | map(select(.version != $tag)))' manifest.json > latest.json
           gh release upload "$GITHUB_REF_NAME" latest.json --clobber
+      - name: Publish the draft this run created
+        if: steps.release.outputs.created == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release edit "$GITHUB_REF_NAME" --draft=false

@@ -397,6 +397,10 @@ pub fn fuzz_archive_headers(bytes: &[u8]) -> Result<(Format, Vec<Vec<u8>>), Plat
     let names = match format {
         Format::Zip => zip_entries(&mut reader, bytes.len() as u64, 0)?.into_iter().map(|entry| entry.name).collect(),
         Format::Gz | Format::TarGz => gz_head(bytes).ok_or_else(|| corrupt("The GZip header is damaged"))?.name.into_iter().collect(),
+        Format::Tar => {
+            reader.set_position(0);
+            tar_index(Tarball::new(reader).entries_with_seek())?.into_iter().map(|entry| entry.name).collect()
+        }
         _ => Vec::new(),
     };
     Ok((format, names))

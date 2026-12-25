@@ -72,6 +72,22 @@ pub fn transport(bytes: &[u8]) {
 }
 
 pub fn snapshot(bytes: &[u8]) {
+    round_trip_snapshot(bytes);
+    if let Some(sealed) = with_valid_checksum(bytes) {
+        round_trip_snapshot(&sealed);
+    }
+}
+
+fn with_valid_checksum(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut sealed = bytes.to_vec();
+    sealed.get_mut(8..12)?.copy_from_slice(&1u32.to_le_bytes());
+    let body = sealed.len().checked_sub(8).filter(|&len| len >= 12)?;
+    let sum = sealed[..body].iter().fold(0xCBF2_9CE4_8422_2325u64, |hash, &byte| (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01B3));
+    sealed[body..].copy_from_slice(&sum.to_le_bytes());
+    Some(sealed)
+}
+
+fn round_trip_snapshot(bytes: &[u8]) {
     use flit_search::snapshot::{load, try_save};
     if let Ok((volume, cp)) = load(bytes) {
         let mut saved = Vec::new();

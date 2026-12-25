@@ -238,10 +238,10 @@ fn an_item_reached_through_a_link_goes_to_the_trash_of_its_real_volume() {
             .arg(std::env::current_exe().unwrap())
             .env(CHILD, t.path())
             .output();
-        let Ok(output) = output else { return eprintln!("unshare is not installed") };
+        let Ok(output) = output else { return skip("unshare is not installed") };
         let text = String::from_utf8_lossy(&output.stderr);
         if output.status.code() == Some(77) || text.contains("unshare: ") {
-            return eprintln!("mounts are not allowed here: {text}");
+            return skip(&format!("mounts are not allowed here: {text}"));
         }
         assert!(output.status.success(), "{text}");
         return;
