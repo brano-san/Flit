@@ -541,6 +541,9 @@ pub fn read_deep(root: &Path, b: &mut ListingBuilder<'_>, walls: &HashMap<Vec<u8
             mark_listed_hidden(&mut meta, name.to_bytes(), &hidden);
             b.push_nested(name.to_bytes(), meta, accessed, &rel);
             if meta.attrs & (attr::DIR | attr::LINK) == attr::DIR {
+            if flit_platform::pending::is_stage_name(name.to_bytes()) {
+                return true;
+            }
                 stack.push(joined(&rel, name.to_bytes()));
             }
             n += 1;
@@ -572,6 +575,9 @@ impl Fs for LinuxFs {
             mark_listed_hidden(&mut meta, name.to_bytes(), &hidden);
             let candidate = |n: &Node| tagged.as_ref().is_some_and(|(dev, (tags, volume))| *dev == n.dev && tags.may_tag(*volume, n.ino as u32));
             match node.filter(candidate) {
+            if flit_platform::pending::is_stage_name(name.to_bytes()) {
+                return true;
+            }
                 Some(n) => out.push_id(name.to_bytes(), meta, crate::tags::entry_id(fd.as_fd(), name, &n)),
                 None => out.push(name.to_bytes(), meta),
             }
