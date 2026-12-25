@@ -1,3 +1,12 @@
+[graph]
+targets = [
+    "x86_64-pc-windows-msvc",
+    "x86_64-unknown-linux-gnu",
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-gnu",
+    "aarch64-unknown-linux-musl",
+]
+
 [licenses]
 allow = [
     "Apache-2.0",
@@ -29,3 +38,17 @@ ignore = [{ id = "RUSTSEC-2026-0543", reason = "delharc 0.8.0 requires chrono fo
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
+
+[bans]
+skip = [
+    { crate = "hashbrown@0.14", reason = "rowan 0.16 of pretty_yaml requires it" },
+    { crate = "libloading@0.8", reason = "glutin 0.32 and dlib 0.5 require it" },
+    { crate = "miniz_oxide@0.8", reason = "png 0.18 requires it" },
+    { crate = "syn@2", reason = "windows-implement, windows-interface and zerocopy-derive require it" },
+    { crate = "windows-sys@0.61", reason = "rustix, winapi-util and winit-win32 require it" },
+    { crate = "winnow@0.7", reason = "yaml_parser 0.3 of pretty_yaml requires it" },
+]
+skip-tree = [
+    { crate = "windows-core@0.62", reason = "iana-time-zone of chrono requires it" },
+    { crate = "windows-sys@0.52", reason = "glutin_egl_sys 0.7 requires it" },
+]

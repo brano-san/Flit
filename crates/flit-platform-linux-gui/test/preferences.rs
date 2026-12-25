@@ -59,6 +59,12 @@ fn kde_icon_theme_reads_only_the_icons_section() {
     assert_eq!(kde_icon_theme("broken"), None);
 }
 
+fn replace(path: &std::path::Path, text: &str) {
+    let next = path.with_extension("next");
+    std::fs::write(&next, text).unwrap();
+    std::fs::rename(next, path).unwrap();
+}
+
 #[test]
 fn kde_icon_theme_notices_atomic_replacement_and_ignores_unrelated_changes() {
     let temp = Temp::new("icon-theme");
@@ -69,10 +75,10 @@ fn kde_icon_theme_notices_atomic_replacement_and_ignores_unrelated_changes() {
     .unwrap();
     assert!(matches!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), Change::Buttons(_)));
     let globals = temp.path().join("kdeglobals");
-    std::fs::write(&globals, "[Icons]\nTheme=First\n").unwrap();
+    replace(&globals, "[Icons]\nTheme=First\n");
     assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), Change::IconTheme("First".into()));
     assert!(matches!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), Change::Globals(_)));
-    std::fs::write(&globals, "[Icons]\nTheme=First\n[Other]\nTheme=Wrong\n").unwrap();
+    replace(&globals, "[Icons]\nTheme=First\n[Other]\nTheme=Wrong\n");
     assert!(matches!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), Change::Globals(_)));
     assert!(rx.recv_timeout(Duration::from_millis(70)).is_err());
     let replacement = temp.path().join("replacement");
@@ -83,7 +89,7 @@ fn kde_icon_theme_notices_atomic_replacement_and_ignores_unrelated_changes() {
     std::fs::remove_file(&globals).unwrap();
     assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), Change::IconTheme(KDE_ICONS.into()));
     assert!(matches!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), Change::Globals(_)));
-    std::fs::write(&globals, "[Icons]\nTheme=Second\n").unwrap();
+    replace(&globals, "[Icons]\nTheme=Second\n");
     assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), Change::IconTheme("Second".into()));
     assert!(matches!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), Change::Globals(_)));
     let at = Instant::now();
@@ -99,7 +105,7 @@ fn removing_the_kde_icon_theme_setting_goes_back_to_breeze() {
     assert_eq!(kde_icons_or_default("[Icons]\nTheme=Papirus\n"), "Papirus");
     let temp = Temp::new("icon-theme-default");
     let globals = temp.path().join("kdeglobals");
-    std::fs::write(&globals, "[Icons]\nTheme=Papirus\n").unwrap();
+    replace(&globals, "[Icons]\nTheme=Papirus\n");
     let (tx, rx) = crossbeam_channel::unbounded();
     let worker = Watch::start(temp.path().to_owned(), Duration::from_millis(15), move |change| {
         let _ = tx.send(change);
@@ -110,10 +116,10 @@ fn removing_the_kde_icon_theme_setting_goes_back_to_breeze() {
         first.push(change);
     }
     assert!(first.contains(&Change::IconTheme("Papirus".into())), "{first:?}");
-    std::fs::write(&globals, "[General]\nColorScheme=BreezeLight\n").unwrap();
+    replace(&globals, "[General]\nColorScheme=BreezeLight\n");
     assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), Change::IconTheme("breeze".into()));
     assert!(matches!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), Change::Globals(_)));
-    std::fs::write(&globals, "[General]\nColorScheme=BreezeDark\n").unwrap();
+    replace(&globals, "[General]\nColorScheme=BreezeDark\n");
     assert!(matches!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), Change::Globals(_)));
     assert!(rx.recv_timeout(Duration::from_millis(70)).is_err(), "an unchanged default is not announced again");
     drop(worker);

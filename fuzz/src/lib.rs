@@ -31,6 +31,23 @@ pub fn ntfs(bytes: &[u8]) {
         black_box(mft::parse_record(&record));
         black_box(mft::data_runs(&record).and_then(mft::runs));
     }
+    split_records(bytes);
+}
+
+fn split_records(bytes: &[u8]) {
+    let [size, step, ..] = *bytes else { return };
+    let (size, step) = (usize::from(size).max(1), usize::from(step).max(1));
+    let (mut pending, mut joined) = (Vec::new(), Vec::new());
+    for part in bytes.to_vec().chunks_mut(step) {
+        assert!(mft::feed_records(part, size, &mut pending, |record| {
+            assert_eq!(record.len(), size);
+            joined.extend_from_slice(record);
+            true
+        }));
+        assert!(pending.len() < size);
+    }
+    joined.extend_from_slice(&pending);
+    assert_eq!(joined, bytes);
 }
 
 pub fn transport(bytes: &[u8]) {
