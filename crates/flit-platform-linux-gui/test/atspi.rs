@@ -507,3 +507,13 @@ fn unix_fds_keep_their_argument_position_without_becoming_integers() {
     };
     assert_eq!(decoded, [Arg::I(7), Arg::UnixFd, Arg::I(9)]);
 }
+
+#[test]
+fn only_a_list_that_takes_several_items_is_multiselectable() {
+    let mut t = Tree::new("Flit", Rect::new(0.0, 0.0, 800.0, 600.0));
+    let bounds = Rect::new(0.0, 0.0, 400.0, 300.0);
+    let (files, tiles) = (t.add(0, 7, Role::DataGrid, "Files", bounds), t.add(0, 8, Role::List, "Icons", bounds));
+    t.nodes[files].multiple = true;
+    let multiple = |k| states(&t, k)[0] & (1 << state::MULTISELECTABLE) != 0;
+    assert!(multiple(files) && !multiple(tiles));
+}
