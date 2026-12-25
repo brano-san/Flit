@@ -451,7 +451,9 @@ pub(crate) unsafe fn transfer_items(items: &[IShellItem], dest: &FsPath, moving:
         }
         Ok(())
     };
-    operate(FOF_ALLOWUNDO | FOF_NOCONFIRMMKDIR, fill, || PlatformError::cancelled(-1, S::ErrorsEngineCancelled.en()), job, dest.is_ftp())
+    let out = operate(FOF_ALLOWUNDO | FOF_NOCONFIRMMKDIR, fill, || PlatformError::cancelled(-1, S::ErrorsEngineCancelled.en()), job, dest.is_ftp());
+    crate::namespace::changed();
+    out
 }
 
 pub(crate) fn exists(p: &FsPath) -> bool {

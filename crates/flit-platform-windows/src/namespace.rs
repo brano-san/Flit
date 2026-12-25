@@ -187,9 +187,12 @@ pub(crate) fn changed() {
     CHANGES.fetch_add(1, Ordering::SeqCst);
 }
 
-fn child<I: Clone>(last: &'static LocalKey<LastFolder<I>>, parent: FsPath, name: &[u8], list: impl FnOnce(&FsPath) -> Result<Vec<(Vec<u8>, I)>, FsError>) -> Result<I, FsError> {
+pub(crate) fn changes() -> u64 {
+    CHANGES.load(Ordering::SeqCst)
+}
+
+fn child<I: Clone>(last: &'static LocalKey<LastFolder<I>>, changes: u64, parent: FsPath, name: &[u8], list: impl FnOnce(&FsPath) -> Result<Vec<(Vec<u8>, I)>, FsError>) -> Result<I, FsError> {
     let named = |items: &[(Vec<u8>, I)]| items.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, i)| i.clone());
-    let changes = CHANGES.load(Ordering::SeqCst);
     if let Some(known) = last.with_borrow(|last| last.as_ref().filter(|f| f.changes == changes && f.path == parent).and_then(|f| named(&f.items))) {
         return Ok(known);
     }
@@ -209,7 +212,7 @@ pub(crate) fn item(p: &FsPath) -> Result<IShellItem, FsError> {
         let (raw, rest) = start(p)?;
         return walk(Item { raw, ftp: p.is_ftp() }, &rest).map(|i| i.raw);
     };
-    child(&LAST, parent, p.file_name(), |parent| {
+    child(&LAST, changes(), parent, p.file_name(), |parent| {
         let (raw, rest) = start(parent)?;
         let folder = walk(Item { raw, ftp: p.is_ftp() }, &rest)?;
         let mut items = Vec::new();
