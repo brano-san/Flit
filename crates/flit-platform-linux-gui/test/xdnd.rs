@@ -298,21 +298,24 @@ fn modifiers_pick_the_action_offered_to_other_programs_like_gtk_does() {
 
 struct Seen {
     actions: Vec<Atom>,
+    at: u32,
     list: Vec<Atom>,
     description: Vec<u8>,
     left: bool,
 }
 
-fn watch_target(conn: &XCBConnection, atoms: &Atoms, window: Window) -> Seen {
-    let mut seen = Seen { actions: Vec::new(), list: Vec::new(), description: Vec::new(), left: false };
+fn watch_target(conn: &XCBConnection, atoms: &Atoms, window: Window, thinks: Duration) -> Seen {
+    let mut seen = Seen { actions: Vec::new(), at: 0, list: Vec::new(), description: Vec::new(), left: false };
     let mut source = NONE;
     let deadline = Instant::now() + XDND_WAIT;
     loop {
         match next_event(conn, deadline) {
             Event::ClientMessage(c) if c.type_ == atoms.XdndEnter => source = c.data.as_data32()[0],
             Event::ClientMessage(c) if c.type_ == atoms.XdndPosition => {
-                let action = c.data.as_data32()[4];
+                let [.., at, _, action] = c.data.as_data32();
+                seen.at = at;
                 seen.actions.push(action);
+                std::thread::sleep(thinks);
                 seen.list = conn.get_property(false, source, atoms.XdndActionList, AtomEnum::ATOM, 0, 16).unwrap().reply().unwrap().value32().unwrap().collect();
                 seen.description = conn.get_property(false, source, atoms.XdndActionDescription, AtomEnum::STRING, 0, 256).unwrap().reply().unwrap().value;
                 conn.send_event(false, source, EventMask::NO_EVENT, ClientMessageEvent::new(32, source, atoms.XdndStatus, [window, 1, 0, 0, action])).unwrap();
@@ -332,10 +335,10 @@ fn watch_target(conn: &XCBConnection, atoms: &Atoms, window: Window) -> Seen {
 }
 
 fn drag_scene(keys: &[u32], release_with_escape: bool) -> (Seen, Outcome, Atoms) {
-    drag_scene_after(keys, release_with_escape, Duration::ZERO)
+    drag_scene_after(keys, release_with_escape, Duration::ZERO, Duration::ZERO)
 }
 
-fn drag_scene_after(keys: &[u32], release_with_escape: bool, delay: Duration) -> (Seen, Outcome, Atoms) {
+fn drag_scene_after(keys: &[u32], release_with_escape: bool, delay: Duration, thinks: Duration) -> (Seen, Outcome, Atoms) {
     use x11rb::protocol::xproto::{KEY_PRESS_EVENT, KEY_RELEASE_EVENT};
     let input = input_connection();
     let (conn, screen) = XCBConnection::connect(None).unwrap();
@@ -358,7 +361,7 @@ fn drag_scene_after(keys: &[u32], release_with_escape: bool, delay: Duration) ->
     fake(MOTION_NOTIFY_EVENT, 0, 10, 10);
     fake(BUTTON_PRESS_EVENT, 1, 0, 0);
     let target = std::thread::spawn(move || {
-        let seen = watch_target(&conn, &atoms, window);
+        let seen = watch_target(&conn, &atoms, window, thinks);
         (seen, atoms)
     });
     let paths = vec![FsPath::parse("/home/u/a.txt").unwrap()];
@@ -449,7 +452,19 @@ fn a_slow_drag_source_still_receives_the_button_release() {
     if std::env::var_os("DISPLAY").is_none() {
         return skip("no X server");
     }
-    let (seen, outcome, atoms) = drag_scene_after(&[], false, Duration::from_millis(650));
+    let (seen, outcome, atoms) = drag_scene_after(&[], false, Duration::from_millis(650), Duration::ZERO);
     assert!(matches!(outcome, Outcome::Dropped(_)));
     assert_eq!(seen.actions.last(), Some(&atoms.XdndActionCopy));
+}
+
+#[test]
+fn a_target_slower_than_the_button_still_gets_the_files_where_they_were_released() {
+    let _pointer = POINTER_USERS.lock().unwrap_or_else(|e| e.into_inner());
+    if std::env::var_os("DISPLAY").is_none() {
+        return skip("no X server");
+    }
+    let (seen, outcome, _) = drag_scene_after(&[], false, Duration::ZERO, Duration::from_millis(180));
+    assert!(matches!(outcome, Outcome::Dropped(_)), "{outcome:?}");
+    assert!(!seen.left);
+    assert_eq!((seen.at >> 16, seen.at & 0xffff), (200, 180));
 }
