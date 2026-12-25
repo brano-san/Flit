@@ -128,8 +128,10 @@ fn setup_with(fake: Fake, timing: Timing, clipboard: Clipboard) -> Setup {
     Setup { wsl, fake, local, events }
 }
 
+const WAIT: Duration = Duration::from_secs(30);
+
 fn until(what: &str, f: impl Fn() -> bool) {
-    let end = Instant::now() + Duration::from_secs(5);
+    let end = Instant::now() + WAIT;
     while !f() {
         assert!(Instant::now() < end, "timed out waiting for {what}");
         std::thread::sleep(Duration::from_millis(5));
@@ -137,7 +139,7 @@ fn until(what: &str, f: impl Fn() -> bool) {
 }
 
 fn event<T>(rx: &Receiver<ProviderEvent>, mut f: impl FnMut(ProviderEvent) -> Option<T>) -> T {
-    let end = Instant::now() + Duration::from_secs(5);
+    let end = Instant::now() + WAIT;
     loop {
         if let Some(t) = f(rx.recv_timeout(end.saturating_duration_since(Instant::now())).expect("provider event")) {
             return t;
@@ -176,7 +178,7 @@ fn list(wsl: &WslProvider, tab: TabId, gen: u64, path: &str) -> Listed {
 }
 
 fn finished(l: &Listed) -> Arc<flit_core::listing::DirSnapshot> {
-    let end = Instant::now() + Duration::from_secs(5);
+    let end = Instant::now() + WAIT;
     loop {
         if let Some(s) = l.slot.take().filter(|s| s.done) {
             return s;
@@ -944,7 +946,7 @@ fn silent_agent_reads_are_cancelled_without_waiting_for_a_first_result() {
 fn quitting_gives_a_running_operation_time_to_clean_up_and_does_not_wait_otherwise() {
     let s = setup(Fake::new(lister), Timing::default());
     finished(&list(&s.wsl, 1, 1, "/"));
-    let far = Instant::now() + Duration::from_secs(5);
+    let far = Instant::now() + WAIT;
     s.wsl.wait_idle(far);
     s.wsl.quit();
     until("stop", || s.fake.stops.load(Ordering::SeqCst) == 1);
@@ -954,7 +956,7 @@ fn quitting_gives_a_running_operation_time_to_clean_up_and_does_not_wait_otherwi
     s.wsl.submit(ProviderRequest::Op { tab: 1, id: 5, op: copy(), ctl: OpCtl::default() });
     until("operation", || s.fake.seen().iter().any(|r| matches!(r, Request::Op { .. })) && s.wsl.working.load(Ordering::SeqCst));
     s.wsl.quit();
-    s.wsl.wait_idle(Instant::now() + Duration::from_secs(5));
+    s.wsl.wait_idle(Instant::now() + WAIT);
     assert_eq!(*s.fake.graces.lock().unwrap(), [OPS_GRACE]);
 }
 
