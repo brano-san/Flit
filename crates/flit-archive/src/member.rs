@@ -204,7 +204,7 @@ pub fn read_member(path: &Path, name: &str, max: u64) -> Result<Vec<u8>, Platfor
             found.ok_or_else(missing)?
         }
         Format::Rar => {
-            let mut cursor = unrar_ng::Archive::new(path).open_for_processing().map_err(|e| rar_error(e, false))?;
+            let mut cursor = unrar_ng::Archive::new(&crate::index::rar_path(path)).open_for_processing().map_err(|e| rar_error(e, false))?;
             let solid = cursor.is_solid();
             let mut skipped = 0u64;
             while let Some(header) = cursor.read_header().map_err(|e| rar_error(e, false))? {

@@ -1,4 +1,5 @@
 use std::ffi::OsString;
+use std::fs::File;
 use std::path::{Path, PathBuf};
 
 fn stream(p: &Path) -> PathBuf {
@@ -27,7 +28,20 @@ pub fn read(archive: &Path) -> Option<Vec<u8>> {
 }
 
 pub fn mark(file: &Path, zone: &[u8]) {
+    let Ok(before) = std::fs::metadata(file) else { return };
+    let mut writable = before.permissions();
+    if writable.readonly() {
+        #[allow(clippy::permissions_set_readonly_false)]
+        writable.set_readonly(false);
+        let _ = std::fs::set_permissions(file, writable);
+    }
     let _ = mark_checked(file, zone);
+    if let Ok(modified) = before.modified() {
+        let _ = File::options().write(true).open(file).and_then(|f| f.set_modified(modified));
+    }
+    if before.permissions().readonly() {
+        let _ = std::fs::set_permissions(file, before.permissions());
+    }
 }
 
 pub(crate) fn mark_checked(file: &Path, zone: &[u8]) -> std::io::Result<()> {

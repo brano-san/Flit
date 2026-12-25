@@ -202,6 +202,26 @@ fn passwords_protect_zip_and_7z() {
     }
 }
 
+#[test]
+fn a_wrong_password_for_a_7z_with_visible_names_is_not_reported_as_damage() {
+    let t = Temp::new("visible");
+    let items = sample(&t);
+    let archive = t.fs("a.7z");
+    let options = Compression { format: Format::SevenZ, level: 1, password: Some(Secret("correct horse".into())), encrypt_names: false, ..Compression::default() };
+    assert!(run(FileOp::Archive(ArchiveOp::Compress { items, archive: archive.clone(), options }), Resolve::Replace).error.is_none());
+    assert_eq!(names(&archive).unwrap().len(), 3);
+    let copy = || run(FileOp::Copy { items: vec![archive.join(b"readme.md")], dest: t.fs("one") }, Resolve::Replace).error;
+    let kinds = || (extract(&archive, &t.fs("all"), Place::Here).error.map(|e| (e.code, e.kind)), copy().map(|e| (e.code, e.kind)));
+    let needed = Some((PASSWORD_CODE, PlatformErrorKind::PasswordNeeded));
+    assert_eq!(kinds(), (needed, needed));
+    archive::set_password(&archive, Some(Secret("wrong".into())));
+    let wrong = Some((PASSWORD_CODE, PlatformErrorKind::WrongPassword));
+    assert_eq!(kinds(), (wrong, wrong));
+    archive::set_password(&archive, Some(Secret("correct horse".into())));
+    assert_eq!(kinds(), (None, None));
+    assert_eq!((t.read("all/readme.md"), t.read("one/readme.md")), (b"hello archive".to_vec(), b"hello archive".to_vec()));
+}
+
 pub fn raw_zip(entries: &[(&[u8], &[u8], u16)]) -> Vec<u8> {
     let (mut out, mut cd) = (Vec::new(), Vec::new());
     for &(name, data, flags) in entries {
@@ -608,6 +628,10 @@ fn zone_ids_are_read_from_ansi_or_utf16_streams() {
 fn extracted_and_opened_files_inherit_the_mark_of_the_web() {
     let t = Temp::new("motw");
     let items = sample(&t);
+    for rel in ["src/readme.md", "src/Документы/отчёт.txt", "src/Документы/deep/data.bin"] {
+        stamp(&t.path(rel));
+    }
+    let modified = |rel: &str| fs::metadata(t.path(rel)).unwrap().modified().unwrap();
     let zone = b"[ZoneTransfer]\r\nZoneId=3\r\nReferrerUrl=https://example.com/files\r\nHostUrl=https://example.com/files/a.zip\r\n";
     let mark = |rel: &str| fs::read(format!("{}:Zone.Identifier", t.path(rel).display())).ok();
     let set_mark = |rel: &str| fs::write(format!("{}:Zone.Identifier", t.path(rel).display()), zone).is_ok();
@@ -622,6 +646,7 @@ fn extracted_and_opened_files_inherit_the_mark_of_the_web() {
     assert!(rar.error.is_none(), "{:?}", rar.error);
     assert_eq!((mark("rar/docs/a.txt"), mark("rar/b.txt")), (Some(zone.to_vec()), Some(zone.to_vec())));
     assert_eq!(mark("rar/docs"), None, "folders stay unmarked like in Explorer");
+    assert_eq!((modified("rar/docs/a.txt"), modified("rar/b.txt")), (modified("plain/docs/a.txt"), modified("plain/b.txt")));
     for (format, ext) in [(Format::Zip, "zip"), (Format::SevenZ, "7z"), (Format::Tar, "tar")] {
         let name = format!("a.{ext}");
         compress(items.clone(), t.fs(&name), format, None);
@@ -630,6 +655,7 @@ fn extracted_and_opened_files_inherit_the_mark_of_the_web() {
         assert!(out.error.is_none(), "{ext}: {:?}", out.error);
         for rel in ["a/readme.md", "a/Документы/отчёт.txt", "a/Документы/deep/data.bin"] {
             assert_eq!(mark(&format!("out-{ext}/{rel}")), Some(zone.to_vec()), "{ext}: {rel}");
+            assert_eq!(modified(&format!("out-{ext}/{rel}")), modified(&rel.replacen('a', "src", 1)), "{ext}: {rel}");
         }
         let opened = run(FileOp::Archive(ArchiveOp::Open { item: t.fs(&name).join(b"readme.md") }), Resolve::Skip);
         let (_, temp) = opened.items.first().cloned().expect("an opened entry");
@@ -804,6 +830,20 @@ fn gzip_and_tar_gz_compress_in_parallel_chunks_and_extract_intact() {
 
 #[path = "add.rs"]
 mod add;
+
+#[path = "rar_entries.rs"]
+mod rar_entries;
+
+#[path = "sources.rs"]
+mod sources;
+
+#[cfg(unix)]
+#[path = "modes.rs"]
+mod modes;
+
+fn stamp(path: &Path) {
+    fs::File::options().write(true).open(path).unwrap().set_modified(UNIX_EPOCH + std::time::Duration::from_secs(981_173_106)).unwrap();
+}
 
 #[test]
 fn archive_cli_route_reads_the_zip_as_a_folder() {

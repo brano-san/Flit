@@ -462,7 +462,7 @@ fn rar_lzh_and_single_gzip_refuse_addition_without_modifying_bytes() {
 #[cfg(windows)]
 #[test]
 fn rewritten_archives_keep_the_windows_internet_zone_and_propagate_it_when_extracted() {
-    for (format, ext) in FORMATS {
+    for (format, ext) in ALL_FORMATS {
         let t = Temp::new("rewrite-zone");
         t.write("old.txt", b"old");
         t.write("new.txt", b"new");
