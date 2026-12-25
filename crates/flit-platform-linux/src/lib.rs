@@ -34,7 +34,7 @@ pub use ops::start_pending_recovery;
 pub use ops::undo_fs;
 pub use tags::{file_key, merged_tag_names, resolve_files, sync_tag_names};
 pub use walk::{indexed, WalkIndex};
-pub use trash::{percent_decode, percent_encode, same_origin, trash_time, Trash};
+pub use trash::{percent_decode, percent_encode, percent_encode_keeping, same_origin, trash_time, Trash};
 
 use flit_platform::{IndexPlatform, IndexSource, OnClient, PlatformError, Service};
 

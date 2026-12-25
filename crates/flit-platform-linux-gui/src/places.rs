@@ -573,19 +573,7 @@ const APPS_END: &str = "</bookmark:applications>";
 const PRIVACY_FOR: std::time::Duration = std::time::Duration::from_secs(60);
 
 pub fn recent_href(path: &[u8]) -> String {
-    use std::fmt::Write;
-
-    let keep = |b: u8| b.is_ascii_alphanumeric() || b"-._~!$()*+,;=:@/".contains(&b);
-    let mut href = String::with_capacity(7 + path.len());
-    href.push_str("file://");
-    for &b in path {
-        if keep(b) {
-            href.push(b as char);
-        } else {
-            let _ = write!(href, "%{b:02X}");
-        }
-    }
-    href
+    format!("file://{}", flit_platform_linux::percent_encode_keeping(path, b"-._~!$()*+,;=:@/"))
 }
 
 pub fn xbel_stamp(t: std::time::SystemTime) -> String {

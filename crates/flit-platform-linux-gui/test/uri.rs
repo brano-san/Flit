@@ -25,5 +25,6 @@ fn local_uris_name_one_path_in_every_accepted_form() {
 #[test]
 fn built_uris_read_back_as_the_same_bytes() {
     let path: Vec<u8> = std::iter::once(b'/').chain(1..=255).collect();
-    assert_eq!(path_of_uri(file_uri(&path).as_bytes()), Some(path));
+    assert_eq!(path_of_uri(file_uri(&path).as_bytes()), Some(path.clone()));
+    assert_eq!(path_of_uri(thumbnail_uri(&path).as_bytes()), Some(path));
 }
