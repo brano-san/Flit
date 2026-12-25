@@ -763,7 +763,7 @@ fn portable_ratings_and_comments_are_read_by_a_walk_of_the_folder() {
     w.portable = true;
     for (gen, text) in ["rating:5", "comment:trip", "portable-tag:travel rating:>=4"].into_iter().enumerate() {
         let gen = gen as u64 + 1;
-        w.request(3, window_search(gen), SearchRequest::Query { gen: gen, text: text.into(), conditions: Vec::new(), sort: SearchSort::default(), scope: SearchScope::Walk(folder.clone()), paths: Default::default() });
+        w.request(3, window_search(gen), SearchRequest::Query { gen, text: text.into(), conditions: Vec::new(), sort: SearchSort::default(), scope: SearchScope::Walk(folder.clone()), paths: Default::default() });
         assert!(matches!(w.hits[&3].kind, Kind::Live(SearchSource::Walk)), "{text}");
     }
 }
