@@ -1657,7 +1657,7 @@ impl<H: WindowHandler<LinuxWindows>> Loop<H> {
                 if pressed && !event.repeat {
                     ask_token(w);
                 }
-                handler.event(w, Event::Key { key: input::key(event.physical_key, &event.key_without_modifiers), mods: input::mods(self.mods), pressed });
+                handler.event(w, Event::Key { key: input::key(event.physical_key, input::layout_key(event.location, &event.logical_key, &event.key_without_modifiers)), mods: input::mods(self.mods), pressed });
                 for c in event.text.iter().filter(|_| pressed && !self.mods.control_key() && !self.mods.meta_key()).flat_map(|t| t.chars()) {
                     handler.event(w, Event::Char(c));
                 }
