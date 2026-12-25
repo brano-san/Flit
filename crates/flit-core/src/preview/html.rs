@@ -64,7 +64,7 @@ impl<'a> Tag<'a> {
                 key.trim().eq_ignore_ascii_case("charset").then(|| value.trim().trim_matches(['\'', '"']))
             })
         })?;
-        Encoding::for_label(label.as_bytes())
+        Encoding::for_label(label.as_bytes()).map(Encoding::output_encoding)
     }
 }
 

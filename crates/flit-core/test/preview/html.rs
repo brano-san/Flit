@@ -165,6 +165,16 @@ fn cancellation_and_limits() {
 }
 
 #[test]
+fn a_utf16_meta_label_in_readable_markup_means_utf8() {
+    for meta in ["<meta http-equiv=Content-Type content='text/html; charset=UTF-16'>", "<meta charset=unicode>", "<meta charset=utf-16be>"] {
+        let html = format!("{meta}<p>Привет");
+        let doc = read(&html);
+        assert_eq!((doc.text.as_str(), doc.encoding), ("Привет", "UTF-8"), "{meta}");
+        assert_eq!(build(html.as_bytes(), true, || true).unwrap().text, html);
+    }
+}
+
+#[test]
 fn a_page_without_a_charset_is_read_in_its_own_encoding() {
     let bytes = encoding_rs::WINDOWS_1251.encode("<p>Привет, это страница без указания кодировки.").0;
     let doc = build(&bytes, false, || true).unwrap();
