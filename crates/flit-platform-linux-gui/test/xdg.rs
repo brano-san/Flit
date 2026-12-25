@@ -194,6 +194,10 @@ fn an_unreadable_list_of_applications_leaves_the_whole_integration_as_it_was() {
             None => std::fs::remove_file(&list).unwrap(),
         }
     };
+    assert!(backups.iter().all(|p| under_test_root(p)) && under_test_root(&service));
+    for left_by_a_stopped_run in [&list, &entry, &service].into_iter().chain(&backups) {
+        let _ = std::fs::remove_file(left_by_a_stopped_run);
+    }
     assert!(files().iter().all(Option::is_none));
     refused(true);
     crate::Linux::integrate(true).unwrap();

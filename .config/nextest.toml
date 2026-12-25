@@ -1,7 +1,13 @@
 [test-groups]
 displays = { max-threads = 1 }
+home = { max-threads = 1 }
 
 [[profile.default.overrides]]
 platform = 'cfg(target_os = "linux")'
 filter = 'package(flit-platform-linux-gui) and test(/^(activation|clipboard|wl|xdnd|xds)::/)'
 test-group = "displays"
+
+[[profile.default.overrides]]
+platform = 'cfg(target_os = "linux")'
+filter = 'package(flit-platform-linux-gui) and test(/^xdg::/)'
+test-group = "home"
