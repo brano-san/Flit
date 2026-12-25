@@ -138,7 +138,6 @@ all_folders = "All folders"
 per_item = "Per item"
 rename_incoming = "Rename incoming"
 compare = "Compare"
-choose_actions = "Choose an action for every item before continuing."
 merge_folders = "Merge"
 
 [export]

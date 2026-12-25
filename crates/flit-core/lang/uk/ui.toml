@@ -138,7 +138,6 @@ all_folders = "Усі папки"
 per_item = "Для кожного окремо"
 rename_incoming = "Перейменувати новий"
 compare = "Порівняти"
-choose_actions = "Виберіть дію для кожного елемента, перш ніж продовжити."
 merge_folders = "Об’єднати"
 
 [export]

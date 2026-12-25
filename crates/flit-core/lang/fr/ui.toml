@@ -138,7 +138,6 @@ all_folders = "Tous les dossiers"
 per_item = "Par élément"
 rename_incoming = "Renommer l’élément entrant"
 compare = "Comparer"
-choose_actions = "Choisissez une action pour chaque élément avant de continuer."
 merge_folders = "Fusionner"
 
 [export]
