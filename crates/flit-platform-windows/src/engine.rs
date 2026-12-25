@@ -11,6 +11,7 @@ use std::ffi::c_void;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::*;
+use windows::Win32::Globalization::{CompareStringOrdinal, CSTR_EQUAL};
 use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::UI::Shell::{SHChangeNotify, SHCNE_UPDATEDIR, SHCNF_FLUSHNOWAIT, SHCNF_PATHW};
 
@@ -64,6 +65,15 @@ fn reason(path: &FsPath, e: &windows::core::Error) -> String {
         ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION => flit_core::fmt::in_use(&said, &crate::busy::holders(path)).unwrap_or(said),
         _ => said,
     }
+}
+
+fn same_name(a: &[u8], b: &[u8]) -> bool {
+    let wide = |name: &[u8]| {
+        let mut out = Vec::new();
+        flit_core::name::to_utf16(name, &mut out);
+        out
+    };
+    unsafe { CompareStringOrdinal(&wide(a), &wide(b), true) == CSTR_EQUAL }
 }
 
 fn same(a: &FsPath, b: &FsPath) -> bool {
@@ -627,7 +637,7 @@ impl<'a> Engine<'a> {
     }
 
     fn same_entry(&mut self, src: &FsPath, dst: &FsPath) -> bool {
-        if flit_core::name::folded(src.file_name()) != flit_core::name::folded(dst.file_name()) {
+        if !same_name(src.file_name(), dst.file_name()) {
             return false;
         }
         let Ok(stage) = self.stage_beside(dst) else { return false };

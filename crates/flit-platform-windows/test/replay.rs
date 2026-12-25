@@ -234,6 +234,21 @@ fn a_replaced_file_that_cannot_come_back_stops_the_links_and_is_named_in_the_err
     }
 }
 
+#[test]
+fn a_name_that_ntfs_tells_apart_by_its_letters_can_be_replaced() {
+    let mut t = TransferFixture::new();
+    let from = t.write("source\\stra\u{1e9e}e.jpg", b"new");
+    let to = t.write("source\\stra\u{df}e.jpg", b"old");
+    assert_eq!(std::fs::read_dir(t.dir.join("source")).unwrap().count(), 2);
+    let report = t.apply(FileOp::MoveTo(vec![(from.clone(), to.clone())]));
+    assert!(!exists(&from));
+    assert_eq!(std::fs::read(crate::fileops::std_path(&to)).unwrap(), b"new");
+    let (undone, _) = t.execute(flit_core::undo::inverse(&report).unwrap());
+    assert!(undone.error.is_none(), "{:?}", undone.error);
+    assert_eq!(std::fs::read(crate::fileops::std_path(&from)).unwrap(), b"new");
+    assert_eq!(std::fs::read(crate::fileops::std_path(&to)).unwrap(), b"old");
+}
+
 struct NameTaken<'a> {
     bin: &'a TransferFixture,
     taken: PathBuf,
