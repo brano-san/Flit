@@ -905,3 +905,16 @@ fn folder_scopes_ignore_the_case_of_every_letter() {
     put(&mut e.volumes[0], 8, 6, "file2.txt", 1, 0, false);
     assert_eq!(e.search(&query, sort, &|| false).unwrap().total, 2);
 }
+
+#[test]
+fn a_link_to_a_folder_is_never_listed_as_empty() {
+    let mut e = sample();
+    let v = &mut e.volumes[0];
+    v.upsert(&IndexRecord { id: 30, parent: 5, name: b"junction", size: 0, modified: 0, attrs: attr::DIR | attr::LINK });
+    put(v, 31, 5, "hollow", 0, 0, true);
+    v.commit();
+    for text in ["empty:true", "child-count:0", "<empty:true | size:99>", "folder: !empty:false !junction"] {
+        assert_eq!(names(&e, text, SortKey::Name, false), [r"C:\hollow"], "{text}");
+    }
+    assert_eq!(names(&e, "junction", SortKey::Name, false), [r"C:\junction"]);
+}

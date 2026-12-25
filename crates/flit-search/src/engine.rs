@@ -75,8 +75,12 @@ struct FilterMemo<'a> {
     access: Option<&'a dyn Visibility>,
 }
 
-fn listable(access: Option<&dyn Visibility>, v: &VolumeIndex, dir: u32) -> bool {
-    access.is_none_or(|a| v.anchored(dir) && a.can_list(v, dir))
+impl FilterMemo<'_> {
+    fn children_of(&self, v: &VolumeIndex, i: u32) -> Option<u32> {
+        let count = self.children.get(i as usize).copied()?;
+        let folder = v.attrs[i as usize].bits() & (attr::DIR | attr::LINK) == attr::DIR;
+        (folder && self.access.is_none_or(|a| v.anchored(i) && a.can_list(v, i))).then_some(count)
+    }
 }
 
 enum Parent {
@@ -508,7 +512,7 @@ impl<'q> Prepared<'q> {
                 Filter::Directory(dir) => v.is_dir(i) == *dir,
                 Filter::Kind(kind) => flit_core::filter::is_kind(kind, v.is_dir(i), v.name(i), crate::query::plain_ext(v.name(i))),
                 Filter::Attributes(mask) => v.attrs[k_].bits() & mask == *mask,
-                Filter::Children(lo, hi) => v.is_dir(i) && memo.children.get(k_).is_some_and(|&n| (*lo..*hi).contains(&u64::from(n))) && listable(memo.access, v, i),
+                Filter::Children(lo, hi) => memo.children_of(v, i).is_some_and(|n| (*lo..*hi).contains(&u64::from(n))),
                 Filter::Depth(lo, hi) => (*lo..*hi).contains(&u64::from(depth(v, i))),
                 Filter::Created(..) | Filter::Accessed(..) => false,
                 Filter::Any(queries) => {
@@ -525,7 +529,7 @@ impl<'q> Prepared<'q> {
                         }
                     }
                     let plain = crate::query::Plain { name: v.name(i), lower_name: v.lower_name(i), path: &sc.path, lower_path: &sc.lower_path, size: v.sizes[k_], modified: v.modified[k_], dir: v.is_dir(i) };
-                    let facts = crate::query::Facts { attrs: v.attrs[k_].bits(), children: memo.children.get(k_).copied().filter(|_| !v.is_dir(i) || listable(memo.access, v, i)), depth: memo.depth.then(|| depth(v, i)), ..Default::default() };
+                    let facts = crate::query::Facts { attrs: v.attrs[k_].bits(), children: memo.children_of(v, i), depth: memo.depth.then(|| depth(v, i)), ..Default::default() };
                     queries.iter().any(|q| q.matches_with(&plain, facts, &|_| false, &|_| false))
                 }
             };
