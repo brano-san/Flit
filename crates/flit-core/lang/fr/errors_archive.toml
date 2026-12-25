@@ -1,5 +1,5 @@
 password_needed = "L’archive est chiffrée. Saisissez son mot de passe"
-wrong_password = "Le mot de passe est incorrect"
+wrong_password = "Le mot de passe est incorrect ou l’archive est endommagée"
 inside = "Cette action est impossible dans une archive"
 no_add = "Les fichiers ne peuvent être ajoutés qu’aux archives ZIP, 7z, TAR et TAR.GZ"
 encrypted_add = "Un mot de passe est nécessaire. Flit ne peut pas ajouter de fichiers aux archives 7z chiffrées"

@@ -2610,6 +2610,26 @@ fn the_undo_bar_explains_a_newer_operation_in_the_way_and_leaves_with_its_entry(
 }
 
 #[test]
+fn a_folder_that_is_being_counted_is_counted_again_after_a_paste_into_it() {
+    let sized = |app: &mut App| -> Vec<u32> {
+        let items = app.drain_effects().filter_map(|e| if let Effect::Provider { req: ProviderRequest::DirSizes { items, .. }, .. } = e { Some(items) } else { None }).flatten();
+        items.map(|(i, _)| i).collect()
+    };
+    let mut app = app_at(r"C:\x");
+    app.run_action("view.auto_sizes", t0());
+    deliver(&mut app, &[("big", true)]);
+    assert!(app.tab().sizing(0), "the count is running");
+    app.start_op(FileOp::Copy { items: vec![p(r"C:\src\a.txt")], dest: p(r"C:\x\big") }, Origin::Fresh, Then::Nothing);
+    let [(id, op)] = ops(&mut app).try_into().unwrap();
+    done(&mut app, id, op, &[(r"C:\src\a.txt", r"C:\x\big\a.txt")]);
+    assert!(sized(&mut app).is_empty(), "one count of a folder runs at a time");
+    let (tab, gen, ended) = (app.tab().id, app.tab().gen, Instant::now());
+    app.on_provider_event(ProviderEvent::DirSize { tab, gen, idx: 0, stats: crate::listing::DirStats { size: 42, ..Default::default() } }, ended);
+    app.on_event(&Event::Timer, ended + Duration::from_secs(60));
+    assert_eq!(sized(&mut app), [0], "the first count may have passed the folder before the paste");
+}
+
+#[test]
 fn an_operation_without_a_job_row_says_that_it_waits() {
     let mut app = app_at(r"C:\x");
     deliver(&mut app, &[("a.txt", false)]);
@@ -2623,6 +2643,32 @@ fn an_operation_without_a_job_row_says_that_it_waits() {
     assert_eq!(app.tab().status_text(), Some("Waiting for another operation on this drive"));
     done(&mut app, id, op, &[(r"C:\x\a.txt", r"C:\x\b.txt")]);
     assert_eq!(app.tab().status_text(), None, "the message leaves with the wait");
+}
+
+#[test]
+fn the_waiting_notice_leaves_with_the_last_operation_that_waits() {
+    use crate::provider::Stage;
+    let waiting = "Waiting for another operation on this drive";
+    let mut app = app_at(r"C:\x");
+    deliver(&mut app, &[("a.txt", false), ("b.txt", false)]);
+    let tab = app.tab().id;
+    let rename = |app: &mut App, name: &str| {
+        app.start_op(FileOp::Rename { item: p(r"C:\x").join(name.as_bytes()), name: b"new.txt".to_vec() }, Origin::Fresh, Then::Nothing);
+        let [(id, op)] = ops(app).try_into().unwrap();
+        (id, op)
+    };
+    let reach = |app: &mut App, id, stage| app.on_provider_event(ProviderEvent::OpProgress { tab, id, progress: crate::provider::OpProgress { stage, ..Default::default() } }, t0());
+    let ((first, op), (second, _)) = (rename(&mut app, "a.txt"), rename(&mut app, "b.txt"));
+    reach(&mut app, first, Stage::Queued);
+    reach(&mut app, second, Stage::Queued);
+    done(&mut app, first, op, &[]);
+    assert_eq!(app.tab().status_text(), Some(waiting), "the second operation still waits");
+    reach(&mut app, second, Stage::Running);
+    assert_eq!(app.tab().status_text(), None, "an operation that runs does not wait");
+    reach(&mut app, second, Stage::Queued);
+    app.status_error("the folder went away");
+    reach(&mut app, second, Stage::Running);
+    assert_eq!(app.tab().status_text(), Some("the folder went away"), "a newer message stays");
 }
 
 #[test]

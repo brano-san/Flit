@@ -293,6 +293,10 @@ impl FsPath {
         self.kind
     }
 
+    pub fn is_file_system(&self) -> bool {
+        matches!(self.kind, PathKind::Drive | PathKind::Unc | PathKind::Verbatim | PathKind::Unix)
+    }
+
     pub fn as_bytes(&self) -> &[u8] {
         &self.s
     }

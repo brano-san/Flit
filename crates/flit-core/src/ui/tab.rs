@@ -66,6 +66,7 @@ pub(super) struct Status {
     pub text: String,
     pub error: bool,
     pub issued: Instant,
+    pub waiting: bool,
 }
 
 pub struct Tab {
@@ -143,7 +144,11 @@ impl Tab {
 
     fn set_status(&mut self, message: &str, error: bool) {
         let text = crate::redact::passwords(&crate::i18n::localize(message)).into_owned();
-        self.status = Some(Status { text, error, issued: Instant::now() });
+        self.status = Some(Status { text, error, issued: Instant::now(), waiting: false });
+    }
+
+    pub(super) fn waiting_notice(&mut self) {
+        self.status = Some(Status { text: crate::i18n::S::UiJobWaitingDrive.t().to_owned(), error: false, issued: Instant::now(), waiting: true });
     }
 
     pub(super) fn new(id: TabId, at: Location, view_spec: ViewSpec) -> Self {
@@ -213,7 +218,8 @@ impl Tab {
     }
 
     pub(super) fn lists_subfolders(&self) -> bool {
-        self.location().provider() == ProviderId::Local || crate::archive::split(self.location().path()).is_some()
+        let path = self.location().path();
+        self.location().provider() == ProviderId::Local && path.is_file_system() || crate::archive::split(path).is_some()
     }
 
     pub(super) fn deep(&self) -> bool {
@@ -466,11 +472,13 @@ impl Tab {
         }
         let Some(v) = self.view.as_mut() else { return false };
         let changed: Vec<Vec<u8>> = if self.props.is_idle() { Vec::new() } else { self.pending_diffs.iter().map(|c| c.name.clone()).collect() };
+        let counted: Vec<u32> = if self.sizing.1.is_empty() { Vec::new() } else { self.pending_diffs.iter().filter_map(|c| v.find(&c.name)).collect() };
         self.reveal_pending |= v.apply_all(self.pending_diffs.drain(..));
         for name in changed {
             let at = v.find(&name);
             self.props.forget(&name, at);
         }
+        self.count_again(&counted);
         self.check_trail();
         true
     }
@@ -627,6 +635,14 @@ impl Tab {
 
     pub(super) fn sizing(&self, i: u32) -> bool {
         self.sizing.0 == self.gen && self.sizing.1.contains(&i)
+    }
+
+    pub(super) fn count_again(&mut self, changed: &[u32]) {
+        for &i in changed.iter().filter(|&&i| self.sizing.0 == self.gen && self.sizing.1.contains(&i)) {
+            if let Some(v) = self.view.as_mut().filter(|v| v.listing().entries[i as usize].attrs & attr::DELETED == 0) {
+                v.recount_later(i);
+            }
+        }
     }
 
     pub(super) fn stop_sizes(&mut self) {

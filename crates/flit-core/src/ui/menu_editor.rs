@@ -1,5 +1,5 @@
 use super::context::{MenuKind, PATH_SEP};
-use super::menu_keys::{action_key, join, label_of, EDIT_TAGS};
+use super::menu_keys::{action_key, join, label_of, EDIT_TAGS, NAMED};
 use super::settings_page::SHit;
 use super::widgets::{faded, Paint};
 use super::{centered, App, Hit};
@@ -101,9 +101,10 @@ impl App {
         const COMMON: [&str; 7] = ["file.cut", "file.copy", "file.shortcut", "file.rename", "file.batch_rename", "item.trash", "file.new_folder_with_selection"];
         const TAGS: [&str; 2] = ["tags.new", "tags.remove"];
         const LAST: [&str; 2] = ["item.copy_path", "item.properties"];
+        const LISTS: (&str, &[&str]) = ("menu.copy_list", &["item.copy_names", "item.copy_relative_paths", "item.copy_paths_line", "item.copy_table"]);
         let groups: &[(&str, &[&str])] = match kind {
             2 => &[("", &["nav.refresh", "file.paste", "app.terminal", "folder.file_manager", "folder.bookmark"]), ("file.new_item", &["file.new_folder", "file.new_shortcut"]), ("", &LAST)],
-            1 => &[("menu.open_in", &OPENING), ("", &COMMON), ("", &["file.paste_into", "item.pin", "app.terminal", "file.folder_icon", "file.folder_icon_reset", "file.flatten"]), ("menu.compress", &["archive.compress"]), ("tags.edit", &TAGS), ("", &LAST)],
+            1 => &[("menu.open_in", &OPENING), ("", &COMMON), ("", &["file.paste_into", "item.pin", "app.terminal", "file.folder_icon", "file.folder_icon_reset", "file.flatten"]), ("menu.compress", &["archive.compress"]), ("tags.edit", &TAGS), LISTS, ("", &LAST)],
             _ => &[
                 ("", &["item.open"]),
                 ("", &COMMON),
@@ -111,6 +112,7 @@ impl App {
                 ("menu.extract", &["archive.extract", "archive.extract_here", "archive.smart", "archive.open"]),
                 ("menu.compress", &["archive.compress"]),
                 ("tags.edit", &TAGS),
+                LISTS,
                 ("", &LAST),
             ],
         };
@@ -143,7 +145,8 @@ impl App {
         let builtins = self.builtin_menu_keys(k);
         let mut all: Vec<&str> = Vec::new();
         let mut known = std::collections::HashSet::new();
-        for p in m.seen[k].iter().chain(&builtins).chain(&self.settings.opts.pins[k]).chain(&m.hidden[k]) {
+        let saved = self.settings.opts.pins[k].iter().chain(&m.hidden[k]).filter(|p| !p.starts_with(NAMED));
+        for p in m.seen[k].iter().chain(&builtins).chain(saved) {
             if known.insert(p.as_str()) {
                 all.push(p);
             }

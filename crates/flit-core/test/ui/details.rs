@@ -1649,3 +1649,52 @@ fn a_busy_folder_keeps_its_size_and_is_recounted_with_growing_pauses() {
     app.on_event(&Event::Timer, Instant::now() + Duration::from_secs(60));
     assert_eq!(requested(&mut app), [], "a cheap count of a new folder does not shorten the pause of the slow one");
 }
+
+#[test]
+fn a_change_during_a_count_starts_another_one() {
+    let mut app = app_at(r"C:\x");
+    run(&mut app, "view.auto_sizes");
+    deliver_with(&mut app, &[("big", 0, true), ("quiet", 0, true)], None);
+    touch(&mut app, "big");
+    assert_eq!(requested_sizes(&mut app), [], "one count of a folder runs at a time");
+    counted(&mut app, 0, 42, Instant::now());
+    counted(&mut app, 1, 7, Instant::now());
+    assert_eq!(folder_size(&app, 0), (42, true));
+    let later = Instant::now() + Duration::from_secs(3);
+    app.on_event(&Event::Timer, later);
+    assert_eq!(requested_sizes(&mut app), [(0, b"big".to_vec())], "the first count may have missed the change");
+}
+
+#[test]
+fn a_folder_skipped_after_a_change_is_not_asked_for_again() {
+    let mut app = app_at(r"C:\x");
+    run(&mut app, "view.auto_sizes");
+    deliver_with(&mut app, &[("big", 0, true)], None);
+    touch(&mut app, "big");
+    let (tab, gen) = (app.tab().id, app.tab().gen);
+    app.on_provider_event(ProviderEvent::SizesSkipped { tab, gen, items: vec![0] }, Instant::now());
+    app.on_event(&Event::Timer, Instant::now() + Duration::from_secs(60));
+    assert_eq!(requested_sizes(&mut app), []);
+}
+
+#[test]
+fn folders_that_show_up_are_counted() {
+    let mut app = app_at(r"C:\x");
+    run(&mut app, "view.auto_sizes");
+    let names = [("plain", attr::DIR), ("secret", attr::DIR | attr::HIDDEN)];
+    let t = app.tab();
+    let mut listing = Listing::default();
+    let mut keys = SortKeys::new(CaseMode::Insensitive);
+    for (name, attrs) in names {
+        let i = listing.push(name.as_bytes(), Meta { attrs, ..Default::default() });
+        keys.push(listing.name(i));
+    }
+    let mut order = Vec::new();
+    sort::sort(&listing, &keys, t.view_spec, &mut order);
+    t.slot.publish(Arc::new(DirSnapshot { gen: t.gen, path: t.location().path().clone(), listing, keys, order, view: t.view_spec, done: true, error: None, elapsed: Duration::ZERO }));
+    app.poll();
+    assert_eq!(requested_sizes(&mut app), [(0, b"plain".to_vec())]);
+    run(&mut app, "view.hidden");
+    resort_now(&mut app);
+    assert_eq!(requested_sizes(&mut app), [(1, b"secret".to_vec())]);
+}

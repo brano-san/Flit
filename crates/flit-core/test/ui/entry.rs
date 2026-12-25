@@ -178,8 +178,18 @@ fn actions_on_a_nested_folder_name_that_folder_and_not_its_root_namesake() {
 #[test]
 fn a_selection_across_folders_keeps_every_folder() {
     let items = [("", "same.exe"), ("alpha", "same.exe"), ("alpha/inner", "same.exe")];
-    let wrong = wrong_paths(&["file.copy", "item.copy_path"], &items, &["same.exe", "alpha/same.exe", "alpha/inner/same.exe"], false);
+    let rels = ["same.exe", "alpha/same.exe", "alpha/inner/same.exe"];
+    let wrong = wrong_paths(&["file.copy"], &items, &rels, false);
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    each(|app, place| {
+        pick(app, &items);
+        let shown = |app: &App| app.tab().view.as_ref().unwrap().rows().iter().filter_map(|&i| app.tab().entry_location(i)).map(|l| l.to_windows().unwrap().display().into_owned()).collect::<Vec<_>>();
+        let picked = rels.map(|rel| native(app, rel));
+        let expected: Vec<String> = shown(app).into_iter().filter(|path| picked.contains(path)).collect();
+        assert_eq!(expected.len(), rels.len());
+        assert!(app.run_action("item.copy_path", now()));
+        assert_eq!(touched(app), expected, "{place}: the order on the screen");
+    });
 }
 
 #[test]

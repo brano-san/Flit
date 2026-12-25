@@ -88,6 +88,11 @@ include_subfolders = "Unterordner einschließen"
 
 address_copy = "Adresse kopieren"
 address_edit = "Bearbeiten"
+copy_list = "Liste kopieren"
+copy_names = "Namen"
+copy_relative_paths = "Relative Pfade"
+copy_paths_line = "Pfade in einer Zeile"
+copy_table = "Namen, Größen und Änderungsdaten"
 
 [sort]
 name = "Name"

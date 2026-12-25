@@ -375,3 +375,7 @@
 "edit.undo_history" = "Historial de operaciones"
 "filter.retain" = "Mantener o restablecer el filtro al cambiar de carpeta"
 "folder.raise_watch_limit" = "Subir el límite de carpetas vigiladas"
+"item.copy_names" = "Copiar nombres"
+"item.copy_relative_paths" = "Copiar rutas relativas"
+"item.copy_paths_line" = "Copiar rutas en una sola línea"
+"item.copy_table" = "Copiar nombres, tamaños y fechas"

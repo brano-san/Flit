@@ -1023,6 +1023,9 @@ fn folders_served_by_an_agent_search_in_the_window_and_load_branches_one_by_one(
     search_subfolders(&mut app);
     assert!(app.search_active());
     app.close_search();
+    app.run_action("subfolders.toggle", Instant::now());
+    assert!(app.search_active(), "the shortcut searches below the folder too");
+    app.close_search();
     app.set_layout(LayoutMode::Tree);
     resort(&mut app);
     app.drain_effects().for_each(drop);
@@ -1160,4 +1163,27 @@ fn a_subfolder_search_keeps_the_selection_the_awaited_item_and_the_top_of_the_re
 fn publish(app: &mut App, snap: DirSnapshot) {
     app.tab().slot.publish(Arc::new(snap));
     app.poll();
+}
+
+#[test]
+fn folders_of_an_opened_branch_are_counted() {
+    let sized = |app: &mut App| -> Vec<String> {
+        let items = app.drain_effects().filter_map(|e| if let Effect::Provider { req: ProviderRequest::DirSizes { items, .. }, .. } = e { Some(items) } else { None }).flatten();
+        items.map(|(_, rel)| String::from_utf8_lossy(&rel).into_owned()).collect()
+    };
+    let mut app = tree_app();
+    app.run_action("view.auto_sizes", Instant::now());
+    assert_eq!(sized(&mut app), ["alpha", "beta"]);
+    focus(&mut app, "alpha");
+    app.tree_open(false);
+    answer_probes(&mut app, &[("alpha", &["inner", "a.txt"])]);
+    assert_eq!(sized(&mut app), [r"alpha\inner"]);
+    let mut app = tree_app();
+    deliver(&mut app, &["alpha", "beta"], &[("alpha", "inner"), ("beta", "late")]);
+    app.tab_mut().deep_gen = app.tab().gen;
+    app.run_action("view.auto_sizes", Instant::now());
+    assert_eq!(sized(&mut app), ["alpha", "beta"]);
+    focus(&mut app, "beta");
+    app.tree_open(false);
+    assert_eq!(sized(&mut app), [r"beta\late"], "a branch read earlier is counted when it opens");
 }
