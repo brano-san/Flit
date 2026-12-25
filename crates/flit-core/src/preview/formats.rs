@@ -29,8 +29,9 @@ pub fn build_file(kind: Kind, ext: &[u8], bytes: &[u8]) -> Doc {
     let mut doc = Doc { encoding, truncated, wrap: true, ..Default::default() };
     if matches!(ext, b"csv" | b"tsv") {
         let separators: &[char] = if ext == b"tsv" { &['\t'] } else { &[',', ';'] };
+        let rows = if truncated { text.rfind('\n').map_or("", |end| &text[..=end]) } else { text };
         for &separator in separators {
-            if let Some((table, runs, text)) = grid(&text, separator) {
+            if let Some((table, runs, text)) = grid(rows, separator) {
                 doc.tables.push(table);
                 doc.runs = runs;
                 doc.text = text;

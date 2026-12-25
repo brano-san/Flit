@@ -367,6 +367,23 @@ fn a_damaged_byte_does_not_turn_utf8_into_a_legacy_encoding() {
 }
 
 #[test]
+fn a_long_csv_stays_a_table_that_ends_at_a_whole_row() {
+    let row = |i: usize| (0..10).map(|c| format!("cell{i:03}{c}")).collect::<Vec<_>>();
+    let csv: String = (0..150).map(|i| row(i).join(",") + "\r\n").collect();
+    for cut in 0..90 {
+        let source = csv.replacen("cell0000", &format!("cell0000{}", "x".repeat(cut)), 1);
+        let doc = build_file(Kind::Text, b"csv", source.as_bytes());
+        assert_eq!(doc.tables.len(), 1, "{cut}");
+        assert!(doc.truncated && !doc.text.contains('\r'));
+        let rows = &doc.tables[0].rows;
+        assert!(rows.len() > 100 && rows.iter().all(|r| r.len() == 10));
+        assert_eq!(doc.text.lines().last().unwrap(), row(rows.len() - 1).join("\t"));
+    }
+    let single = build_file(Kind::Text, b"csv", "a,".repeat(TEXT_CHARS).as_bytes());
+    assert!(single.tables.is_empty() && single.truncated);
+}
+
+#[test]
 fn mostly_ascii_legacy_files_are_guessed_from_their_few_letters() {
     for (text, encoding, name) in [
         ("PERFORMER \"Кино\"\nTITLE \"Группа крови\"\nFILE \"album.flac\" WAVE\n", encoding_rs::WINDOWS_1251, "windows-1251"),
