@@ -13,3 +13,4 @@ undo_failed = "Flit konnte den Vorgang nicht vollständig rückgängig machen od
 report_too_large = "Der Vorgangsbericht ist zu groß für die Übertragung."
 delete_inventory_limit = "Der Ordner enthält zu viele Elemente zum endgültigen Löschen mit Wiederherstellung nach einem Absturz. Zulässig sind höchstens {count} Elemente und eine Liste von weniger als {mib} MiB."
 no_exclusive_rename = "Dieses Dateisystem kann beim Umbenennen nicht ausschließen, dass ein anderes Element überschrieben wird. Flit hat das Element daher nicht verschoben"
+delete_nested_mount = "In diesem Ordner ist unter „{path}“ ein Dateisystem eingehängt. Flit hat den Ordner daher nicht gelöscht. Hängen Sie es aus und versuchen Sie es erneut"

@@ -1255,8 +1255,80 @@ fn a_folder_merged_onto_itself_through_another_name_keeps_files_and_empty_folder
 #[test]
 fn moving_through_a_second_mount_of_the_same_folder_keeps_everything() {
     const CHILD: &str = "FLIT_TEST_SECOND_MOUNT";
-    let mount = |args: &[&OsStr]| std::process::Command::new("mount").args(args).status().is_ok_and(|status| status.success());
     if let Some(dir) = std::env::var_os(CHILD) {
+fn mount(args: &[&OsStr]) -> bool {
+    std::process::Command::new("mount").args(args).status().is_ok_and(|status| status.success())
+}
+
+fn private_mounts() -> bool {
+    let available = std::process::Command::new("unshare").args(["-rm", "mount", "-t", "tmpfs", "tmpfs", "/mnt"]).status().is_ok_and(|status| status.success());
+    if !available {
+        skip("a private mount namespace is not available");
+    }
+    available
+}
+
+fn run_with_private_mounts(test: &str, variable: &str, dir: &Path) {
+    let output = std::process::Command::new("unshare").arg("-rm").arg(std::env::current_exe().unwrap()).args(["--exact", &format!("ops::tests::{test}"), "--nocapture"]).env(variable, dir).output().unwrap();
+    let _ = std::fs::set_permissions(dir.join("work/work"), std::fs::Permissions::from_mode(0o700));
+    assert!(output.status.success(), "{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+}
+
+#[test]
+fn delete_never_enters_a_mount_and_takes_a_tree_of_several_devices() {
+    const CHILD: &str = "FLIT_TEST_DELETE_MOUNT";
+    if let Some(dir) = std::env::var_os(CHILD) {
+        let dir = PathBuf::from(dir);
+        let (tree, precious) = (dir.join("tree"), dir.join("precious"));
+        assert!(mount(&["--bind".as_ref(), precious.as_ref(), tree.join("inner/mnt").as_ref()]));
+        assert_eq!(std::fs::metadata(tree.join("inner/mnt")).unwrap().dev(), std::fs::metadata(&tree).unwrap().dev());
+        let before = snapshot(&tree);
+        let out = run(&FileOp::Delete(vec![fp(&tree)]), &quiet(Resolve::Skip), None);
+        assert!(out.items.is_empty());
+        let message = out.error.unwrap().message;
+        assert!(message.contains("inner/mnt") && !message.contains(".flit-deleting-"), "{message}");
+        assert_eq!(snapshot(&tree), before);
+
+        let (state, killed) = (dir.join("state"), fp(&dir.join("killed")));
+        let (stamp, _) = undo_stamp(&killed).unwrap();
+        let (staged, record) = flit_platform::pending::stage_delete(&state, &killed, stamp, false, crate::fs::rename_local_noreplace).unwrap();
+        record.prepare(&staged, true, undo_fs(), || false).unwrap();
+        drop(record);
+        assert!(mount(&["--bind".as_ref(), precious.as_ref(), host(&staged).unwrap().join("mnt").as_ref()]));
+        recover_pending(&state, |_| false);
+        assert_eq!(read(&precious.join("keep")), "keep");
+        assert_eq!(read(&host(&staged).unwrap().join("file")), "file");
+
+        let options = format!("lowerdir={0}/lower,upperdir={0}/upper,workdir={0}/work,xino=off,userxattr", dir.display());
+        let layered = dir.join("layered");
+        if !mount(&["-t".as_ref(), "tmpfs".as_ref(), "tmpfs".as_ref(), dir.join("lower").as_ref()]) {
+            return;
+        }
+        write(&dir.join("lower/tree/below"), "below");
+        if !mount(&["-t".as_ref(), "overlay".as_ref(), "-o".as_ref(), options.as_ref(), "overlay".as_ref(), layered.as_ref()]) {
+            eprintln!("skipped: an overlay cannot be mounted here");
+            return;
+        }
+        let tree = layered.join("tree");
+        write(&tree.join("sub/above"), "above");
+        assert_ne!(std::fs::metadata(tree.join("below")).unwrap().dev(), std::fs::metadata(&tree).unwrap().dev());
+        assert_eq!(ok(run(&FileOp::Delete(vec![fp(&tree)]), &quiet(Resolve::Skip), None)), [(fp(&tree), fp(&tree))]);
+        assert!(!tree.exists());
+        return;
+    }
+    if !private_mounts() {
+        return;
+    }
+    let t = Temp::new("ops-delete-mount");
+    write(&t.path().join("tree/file"), "file");
+    write(&t.path().join("killed/file"), "file");
+    write(&t.path().join("precious/keep"), "keep");
+    for name in ["tree/inner/mnt", "killed/mnt", "lower", "upper", "work", "layered"] {
+        std::fs::create_dir_all(t.path().join(name)).unwrap();
+    }
+    run_with_private_mounts("delete_never_enters_a_mount_and_takes_a_tree_of_several_devices", CHILD, t.path());
+}
+
         let dir = PathBuf::from(dir);
         let (folder, bound, layered) = (dir.join("folder"), dir.join("bound"), dir.join("layered"));
         assert!(mount(&["--bind".as_ref(), folder.as_ref(), bound.as_ref()]));
@@ -1280,8 +1352,8 @@ fn moving_through_a_second_mount_of_the_same_folder_keeps_everything() {
         }
         return;
     }
-    if !std::process::Command::new("unshare").args(["-rm", "mount", "-t", "tmpfs", "tmpfs", "/mnt"]).status().is_ok_and(|status| status.success()) {
-        return skip("a private mount namespace is not available");
+    if !private_mounts() {
+        return;
     }
     let t = Temp::new("ops-second-mount");
     let folder = t.path().join("folder");
@@ -1291,9 +1363,7 @@ fn moving_through_a_second_mount_of_the_same_folder_keeps_everything() {
     for name in ["folder/empty", "bound", "layered", "lower", "work"] {
         std::fs::create_dir(t.path().join(name)).unwrap();
     }
-    let output = std::process::Command::new("unshare").arg("-rm").arg(std::env::current_exe().unwrap()).args(["--exact", "ops::tests::moving_through_a_second_mount_of_the_same_folder_keeps_everything", "--nocapture"]).env(CHILD, t.path()).output().unwrap();
-    let _ = std::fs::set_permissions(t.path().join("work/work"), std::fs::Permissions::from_mode(0o700));
-    assert!(output.status.success(), "{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    run_with_private_mounts("moving_through_a_second_mount_of_the_same_folder_keeps_everything", CHILD, t.path());
 }
 
 #[test]

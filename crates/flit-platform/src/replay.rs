@@ -10,6 +10,7 @@ use std::io;
 pub struct FileSystem {
     pub stamp: fn(&FsPath) -> io::Result<(Stamp, bool)>,
     pub children: fn(&FsPath) -> io::Result<Vec<FsPath>>,
+    pub mounted: fn(&FsPath, bool) -> io::Result<bool>,
 }
 
 fn newer_descendants(fs: FileSystem, root: &FsPath, cutoff: i128, device: u64, job: &Job, changed: &mut Vec<FsPath>) -> io::Result<()> {
@@ -19,7 +20,7 @@ fn newer_descendants(fs: FileSystem, root: &FsPath, cutoff: i128, device: u64, j
             return Err(io::Error::new(io::ErrorKind::Interrupted, CANCELLED));
         }
         let (stamp, directory) = (fs.stamp)(&path)?;
-        if stamp.device != device || stamp.modified > cutoff {
+        if stamp.modified > cutoff || (stamp.device != device && (fs.mounted)(&path, false)?) {
             changed.push(path);
         } else if directory {
             work.extend((fs.children)(&path)?);

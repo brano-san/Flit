@@ -1561,7 +1561,7 @@ fn delete_pending(path: &FsPath) -> std::io::Result<()> {
 }
 
 pub(crate) fn undo_fs() -> flit_platform::replay::FileSystem {
-    flit_platform::replay::FileSystem { stamp: undo_stamp, children: undo_children }
+    flit_platform::replay::FileSystem { stamp: undo_stamp, children: undo_children, mounted: |_, same_device| Ok(!same_device) }
 }
 
 pub(crate) fn native(op: &FileOp) -> bool {

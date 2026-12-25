@@ -350,7 +350,11 @@ fn fs_path(p: &Path) -> Option<FsPath> {
 }
 
 pub fn undo_fs() -> flit_platform::replay::FileSystem {
-    flit_platform::replay::FileSystem { stamp: undo_stamp, children: undo_children }
+    flit_platform::replay::FileSystem { stamp: undo_stamp, children: undo_children, mounted: |path, _| is_mount_point(path) }
+}
+
+fn is_mount_point(path: &FsPath) -> io::Result<bool> {
+    top(path).map(|item| item.node.mounted_on(item.parent_dev))
 }
 
 fn undo_stamp(path: &FsPath) -> io::Result<(flit_core::undo::Stamp, bool)> {
@@ -441,7 +445,7 @@ fn file_system(mounts: &[Mount], dev: u64) -> Option<String> {
 }
 
 fn deletable_instead(item: &FsPath, e: &io::Error) -> bool {
-    !matches!(e.raw_os_error(), Some(libc::ENOENT | libc::EINVAL | libc::EROFS)) && top(item).is_ok_and(|t| !t.node.mounted_on(t.parent_dev))
+    !matches!(e.raw_os_error(), Some(libc::ENOENT | libc::EINVAL | libc::EROFS)) && is_mount_point(item).is_ok_and(|mounted| !mounted)
 }
 
 fn open_parent(to: &FsPath, create: bool) -> io::Result<Rc<Parent>> {

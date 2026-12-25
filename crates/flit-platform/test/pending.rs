@@ -29,13 +29,15 @@ fn stamp(path: &FsPath) -> io::Result<(Stamp, bool)> {
     Ok((Stamp { device: 1, file: if dir { 1 } else { 2 }, size: 0, modified: 0, access: None }, dir))
 }
 
+type ReadStamp = fn(&FsPath) -> io::Result<(Stamp, bool)>;
+
 fn tree(count: usize) -> FileSystem {
     let children: fn(&FsPath) -> io::Result<Vec<FsPath>> = match count {
         1 => |p| Ok(vec![p.join(b"one")]),
         2 => |p| Ok(vec![p.join(b"one"), p.join(b"added")]),
         _ => |p| Ok((0..100_001).map(|i| p.join(i.to_string().as_bytes())).collect()),
     };
-    FileSystem { stamp, children }
+    FileSystem { stamp, children, mounted: |_, same_device| Ok(!same_device) }
 }
 
 fn staged() -> (PathBuf, FsPath, Record) {
@@ -175,13 +177,12 @@ fn an_unfinished_record_waits_until_its_volume_is_back() {
         missing(path)
     }
     let children: fn(&FsPath) -> io::Result<Vec<FsPath>> = |_| Ok(Vec::new());
-    type ReadStamp = fn(&FsPath) -> io::Result<(Stamp, bool)>;
     let stamps: [(ReadStamp, bool); 4] = [(missing, true), (|p| mounted(p, 2), true), (|p| mounted(p, 1), false), (unidentified, false)];
     for (stamp, kept) in stamps {
         let (state, _, record) = staged();
         let log = record.log.clone();
         drop(record);
-        recover(&state, |_| false, FileSystem { stamp, children }, |_| unreachable!(), |_, _, _| unreachable!(), |_| unreachable!());
+        recover(&state, |_| false, FileSystem { stamp, children, ..tree(1) }, |_| unreachable!(), |_, _, _| unreachable!(), |_| unreachable!());
         assert_eq!(log.exists(), kept);
         fs::remove_dir_all(state).unwrap();
     }
@@ -231,4 +232,105 @@ fn recovery_stops_at_an_object_replaced_after_the_tree_was_checked() {
     assert_eq!(removed.get(), 1);
     assert!(log.exists());
     fs::remove_dir_all(state).unwrap();
+}
+
+fn renumbered(path: &FsPath, devices: [u64; 2]) -> io::Result<(Stamp, bool)> {
+    let (stamp, _) = stamp(path)?;
+    let file = path.as_bytes().iter().fold(7, |id: u64, &byte| id.wrapping_mul(31).wrapping_add(byte.into()));
+    let nested = path.as_bytes().windows(4).any(|part| part == b"/sub");
+    let file = if is_delete_name(path.file_name()) { stamp.file } else { file };
+    Ok((Stamp { device: devices[usize::from(nested)], file, ..stamp }, is_delete_name(path.file_name()) || path.file_name() == b"sub"))
+}
+
+fn with_subvolume(stamp: ReadStamp) -> FileSystem {
+    let children: fn(&FsPath) -> io::Result<Vec<FsPath>> = |p| Ok(if p.file_name() == b"sub" { vec![p.join(b"inner")] } else { vec![p.join(b"one"), p.join(b"sub")] });
+    FileSystem { stamp, children, mounted: |_, _| Ok(false) }
+}
+
+#[test]
+fn a_subvolume_inside_the_tree_is_inventoried_with_its_own_device_and_removed_on_recovery() {
+    let (state, path, record) = staged();
+    let system = with_subvolume(|p| renumbered(p, [1, 2]));
+    let Preparation::Ready(Some(list)) = record.prepare(&path, true, system, || false).unwrap() else { unreachable!() };
+    let inner = path.join(b"sub").join(b"inner");
+    let file = (system.stamp)(&inner).unwrap().0.file;
+    assert!(list.contains(&inner, 2, file) && !list.contains(&inner, 1, file));
+    drop(record);
+    assert_eq!(replay(&state, system), (4, false));
+}
+
+#[test]
+fn a_delete_is_recovered_after_a_restart_renumbers_the_devices() {
+    let now: [(FileSystem, usize); 5] = [
+        (with_subvolume(|p| renumbered(p, [51, 52])), 4),
+        (with_subvolume(|p| renumbered(p, [2, 1])), 4),
+        (with_subvolume(|p| renumbered(p, [51, 51])), 0),
+        (with_subvolume(|p| renumbered(p, [51, if p.file_name() == b"inner" { 53 } else { 52 }])), 0),
+        (with_subvolume(|p| renumbered(p, [51, 52]).map(|(s, d)| (Stamp { file: s.file + u64::from(p.file_name() == b"inner"), ..s }, d))), 0),
+    ];
+    for (system, removed) in now {
+        let (state, path, record) = staged();
+        record.prepare(&path, true, with_subvolume(|p| renumbered(p, [1, 2])), || false).unwrap();
+        drop(record);
+        assert_eq!(replay(&state, system), (removed, false));
+    }
+}
+
+#[test]
+fn an_unarmed_delete_gets_its_name_back_after_a_restart_renumbers_the_device() {
+    for (system, restored) in [(with_subvolume(|p| renumbered(p, [51, 52])), true), (with_subvolume(|p| renumbered(p, [51, 52]).map(|(s, d)| (Stamp { file: s.file + 1, ..s }, d))), false)] {
+        let (state, _, record) = staged();
+        drop(record);
+        assert_eq!(replay(&state, system), (0, restored));
+    }
+}
+
+#[test]
+fn a_partial_copy_is_removed_after_a_restart_renumbers_its_device() {
+    let after: [(ReadStamp, usize); 2] = [(|_| Ok((Stamp { device: 51, file: 4, size: 0, modified: 0, access: None }, true)), 1), (|_| Ok((Stamp { device: 51, file: 5, size: 0, modified: 0, access: None }, true)), 0)];
+    for (stamp, removed) in after {
+        let state = std::env::temp_dir().join(format!("flit-test-{}", id()));
+        let stage = FsPath::parse("/.flit-stage-1-0.flit-partial").unwrap();
+        let record = partial(&state, &stage, Stamp { device: 1, file: 4, size: 0, modified: 0, access: None }).unwrap();
+        let log = record.log.clone();
+        drop(record);
+        let count = Cell::new(0);
+        recover(
+            &state,
+            |_| false,
+            FileSystem { stamp, ..tree(1) },
+            |path| {
+                assert_eq!(path, &stage);
+                count.set(count.get() + 1);
+                Ok(())
+            },
+            |_, _, _| unreachable!(),
+            |_| Ok(()),
+        );
+        assert_eq!((count.get(), log.exists()), (removed, false));
+        fs::remove_dir_all(state).unwrap();
+    }
+}
+
+#[test]
+fn a_mount_of_the_same_device_is_never_entered_by_a_delete_or_its_recovery() {
+    let children: fn(&FsPath) -> io::Result<Vec<FsPath>> = |p| {
+        assert_ne!(p.file_name(), b"sub", "the mount was entered");
+        Ok(vec![p.join(b"one"), p.join(b"sub")])
+    };
+    let bound = FileSystem { children, mounted: |p, _| Ok(p.file_name() == b"sub"), ..with_subvolume(|p| renumbered(p, [1, 1])) };
+    let (state, path, record) = staged();
+    let error = record.prepare(&path, true, bound, || false).map(drop).unwrap_err();
+    for lang in Lang::ALL {
+        assert!(inventory_error(&error, lang).unwrap().contains("sub"));
+    }
+    assert!(!inventory_error(&error, Lang::En).unwrap().contains(".flit-deleting-"));
+    assert!(!record.log.with_extension("delete").exists());
+    drop(record);
+    assert_eq!(replay(&state, bound), (0, true));
+
+    let (state, path, record) = staged();
+    record.prepare(&path, true, with_subvolume(|p| renumbered(p, [1, 1])), || false).unwrap();
+    drop(record);
+    assert_eq!(replay(&state, bound), (0, false));
 }
