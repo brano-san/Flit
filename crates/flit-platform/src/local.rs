@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 
 pub(crate) const PARTIAL_EVERY: Duration = Duration::from_millis(16);
 pub(crate) const PARTIAL_COST_FACTOR: u32 = 4;
+const ARM_LIMIT: Duration = Duration::from_millis(300);
 
 type PickerMime = fn(&FsPath) -> Option<Arc<[String]>>;
 
@@ -168,7 +169,7 @@ fn quick(op: &FileOp) -> bool {
 enum WatchCmd {
     Bin,
     BinChanged,
-    Arm { tab: TabId, gen: u64, path: FsPath, cancel: GenToken, armed: Sender<()> },
+    Arm { tab: TabId, gen: u64, path: FsPath, cancel: GenToken, armed: Option<Sender<()>> },
     Stop { tab: TabId, gen: u64 },
 }
 
@@ -231,10 +232,16 @@ fn start_watcher<W: Watcher>(events: Sender<ProviderEvent>, wake: Wake) -> Resul
                     deadline.get_or_insert_with(|| Instant::now() + Duration::from_millis(180));
                 }
                 WatchCmd::Arm { tab, gen, path, cancel, armed } => {
+                    let began = Instant::now();
                     if cancel.is_current(gen) {
                         watcher.watch(tab, gen, Some(&path));
                     }
-                    let _ = armed.send(());
+                    let quick = began.elapsed() < ARM_LIMIT;
+                    let listed_first = armed.is_some_and(|armed| armed.send(()).is_err());
+                    if listed_first && quick && cancel.is_current(gen) {
+                        let _ = events.send(ProviderEvent::Rescan { tab, gen });
+                        wake();
+                    }
                 }
                 WatchCmd::Stop { tab, gen } => watcher.watch(tab, gen, None),
             }
@@ -709,7 +716,9 @@ fn list_remote(fs: Arc<dyn Fs>, mut job: ListJob, watch: Sender<WatchCmd>, wake:
             worker_wake();
         };
         let mut partial = None;
+        let mut failed = false;
         let send = |snap: Arc<DirSnapshot>| {
+            failed = snap.error.is_some();
             if cfg!(panic = "unwind") {
                 partial = (!snap.done).then(|| snap.clone());
             }
@@ -726,8 +735,7 @@ fn list_remote(fs: Arc<dyn Fs>, mut job: ListJob, watch: Sender<WatchCmd>, wake:
             std::panic::resume_unwind(payload);
         }
         if let Some(dir) = arm.filter(|_| arm_cancel.is_current(gen)) {
-            let (armed, _) = bounded(1);
-            let _ = watch.send(WatchCmd::Arm { tab, gen, path: dir, cancel: arm_cancel, armed });
+            let _ = watch.send(if failed { WatchCmd::Stop { tab, gen } } else { WatchCmd::Arm { tab, gen, path: dir, cancel: arm_cancel, armed: None } });
         }
         let _ = finished.send(());
     })
@@ -741,8 +749,8 @@ fn run_list<F: Fs + ?Sized>(fs: &F, job: ListJob, watch: &Sender<WatchCmd>, wake
     }
     if let Some(dir) = arm {
         let (armed, wait) = bounded(1);
-        if watch.send(WatchCmd::Arm { tab, gen, path: dir, cancel: cancel.clone(), armed }).is_ok() {
-            let _ = wait.recv();
+        if watch.send(WatchCmd::Arm { tab, gen, path: dir, cancel: cancel.clone(), armed: Some(armed) }).is_ok() {
+            let _ = wait.recv_timeout(ARM_LIMIT);
         }
     }
     list(fs, gen, &path, view, case, tags, &out, &cancel, wake, picker_mime);
