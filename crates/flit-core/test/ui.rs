@@ -531,3 +531,26 @@ mod file_icons;
 
 #[path = "ui/shell_overlays.rs"]
 mod shell_overlays;
+
+#[test]
+fn a_folder_whose_entries_were_mostly_replaced_is_listed_again() {
+    let mut app = app_at(r"C:\a");
+    let names: Vec<String> = (0..100).map(|i| format!("f{i}")).collect();
+    let items: Vec<(&str, bool)> = names.iter().map(|n| (n.as_str(), false)).collect();
+    deliver(&mut app, &items);
+    app.drain_effects().for_each(drop);
+    let remove = |app: &mut App, names: &[String]| {
+        let (tab, gen) = (app.tab().id, app.tab().gen);
+        let changes = names.iter().map(|n| DirChange { label: crate::listing::Label::Keep, kind: ChangeKind::Removed, name: n.clone().into_bytes(), meta: None }).collect();
+        app.on_provider_event(ProviderEvent::Changes { tab, gen, changes }, t0());
+        app.poll();
+    };
+    let id = app.tab().id;
+    remove(&mut app, &names[..64]);
+    assert_eq!(listed(&mut app), [], "a small number of removed entries stays");
+    remove(&mut app, &names[64..70]);
+    assert_eq!(listed(&mut app), [(id, loc(r"C:\a"))]);
+    deliver(&mut app, &items[70..]);
+    remove(&mut app, &names[70..80]);
+    assert_eq!(listed(&mut app), [], "the new listing starts without removed entries");
+}

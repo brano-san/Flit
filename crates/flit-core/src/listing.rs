@@ -132,12 +132,15 @@ pub struct Listing {
     pub volume: u64,
     pub total: u64,
     pub nested: u32,
+    dead: u32,
     pub labels: Vec<(u32, Box<str>)>,
     pub props: crate::hash::FxHashMap<u32, PropKey>,
     pub git: Option<Arc<crate::git::GitInfo>>,
     pub picker_mime: crate::hash::FxHashMap<u32, Arc<[String]>>,
     pub archived: bool,
 }
+
+const DEAD_FLOOR: usize = if cfg!(test) { 1 << 6 } else { 1 << 16 };
 
 pub(crate) fn reserve_change<T>(values: &mut Vec<T>, extra: usize) {
     if values.len() >= 1024 && values.capacity() - values.len() < extra {
@@ -302,6 +305,11 @@ impl Listing {
         self.entries[i as usize].accessed = t;
     }
 
+    pub(crate) fn mostly_dead(&self) -> bool {
+        let dead = self.dead as usize;
+        dead > DEAD_FLOOR.max(self.len() - dead)
+    }
+
     pub fn mark_deleted(&mut self, i: u32) {
         let e = &self.entries[i as usize];
         if e.attrs & attr::DELETED == 0 {
@@ -309,6 +317,7 @@ impl Listing {
                 self.replace_size(i, 0);
             }
             self.entries[i as usize].attrs |= attr::DELETED;
+            self.dead += 1;
         }
     }
 
@@ -372,6 +381,7 @@ impl Listing {
         let base = self.names.len() as u32;
         self.total = self.total.saturating_add(part.total);
         self.nested += part.nested;
+        self.dead += part.dead;
         self.names.extend_from_slice(&part.names);
         self.entries.extend(part.entries.into_iter().map(|mut e| {
             e.name_off += base;

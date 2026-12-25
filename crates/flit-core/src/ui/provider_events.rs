@@ -15,11 +15,15 @@ impl App {
         let mut visible = false;
         for k in 0..self.tabs.items.len() {
             visible |= self.poll_tab(k);
-            let changed = self.tabs.items[k].apply_diffs();
-            if changed && k == self.tabs.cur {
-                self.compute_dir_sizes();
-                visible = true;
+            if !self.tabs.items[k].apply_diffs() {
+                continue;
             }
+            if !self.ops_pending() && self.tabs.items[k].view.as_ref().is_some_and(|v| v.listing().mostly_dead()) {
+                self.reload(k, self.clock());
+            } else if k == self.tabs.cur {
+                self.compute_dir_sizes();
+            }
+            visible |= k == self.tabs.cur;
         }
         visible | self.poll_panes() | self.poll_tree()
     }
@@ -309,6 +313,51 @@ impl App {
     }
 
     pub(super) fn compute_dir_sizes(&mut self) {
+        self.request_dir_sizes(false);
+        self.plan_recount(self.clock());
+    }
+
+    fn plan_recount(&mut self, now: Instant) {
+        let t = self.tab_mut();
+        let idle = t.recount.due.is_none() && t.sizing.1.is_empty();
+        if idle && t.view.as_ref().is_some_and(|v| !v.stale_sizes().is_empty()) && self.folder_stats_visible() {
+            let recount = &mut self.tab_mut().recount;
+            let due = now + RECOUNT_PAUSE.max(RECOUNT_COST_FACTOR * recount.took);
+            recount.due = Some(due);
+            self.arm_timer(now, due);
+        }
+    }
+
+    pub(super) fn recount_timer(&mut self, now: Instant) {
+        self.each_pane(|app, k| {
+            let Some(due) = app.tabs.items[k].recount.due else { return };
+            if due > now {
+                return app.arm_timer(now, due);
+            }
+            app.tabs.items[k].recount.due = None;
+            if k == app.tabs.cur {
+                app.request_dir_sizes(true);
+            }
+        });
+    }
+
+    fn sizes_counted(&mut self, k: usize, items: impl IntoIterator<Item = u32>, now: Instant) {
+        let t = &mut self.tabs.items[k];
+        for i in items {
+            t.sizing.1.remove(&i);
+        }
+        if t.sizing.1.is_empty() {
+            if let Some(started) = t.recount.started.take() {
+                t.recount.took = now.saturating_duration_since(started);
+            }
+        }
+        if k == self.tabs.cur {
+            self.plan_recount(now);
+            self.dirty = true;
+        }
+    }
+
+    fn request_dir_sizes(&mut self, stale: bool) {
         if !self.folder_stats_visible() {
             self.tab_mut().stop_sizes();
             return;
