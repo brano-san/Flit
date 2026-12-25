@@ -1,5 +1,6 @@
 use std::ffi::c_void;
 use std::io::Write;
+use std::os::fd::OwnedFd;
 use std::sync::Arc;
 use wayland_client::backend::{Backend, ObjectId};
 use wayland_client::globals::{registry_queue_init, GlobalListContents};
@@ -39,6 +40,11 @@ pub const DECORATION_MANAGER: &str = "zxdg_decoration_manager_v1";
 
 pub fn offers_server_decorations<'a>(interfaces: impl IntoIterator<Item = &'a str>) -> bool {
     interfaces.into_iter().any(|name| name == DECORATION_MANAGER)
+}
+
+fn send(fd: OwnedFd, bytes: &[u8]) -> std::io::Result<()> {
+    rustix::io::ioctl_fionbio(&fd, false)?;
+    std::fs::File::from(fd).write_all(bytes)
 }
 
 impl Wl {
@@ -183,9 +189,10 @@ impl Dispatch<WlDataSource, Payload> for State {
         match event {
             wl_data_source::Event::Send { mime_type, fd } => {
                 let Some(bytes) = payload.iter().find(|(t, _)| *t == mime_type).map(|(_, b)| b.clone()) else { return };
-                let mut out = std::fs::File::from(fd);
                 let _ = std::thread::Builder::new().name("flit-clipboard-send".into()).spawn(move || {
-                    let _ = out.write_all(&bytes);
+                    if let Err(e) = send(fd, &bytes) {
+                        tracing::debug!("the program reading the clipboard got only a part of it: {e}");
+                    }
                 });
             }
             wl_data_source::Event::Cancelled => {

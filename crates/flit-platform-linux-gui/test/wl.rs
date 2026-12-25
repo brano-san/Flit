@@ -48,3 +48,28 @@ fn only_the_xdg_decoration_global_means_the_compositor_can_draw_frames() {
     assert!(!offers_server_decorations(mutter));
     assert!(!offers_server_decorations(["org_kde_kwin_server_decoration_manager"]), "winit asks only through xdg-decoration");
 }
+
+#[test]
+fn a_long_file_list_reaches_a_slow_reader_that_opened_a_non_blocking_pipe() {
+    use std::io::Read;
+    use std::os::fd::FromRawFd;
+    let mut fds = [0; 2];
+    assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) }, 0);
+    let [mut reader, writer] = fds.map(|fd| unsafe { std::fs::File::from_raw_fd(fd) });
+    let bytes: Vec<u8> = (0..300_000u32).map(|n| (n % 251) as u8).collect();
+    let expected = bytes.clone();
+    let sender = std::thread::spawn(move || send(writer.into(), &bytes));
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let mut got = Vec::new();
+    let mut piece = [0; 4096];
+    loop {
+        match reader.read(&mut piece) {
+            Ok(0) => break,
+            Ok(n) => got.extend_from_slice(&piece[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(std::time::Duration::from_millis(1)),
+            Err(e) => panic!("{e}"),
+        }
+    }
+    sender.join().unwrap().unwrap();
+    assert!(got == expected, "{} of {} bytes arrived", got.len(), expected.len());
+}
