@@ -236,7 +236,10 @@ fn params(value: &str) -> (String, Vec<(String, String)>) {
                 escaped = false;
             }
             '\\' if quoted => escaped = true,
-            '"' => quoted = !quoted,
+            '"' => {
+                current.push(c);
+                quoted = !quoted;
+            }
             ';' if !quoted => parts.push(std::mem::take(&mut current)),
             c => current.push(c),
         }
@@ -248,7 +251,9 @@ fn params(value: &str) -> (String, Vec<(String, String)>) {
     for part in parts.iter().skip(1) {
         let Some((key, value)) = part.split_once('=') else { continue };
         let key = key.trim().to_ascii_lowercase();
-        let value = value.trim().to_owned();
+        let value = value.trim();
+        let value = value.strip_prefix('"').unwrap_or(value);
+        let value = value.strip_suffix('"').unwrap_or(value).to_owned();
         let (base, extended) = match key.strip_suffix('*') {
             Some(base) => (base.to_owned(), true),
             None => (key.clone(), false),

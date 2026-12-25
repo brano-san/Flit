@@ -79,6 +79,7 @@ fn continued_file_names_are_decoded_after_their_pieces_are_joined() {
         ("filename*0*=utf-8'ru'%D0%9F%D1; filename*1*=%80%D0%B8.pdf", "При.pdf"),
         ("filename*0*=utf-8''%D0%9F; filename*1=\"50% it's 'x'\"; filename*2*=%D1%80'q'.pdf", "П50% it's 'x'р'q'.pdf"),
         ("filename*0=\"plain\"; filename*1=\"_name.pdf\"", "plain_name.pdf"),
+        ("filename*0=\"Annual report \"; filename*1=\"2026.pdf\"", "Annual report 2026.pdf"),
         ("filename*=%D1%80.pdf", "р.pdf"),
         ("filename=\"copy.pdf\"; filename*0*=utf-8''%D1%80; filename*1*=.pdf", "copy.pdf"),
     ] {
