@@ -192,6 +192,66 @@ fn a_link_that_cannot_take_the_name_gives_the_old_file_back() {
 }
 
 #[test]
+fn a_replaced_file_that_cannot_come_back_stops_the_links_and_is_named_in_the_error() {
+    for elevated in [false, true] {
+        let t = TransferFixture::new();
+        let items = [t.write(r"source\a.bin", b"new"), t.write(r"source\b.bin", b"new")];
+        t.write(r"destination\Link to a.bin", b"old");
+        let taken = t.dir.join(r"destination\Link to a.bin");
+        let recycle = NameTaken { bin: &t, taken };
+        let place = |_: LinkKind, _: &FsPath, link: &FsPath| {
+            if elevated {
+                return Err(ERROR_PRIVILEGE_NOT_HELD.to_hresult().into());
+            }
+            std::fs::write(crate::fileops::std_path(link), b"link").unwrap();
+            Ok(())
+        };
+        let elevate = |pairs: &[(FsPath, FsPath)]| {
+            pairs.iter().for_each(|(_, link)| std::fs::write(crate::fileops::std_path(link), b"link").unwrap());
+            Ok(())
+        };
+        let ctl = flit_core::provider::OpCtl::new(Some(Resolve::Replace));
+        let answer = ctl.clone();
+        let job = Job::asking(
+            ctl,
+            Box::new(|_| {}),
+            Box::new(|_| {}),
+            Box::new(move |failure: Failure| {
+                assert_eq!(failure.error.kind, PlatformErrorKind::SymlinkPrivilege, "no retry is offered once the old file is stuck in the bin");
+                answer.answer_failure(Recover::Retry, false);
+            }),
+        );
+        let mut engine = Engine { recycle: &recycle, make_link: &place, elevate_links: &elevate, ..Engine::new(&job) };
+        engine.links(&items, &t.path("destination"), LinkKind::Symbolic);
+        assert!(engine.done.is_empty());
+        let records = job.take_replaced();
+        let [(target, Some(backup))] = &records[..] else { panic!("{records:?}") };
+        assert_eq!(*target, t.path(r"destination\Link to a.bin"));
+        assert_eq!(std::fs::read(crate::fileops::std_path(backup)).unwrap(), b"old");
+        assert!(engine.error().unwrap().message.contains(backup.display().as_ref()), "{:?}", engine.error());
+        assert_eq!(t.read(r"destination\Link to a.bin"), b"other");
+        assert_eq!(std::fs::read_dir(t.dir.join("destination")).unwrap().count(), 1);
+    }
+}
+
+struct NameTaken<'a> {
+    bin: &'a TransferFixture,
+    taken: PathBuf,
+}
+
+impl Recycle for NameTaken<'_> {
+    fn direct(&self, path: &FsPath) -> Option<FsPath> {
+        let backup = self.bin.direct(path);
+        std::fs::write(&self.taken, b"other").unwrap();
+        backup
+    }
+
+    fn shell(&self, _: &FsPath, _: &Job) -> Result<FsPath, PlatformError> {
+        unreachable!()
+    }
+}
+
+#[test]
 fn copy_and_move_replacements_restore_both_versions_and_redo() {
     for moving in [false, true] {
         let mut t = TransferFixture::new();

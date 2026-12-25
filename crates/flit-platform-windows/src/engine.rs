@@ -989,11 +989,13 @@ impl<'a> Engine<'a> {
         }
     }
 
-    fn place_stage(&self, stage: &mut LinkStage, dst: &FsPath, replace: bool) -> windows::core::Result<()> {
+    fn place_stage(&mut self, stage: &mut LinkStage, dst: &FsPath, replace: bool) -> windows::core::Result<()> {
         let backup = if replace { self.recycle.direct(dst) } else { None };
         if let Err(error) = stage.place(dst, replace && backup.is_none()) {
             if let Some(backup) = backup.filter(|backup| !self.recycle.restore(backup, dst)) {
+                self.left_staged(dst, &backup, &error);
                 self.job.replaced(dst.clone(), Some(backup));
+                self.fatal = true;
             }
             return Err(error);
         }
@@ -1005,7 +1007,7 @@ impl<'a> Engine<'a> {
 
     fn place_link(&mut self, mut waiting: Waiting) {
         loop {
-            if self.job.cancelled() {
+            if self.stopped() {
                 return;
             }
             match self.place_stage(&mut waiting.stage, &waiting.dst, waiting.replace) {
@@ -1014,6 +1016,7 @@ impl<'a> Engine<'a> {
                     self.job.update(|p| p.items += 1);
                     return;
                 }
+                Err(_) if self.fatal => return,
                 Err(error) => {
                     let code = code(&error);
                     if matches!(code, ERROR_ALREADY_EXISTS | ERROR_FILE_EXISTS) && !waiting.replace {
@@ -1031,7 +1034,7 @@ impl<'a> Engine<'a> {
     }
 
     fn elevated_links(&mut self, waiting: Vec<Waiting>) {
-        if waiting.is_empty() || self.job.cancelled() {
+        if waiting.is_empty() || self.stopped() {
             return;
         }
         let pairs: Pairs = waiting.iter().map(|w| (w.item.clone(), w.stage.path.clone())).collect();
@@ -1110,6 +1113,9 @@ impl<'a> Engine<'a> {
                     self.place_stage(&mut stage, &dst, replace)
                 });
                 if let Err(error) = made {
+                    if self.fatal {
+                        break;
+                    }
                     let code = code(&error);
                     if matches!(code, ERROR_ALREADY_EXISTS | ERROR_FILE_EXISTS) && !replace {
                         match self.ask(item, output_meta, &dst) {
