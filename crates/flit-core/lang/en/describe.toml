@@ -377,3 +377,7 @@
 "edit.undo_history" = "Choose an operation to undo or redo"
 "filter.retain" = "Choose whether the folder filter stays when another folder opens in the tab."
 "folder.raise_watch_limit" = "Raise the system limit fs.inotify.max_user_watches so that this folder updates itself again. Asks for your password."
+"item.copy_names" = "Copy the names of the selected items, one per line."
+"item.copy_relative_paths" = "Copy the paths of the selected items relative to the open folder, one per line. Offered when an item from a subfolder is selected."
+"item.copy_paths_line" = "Copy the full paths of the selected items on one line for a command, with quotes where needed."
+"item.copy_table" = "Copy a table with the names, sizes in bytes and modification dates of the selected items. It pastes into a spreadsheet as columns."

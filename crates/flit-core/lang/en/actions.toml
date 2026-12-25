@@ -375,3 +375,7 @@
 "edit.undo_history" = "Undo History"
 "filter.retain" = "Keep or reset the filter on folder change"
 "folder.raise_watch_limit" = "Raise the limit on watched folders"
+"item.copy_names" = "Copy names"
+"item.copy_relative_paths" = "Copy relative paths"
+"item.copy_paths_line" = "Copy paths on one line"
+"item.copy_table" = "Copy names, sizes and dates"

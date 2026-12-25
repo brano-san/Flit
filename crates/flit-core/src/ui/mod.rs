@@ -62,6 +62,7 @@ mod describe;
 mod keymap;
 mod popup;
 mod context;
+mod copy_list;
 pub mod options;
 mod own_menu;
 mod open_with;

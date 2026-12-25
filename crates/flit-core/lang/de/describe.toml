@@ -377,3 +377,7 @@
 "edit.undo_history" = "Einen Vorgang aus dem Verlauf rückgängig machen oder wiederholen"
 "filter.retain" = "Festlegen, ob der Ordnerfilter bestehen bleibt, wenn im Tab ein anderer Ordner geöffnet wird."
 "folder.raise_watch_limit" = "Das Systemlimit fs.inotify.max_user_watches erhöhen, damit sich dieser Ordner wieder selbst aktualisiert. Dafür wird Ihr Kennwort abgefragt."
+"item.copy_names" = "Die Namen der ausgewählten Elemente kopieren, einen pro Zeile."
+"item.copy_relative_paths" = "Die Pfade der ausgewählten Elemente relativ zum geöffneten Ordner kopieren, einen pro Zeile. Verfügbar, wenn ein Element aus einem Unterordner ausgewählt ist."
+"item.copy_paths_line" = "Die vollständigen Pfade der ausgewählten Elemente in einer Zeile für einen Befehl kopieren, bei Bedarf in Anführungszeichen."
+"item.copy_table" = "Eine Tabelle mit Namen, Größen in Byte und Änderungsdaten der ausgewählten Elemente kopieren. Beim Einfügen in eine Tabellenkalkulation entstehen Spalten."

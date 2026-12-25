@@ -377,3 +377,7 @@
 "edit.undo_history" = "Choisir une opération à annuler ou à rétablir"
 "filter.retain" = "Choisir si le filtre du dossier reste actif quand un autre dossier s’ouvre dans l’onglet."
 "folder.raise_watch_limit" = "Relever la limite système fs.inotify.max_user_watches pour que ce dossier se mette de nouveau à jour tout seul. Votre mot de passe sera demandé."
+"item.copy_names" = "Copier les noms des éléments sélectionnés, un par ligne."
+"item.copy_relative_paths" = "Copier les chemins des éléments sélectionnés par rapport au dossier ouvert, un par ligne. Disponible lorsqu’un élément d’un sous-dossier est sélectionné."
+"item.copy_paths_line" = "Copier les chemins complets des éléments sélectionnés sur une seule ligne pour une commande, entre guillemets si nécessaire."
+"item.copy_table" = "Copier un tableau avec les noms, les tailles en octets et les dates de modification des éléments sélectionnés. Il se colle en colonnes dans un tableur."

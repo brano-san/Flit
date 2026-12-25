@@ -13,6 +13,7 @@ const OPEN_WITH: &str = "@menu.open_with";
 const SCRIPTS: &str = "@menu.scripts";
 const EXTRACT: &str = "@menu.extract";
 const COMPRESS: &str = "@menu.compress";
+const COPY_LIST: &str = "@menu.copy_list";
 pub(super) const NAMED: &str = "@=";
 const OF_OTHER_SYSTEM: [S; 3] = if cfg!(windows) { [S::MenuCopyPath, S::MenuCreateLink, S::MenuLink] } else { [S::MenuCopyAsPath, S::MenuCreateShortcut, S::MenuShortcut] };
 const FROM_PLATFORM: [S; 3] = [S::MenuOpenWith, S::MenuScripts, S::OpenWithOther];
@@ -28,6 +29,7 @@ const LABELS: &[(&str, S)] = &[
     ("menu.group", S::MenusGroup),
     ("menu.extract", S::MenuExtract),
     ("menu.compress", S::MenuCompress),
+    ("menu.copy_list", S::MenuCopyList),
     ("menu.paste_as", S::MenuLinksPasteAs),
     ("tags.edit", S::MenuEditTags),
     ("file.new_item", S::MenuNew),
@@ -134,6 +136,7 @@ fn labels(parent: &str) -> impl Iterator<Item = (&'static str, S)> {
         SORT | GROUP => &[],
         EDIT_TAGS => TAG_COMMANDS,
         OPEN_WITH => OPENERS,
+        COPY_LIST => &super::copy_list::COPY_LISTS,
         _ if holds_foreign_names(parent) => &[],
         _ => LABELS,
     };

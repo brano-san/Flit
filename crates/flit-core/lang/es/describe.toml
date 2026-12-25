@@ -377,3 +377,7 @@
 "edit.undo_history" = "Elegir una operación para deshacerla o rehacerla"
 "filter.retain" = "Elegir si el filtro se mantiene cuando se abre otra carpeta en la pestaña."
 "folder.raise_watch_limit" = "Subir el límite del sistema fs.inotify.max_user_watches para que esta carpeta vuelva a actualizarse sola. Se pedirá su contraseña."
+"item.copy_names" = "Copiar los nombres de los elementos seleccionados, uno por línea."
+"item.copy_relative_paths" = "Copiar las rutas de los elementos seleccionados respecto a la carpeta abierta, una por línea. Disponible cuando se selecciona un elemento de una subcarpeta."
+"item.copy_paths_line" = "Copiar las rutas completas de los elementos seleccionados en una sola línea para un comando, entre comillas cuando haga falta."
+"item.copy_table" = "Copiar una tabla con los nombres, los tamaños en bytes y las fechas de modificación de los elementos seleccionados. Se pega por columnas en una hoja de cálculo."

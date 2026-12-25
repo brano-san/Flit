@@ -129,7 +129,7 @@ fn command_icon(cmd: &Cmd) -> &'static str {
         "view.system" => "\u{E7F4}",
         "item.open" | "archive.open" => OPEN_ICON,
         "item.properties" | "file.hashes" => PROPERTIES_ICON,
-        "file.copy" | "item.copy_path" => COPY_ICON,
+        "file.copy" | "item.copy_path" | "item.copy_names" | "item.copy_relative_paths" | "item.copy_paths_line" | "item.copy_table" => COPY_ICON,
         "file.cut" => "\u{E8C6}",
         "file.paste" | "file.paste_into" => PASTE_ICON,
         "file.rename" | "file.batch_rename" | "file.metadata" => "\u{E8AC}",
@@ -727,6 +727,13 @@ impl App {
             }
         }
         m.action("item.copy_path", self.as_path_label());
+        if files && count > 1 {
+            m.submenu(S::MenuCopyList.t(), |m| {
+                for (id, label) in super::copy_list::COPY_LISTS.into_iter().filter(|(id, _)| self.can_copy_list(id)) {
+                    m.action(id, label.t());
+                }
+            });
+        }
         if let Some(hash) = self.selected_commit_hash() {
             m.command(Cmd::CopyGitHash(hash.to_owned()), S::GitCopyHash.t(), String::new(), false);
         }

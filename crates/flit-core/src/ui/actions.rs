@@ -559,6 +559,10 @@ pub static ACTIONS: &[Action] = &[
     Action::new("logs.file", G::Flit, S::ActionsLogsFile, S::DescribeLogsFile, &[ctrl(c('.'))], |a, _| a.open_log_file()),
     Action::new("logs.folder", G::Flit, S::ActionsLogsFolder, S::DescribeLogsFolder, &[ctrl_shift(c('.'))], |a, now| a.open_log_folder(now)),
     Action::new("item.copy_quoted_path", G::Flit, S::ActionsItemCopyQuotedPath, S::DescribeItemCopyQuotedPath, &[ctrl_alt(c('C'))], |a, _| a.copy_paths(Quote::Always)),
+    Action::new("item.copy_names", G::Flit, S::ActionsItemCopyNames, S::DescribeItemCopyNames, &[], |a, _| a.copy_names()),
+    Action::new("item.copy_relative_paths", G::Flit, S::ActionsItemCopyRelativePaths, S::DescribeItemCopyRelativePaths, &[], |a, _| a.copy_relative_paths()),
+    Action::new("item.copy_paths_line", G::Flit, S::ActionsItemCopyPathsLine, S::DescribeItemCopyPathsLine, &[], |a, _| a.copy_paths_line()),
+    Action::new("item.copy_table", G::Flit, S::ActionsItemCopyTable, S::DescribeItemCopyTable, &[], |a, _| a.copy_table()),
     Action::new("app.terminal_admin", G::Flit, S::ActionsAppTerminalAdmin, S::DescribeAppTerminalAdmin, &[ctrl_shift(c('`'))], |a, _| a.open_terminal(true)),
     Action::new("file.paste_into", G::Flit, S::ActionsFilePasteInto, S::DescribeFilePasteInto, &[ctrl_shift(c('V'))], |a, _| a.paste_into_selection()),
     Action::new("file.share", G::Flit, S::ActionsFileShare, S::DescribeFileShare, &[], |a, _| a.share_selection()),
@@ -681,7 +685,7 @@ pub fn index(id: &str) -> Option<usize> {
     ACTIONS.iter().position(|a| a.id == id)
 }
 
-fn smart_quote(text: &str) -> String {
+pub(super) fn smart_quote(text: &str) -> String {
     match text.chars().any(|c| c.is_whitespace() || "&()[]{}^=;!'+,`~".contains(c)) {
         true => format!("\"{text}\""),
         false => text.to_owned(),
@@ -767,6 +771,7 @@ impl App {
             "search" if id == "search.similar" => !no_files && self.similar_item().is_some(),
             "search" if id == "search.clear_history" => !self.search_history().is_empty(),
             "file" | "archive" => !no_files,
+            "item" if super::copy_list::COPY_LISTS.iter().any(|(list, _)| *list == id) => !home && self.can_copy_list(id),
             "view" | "select" | "item" | "list" => !home,
             "app" => !(no_files || library),
             _ => !(id == "nav.up" && self.current_location().parent().is_none()),
@@ -920,10 +925,9 @@ impl App {
             Quote::Needed => smart_quote(&l.address_text()),
             Quote::Always => format!("\"{}\"", l.address_text()),
         };
-        let sel: Vec<u32> = t.view.as_ref().map(|v| v.selected().collect()).unwrap_or_default();
-        let line_break = if self.caps.unix_paths { "\n" } else { "\r\n" };
-        let text = if sel.is_empty() { text(t.location()) } else { sel.iter().filter_map(|&i| t.entry_location(i).map(|item| text(&item))).collect::<Vec<_>>().join(line_break) };
-        self.effects.push(Effect::SetClipboard(text));
+        let picked = self.picked_as_shown();
+        let lines = if picked.is_empty() { vec![text(t.location())] } else { picked.into_iter().filter_map(|i| t.entry_location(i)).map(|item| text(&item)).collect() };
+        self.copy_lines(lines);
     }
 
     pub(super) fn as_path_quote(&self) -> Quote {

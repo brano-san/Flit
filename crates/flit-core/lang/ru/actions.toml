@@ -375,3 +375,7 @@
 "edit.undo_history" = "История отмены"
 "filter.retain" = "Сохранять или сбрасывать фильтр при смене папки"
 "folder.raise_watch_limit" = "Поднять предел отслеживаемых папок"
+"item.copy_names" = "Копировать имена"
+"item.copy_relative_paths" = "Копировать относительные пути"
+"item.copy_paths_line" = "Копировать пути в одну строку"
+"item.copy_table" = "Копировать имена, размеры и даты"

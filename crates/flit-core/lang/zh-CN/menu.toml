@@ -88,6 +88,11 @@ include_subfolders = "显示子文件夹内容"
 
 address_copy = "复制地址"
 address_edit = "编辑"
+copy_list = "复制列表"
+copy_names = "名称"
+copy_relative_paths = "相对路径"
+copy_paths_line = "路径（单行）"
+copy_table = "名称、大小和日期"
 
 [sort]
 name = "名称"

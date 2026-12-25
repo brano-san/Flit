@@ -1440,7 +1440,7 @@ impl App {
     pub fn context_menu(&mut self) {
         let list = self.layout.list;
         let t = self.tab();
-        let row = t.view.as_ref().and_then(|v| v.focus.filter(|&f| v.is_selected(f)).and_then(|f| v.row_of(f)));
+        let row = t.view.as_ref().and_then(|v| v.focus.filter(|&f| v.is_selected(f)).or_else(|| self.picked_as_shown().first().copied()).and_then(|f| v.row_of(f)));
         let (x, y) = match row.and_then(|r| self.row_rect(r)) {
             Some(c) => ((c.x + self.s(48.0).min(c.w / 2.0)).clamp(list.x, list.right()), c.bottom().clamp(list.y, list.bottom())),
             None => (list.x + self.s(48.0), list.y + self.s(8.0)),

@@ -375,3 +375,7 @@
 "edit.undo_history" = "Verlauf für Rückgängig und Wiederholen"
 "filter.retain" = "Filter beim Ordnerwechsel beibehalten oder zurücksetzen"
 "folder.raise_watch_limit" = "Limit für überwachte Ordner erhöhen"
+"item.copy_names" = "Namen kopieren"
+"item.copy_relative_paths" = "Relative Pfade kopieren"
+"item.copy_paths_line" = "Pfade in einer Zeile kopieren"
+"item.copy_table" = "Namen, Größen und Änderungsdaten kopieren"
