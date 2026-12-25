@@ -42,11 +42,25 @@ fn forwards_open_to_the_listener() {
     let rx = start_server(&pipe);
     let open = parse_args(&[b"--new-window".to_vec(), b"C:\\Windows".to_vec()], None);
     let deadline = Instant::now() + Duration::from_secs(3);
-    while forward(&pipe, &open).is_err() {
+    while !matches!(ask(&pipe, &Request::Open(open.clone())), Answer::Reply(Reply::Accepted)) {
         assert!(Instant::now() < deadline, "listener never came up");
         std::thread::sleep(Duration::from_millis(20));
     }
     assert_eq!(rx.recv_timeout(Duration::from_secs(1)).unwrap(), open);
+}
+
+#[test]
+fn a_start_during_the_exit_of_the_primary_becomes_the_primary() {
+    let (pipe, mutex) = (test_pipe("exiting"), format!(r"Local\flit-test-exiting-{}", std::process::id()).encode_utf16().chain(Some(0)).collect::<Vec<u16>>());
+    let exiting = claim(&mutex).unwrap().unwrap().0 as usize;
+    let (server, sink): (_, OpenSink) = (pipe.clone(), Arc::new(Mutex::new(None)));
+    std::thread::spawn(move || listen_loop(server, sink, Arc::new(|| {})));
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        unsafe { CloseHandle(HANDLE(exiting as _)) }.unwrap();
+    });
+    let open = Request::Open(Open::default());
+    assert!(matches!(PipeInstance::acquire_named(&mutex, pipe, &open), Instance::Primary(_)));
 }
 
 #[test]

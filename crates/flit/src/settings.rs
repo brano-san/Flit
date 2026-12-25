@@ -12,7 +12,7 @@ use std::time::Duration;
 pub enum Job {
     Layout(WindowId, flit_core::ui::LayoutCmd),
     Write(String),
-    SaveState(PathBuf, Box<crate::state::Saved>),
+    SaveState(Arc<Mutex<crate::state::Store>>, Box<crate::state::Saved>),
     Flush(Sender<()>),
     Backup,
     Check,
@@ -98,6 +98,8 @@ pub fn load(path: Option<&Path>) -> std::io::Result<(Option<String>, Doc)> {
 }
 
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let target = std::fs::symlink_metadata(path).ok().filter(|m| m.is_symlink()).and_then(|_| std::fs::canonicalize(path).ok());
+    let path = target.as_deref().unwrap_or(path);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -209,8 +211,8 @@ fn work<P: ProfilePlatform>(path: Option<PathBuf>, cache: Option<Arc<Mutex<Thumb
                 Job::Flush(done) => {
                     let _ = done.send(());
                 }
-                Job::SaveState(path, saved) => {
-                    if let Err(e) = crate::state::save_to(&path, &saved) {
+                Job::SaveState(state, saved) => {
+                    if let Err(e) = state.lock().unwrap_or_else(|e| e.into_inner()).save(&saved) {
                         tracing::warn!("cannot save window state: {e}");
                         reply(Reply::SaveFailed(e.to_string()));
                     }

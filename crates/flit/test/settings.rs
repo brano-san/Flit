@@ -12,7 +12,7 @@ fn shutdown_drains_pending_background_state_and_settings_writes() {
     let mut settings = Settings { values: Vec::new(), unknown: Map::new(), replies, read_only: false, jobs: Some(jobs), thread: Some(worker) };
     let location = flit_core::Location::parse("/tmp").unwrap();
     let saved = crate::state::Saved::new(flit_core::ui::Persisted { path: location, ..Default::default() }, None);
-    settings.send(Job::SaveState(state.clone(), Box::new(saved)));
+    settings.send(Job::SaveState(store(&state), Box::new(saved)));
     settings.send(Job::Write("{\"after-close\":true}".into()));
     settings.finish();
     assert!(std::fs::metadata(state).unwrap().len() > 0);
@@ -27,6 +27,11 @@ impl Drop for Temp {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+fn store(path: &Path) -> Arc<Mutex<crate::state::Store>> {
+    let loaded = crate::state::Saved::new(flit_core::ui::Persisted::default(), None);
+    Arc::new(Mutex::new(crate::state::Store::new(path.to_owned(), &loaded)))
 }
 
 fn temp(tag: &str) -> Temp {
@@ -352,8 +357,8 @@ fn window_state_is_on_disk_after_a_flush_and_only_the_newest_is_written() {
         let location = flit_core::Location::parse(path).unwrap();
         Box::new(crate::state::Saved::new(flit_core::ui::Persisted::default(), None).with_nav(flit_core::ui::NavState { pinned: vec![location], ..Default::default() }))
     };
-    jobs.send(Job::SaveState(skipped.clone(), saved("/first"))).unwrap();
-    jobs.send(Job::SaveState(state.clone(), saved("/second"))).unwrap();
+    jobs.send(Job::SaveState(store(&skipped), saved("/first"))).unwrap();
+    jobs.send(Job::SaveState(store(&state), saved("/second"))).unwrap();
     let worker = std::thread::spawn(move || work::<crate::P>(None, None, None, String::new(), pending, reply, Arc::new(|| {})));
     let mut settings = Settings { values: Vec::new(), unknown: Map::new(), replies, read_only: false, jobs: Some(jobs), thread: Some(worker) };
     settings.flush(Duration::from_secs(20));
@@ -361,4 +366,23 @@ fn window_state_is_on_disk_after_a_flush_and_only_the_newest_is_written() {
     assert_eq!(read.nav.pinned, [flit_core::Location::parse("/second").unwrap()]);
     assert!(!skipped.exists());
     settings.finish();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_settings_file_stays_a_link_and_its_target_gets_the_text() {
+    let dir = temp("linked");
+    let (dotfiles, config) = (dir.0.join("dotfiles"), dir.0.join("config"));
+    std::fs::create_dir_all(&dotfiles).unwrap();
+    std::fs::create_dir_all(&config).unwrap();
+    let (target, link) = (dotfiles.join("flit.json"), config.join("settings.json"));
+    std::fs::write(&target, "{}").unwrap();
+    std::os::unix::fs::symlink("../dotfiles/flit.json", &link).unwrap();
+    write_atomic(&link, b"{\"a\": 1}").unwrap();
+    assert!(link.is_symlink());
+    assert_eq!(std::fs::read(&target).unwrap(), b"{\"a\": 1}");
+    assert_eq!(std::fs::read_dir(&dotfiles).unwrap().count() + std::fs::read_dir(&config).unwrap().count(), 2, "no temporary file is left");
+    std::fs::remove_file(&target).unwrap();
+    write_atomic(&link, b"{}").unwrap();
+    assert!(!link.is_symlink(), "a link that leads nowhere is replaced");
 }

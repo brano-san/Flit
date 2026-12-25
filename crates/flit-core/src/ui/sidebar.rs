@@ -311,6 +311,15 @@ impl NavPrefs {
         self
     }
 
+    pub fn copy_contents(&mut self, from: &Self) {
+        self.hidden.clone_from(&from.hidden);
+        self.recent_hidden.clone_from(&from.recent_hidden);
+        self.recent_cleared = from.recent_cleared;
+        self.quick.order.clone_from(&from.quick.order);
+        self.quick.places.clone_from(&from.quick.places);
+        self.quick.places_hidden.clone_from(&from.quick.places_hidden);
+    }
+
     pub fn order(&self) -> Vec<Section> {
         let saved = self.quick.order.iter().filter_map(|id| Section::ALL.into_iter().find(|s| s.id() == id));
         let mut out = Vec::with_capacity(Section::ALL.len());
@@ -857,6 +866,16 @@ impl App {
         self.dirty = true;
     }
 
+    pub(super) fn sidebar_contents_changed(&mut self) {
+        self.effects.push(Effect::SidebarContents(Box::new(self.nav_prefs())));
+        self.nav_prefs_changed();
+    }
+
+    pub fn set_sidebar_contents(&mut self, from: &NavPrefs) {
+        self.nav.sidebar.prefs.copy_contents(from);
+        self.nav_prefs_changed();
+    }
+
     pub(super) fn sidebar_width(&self) -> f32 {
         let sb = &self.nav.sidebar;
         let full = if sb.prefs.compact { self.s(COMPACT_W) } else { self.s(sb.state.sidebar_w).min((self.size.0 / 2.0).round()) };
@@ -904,14 +923,14 @@ impl App {
 
     pub(super) fn toggle_section_shown(&mut self, s: Section) {
         toggle(&mut self.nav.sidebar.prefs.hidden, s.id());
-        self.nav_prefs_changed();
+        self.sidebar_contents_changed();
     }
 
     pub(super) fn show_all_sections(&mut self) {
         let p = &mut self.nav.sidebar.prefs;
         p.hidden.clear();
         p.collapsed.clear();
-        self.nav_prefs_changed();
+        self.sidebar_contents_changed();
     }
 
     fn fold_sections(&mut self, collapsed: bool) {
@@ -934,7 +953,7 @@ impl App {
             order.swap(a, b);
         }
         self.nav.sidebar.prefs.quick.order = order.iter().map(|s| s.id().to_owned()).collect();
-        self.nav_prefs_changed();
+        self.sidebar_contents_changed();
     }
 
     pub(super) fn clear_bookmarks(&mut self) {
@@ -1197,7 +1216,7 @@ impl App {
             *slot = section;
         }
         sb.prefs.quick.order = order.into_iter().map(|s| s.id().to_owned()).collect();
-        self.nav_prefs_changed();
+        self.sidebar_contents_changed();
     }
 
     pub(super) fn step_sidebar(&mut self, now: Instant) -> bool {
@@ -1262,7 +1281,7 @@ impl App {
         let item = places.remove(from);
         places.insert(target.min(places.len()), item);
         self.nav.sidebar.prefs.quick.places = places;
-        self.nav_prefs_changed();
+        self.sidebar_contents_changed();
     }
 
     pub(super) fn open_side_item(&mut self, i: usize, new_tab: bool, now: Instant) {

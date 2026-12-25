@@ -42,6 +42,12 @@ fn startup_opens(open: Open, unix: bool) -> (Open, Vec<Open>) {
     (open, queued)
 }
 
+fn early_effects(app: &mut App) -> Vec<Effect> {
+    let effects = app.drain_effects().collect();
+    app.request_backdrop();
+    effects
+}
+
 impl<P: Platform> Handler<P> {
     pub(super) fn new_app(&mut self, routes: Vec<Route>, persisted: Persisted) -> App {
         let base = self.next_base;
@@ -73,8 +79,7 @@ impl<P: Platform> Handler<P> {
             app.apply_settings(&all);
         }
         set_remember_recent(app.keeps_recents());
-        let fx: Vec<Effect> = app.drain_effects().collect();
-        for e in fx {
+        for e in early_effects(&mut app) {
             match e {
                 Effect::Provider { provider, req } => self.submit(provider, req),
                 Effect::Git(req) => self.git.submit(req),
@@ -175,6 +180,7 @@ pub fn run<P: Platform>(open: Open, instance: Option<P::Instance>, metrics: Opti
         (None, flit_core::ui::settings::Doc { broken: true, problems: vec![e.to_string()], ..Default::default() })
     });
     apply_preferences(&mut saved, &doc);
+    let state = state_path.map(|path| Arc::new(Mutex::new(state::Store::new(path, &saved))));
     let (events_tx, events) = unbounded();
     let (recovery_events, recovery_wake) = (events_tx.clone(), wake.clone());
     flit_platform::pending::set_recovery_reporter(move |error| {
@@ -245,7 +251,7 @@ pub fn run<P: Platform>(open: Open, instance: Option<P::Instance>, metrics: Opti
         workers,
         command_usage: Arc::new(Mutex::new(saved.tools.commands.clone().sanitized())),
         saved,
-        state_path,
+        state,
         metrics: metrics.map(|m| Metrics::new(m, started, P::refresh_period())),
         places: PlacesWorker::new::<P>(wake.clone(), P::cache_dir().map(|d| d.join(PLACES_FILE))),
         quick: crate::quick_sync::QuickSyncWorker::new::<P>(integrate, wake.clone()),
@@ -255,7 +261,7 @@ pub fn run<P: Platform>(open: Open, instance: Option<P::Instance>, metrics: Opti
         graphics,
         device_gen: 0,
         search,
-        writer: files.as_ref().map(|f| Writer::start(f.session.clone())),
+        writer: files.as_ref().and_then(|f| f.writer(crashed_session.is_some())),
         files,
         crashed: crashed_session,
         typed,

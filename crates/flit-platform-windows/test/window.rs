@@ -312,6 +312,26 @@ fn shutdown_drops_the_pending_open_queue() {
 }
 
 #[test]
+fn a_minimized_window_remembers_whether_it_was_maximized() {
+    for maximized in [true, false] {
+        let window = Win32Window::new(1, HWND::default(), Rc::default());
+        unsafe {
+            let style = WS_OVERLAPPEDWINDOW | if maximized { WS_MAXIMIZE } else { WINDOW_STYLE(0) };
+            let hwnd = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, w!("STATIC"), PCWSTR::null(), style, 0, 0, 640, 480, None, None, None, None).unwrap();
+            window.hwnd.set(hwnd);
+            cloak(hwnd, true);
+            let before = window.placement();
+            let _ = ShowWindow(hwnd, SW_SHOWMINNOACTIVE);
+            let iconic = IsIconic(hwnd).as_bool();
+            let after = window.placement();
+            DestroyWindow(hwnd).unwrap();
+            assert!(iconic);
+            assert_eq!((before.maximized, after.maximized), (maximized, maximized));
+        }
+    }
+}
+
+#[test]
 fn registered_classes_reject_an_incompatible_procedure() {
     unsafe {
         let mut wc = WNDCLASSEXW { cbSize: size_of::<WNDCLASSEXW>() as u32, hInstance: GetModuleHandleW(None).unwrap().into(), lpszClassName: w!("FlitWindowRegistrationTest"), lpfnWndProc: Some(hub_proc), ..Default::default() };

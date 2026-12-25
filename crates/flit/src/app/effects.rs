@@ -10,6 +10,30 @@ fn picker_allows(effect: &Effect) -> bool {
     }
 }
 
+fn share_profile_edit<'a>(effect: Effect, saved: &mut Saved, apps: impl Iterator<Item = &'a mut App>) {
+    match effect {
+        Effect::SavedServer(change) => {
+            change.apply(&mut saved.side.saved_servers);
+            for app in apps {
+                app.apply_server_change(&change);
+            }
+        }
+        Effect::SidebarContents(prefs) => {
+            saved.side.copy_contents(&prefs);
+            for app in apps {
+                app.set_sidebar_contents(&prefs);
+            }
+        }
+        Effect::SearchHistory(history) => {
+            for app in apps {
+                app.set_search_history(history.clone());
+            }
+            saved.tools.searches = history;
+        }
+        _ => {}
+    }
+}
+
 fn apply_bookmark_effect<'a>(effect: Effect, nav: &mut NavState, windows: impl Iterator<Item = &'a mut App>, pending: &'a mut VecDeque<App>, quick_pinned: impl FnOnce(&[Location], &[Location]), bookmarks_changed: impl FnOnce(&[Location], &[Location])) {
     let apps = windows.chain(pending.iter_mut());
     let pinned = match effect {
@@ -75,6 +99,7 @@ impl<P: Platform> Handler<P> {
                 window.request_redraw();
             }
         }
+        self.forget_declined_session();
         self.note_session(window);
         self.stay_awake();
         self.taskbar_progress(window);
@@ -144,6 +169,7 @@ impl<P: Platform> Handler<P> {
             Effect::TabOver(at) => self.tab_over(window, at),
             Effect::RestoreSession => {
                 if let Some(s) = self.crashed.take() {
+                    self.start_writer();
                     self.queued_windows.extend(s.windows());
                     self.open_next(window);
                 }
@@ -228,11 +254,9 @@ impl<P: Platform> Handler<P> {
                     tracing::warn!("cannot check network discovery: {error}");
                 }
             }
-            Effect::SavedServer(change) => {
-                change.apply(&mut self.saved.side.saved_servers);
-                for app in self.windows.iter_mut().filter(|(w, _)| **w != id).map(|(_, st)| &mut st.app).chain(self.pending.iter_mut()) {
-                    app.apply_server_change(&change);
-                }
+            effect @ (Effect::SavedServer(_) | Effect::SidebarContents(_) | Effect::SearchHistory(_)) => {
+                let others = self.windows.iter_mut().filter(|(w, _)| **w != id).map(|(_, st)| &mut st.app).chain(self.pending.iter_mut());
+                share_profile_edit(effect, &mut self.saved, others);
                 self.save_state();
                 (self.wake)();
             }
@@ -255,6 +279,9 @@ impl<P: Platform> Handler<P> {
 
     fn window_cmd(&mut self, window: &Win<P>, cmd: WindowCmd) {
         let id = window.id();
+        if matches!(cmd, WindowCmd::Quit | WindowCmd::Close) {
+            self.with_window(id, |st| st.placement = Some(window.placement()));
+        }
         match cmd {
             WindowCmd::Minimize => window.minimize(),
             WindowCmd::ToggleMaximize => window.toggle_maximize(),

@@ -35,12 +35,12 @@ fn window_state_is_written_only_when_the_profile_has_a_state_directory() {
     let file = scratch.0.join("state.bin");
 
     if let Some(path) = super::file::<TestProfile<false>>() {
-        save_to(&path, &state).unwrap();
+        Store::new(path, &state).save(&state).unwrap();
     }
     assert!(!file.exists());
     assert!(super::file::<TestProfile<false>>().is_none());
 
-    save_to(&super::file::<TestProfile<true>>().unwrap(), &state).unwrap();
+    Store::new(super::file::<TestProfile<true>>().unwrap(), &state).save(&state).unwrap();
     let saved = Saved::decode(&std::fs::read(file).unwrap()).unwrap();
     assert_eq!(saved.persisted, state.persisted);
     assert_eq!(saved.placement(), state.placement());
@@ -809,6 +809,60 @@ fn a_saved_column_order_is_merged_by_content_when_columns_are_added() {
     noisy.push(saved[0]);
     assert_eq!(merged_order(&noisy, &known), saved, "unknown and repeated columns are dropped");
     assert_eq!(merged_order(&[], &known), known);
+}
+
+#[test]
+fn two_processes_with_one_state_file_keep_the_edits_of_each_other() {
+    let scratch = crate::find::tests::Scratch::new("state-shared", &["profile/"]);
+    let path = scratch.0.join("state.bin");
+    let load = || load_file(Some(path.clone()), || panic!("the file exists")).saved;
+    let key = folder_key(&loc(r"C:\Pictures"));
+    let mut started = classic();
+    started.tools.searches = vec!["private".into()];
+    started.persisted.folders.put(key, FolderView::default());
+    Store::new(path.clone(), &started).save(&started).unwrap();
+
+    let (mut first, mut second) = (load(), load());
+    let (mut first_store, mut second_store) = (Store::new(path.clone(), &first), Store::new(path.clone(), &second));
+    let (pin, server) = (loc(r"C:\Pinned"), SavedServer { address: "smb://host/share".into(), name: None });
+    first.nav.pinned.push(pin.clone());
+    first.side.saved_servers.push(server.clone());
+    first.tools.searches.clear();
+    let view = FolderView { subfolders: true, ..FolderView::default() };
+    first.persisted.folders.put(key, view);
+    first_store.save(&first).unwrap();
+
+    second.side.compact = !second.side.compact;
+    second.persisted.folders.get(key);
+    for round in ["the unchanged copy keeps the edits of the other process", "the kept edits are not taken for removals later"] {
+        second_store.save(&second).unwrap();
+        let merged = load();
+        assert_eq!(merged.nav.pinned, first.nav.pinned, "{round}");
+        assert_eq!(merged.side.saved_servers, std::slice::from_ref(&server), "{round}");
+        assert!(merged.tools.searches.is_empty(), "{round}");
+        assert_eq!(merged.persisted.folders.get(key), Some(view.sanitized()), "{round}");
+        assert_eq!(merged.side.compact, second.side.compact, "{round}");
+    }
+
+    second.nav.pinned = vec![loc(r"C:\Second")];
+    second_store.save(&second).unwrap();
+    assert_eq!(load().nav.pinned, second.nav.pinned, "an own edit still wins");
+}
+
+#[test]
+fn an_unusable_lock_file_does_not_stop_saving() {
+    let scratch = crate::find::tests::Scratch::new("state-lock", &["profile/state.lock/"]);
+    let path = scratch.0.join("profile/state.bin");
+    assert!(crate::schema::lock(&path).is_err());
+    let load = || load_file(Some(path.clone()), || panic!("the file exists")).saved;
+    let started = classic();
+    let mut store = Store::new(path.clone(), &started);
+    store.save(&started).unwrap();
+    let mut other = load();
+    other.nav.pinned = vec![loc(r"C:\Pinned")];
+    Store::new(path.clone(), &load()).save(&other).unwrap();
+    store.save(&started).unwrap();
+    assert_eq!(load().nav.pinned, other.nav.pinned, "the edits of the other process are still merged");
 }
 
 #[test]

@@ -30,11 +30,14 @@ fn private_bus() -> Option<(Child, String)> {
 
 fn serving(address: &str) -> (crossbeam_channel::Receiver<Open>, bool) {
     let (tx, rx) = crossbeam_channel::unbounded();
-    let sink: OpenSink = Arc::new(Mutex::new(Some(tx)));
+    (rx, serving_sink(address, Arc::new(Mutex::new(Some(tx)))))
+}
+
+fn serving_sink(address: &str, sink: OpenSink) -> bool {
     let (ready_tx, ready_rx) = crossbeam_channel::bounded(1);
     let bus = address.to_owned();
     std::thread::spawn(move || serve(&bus, sink, Arc::new(|| {}), move |ok| ready_tx.send(ok).unwrap()));
-    (rx, ready_rx.recv_timeout(Duration::from_secs(5)).unwrap())
+    ready_rx.recv_timeout(Duration::from_secs(5)).unwrap()
 }
 
 fn call(address: &str, method: &str, uri: &str, startup_id: &str) -> std::process::Output {
@@ -64,6 +67,20 @@ fn a_private_session_bus_delivers_show_items_to_the_open_sink() {
     assert_eq!(open.select, [b"/tmp/x y.txt".to_vec()]);
     assert_eq!(token.as_deref(), Some("flit-test_TIME42"));
     assert_eq!((shown.select, shown.properties, no_token), (vec![b"/tmp/z".to_vec()], true, None));
+}
+
+#[test]
+fn an_exiting_flit_refuses_show_items_so_the_caller_can_fall_back() {
+    let Some((mut daemon, address)) = private_bus() else { return skip("dbus-daemon is missing") };
+    let _serial = STARTUP_TOKEN_USERS.lock().unwrap_or_else(|e| e.into_inner());
+    let ok = serving_sink(&address, OpenSink::default());
+    let out = ok.then(|| call(&address, "ShowItems", "file:///tmp/x", ""));
+    crate::window::take_startup_token();
+    let _ = daemon.kill();
+    let out = out.expect("the name was not acquired on the private bus");
+    assert!(!out.status.success());
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(error.contains("org.freedesktop.DBus.Error.Failed") && error.contains("Flit is exiting"), "{error}");
 }
 
 fn names_owner(address: &str) -> String {

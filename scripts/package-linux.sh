@@ -22,12 +22,13 @@ cp "$root/assets/flit-indexd.service" "$root/assets/flit-indexd.socket" "$stage/
 cp -r "$root/assets/icon/hicolor" "$stage/share/icons/"
 cp "$root/LICENSE" "$root/THIRD-PARTY.md" "$root/packaging/licenses/UnRAR.txt" "$root/crates/flit-platform-linux-gui/assets/LICENSE-FlitSans.txt" "$root/crates/flit-platform-linux-gui/assets/LICENSE-FlitIcons.txt" "$stage/share/doc/flit/"
 install -m 755 "$root/scripts/install-linux.sh" "$stage/install.sh"
+printf '%s\n' "$version" > "$stage/VERSION"
 bash "$root/scripts/check-glibc.sh" "$max_glibc" "$stage"
 tar -C "$out" -czf "$out/$name.tar.gz" "$name"
 contents=$(tar -tzf "$out/$name.tar.gz")
-for notice in LICENSE THIRD-PARTY.md UnRAR.txt LICENSE-FlitSans.txt LICENSE-FlitIcons.txt; do
-    if ! printf '%s\n' "$contents" | grep -qxF "$name/share/doc/flit/$notice"; then
-        printf 'The archive lacks %s\n' "$notice" >&2
+for file in VERSION share/doc/flit/LICENSE share/doc/flit/THIRD-PARTY.md share/doc/flit/UnRAR.txt share/doc/flit/LICENSE-FlitSans.txt share/doc/flit/LICENSE-FlitIcons.txt; do
+    if ! printf '%s\n' "$contents" | grep -qxF "$name/$file"; then
+        printf 'The archive lacks %s\n' "$file" >&2
         exit 1
     fi
 done

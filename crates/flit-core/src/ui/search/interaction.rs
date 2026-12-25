@@ -72,6 +72,7 @@ impl App {
                 s.history.remove(recent[k]);
                 let left = s.recent(tags_enabled).len();
                 s.recent_sel = (left > 0).then(|| k.min(left - 1));
+                self.search_history_changed();
             }
             _ => return false,
         }

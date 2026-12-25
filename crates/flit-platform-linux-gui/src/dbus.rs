@@ -1,6 +1,8 @@
 use flit_core::open::OpenTarget;
 use flit_core::Open;
+use flit_platform::single_instance::deliver;
 use flit_platform::{OpenSink, Wake};
+use flit_proto::instance::{Reply, Request};
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::ptr::NonNull;
 
@@ -338,6 +340,14 @@ impl Message<'_> {
         }
     }
 
+    fn refuse(&self, conn: &Connection<'_>, reason: &CStr) {
+        let raw = unsafe { (self.api.new_error)(self.raw.as_ptr(), c"org.freedesktop.DBus.Error.Failed".as_ptr(), reason.as_ptr()) };
+        if let Some(raw) = NonNull::new(raw) {
+            conn.send(&Message { api: self.api, raw });
+            conn.flush();
+        }
+    }
+
     fn reply(&self, conn: &Connection<'_>, xml: Option<&CStr>) {
         if let Some(r) = self.method_return(xml) {
             conn.send(&r);
@@ -383,10 +393,11 @@ pub fn serve(address: &str, opens: OpenSink, wake: Wake, ready: impl FnOnce(bool
                 let (uris, startup_id) = msg.args();
                 if let Some(open) = request(&member, &uris) {
                     crate::window::startup_token(startup_id);
-                    let sent = opens.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|tx| tx.send(open).is_ok());
-                    if sent {
-                        wake();
+                    if deliver(&opens, Request::Open(open)) == Reply::Exiting {
+                        msg.refuse(&conn, c"Flit is exiting");
+                        continue;
                     }
+                    wake();
                 }
                 msg.reply(&conn, None);
             } else {

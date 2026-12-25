@@ -91,6 +91,27 @@ fn a_load_error_says_which_changes_are_lost_and_settings_come_first() {
 }
 
 #[test]
+fn a_new_window_still_asks_for_its_background_image_after_the_early_effects() {
+    let image = Value::Text(if cfg!(windows) { r"C:\back.png" } else { "/back.png" }.into());
+    let index = flit_core::ui::settings::index("appearance.background_image").unwrap();
+    let mut app = App::new(Persisted::default(), Vec::new(), 0, false, 1.0, (1100, 720), Instant::now());
+    assert!(early_effects(&mut app).iter().any(|e| matches!(e, Effect::Provider { .. })));
+    assert!(!app.has_effects(), "no image, no request");
+    app.apply_settings(&[(index, image)]);
+    early_effects(&mut app);
+    let left: Vec<_> = app.drain_effects().collect();
+    assert!(matches!(left[..], [Effect::Backdrop { .. }]), "{left:?}");
+}
+
+#[test]
+fn moving_a_window_is_noticed_when_its_focus_changes() {
+    use super::super::refreshes_placement;
+    assert!(refreshes_placement(&Event::Focus(false)) && refreshes_placement(&Event::Focus(true)));
+    assert!(refreshes_placement(&Event::Resized { width: 1, height: 1 }));
+    assert!(!refreshes_placement(&Event::MouseLeave));
+}
+
+#[test]
 fn an_update_restarts_only_when_no_window_has_running_file_operations() {
     use super::super::preferences::restart_ready;
     assert!(restart_ready([].into_iter()));

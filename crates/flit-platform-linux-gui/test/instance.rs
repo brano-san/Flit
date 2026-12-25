@@ -1,4 +1,5 @@
 use super::*;
+use std::time::Instant;
 use std::io::Write;
 use crate::temp::Temp;
 use crossbeam_channel::unbounded;
@@ -95,6 +96,20 @@ fn a_frozen_window_does_not_swallow_the_next_start() {
         });
         assert!(turned_since(&running, &turns, 7, Duration::from_secs(5)));
     });
+}
+
+#[test]
+fn a_start_during_the_exit_of_the_primary_becomes_the_primary() {
+    let t = Temp::new("instance-exiting");
+    let (lock, socket) = endpoints(t.path());
+    let SocketInstance { listener, _lock } = SocketInstance::claim(&lock, &socket).unwrap().unwrap();
+    std::thread::spawn(move || {
+        let sink: OpenSink = Arc::new(Mutex::new(None));
+        serve(listener.accept().unwrap().0, &sink, &(Arc::new(|| {}) as Wake)).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        drop(_lock);
+    });
+    assert!(matches!(SocketInstance::acquire_in(t.path(), &Open::default()), Instance::Primary(_)));
 }
 
 #[test]

@@ -1,14 +1,14 @@
-use crossbeam_channel::{unbounded, Receiver, Sender};
+use crossbeam_channel::{bounded, unbounded, Receiver, RecvTimeoutError, Sender};
 use flit_core::git::{self, Commit, GitEvent, GitIndexLock, GitInfo, GitJob, GitOp, GitRequest, GitResult, GithubLogin, LogParser, Stash, SwitchChoice};
 use flit_core::hash::{FxHashMap, FxHashSet};
 use flit_core::i18n::S;
 use flit_core::provider::{OpCtl, TabId};
 use flit_core::FsPath;
 use flit_platform::{PlatformError, Wake};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::ffi::OsStr;
 use std::fs;
-use std::io::{self, BufRead, BufReader};
+use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
@@ -16,7 +16,10 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
 const SETTLE: Duration = Duration::from_millis(150);
+const LONGEST_REST: Duration = Duration::from_secs(10);
+const REST_FACTOR: u32 = 4;
 const LOG_BUDGET: Duration = Duration::from_secs(3);
+const LOG_PATIENCE: Duration = Duration::from_secs(10);
 const COMMIT_CACHE: usize = 64;
 static BRANCH_OP: Mutex<()> = Mutex::new(());
 static CLONES: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
@@ -189,27 +192,40 @@ fn prefix(root: &Path, dir: &Path) -> Vec<u8> {
     p
 }
 
-fn children(dir: &Path) -> Vec<Vec<u8>> {
-    let names = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.file_name());
-    names.filter(|name| name != ".git").map(|name| name.to_string_lossy().into_owned().into_bytes()).collect()
+fn committed_names(dir: &Path) -> Vec<Vec<u8>> {
+    let listing = finish(automatic(dir).args(["ls-tree", "-z", "--name-only", "HEAD"])).map(|out| out.stdout).unwrap_or_default();
+    listing.split(|b| *b == 0).filter(|name| !name.is_empty()).map(<[u8]>::to_vec).collect()
+}
+
+fn read_log(out: impl Read + Send + 'static, want: &[Vec<u8>], patience: Duration) -> Commits {
+    let (tx, fields) = bounded(256);
+    let mut commits = Commits::default();
+    let reader = std::thread::Builder::new().name("flit-git-log".into()).spawn(move || BufReader::new(out).split(0).map_while(Result::ok).try_for_each(|field| tx.send(field)));
+    if reader.is_err() {
+        return commits;
+    }
+    let mut parser = LogParser::new();
+    let mut next = fields.recv_timeout(patience);
+    let until = Instant::now() + LOG_BUDGET;
+    while let Ok(field) = next {
+        parser.feed(&field, &mut commits);
+        if (commits.len() >= want.len() && want.iter().all(|name| commits.contains_key(&name[..]))) || Instant::now() >= until {
+            break;
+        }
+        next = fields.recv_deadline(until);
+    }
+    commits
 }
 
 pub fn last_commits(dir: &Path) -> Commits {
-    let mut commits = Commits::default();
-    let want = children(dir);
-    let Ok(mut child) = automatic(dir).args(["-c", "core.quotePath=false", "log", LogParser::FORMAT, "--no-show-signature", "--abbrev=7", "--name-only", "--no-renames", "-z", "--relative", "--", "."]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else {
-        return commits;
-    };
-    let mut started = None;
-    if let Some(out) = child.stdout.take() {
-        let mut parser = LogParser::new();
-        for field in BufReader::new(out).split(0).map_while(Result::ok) {
-            parser.feed(&field, &mut commits);
-            if (commits.len() >= want.len() && want.iter().all(|name| commits.contains_key(&name[..]))) || started.get_or_insert_with(Instant::now).elapsed() > LOG_BUDGET {
-                break;
-            }
-        }
+    let want = committed_names(dir);
+    if want.is_empty() {
+        return Commits::default();
     }
+    let Ok(mut child) = automatic(dir).args(["-c", "core.quotePath=false", "log", LogParser::FORMAT, "--no-show-signature", "--abbrev=7", "--name-only", "--no-renames", "-z", "--relative", "--", "."]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else {
+        return Commits::default();
+    };
+    let commits = child.stdout.take().map(|out| read_log(out, &want, LOG_PATIENCE)).unwrap_or_default();
     let _ = child.kill();
     let _ = child.wait();
     commits
@@ -808,46 +824,85 @@ pub fn std_path(p: &FsPath) -> PathBuf {
     crate::preview::std_path(p)
 }
 
+struct WaitingStatus {
+    tab: TabId,
+    due: Instant,
+    job: Job,
+}
+
+#[derive(Default)]
+struct Queue {
+    ready: VecDeque<Job>,
+    waiting: Vec<WaitingStatus>,
+    resting: FxHashMap<TabId, Instant>,
+}
+
+impl Queue {
+    fn push(&mut self, job: Job, now: Instant) {
+        let GitRequest::Status { tab, changed, .. } = job else { return self.ready.push_back(job) };
+        let waited = self.waiting.iter().position(|w| w.tab == tab).map(|at| self.waiting.swap_remove(at).due);
+        let queued = self.ready.len();
+        self.ready.retain(|r| !matches!(r, GitRequest::Status { tab: t, .. } if *t == tab));
+        if !changed || self.ready.len() < queued {
+            return self.ready.push_back(job);
+        }
+        let due = waited.unwrap_or_else(|| self.resting.get(&tab).copied().unwrap_or(now).max(now + SETTLE));
+        self.waiting.push(WaitingStatus { tab, due, job });
+    }
+
+    fn next_due(&self) -> Option<Instant> {
+        self.waiting.iter().map(|w| w.due).min()
+    }
+
+    fn take(&mut self, now: Instant) -> Option<Job> {
+        self.ready.pop_front().or_else(|| {
+            let at = self.waiting.iter().position(|w| w.due <= now)?;
+            Some(self.waiting.swap_remove(at).job)
+        })
+    }
+
+    fn finished(&mut self, tab: TabId, started: Instant, now: Instant) {
+        self.resting.retain(|_, until| *until > now);
+        self.resting.insert(tab, now + (now - started).saturating_mul(REST_FACTOR).min(LONGEST_REST));
+    }
+}
+
 fn run(rx: Receiver<Job>, tx: Sender<Reply>, wake: Wake, transfers: &Mutex<Transfers>) {
     let mut cache = Cache::default();
-    while let Ok(first) = rx.recv() {
-        if matches!(first, GitRequest::Status { changed: true, .. }) {
-            std::thread::sleep(SETTLE);
-        }
-        let mut batch = vec![first];
-        batch.extend(rx.try_iter());
-        let latest = |k: usize, b: &[Job]| match &b[k] {
-            GitRequest::Status { tab, .. } => !b[k + 1..].iter().any(|r| matches!(r, GitRequest::Status { tab: t, .. } if t == tab)),
-            _ => true,
+    let mut queue = Queue::default();
+    loop {
+        rx.try_iter().for_each(|job| queue.push(job, Instant::now()));
+        let Some(job) = queue.take(Instant::now()) else {
+            match queue.next_due().map_or_else(|| rx.recv().map_err(|_| RecvTimeoutError::Disconnected), |due| rx.recv_deadline(due)) {
+                Ok(job) => queue.push(job, Instant::now()),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+            continue;
         };
-        let keep: Vec<bool> = (0..batch.len()).map(|k| latest(k, &batch)).collect();
-        for (req, keep) in batch.into_iter().zip(keep) {
-            if !keep {
+        let reply = match job {
+            GitRequest::Status { tab, gen, dir, commits, .. } => {
+                let started = Instant::now();
+                let info = status(&std_path(&dir), commits, &mut cache);
+                queue.finished(tab, started, Instant::now());
+                tracing::debug!("git status of {} in {:.1} ms, repository: {}", dir.display(), started.elapsed().as_secs_f64() * 1e3, info.is_some());
+                GitEvent::Status { tab, gen, info: info.map(Arc::new) }
+            }
+            GitRequest::Branches { tab, gen, dir, create } => GitEvent::Branches { tab, gen, branches: branches(&std_path(&dir)), dir, create },
+            GitRequest::Run { tab, dir, op } => {
+                start_operation(tab, dir, op, None, &tx, &wake, transfers);
                 continue;
             }
-            let reply = match req {
-                GitRequest::Status { tab, gen, dir, commits, .. } => {
-                    let started = Instant::now();
-                    let info = status(&std_path(&dir), commits, &mut cache);
-                    tracing::debug!("git status of {} in {:.1} ms, repository: {}", dir.display(), started.elapsed().as_secs_f64() * 1e3, info.is_some());
-                    GitEvent::Status { tab, gen, info: info.map(Arc::new) }
-                }
-                GitRequest::Branches { tab, gen, dir, create } => GitEvent::Branches { tab, gen, branches: branches(&std_path(&dir)), dir, create },
-                GitRequest::Run { tab, dir, op } => {
-                    start_operation(tab, dir, op, None, &tx, &wake, transfers);
-                    continue;
-                }
-                GitRequest::RunTracked { tab, dir, op, job } => {
-                    start_operation(tab, dir, op, Some(job), &tx, &wake, transfers);
-                    continue;
-                }
-                GitRequest::RemoveIndexLock { tab, id, lock } => GitEvent::IndexLockRemoved { tab, id, error: remove_index_lock(&lock).err() },
-            };
-            if tx.send(reply).is_err() {
-                return;
+            GitRequest::RunTracked { tab, dir, op, job } => {
+                start_operation(tab, dir, op, Some(job), &tx, &wake, transfers);
+                continue;
             }
-            wake();
+            GitRequest::RemoveIndexLock { tab, id, lock } => GitEvent::IndexLockRemoved { tab, id, error: remove_index_lock(&lock).err() },
+        };
+        if tx.send(reply).is_err() {
+            return;
         }
+        wake();
     }
 }
 

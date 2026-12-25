@@ -198,11 +198,13 @@ fn recent_entries_hide_in_flit_until_they_are_used_again() {
     assert_eq!(labels(&menu.menu), ["Open", "Open file location", "Copy path", "Remove from the list", "Clear the list", "Properties"]);
     run(&mut app, &menu, "Remove from the list");
     assert!(!cards(&app).contains(&"recent old.txt".to_owned()));
+    assert!(app.drain_effects().any(|e| matches!(e, Effect::SidebarContents(p) if p.recent_hidden.len() == 1)), "other windows forget it too");
     let mut again = (*places()).clone();
     again.recent[2].at = 400;
     app.set_places(Arc::new(again));
     assert!(cards(&app).contains(&"recent old.txt".to_owned()), "opened again after removal");
     assert!(app.run_action("home.clear_recent", Instant::now()));
+    assert!(app.drain_effects().any(|e| matches!(e, Effect::SidebarContents(p) if p.recent_cleared == 400)));
     assert!(!cards(&app).iter().any(|c| c.starts_with("recent")));
     assert!(app.nav.home.notes.iter().any(|n| n.1.t() == "No recent files" && !n.2));
     let mut fresh = (*places()).clone();

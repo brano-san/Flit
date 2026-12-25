@@ -666,6 +666,40 @@ fn places_can_be_reordered_removed_and_restored_without_changing_bookmarks() {
 }
 
 #[test]
+fn hidden_places_and_section_edits_are_offered_to_other_windows_and_folding_is_not() {
+    let mut app = app_with_places();
+    let mut other = app_with_places();
+    let first = app.nav.sidebar.section_items(Section::Places)[0].loc.clone();
+    let shown = app.nav.sidebar.shown_sections()[0];
+    app.drain_effects().for_each(drop);
+    type Edit<'a> = (&'a str, &'a dyn Fn(&mut App));
+    let edits: [Edit; 7] = [
+        ("hide a place", &|a| a.place_command(PlaceCmd::HidePlace(first.clone()), Instant::now())),
+        ("move a place", &|a| a.drop_place(0, 2)),
+        ("restore places", &|a| a.place_command(PlaceCmd::RestorePlaces, Instant::now())),
+        ("move a section", &|a| a.place_command(PlaceCmd::Shift(shown, 1), Instant::now())),
+        ("hide a section", &|a| a.place_command(PlaceCmd::Hide(Section::Storage), Instant::now())),
+        ("restore the order", &|a| a.place_command(PlaceCmd::RestoreOrder, Instant::now())),
+        ("show all sections", &|a| a.show_all_sections()),
+    ];
+    for (name, edit) in edits {
+        edit(&mut app);
+        let sent = app.drain_effects().find_map(|e| if let Effect::SidebarContents(p) = e { Some(p) } else { None }).expect(name);
+        other.set_sidebar_contents(&sent);
+        assert_eq!(other.nav_prefs(), app.nav_prefs(), "{name}");
+        assert_eq!(side_labels(&other), side_labels(&app), "{name}");
+        assert!(!other.drain_effects().any(|e| matches!(e, Effect::SidebarContents(_))), "{name}: a received edit is not sent back");
+    }
+    app.toggle_compact();
+    app.toggle_section(Section::Storage);
+    app.nav.sidebar.prefs.count_visit(&first);
+    assert!(!app.drain_effects().any(|e| matches!(e, Effect::SidebarContents(_))));
+    let mine = app.nav_prefs();
+    app.set_sidebar_contents(&other.nav_prefs());
+    assert_eq!(app.nav_prefs(), mine, "the compact form, folding and visits stay in their window");
+}
+
+#[test]
 fn bookmarked_files_show_as_files_open_on_click_and_take_no_drops() {
     let mut app = app_with_places();
     let file = loc(r"D:\docs\plan.txt");

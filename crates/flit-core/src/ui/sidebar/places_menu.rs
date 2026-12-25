@@ -31,12 +31,12 @@ impl App {
             }
             PlaceCmd::HidePlace(loc) => {
                 self.nav.sidebar.prefs.quick.places_hidden.push(loc);
-                self.nav_prefs_changed();
+                self.sidebar_contents_changed();
             }
             PlaceCmd::RestorePlaces => {
                 self.nav.sidebar.prefs.quick.places.clear();
                 self.nav.sidebar.prefs.quick.places_hidden.clear();
-                self.nav_prefs_changed();
+                self.sidebar_contents_changed();
             }
             PlaceCmd::Eject(drive) => self.effects.push(launch(Launch::Eject(drive))),
             PlaceCmd::Label(drive) => self.ask_label(drive),
@@ -67,7 +67,7 @@ impl App {
             PlaceCmd::DefaultView => self.set_default_view(),
             PlaceCmd::RestoreOrder => {
                 self.nav.sidebar.prefs.quick.order.clear();
-                self.nav_prefs_changed();
+                self.sidebar_contents_changed();
             }
         }
     }

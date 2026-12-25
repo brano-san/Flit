@@ -54,6 +54,10 @@ fn owns_tab(app: &App, tab: TabId) -> bool {
     app.tabs().first().is_some_and(|first| first.id / TAB_STRIDE == tab / TAB_STRIDE)
 }
 
+fn refreshes_placement(event: &Event) -> bool {
+    matches!(event, Event::Resized { .. } | Event::Focus(_))
+}
+
 fn take_idle_open(queued: &mut Vec<Open>) -> Open {
     if queued.first().is_some_and(crate::system_link::handles) {
         return Open::default();
@@ -107,7 +111,7 @@ struct Handler<P: Platform> {
     queued_opens: Vec<Open>,
     workers: Workers,
     saved: Saved,
-    state_path: Option<std::path::PathBuf>,
+    state: Option<Arc<Mutex<state::Store>>>,
     command_usage: Arc<Mutex<flit_core::ui::CommandUsage>>,
     metrics: Option<Metrics>,
     graphics: Devices<P>,
@@ -243,8 +247,8 @@ impl<P: Platform> Handler<P> {
 
     fn save_state(&self) {
         let kept = self.picker_result.is_none() && self.background_startup.is_none() && flit_core::i18n::lang() != flit_core::i18n::Lang::Pseudo;
-        if let Some(path) = self.state_path.as_ref().filter(|_| kept) {
-            self.settings.send(Job::SaveState(path.clone(), Box::new(self.saved.clone())));
+        if let Some(state) = self.state.as_ref().filter(|_| kept) {
+            self.settings.send(Job::SaveState(state.clone(), Box::new(self.saved.clone())));
         }
     }
 
@@ -303,6 +307,24 @@ impl<P: Platform> Handler<P> {
         Session::new(windows, self.typed.lock().unwrap_or_else(|e| e.into_inner()).clone())
     }
 
+    fn start_writer(&mut self) {
+        if self.writer.is_none() {
+            self.writer = self.files.as_ref().and_then(|f| f.writer(self.crashed.is_some()));
+        }
+    }
+
+    fn forget_declined_session(&mut self) {
+        let offers = self.windows.values().map(|st| &st.app).chain(&self.pending).map(App::offers_restore);
+        if !session::restore_declined(self.crashed.is_some(), self.ending || self.quit_session.is_some(), offers) {
+            return;
+        }
+        self.crashed = None;
+        self.start_writer();
+        if let Some(w) = &self.writer {
+            w.send(self.session());
+        }
+    }
+
     fn note_session(&mut self, window: &Win<P>) {
         if !self.queued_windows.is_empty() || !self.pending.is_empty() {
             return;
@@ -326,8 +348,8 @@ impl<P: Platform> Handler<P> {
         }
         self.writer = None;
         self.kept.finish();
-        if let Some(f) = self.files.take().filter(|_| self.background_startup.is_none()) {
-            f.finish(s.as_ref());
+        if let Some(f) = self.files.take() {
+            f.finish(s.as_ref(), self.background_startup.is_some(), self.crashed.is_some());
         }
     }
 
@@ -570,12 +592,14 @@ impl<P: Platform> WindowHandler<Ws<P>> for Handler<P> {
             self.ending = true;
         }
         let Some(st) = self.windows.get_mut(&id) else { return };
+        if refreshes_placement(&event) {
+            st.placement = Some(window.placement());
+        }
         if let Event::Resized { width, height } = event {
             if let Some(surface) = &mut st.surface {
                 surface.renderer.resize(width, height);
             }
             st.app.set_maximized(window.is_maximized());
-            st.placement = Some(window.placement());
         }
         st.app.on_event(&event, Instant::now());
         self.flush(window);
@@ -671,8 +695,11 @@ impl<P: Platform> WindowHandler<Ws<P>> for Handler<P> {
                     let _ = spawn("flit-release-thumbs", move || locked(&cache).release());
                 }
             }
-        } else if let Some(w) = self.writer.as_ref().filter(|_| !self.ending && self.quit_session.is_none()) {
-            w.send(self.session());
+        } else {
+            self.forget_declined_session();
+            if let Some(w) = self.writer.as_ref().filter(|_| !self.ending && self.quit_session.is_none()) {
+                w.send(self.session());
+            }
         }
     }
 
@@ -691,7 +718,7 @@ impl<P: Platform> WindowHandler<Ws<P>> for Handler<P> {
             Idle::Open | Idle::Exit => {
                 let mut open = take_idle_open(&mut self.queued_opens);
                 let last_window = self.closed_session.as_ref().filter(|_| open.target == OpenTarget::Default && open.is_empty() && matches!(self.saved.persisted.startup, Startup::Continue)).and_then(|s| s.windows().next());
-                let (app, placement) = if let Some(restore) = self.background_startup.take() {
+                let (mut app, placement) = if let Some(restore) = self.background_startup.take() {
                     if let Some(files) = &self.files {
                         files.mark();
                     }
@@ -706,6 +733,9 @@ impl<P: Platform> WindowHandler<Ws<P>> for Handler<P> {
                     }
                     (app, self.saved.placement())
                 };
+                if self.crashed.is_some() && !app.offers_restore() {
+                    app.offer_restore();
+                }
                 let opts = WindowOptions { title: app.window_title(), placement, dark: app.is_dark(), server_decorations: app.system_title_wanted() };
                 self.requested = Some(Instant::now());
                 self.pending.push_back(app);

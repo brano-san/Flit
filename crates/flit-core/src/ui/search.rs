@@ -617,23 +617,31 @@ impl App {
         history.retain(|q| !q.trim().is_empty() && q.len() <= 4096);
         history.truncate(MAX_HISTORY);
         self.search.history = history;
+        self.search.recent_sel = None;
+        self.dirty = true;
     }
 
     pub(super) fn clear_search_history(&mut self) {
         self.search.history.clear();
         self.search.recent_sel = None;
+        self.search_history_changed();
         self.dirty = true;
+    }
+
+    fn search_history_changed(&mut self) {
+        self.effects.push(Effect::SearchHistory(self.search.history.clone()));
     }
 
     fn remember_query(&mut self) {
         let q = self.search.edit.text.trim().to_owned();
-        if q.is_empty() {
+        let h = &mut self.search.history;
+        if q.is_empty() || h.first() == Some(&q) {
             return;
         }
-        let h = &mut self.search.history;
         h.retain(|old| !old.eq_ignore_ascii_case(&q));
         h.insert(0, q);
         h.truncate(MAX_HISTORY);
+        self.search_history_changed();
     }
 
     pub fn on_search_event(&mut self, ev: SearchEvent, now: Instant) {
