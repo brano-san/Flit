@@ -1,3 +1,6 @@
+use std::ffi::OsStr;
+use std::path::Path;
+
 pub const DEFAULTS: &str = "[Default Applications]";
 pub const ADDED: &str = "[Added Associations]";
 pub const REMOVED: &str = "[Removed Associations]";
@@ -35,6 +38,16 @@ pub fn desktop_exec(exe: &str) -> Option<String> {
     }
     quoted.push('"');
     Some(quoted)
+}
+
+pub fn appimage_path<'a>(exe: &Path, appimage: Option<&'a OsStr>, appdir: Option<&OsStr>) -> Option<&'a Path> {
+    let image = Path::new(appimage?);
+    let dir = Path::new(appdir?);
+    let absolute = |path: &Path| path.as_os_str().as_encoded_bytes().starts_with(b"/") && !path.components().any(|part| part == std::path::Component::ParentDir);
+    if !absolute(image) || !absolute(dir) || dir.parent().is_none() || image.starts_with(dir) {
+        return None;
+    }
+    exe.strip_prefix(dir).ok().filter(|relative| !relative.as_os_str().is_empty() && !relative.components().any(|part| part == std::path::Component::ParentDir)).map(|_| image)
 }
 
 pub fn default_app(text: &str, mime: &str) -> Option<String> {

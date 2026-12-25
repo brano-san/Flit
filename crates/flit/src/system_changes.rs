@@ -2,6 +2,10 @@ use crate::system_journal::{Group, Journal, Native};
 use crate::settings::Integrate;
 use flit_core::i18n::S;
 use flit_platform::{ProfilePlatform, SystemPlatform};
+#[cfg(not(windows))]
+use flit_platform_linux_gui::xdg::launch_exe as integration_exe;
+#[cfg(windows)]
+use std::env::current_exe as integration_exe;
 use std::io;
 use std::path::Path;
 
@@ -114,23 +118,6 @@ fn undo_journal(journal: &Journal) -> io::Result<()> {
         crate::portal_config::strip(&path)?;
     }
     Ok(())
-}
-
-#[cfg(any(not(windows), test))]
-fn launch_path<'a>(exe: &'a std::path::Path, appimage: Option<&'a std::ffi::OsStr>, appdir: Option<&std::ffi::OsStr>) -> &'a std::path::Path {
-    crate::install_format::appimage_path(exe, appimage, appdir).unwrap_or(exe)
-}
-
-fn integration_exe() -> io::Result<std::path::PathBuf> {
-    let exe = std::env::current_exe()?;
-    #[cfg(not(windows))]
-    {
-        let image = std::env::var_os("APPIMAGE");
-        let dir = std::env::var_os("APPDIR");
-        Ok(launch_path(&exe, image.as_deref(), dir.as_deref()).to_path_buf())
-    }
-    #[cfg(windows)]
-    Ok(exe)
 }
 
 fn apply_autostart(journal: &Journal, startup: bool, background: bool) -> io::Result<()> {

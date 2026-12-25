@@ -1,3 +1,4 @@
+use flit_core::mimeapps::appimage_path;
 use flit_core::update::ManagedInstallation;
 use std::ffi::OsStr;
 use std::path::Path;
@@ -6,16 +7,6 @@ use std::path::Path;
 enum Probe {
     Dpkg,
     Rpm,
-}
-
-pub fn appimage_path<'a>(exe: &Path, appimage: Option<&'a OsStr>, appdir: Option<&OsStr>) -> Option<&'a Path> {
-    let image = Path::new(appimage?);
-    let dir = Path::new(appdir?);
-    let absolute = |path: &Path| path.as_os_str().as_encoded_bytes().starts_with(b"/") && !path.components().any(|part| part == std::path::Component::ParentDir);
-    if !absolute(image) || !absolute(dir) || dir.parent().is_none() || image.starts_with(dir) {
-        return None;
-    }
-    exe.strip_prefix(dir).ok().filter(|relative| !relative.as_os_str().is_empty() && !relative.components().any(|part| part == std::path::Component::ParentDir)).map(|_| image)
 }
 
 fn detect(exe: &Path, appimage: Option<&OsStr>, appdir: Option<&OsStr>, mut query: impl FnMut(Probe, &Path) -> Option<String>) -> Option<ManagedInstallation> {

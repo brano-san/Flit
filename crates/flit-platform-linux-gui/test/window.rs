@@ -259,3 +259,13 @@ fn a_new_x11_window_starts_with_native_frames_when_the_probe_already_confirmed_t
     assert!(!initial_decorations(false, false, Some(true)));
     assert!(!initial_decorations(true, true, Some(true)));
 }
+
+#[test]
+fn a_new_colour_scheme_is_stored_and_reported_to_the_windows() {
+    for dark in [true, false] {
+        THEME_CHANGED.store(false, Ordering::Release);
+        prefer_dark(dark);
+        assert_eq!(preferred_dark(), Some(dark));
+        assert!(THEME_CHANGED.load(Ordering::Acquire));
+    }
+}

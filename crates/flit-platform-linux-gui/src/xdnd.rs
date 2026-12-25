@@ -17,6 +17,7 @@ use x11rb::{CURRENT_TIME, NONE};
 
 const VERSION: u32 = 5;
 const GRAB_TRIES: u32 = 50;
+const STATUS_WAIT: Duration = Duration::from_millis(500);
 const FINISH_WAIT: Duration = Duration::from_secs(5);
 
 x11rb::atom_manager! {
@@ -419,20 +420,16 @@ impl Source {
                         self.position(t, (m.root_x, m.root_y, m.time))?;
                     }
                 }
-                Event::ClientMessage(c) if c.type_ == self.atoms.XdndStatus => {
-                    let d = c.data.as_data32();
-                    if let Some(t) = target.as_mut().filter(|t| t.window == d[0]) {
-                        t.waiting = false;
-                        t.accepted = d[1] & 1 != 0;
-                        if let Some(p) = t.pending.take() {
-                            self.position(t, p)?;
-                        }
+                Event::ClientMessage(c) => {
+                    if let Some(t) = target.as_mut() {
+                        self.status(t, &c)?;
                     }
                 }
                 Event::SelectionRequest(req) => self.answer(&req)?,
                 Event::ButtonRelease(b) => {
                     self.conn.unmap_window(self.ghost)?;
-                    let Some(t) = target else { return Ok(Outcome::Nowhere) };
+                    let Some(mut t) = target else { return Ok(Outcome::Nowhere) };
+                    self.settle(&mut t)?;
                     if !t.accepted {
                         self.leave(&t)?;
                         return Ok(Outcome::Refused);
@@ -445,6 +442,33 @@ impl Source {
                 _ => {}
             }
         }
+    }
+
+    fn status(&self, t: &mut Target, message: &ClientMessageEvent) -> R<()> {
+        let d = message.data.as_data32();
+        if message.type_ != self.atoms.XdndStatus || d[0] != t.window {
+            return Ok(());
+        }
+        t.waiting = false;
+        t.accepted = d[1] & 1 != 0;
+        match t.pending.take() {
+            Some(p) => self.position(t, p),
+            None => Ok(()),
+        }
+    }
+
+    fn settle(&self, t: &mut Target) -> R<()> {
+        self.conn.flush()?;
+        let until = Instant::now() + STATUS_WAIT;
+        while t.waiting && Instant::now() < until {
+            match self.conn.poll_for_event()? {
+                Some(Event::SelectionRequest(req)) => self.answer(&req)?,
+                Some(Event::ClientMessage(c)) => self.status(t, &c)?,
+                Some(_) => {}
+                None => std::thread::sleep(Duration::from_millis(5)),
+            }
+        }
+        Ok(())
     }
 
     fn finish(&self, target: Window) -> R<Outcome> {

@@ -103,6 +103,7 @@ const INTROSPECTION: &CStr = c"<node><interface name=\"org.freedesktop.FileManag
 <method name=\"ShowItems\"><arg type=\"as\" direction=\"in\"/><arg type=\"s\" direction=\"in\"/></method>\
 <method name=\"ShowItemProperties\"><arg type=\"as\" direction=\"in\"/><arg type=\"s\" direction=\"in\"/></method>\
 </interface></node>";
+const SHOW_METHODS: [&str; 3] = ["ShowFolders", "ShowItems", "ShowItemProperties"];
 const TYPE_METHOD_CALL: c_int = 1;
 const TYPE_ARRAY: c_int = b'a' as c_int;
 const TYPE_STRING: c_int = b's' as c_int;
@@ -343,6 +344,14 @@ impl Message<'_> {
             conn.flush();
         }
     }
+
+    fn refuse(&self, conn: &Connection<'_>) {
+        let raw = unsafe { (self.api.new_error)(self.raw.as_ptr(), c"org.freedesktop.DBus.Error.UnknownMethod".as_ptr(), c"Unknown file manager request".as_ptr()) };
+        if let Some(raw) = NonNull::new(raw) {
+            conn.send(&Message { api: self.api, raw });
+            conn.flush();
+        }
+    }
 }
 
 impl Drop for Message<'_> {
@@ -370,7 +379,7 @@ pub fn serve(address: &str, opens: OpenSink, wake: Wake, ready: impl FnOnce(bool
             let Some((member, iface)) = msg.method() else { continue };
             if member == "Introspect" {
                 msg.reply(&conn, Some(INTROSPECTION));
-            } else if iface.is_empty() || iface == "org.freedesktop.FileManager1" {
+            } else if (iface.is_empty() || iface == "org.freedesktop.FileManager1") && SHOW_METHODS.contains(&member.as_str()) {
                 let (uris, startup_id) = msg.args();
                 if let Some(open) = request(&member, &uris) {
                     crate::window::startup_token(startup_id);
@@ -380,6 +389,8 @@ pub fn serve(address: &str, opens: OpenSink, wake: Wake, ready: impl FnOnce(bool
                     }
                 }
                 msg.reply(&conn, None);
+            } else {
+                msg.refuse(&conn);
             }
         }
         if !conn.wait(-1) {

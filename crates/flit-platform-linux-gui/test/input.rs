@@ -128,3 +128,17 @@ fn the_gnome_double_click_time_overrides_the_files_and_reaches_open_windows() {
     assert_eq!(c.press(MouseButton::Left, t, 10.0, 10.0, 1.0), 1);
     assert_eq!(c.press(MouseButton::Left, t + ms(800), 10.0, 10.0, 1.0), 2, "a window already open uses the new time");
 }
+
+#[test]
+fn numpad_digits_follow_num_lock_and_other_keys_ignore_the_modifiers() {
+    let pressed = |code, location, logical: WinitKey, unmodified: WinitKey| key(PhysicalKey::Code(code), layout_key(location, &logical, &unmodified));
+    let named = WinitKey::Named;
+    let pad = KeyLocation::Numpad;
+    assert_eq!(pressed(KeyCode::Numpad1, pad, chars("1"), named(NamedKey::End)), Key::Char('1'));
+    assert_eq!(pressed(KeyCode::NumpadDecimal, pad, chars("."), named(NamedKey::Delete)), Key::Other, "a dot must not delete the selected files");
+    assert_eq!(pressed(KeyCode::Numpad1, pad, named(NamedKey::End), named(NamedKey::End)), Key::End);
+    assert_eq!(pressed(KeyCode::NumpadDecimal, pad, named(NamedKey::Delete), named(NamedKey::Delete)), Key::Delete);
+    assert_eq!(pressed(KeyCode::NumpadEnter, pad, named(NamedKey::Enter), named(NamedKey::Enter)), Key::Enter);
+    assert_eq!(pressed(KeyCode::NumpadAdd, pad, chars("+"), chars("+")), Key::NumPlus);
+    assert_eq!(pressed(KeyCode::KeyQ, KeyLocation::Standard, chars("@"), chars("a")), Key::Char('A'));
+}

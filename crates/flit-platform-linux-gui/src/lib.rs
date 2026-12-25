@@ -29,6 +29,7 @@ mod props;
 pub use flit_platform_linux::{portable_metadata, space_entries};
 mod svg;
 mod symbols;
+mod text_file;
 pub mod instance;
 pub mod places;
 pub mod shell;
@@ -248,7 +249,7 @@ impl SystemPlatform for Linux {
     }
 
     fn integrate(on: bool) -> Result<(), PlatformError> {
-        xdg::desktop_entry(on).and_then(|_| xdg::default_manager(on)).and_then(|_| xdg::bus_activation(on)).map_err(handle_error)
+        xdg::default_manager(on).and_then(|_| xdg::desktop_entry(on)).and_then(|_| xdg::bus_activation(on)).map_err(handle_error)
     }
 
     fn wait_exit(pid: u32, limit: std::time::Duration) {

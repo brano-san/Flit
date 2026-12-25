@@ -275,3 +275,21 @@ fn failed_writes_discard_the_message_and_abandon_only_unfinished_containers() {
         assert_eq!(TRACE.take(), expected);
     }
 }
+
+#[test]
+fn calls_flit_does_not_know_are_refused_at_once() {
+    let Some((mut daemon, address)) = private_bus() else { return skip("dbus-daemon is missing") };
+    let (_rx, ok) = serving(&address);
+    let send = |method: &str, args: &[&str]| {
+        let out = Command::new("dbus-send").args([&format!("--bus={address}"), "--print-reply", "--reply-timeout=2000", "--dest=org.freedesktop.FileManager1", "/org/freedesktop/FileManager1", method]).args(args).output().unwrap();
+        (out.status.success(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    let refused = [send("org.freedesktop.DBus.Properties.GetAll", &["string:org.freedesktop.FileManager1"]), send("org.freedesktop.DBus.Peer.Ping", &[]), send("org.freedesktop.FileManager1.ShowNothing", &[])];
+    let empty = send("org.freedesktop.FileManager1.ShowItems", &["array:string:", "string:"]);
+    let _ = daemon.kill();
+    assert!(ok, "the name was not acquired on the private bus");
+    for (success, error) in refused {
+        assert!(!success && error.contains("org.freedesktop.DBus.Error.UnknownMethod"), "{error}");
+    }
+    assert!(empty.0, "{}", empty.1);
+}

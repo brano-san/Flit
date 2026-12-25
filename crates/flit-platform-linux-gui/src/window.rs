@@ -77,6 +77,7 @@ static A11Y_REFRESH: AtomicBool = AtomicBool::new(false);
 static DEVICES_CHANGED: AtomicBool = AtomicBool::new(false);
 static QUEUED: Mutex<Vec<(WindowId, Event)>> = Mutex::new(Vec::new());
 static ENCODED_IMAGE: Mutex<Option<Vec<u8>>> = Mutex::new(None);
+static RELEASE_FILES: AtomicBool = AtomicBool::new(false);
 static READS: Mutex<Vec<crossbeam_channel::Sender<Option<crate::clipboard::Payload>>>> = Mutex::new(Vec::new());
 static STARTUP: Mutex<Option<String>> = Mutex::new(None);
 static PREFETCHED: Mutex<Option<(Vec<FsPath>, OpenWith)>> = Mutex::new(None);
@@ -116,6 +117,11 @@ pub(crate) fn clipboard_types() -> Option<crate::clipboard::Payload> {
     rx.recv_timeout(READ_WAIT).ok().flatten()
 }
 
+pub(crate) fn release_files() {
+    RELEASE_FILES.store(true, Ordering::Release);
+    wake_loop();
+}
+
 pub(crate) fn startup_token(token: String) {
     *STARTUP.lock().unwrap_or_else(|e| e.into_inner()) = Some(token).filter(|t| !t.is_empty());
 }
@@ -144,6 +150,12 @@ pub(crate) fn loop_failure(e: winit::error::EventLoopError) -> PlatformError {
 
 pub(crate) fn devices_changed() {
     DEVICES_CHANGED.store(true, Ordering::Release);
+    wake_loop();
+}
+
+fn prefer_dark(dark: bool) {
+    PREFERRED_DARK.store(if dark { DARK_YES } else { DARK_NO }, Ordering::Release);
+    THEME_CHANGED.store(true, Ordering::Release);
     wake_loop();
 }
 
@@ -246,11 +258,7 @@ fn apply_look(change: crate::atspi::LookChange) {
 
 fn watch_desktop() {
     crate::shell::dark_preference(
-        |dark| {
-            PREFERRED_DARK.store(if dark { DARK_YES } else { DARK_NO }, Ordering::Release);
-            THEME_CHANGED.store(true, Ordering::Release);
-            wake_loop();
-        },
+        prefer_dark,
         |ms| {
             if !input::kde_desktop() && u32::try_from(ms).is_ok_and(input::probed_double_click) {
                 MOUSE_DIRTY.store(true, Ordering::Release);
@@ -1000,8 +1008,7 @@ impl WindowSystem for LinuxWindows {
                     crate::preferences::Change::IconTheme(name) => apply_look(crate::atspi::LookChange::IconTheme(name)),
                     crate::preferences::Change::Globals(text) => {
                         if let Some(dark) = crate::shell::kde_dark(&text) {
-                            PREFERRED_DARK.store(if dark { DARK_YES } else { DARK_NO }, Ordering::Release);
-                            THEME_CHANGED.store(true, Ordering::Release);
+                            prefer_dark(dark);
                         }
                         if let Some(accent) = kde_accent_change(&text, system_accent()) {
                             apply_look(crate::atspi::LookChange::Accent(accent));
@@ -1039,6 +1046,7 @@ impl WindowSystem for LinuxWindows {
             error: None,
             incoming: None,
             wl: None,
+            x11_files: None,
             verify: None,
             reading: None,
             pastes: HashMap::new(),
@@ -1091,6 +1099,7 @@ struct Loop<H> {
     error: Option<PlatformError>,
     incoming: Option<Incoming>,
     wl: Option<crate::wl::Wl>,
+    x11_files: Option<crate::clipboard::Ownership>,
     verify: Option<(Instant, Unverified)>,
     reading: Option<Reading>,
     pastes: HashMap<AsyncRequestSerial, (WindowId, Option<PrimaryPaste>)>,
@@ -1326,11 +1335,27 @@ impl<H: WindowHandler<LinuxWindows>> Loop<H> {
             }
         } else {
             match crate::clipboard::own_x11(payload) {
-                Ok(()) => return,
+                Ok(owner) => {
+                    self.x11_files = Some(owner);
+                    return;
+                }
                 Err(e) => tracing::debug!("cannot own the X11 clipboard ({e}), offering files through winit"),
             }
         }
         winit_copy_files(el, paths, cut);
+    }
+
+    fn release_files(&mut self) {
+        if !RELEASE_FILES.swap(false, Ordering::AcqRel) || crate::shell::holds_files() {
+            return;
+        }
+        self.verify.take_if(|(_, what)| matches!(what, Unverified::Files(..)));
+        if let Some(wl) = self.wl.as_mut() {
+            wl.release_files();
+        }
+        if let Some(Err(e)) = self.x11_files.take().map(crate::clipboard::Ownership::release) {
+            tracing::debug!("cannot release the X11 clipboard: {e}");
+        }
     }
 
     fn copy_image(&mut self, el: &dyn ActiveEventLoop, image: Bitmap) {
@@ -1342,7 +1367,7 @@ impl<H: WindowHandler<LinuxWindows>> Loop<H> {
                 return wake_loop();
             }
             match crate::clipboard::own_x11(vec![(crate::clipboard::PNG.to_owned(), png.clone())]) {
-                Ok(()) => {}
+                Ok(_) => {}
                 Err(e) => {
                     tracing::debug!("cannot own the X11 clipboard ({e}), asking a helper program");
                     copy_image_through_helper(png);
@@ -1657,7 +1682,7 @@ impl<H: WindowHandler<LinuxWindows>> Loop<H> {
                 if pressed && !event.repeat {
                     ask_token(w);
                 }
-                handler.event(w, Event::Key { key: input::key(event.physical_key, &event.key_without_modifiers), mods: input::mods(self.mods), pressed });
+                handler.event(w, Event::Key { key: input::key(event.physical_key, input::layout_key(event.location, &event.logical_key, &event.key_without_modifiers)), mods: input::mods(self.mods), pressed });
                 for c in event.text.iter().filter(|_| pressed && !self.mods.control_key() && !self.mods.meta_key()).flat_map(|t| t.chars()) {
                     handler.event(w, Event::Char(c));
                 }
@@ -1767,6 +1792,7 @@ impl<H: WindowHandler<LinuxWindows>> ApplicationHandler for Loop<H> {
     fn proxy_wake_up(&mut self, el: &dyn ActiveEventLoop) {
         self.pending.store(false, Ordering::Release);
         self.offer_encoded_image();
+        self.release_files();
         for node in &self.nodes {
             self.handler.woken(&node.window);
         }
