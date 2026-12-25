@@ -127,3 +127,20 @@ fn tray_worker_starts_on_enable_wakes_on_change_and_stops_on_disable() {
     drop(listener);
     assert!(!next.running());
 }
+
+#[test]
+fn a_busy_watcher_is_asked_again_until_the_deadline() {
+    let owner = Some(CString::new(":1.2").unwrap());
+    let grace = Some(HOST_GRACE);
+    let mut tray = Registration::default();
+    assert_eq!(tray.retry(grace), None, "without a watcher only its signal starts a registration");
+    tray.refresh(owner.clone(), false, |_| unreachable!());
+    assert_eq!(tray.retry(grace), Some(REGISTER_RETRY));
+    tray.refresh(owner.clone(), true, |_| false);
+    assert_eq!(tray.retry(grace), Some(REGISTER_RETRY));
+    assert_eq!(tray.retry(Some(Duration::from_secs(1))), Some(Duration::from_secs(1)));
+    assert_eq!(tray.retry(None), None, "the grace period is over");
+    tray.refresh(owner, true, |_| true);
+    assert!(tray.registered);
+    assert_eq!(tray.retry(grace), None);
+}

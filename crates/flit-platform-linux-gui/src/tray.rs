@@ -261,6 +261,7 @@ fn has_host(bus: &Bus, owner: Option<&CStr>) -> bool {
 }
 
 const HOST_GRACE: Duration = Duration::from_secs(30);
+const REGISTER_RETRY: Duration = Duration::from_secs(3);
 const WATCH_READABLE: u32 = 1;
 const WATCH_WRITABLE: u32 = 2;
 const WATCH_ERROR: u32 = 4;
@@ -297,6 +298,10 @@ impl Registration {
         if host && !self.registered {
             self.registered = self.owner.as_deref().is_some_and(register);
         }
+    }
+
+    fn retry(&self, grace: Option<Duration>) -> Option<Duration> {
+        grace.filter(|_| self.owner.is_some() && !self.registered).map(|left| left.min(REGISTER_RETRY))
     }
 }
 
@@ -496,9 +501,11 @@ fn serve(tray: &Tray, wakeup: &Wakeup) -> Option<()> {
             let host = has_host(&bus, owner.as_deref());
             registration.refresh(owner, host, |dest| bus.call(dest, WATCHER_PATH, WATCHER, c"RegisterStatusNotifierItem", &[V::S("/StatusNotifierItem".into())]).is_some());
         }
-        let (available, timeout) = availability.update(registration.registered, Instant::now());
+        let (available, grace) = availability.update(registration.registered, Instant::now());
         wakeup.publish(tray, available);
-        if unsafe { (api.dispatch_status)(bus.conn) } != DATA_REMAINS && !watches.wait(wakeup, timeout) {
+        let retry = registration.retry(grace);
+        refresh = retry.is_some();
+        if unsafe { (api.dispatch_status)(bus.conn) } != DATA_REMAINS && !watches.wait(wakeup, retry.or(grace)) {
             break;
         }
     }
