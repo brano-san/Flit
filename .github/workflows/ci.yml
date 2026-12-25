@@ -48,9 +48,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Windows distribution build failed' }
           $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"' | Select-Object -First 1).Matches[0].Groups[1].Value
           New-Item -ItemType Directory -Force target/packages | Out-Null
-          Compress-Archive -Path target/dist/flit.exe, target/dist/flit-indexd.exe, LICENSE, THIRD-PARTY.md, packaging/licenses/UnRAR.txt, README.md -DestinationPath "target/packages/flit-$version-x86_64-windows.zip"
+          Set-Content -Path target/dist/VERSION -Value $version -Encoding ascii
+          Compress-Archive -Path target/dist/flit.exe, target/dist/flit-indexd.exe, target/dist/VERSION, LICENSE, THIRD-PARTY.md, packaging/licenses/UnRAR.txt, README.md -DestinationPath "target/packages/flit-$version-x86_64-windows.zip"
           $zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path "target/packages/flit-$version-x86_64-windows.zip"))
-          $missing = 'flit.exe', 'flit-indexd.exe', 'LICENSE', 'THIRD-PARTY.md', 'UnRAR.txt' | Where-Object { $_ -notin $zip.Entries.FullName }
+          $missing = 'flit.exe', 'flit-indexd.exe', 'VERSION', 'LICENSE', 'THIRD-PARTY.md', 'UnRAR.txt' | Where-Object { $_ -notin $zip.Entries.FullName }
           $zip.Dispose()
           if ($missing) { throw "The ZIP lacks $missing" }
           $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'

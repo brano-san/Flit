@@ -12,6 +12,7 @@ use std::time::Duration;
 
 pub const PUBLIC_KEY: &str = "0A2ecN/wJe1HI8lTnaDZBX6vFKWifiBOPaWoYWV6aEw=";
 pub const BINARIES: &[&str] = if cfg!(windows) { &["flit.exe", "flit-indexd.exe"] } else { &["flit"] };
+const VERSION_FILE: &str = "VERSION";
 const RESTARTED_FROM: &str = "FLIT_RESTARTED_FROM";
 const LOCAL_MANIFEST: &str = "FLIT_UPDATE_MANIFEST";
 const QUIET_RUNS: [&str; 3] = ["FLIT_NO_UPDATE", "FLIT_HIDDEN", "FLIT_HIDDEN_CAPTURE"];
@@ -74,11 +75,11 @@ fn missing(name: &str) -> String {
 }
 
 #[cfg(windows)]
-pub fn binaries(archive: &[u8]) -> Result<Vec<(&'static str, Vec<u8>)>, String> {
+fn files(archive: &[u8], names: &[&'static str]) -> Result<Vec<(&'static str, Vec<u8>)>, String> {
     use std::io::Read;
     let mut zip = zip::ZipArchive::new(io::Cursor::new(archive)).map_err(|e| e.to_string())?;
     let mut out = Vec::new();
-    for name in BINARIES {
+    for name in names {
         let index = (0..zip.len()).find(|&i| zip.by_index(i).is_ok_and(|f| f.is_file() && f.name().is_ok_and(|path| path.rsplit(['/', '\\']).next() == Some(*name)))).ok_or_else(|| missing(name))?;
         let mut file = zip.by_index(index).map_err(|e| e.to_string())?;
         let mut bytes = Vec::with_capacity(file.size() as usize);
@@ -89,7 +90,7 @@ pub fn binaries(archive: &[u8]) -> Result<Vec<(&'static str, Vec<u8>)>, String> 
 }
 
 #[cfg(not(windows))]
-pub fn binaries(archive: &[u8]) -> Result<Vec<(&'static str, Vec<u8>)>, String> {
+fn files(archive: &[u8], names: &[&'static str]) -> Result<Vec<(&'static str, Vec<u8>)>, String> {
     use std::io::Read;
     let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(archive));
     let mut found: Vec<(&'static str, Vec<u8>)> = Vec::new();
@@ -97,14 +98,24 @@ pub fn binaries(archive: &[u8]) -> Result<Vec<(&'static str, Vec<u8>)>, String> 
         let mut entry = entry.map_err(|e| e.to_string())?;
         let path = entry.path().map_err(|e| e.to_string())?.into_owned();
         let in_bin = path.parent().and_then(Path::file_name).is_some_and(|d| d == "bin");
-        let Some(name) = BINARIES.iter().find(|n| in_bin && path.file_name().is_some_and(|f| f == **n)) else { continue };
+        let placed = |name: &str| if name == VERSION_FILE { path.components().count() == 2 } else { in_bin };
+        let Some(name) = names.iter().find(|n| placed(n) && path.file_name().is_some_and(|f| f == **n)) else { continue };
         if entry.header().entry_type().is_file() && !found.iter().any(|(n, _)| n == name) {
             let mut bytes = Vec::new();
             entry.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
             found.push((name, bytes));
         }
     }
-    BINARIES.iter().map(|name| found.iter().position(|(n, _)| n == name).map(|k| found.swap_remove(k)).ok_or_else(|| missing(name))).collect()
+    names.iter().map(|name| found.iter().position(|(n, _)| n == name).map(|k| found.swap_remove(k)).ok_or_else(|| missing(name))).collect()
+}
+
+pub fn binaries(archive: &[u8]) -> Result<Vec<(&'static str, Vec<u8>)>, String> {
+    files(archive, BINARIES)
+}
+
+fn check_version(archive: &[u8]) -> Result<(), String> {
+    let version: Vec<u8> = files(archive, &[VERSION_FILE])?.into_iter().flat_map(|(_, bytes)| bytes).collect();
+    newer(String::from_utf8_lossy(&version).trim(), CURRENT).then_some(()).ok_or_else(|| S::UpdateErrorManifest.t().to_owned())
 }
 
 fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
@@ -210,6 +221,7 @@ pub fn swap(dir: &Path, files: &[(String, Vec<u8>)]) -> Result<(), String> {
 pub type Elevate<'a> = &'a mut dyn FnMut(&[u8], &str) -> Result<bool, String>;
 
 fn unpack(archive: &[u8], exe: &Path) -> Result<(), String> {
+    check_version(archive)?;
     let dir = exe.parent().unwrap_or(Path::new("."));
     let mut files: Vec<(String, Vec<u8>)> = binaries(archive)?.into_iter().map(|(name, bytes)| (name.to_owned(), bytes)).collect();
     if let (Some(first), Some(name)) = (files.first_mut(), exe.file_name()) {
