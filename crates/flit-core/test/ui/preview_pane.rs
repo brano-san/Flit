@@ -2845,3 +2845,22 @@ fn a_picture_or_pdf_written_while_it_is_shown_keeps_its_place() {
         assert_eq!((a.preview.scroll, a.preview.hscroll), (900.0, 40.0), "{pdf}");
     }
 }
+
+#[test]
+fn details_of_a_file_left_behind_are_cancelled() {
+    let mut a = app((1200, 700));
+    a.set_pane_state(PaneState { visible: true, details: true, ..Default::default() });
+    let ask = |a: &mut App, name: &str| {
+        select(a, name);
+        frame(a);
+        requests(a).into_iter().partition::<Vec<_>, _>(|r| r.details)
+    };
+    let current = |r: &[PreviewRequest]| r.iter().map(|r| r.cancel.is_current(r.gen)).collect::<Vec<_>>();
+    let (first, _) = ask(&mut a, "a.rs");
+    assert_eq!(current(&first), [true]);
+    let (second, preview) = ask(&mut a, "b.png");
+    assert_eq!((current(&first), current(&second), current(&preview)), (vec![false], vec![true], vec![true]));
+    a.preview_click(PaneHit::CardClose);
+    frame(&mut a);
+    assert_eq!((current(&second), current(&preview)), (vec![false], vec![true]), "the preview has its own token");
+}

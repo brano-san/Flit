@@ -380,6 +380,7 @@ pub(super) struct PreviewPane {
     requested: Option<Instant>,
     props: Vec<PropGroup>,
     props_gen: u64,
+    props_cancel: GenToken,
     props_key: u64,
     props_loading: bool,
     facts: Vec<PropGroup>,
@@ -431,13 +432,13 @@ impl PreviewPane {
         self.hscroll = 0.0;
     }
 
-    fn previous_size(&self) -> Option<usize> {
     fn restore_scroll(&mut self) {
         if let Some(kept) = self.kept_scroll.take() {
             (self.scroll, self.hscroll) = kept;
         }
     }
 
+    fn previous_size(&self) -> Option<usize> {
         let content = match &self.content {
             Content::Doc(d) => doc_capacity(d),
             Content::Json(v) => v.retained_bytes(),

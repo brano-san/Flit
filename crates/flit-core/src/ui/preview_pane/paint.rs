@@ -746,8 +746,6 @@ impl App {
         }
         if file.is_some() && matches!(self.preview.content, Content::Basic(_) | Content::Handler) {
             self.tag_row(g, &s, &mut y, t);
-            self.draw_facts(g, t, &mut y);
-        }
             let p = &mut self.preview;
             if !p.look.card {
                 p.buttons.extend(p.chips.drain(..).filter_map(|(r, hit)| {
@@ -756,6 +754,8 @@ impl App {
                     (seen.h > 0.0).then_some((seen, hit))
                 }));
             }
+            self.draw_facts(g, t, &mut y);
+        }
         if let Some(n) = note {
             y += self.s(6.0);
             for l in n.lines() {

@@ -128,6 +128,7 @@ impl App {
         let props_key = if wants_props { key } else { 0 };
         if props_key != self.preview.props_key {
             self.preview.props_key = props_key;
+            self.preview.props_cancel.set(0);
             self.preview.props.clear();
             self.preview.props_loading = false;
             let path = subject.as_ref().filter(|s| s.many.is_none() && s.entry.is_some()).and_then(|s| s.path.clone());
@@ -136,9 +137,8 @@ impl App {
                 let p = &mut self.preview;
                 p.props_gen = gen;
                 p.props_loading = true;
-                let cancel = GenToken::default();
-                cancel.set(gen);
-                let req = PreviewRequest { gen, cancel, path, kind: s.kind, size: 0, details: true, px: 0, style: self.style.clone() };
+                p.props_cancel.set(gen);
+                let req = PreviewRequest { gen, cancel: p.props_cancel.clone(), path, kind: s.kind, size: 0, details: true, px: 0, style: self.style.clone() };
                 self.effects.push(Effect::Preview(req));
             }
         }
