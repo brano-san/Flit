@@ -115,7 +115,7 @@ impl App {
     }
 
     pub(in crate::ui) fn sync_preview(&mut self, now: Instant, max_texture_size: u32) {
-        let shown = self.preview.state.visible && !self.search.active && !self.on_home();
+        let shown = self.preview.state.visible && !self.search.active && !self.tab().paged();
         let subject = if shown { self.subject() } else { None };
         let key = subject.as_ref().map_or(0, |subject| {
             if subject.many.is_none() {

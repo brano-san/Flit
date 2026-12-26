@@ -419,6 +419,8 @@ pub(super) enum PlaceCmd {
     OpenFile(FsPath),
     Reveal(FsPath),
     CopyPath(Location),
+    SpaceMap(FsPath),
+    Map(super::space_map::MapCmd),
     Terminal(FsPath),
     Pin(Location),
     MovePin(Location, isize),

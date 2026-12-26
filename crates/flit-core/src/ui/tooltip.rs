@@ -174,6 +174,7 @@ impl App {
             Hit::Pane(i, Some(row)) => self.pane_tip_anchor(i, row)?,
             Hit::SearchRow(row) => self.search_tip_anchor(row)?,
             Hit::FormInfo(k) => self.dialogs.form.as_ref()?.info_anchor(k)?,
+            Hit::Map(spot) => self.map_tip_anchor(spot)?,
             _ => return None,
         };
         (r.w > 0.0 && r.h > 0.0).then_some(r)
@@ -223,6 +224,7 @@ impl App {
     pub(super) fn tip_text(&self, h: Hit) -> Option<TipText> {
         let quick = if self.nav.sidebar.state.sidebar { S::TooltipQuickShown } else { S::TooltipQuickHidden };
         let (line, command) = match h {
+            Hit::Map(spot) => return self.map_tip(spot),
             Hit::Menu => text(S::TooltipMenu, "menu.main"),
             Hit::QuickToggle => text(quick, "quick_access.toggle"),
             Hit::Caption(0) => text(S::TooltipMinimize, "window.minimize"),

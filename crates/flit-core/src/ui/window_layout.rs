@@ -135,6 +135,7 @@ impl App {
         self.sync_panes();
         self.layout_filter();
         self.layout_home();
+        self.layout_map();
     }
 
     pub(super) fn hit(&self, x: f32, y: f32) -> Hit {

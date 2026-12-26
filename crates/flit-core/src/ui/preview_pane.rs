@@ -1271,7 +1271,7 @@ impl App {
         let s = |v: f32| (v * sc).round();
         let tools_h = (super::HEADER_H * self.content_px()).round();
         let st = self.preview.state;
-        let shown = st.visible && !self.search.active && !self.on_home();
+        let shown = st.visible && !self.search.active && !self.tab().paged();
         let foot_h = if matches!(self.preview.content, Content::Media { .. }) {
             self.preview.foot_slide = Default::default();
             0.0

@@ -2,6 +2,7 @@ use super::home::Widget;
 use super::keymap::Keymap;
 use super::layouts::{layout_of_zoom, zoom_title, ZOOM_DETAILS, ZOOM_ICONS, ZOOM_LARGE, ZOOM_LIST, ZOOM_TREE, ZOOM_XL};
 use super::sidebar::PlaceCmd;
+use super::space_map::MapCmd;
 use super::widgets::Paint;
 use super::{App, Column, LayoutMode, MENU_COLUMNS};
 use crate::archive::{self, Format};
@@ -27,6 +28,7 @@ const COPY_ICON: &str = "\u{E8C8}";
 const PIN_ICON: &str = "\u{E718}";
 const PASTE_ICON: &str = "\u{E77F}";
 const TRASH_ICON: &str = "\u{E74D}";
+const MAP_ICON: &str = "\u{E8A9}";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mark {
@@ -137,6 +139,7 @@ fn command_icon(cmd: &Cmd) -> &'static str {
         "bin.restore" | "bin.restore_all" => "\u{E777}",
         "file.folder_icon" => "\u{E8B9}",
         "file.folder_icon_reset" => "\u{E72C}",
+        "folder.space_map" => MAP_ICON,
         "file.flatten" => "\u{E8F1}",
         "file.new_stream" => super::G_ADD,
         "search.similar" => "\u{E721}",
@@ -162,6 +165,17 @@ fn place_icon(cmd: &PlaceCmd) -> &'static str {
         PlaceCmd::Reveal(_) => super::G_FOLDER,
         PlaceCmd::CopyPath(_) => COPY_ICON,
         PlaceCmd::Terminal(_) => TERMINAL_ICON,
+        PlaceCmd::SpaceMap(_) => MAP_ICON,
+        PlaceCmd::Map(cmd) => match cmd {
+            MapCmd::Zoom(_) => "\u{E721}",
+            MapCmd::Show(_) => super::G_FOLDER,
+            MapCmd::Open(_) => OPEN_ICON,
+            MapCmd::Copy => COPY_ICON,
+            MapCmd::Delete => TRASH_ICON,
+            MapCmd::Up => "\u{E74A}",
+            MapCmd::Rescan => "\u{E72C}",
+            MapCmd::Metric => super::G_DRIVE,
+        },
         PlaceCmd::Pin(_) => PIN_ICON,
         PlaceCmd::MovePin(_, by) | PlaceCmd::MovePlace(_, by) | PlaceCmd::Shift(_, by) => {
             if *by < 0 {
@@ -781,10 +795,13 @@ impl App {
                 m.action("app.terminal", S::MenuOpenInTerminal.t());
                 m.action("folder.open_admin", S::ActionsFolderOpenAdmin.t());
             }
+            if count == 1 && folders == 1 {
+                m.action("folder.space_map", S::SpaceMapTitle.t());
+            }
             if count == 1 && folders == 0 && self.rename_target().is_some_and(|i| self.runs_in_terminal(v.listing(), i)) {
                 m.action("file.run_in_terminal", S::MenuRunInTerminal.t());
             }
-            if count == 1 && folders == 1 {
+            if count == 1 && folders == 1 && self.map_target().is_some() {
                 m.action("file.folder_icon", S::MenuChangeIcon.t());
                 let custom = attr::READONLY | attr::SYSTEM;
                 if self.rename_target().is_some_and(|i| v.listing().entries[i as usize].attrs & custom != 0) {
@@ -880,7 +897,7 @@ impl App {
             m.action("file.paste", S::MenuPaste.t());
             m.action("app.terminal", S::MenuOpenInTerminal.t());
             m.action("folder.file_manager", S::ActionsFolderFileManager.t());
-            if self.map_path().is_some() {
+            if self.map_target().is_some() {
                 m.action("folder.space_map", S::SpaceMapTitle.t());
             }
             if !t.location().is_admin() {

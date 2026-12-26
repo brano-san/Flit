@@ -66,7 +66,7 @@ pub fn serve<C: Duplex>(mut conn: C, shared: Arc<SharedIndex>, utc_offset: fn() 
         };
         match &msg {
             Message::Query { gen, .. } => latest.store(*gen, Ordering::Release),
-            Message::GetRows { .. } | Message::GetFolders { .. } => {}
+            Message::GetRows { .. } | Message::GetFolders { .. } | Message::GetSizes { .. } => {}
             Message::GetFacets { gen, open } => facets_open.store(if *open { *gen } else { 0 }, Ordering::Release),
             Message::Close => {
                 latest.store(0, Ordering::Release);

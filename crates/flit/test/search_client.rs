@@ -1,7 +1,6 @@
 use super::*;
 use flit_core::ui::SearchSort;
 use flit_core::Meta;
-use flit_proto::listing::EntryBatch;
 use flit_core::tags::TagCell;
 
 fn window_search(gen: u64) -> Arc<WindowSearch> {
@@ -877,4 +876,46 @@ fn unix_tag_scope_respects_case_and_literal_backslashes() {
     let scope = SearchScope::Walk(flit_core::Location::parse("/Foo").unwrap());
     w.request(1, window_search(1), SearchRequest::Query { gen: 1, text: "tag:".into(), conditions: Vec::new(), sort: SearchSort::default(), scope, paths: Default::default() });
     assert!(matches!(events.try_recv(), Ok((1, SearchEvent::Done { total: 1, .. }))));
+}
+
+#[test]
+fn folder_sizes_from_the_index_are_checked_before_use() {
+    use flit_core::ui::space_map::Report;
+    let mut entries = EntryBatch::default();
+    entries.push(b"docs", Meta { attrs: flit_core::attr::DIR, ..Default::default() });
+    entries.push(b"a.TXT", Meta { size: 5000, ..Default::default() });
+    let mut sizes = Sizes::default();
+    assert!(sizes.add(&entries, &[0, 1], true));
+    let mut report = Report::new();
+    report.apply(sizes.batch);
+    let total = report.totals(0);
+    assert_eq!((total.bytes, total.disk, total.files), (5000, 8192, 1));
+    assert_eq!(report.extension(report.item(2).kind), "txt");
+    for parents in [&[0u32, 2][..], &[0, 9], &[0], &[1, 0]] {
+        assert!(!Sizes::default().add(&entries, parents, true), "{parents:?}");
+    }
+    entries.push(br"..\evil", Meta::default());
+    assert!(!Sizes::default().add(&entries, &[0, 1, 0], true));
+}
+
+#[test]
+fn a_finished_index_in_flit_gives_the_first_picture_of_a_folder() {
+    use flit_core::ui::space_map::Report;
+    use flit_search::index::{IndexRecord, IndexSink, VolumeIndex};
+    let index = SharedIndex::new();
+    let mut v = VolumeIndex::new("C:", br"C:\", b'\\');
+    for (id, parent, name, size, attrs) in [(5u64, 5u64, &b"."[..], 0u64, flit_core::attr::DIR), (6, 5, b"Work", 0, flit_core::attr::DIR), (7, 6, b"plan.txt", 10, 0)] {
+        v.upsert(&IndexRecord { id, parent, name, size, modified: 0, attrs });
+    }
+    v.commit();
+    index.write().volumes.push(v);
+    let path = FsPath::parse(r"C:\Work").unwrap();
+    assert!(indexed_sizes(&index, &path, &OpCtl::new(None)).is_none());
+    index.set_volume(VolumeInfo { id: "C:".into(), label: String::new(), file_system: "NTFS".into(), files: 2, state: VolumeState::Ready });
+    let mut report = Report::new();
+    report.apply(indexed_sizes(&index, &path, &OpCtl::new(None)).unwrap());
+    assert_eq!((report.totals(0).bytes, report.name(1)), (10, &b"plan.txt"[..]));
+    let stopped = OpCtl::new(None);
+    stopped.cancel();
+    assert!(indexed_sizes(&index, &path, &stopped).is_none());
 }

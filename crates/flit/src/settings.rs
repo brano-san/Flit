@@ -22,6 +22,7 @@ pub enum Job {
     Import(WindowId, PathBuf),
     Portable(WindowId, u64, flit_core::portable_meta::Request),
     SpaceMap(WindowId, u64, flit_core::path::FsPath, flit_core::provider::OpCtl),
+    SpaceCheck(WindowId, u64, Vec<(u32, flit_core::path::FsPath)>),
     DiskChanges(WindowId, u64, flit_core::disk_changes::Request),
     BackupImport(WindowId, Box<settings::ImportPlan>, String),
     CacheSize,
@@ -51,8 +52,9 @@ pub enum Reply {
     SaveFailed(String),
     Imported(WindowId, Result<Doc, String>),
     Portable(WindowId, u64, Result<flit_core::portable_meta::Metadata, String>),
-    SpaceProgress(WindowId, u64, u64, u64),
-    SpaceMap(WindowId, u64, Result<flit_core::ui::space_map::Report, String>),
+    SpaceBatch(WindowId, u64, flit_core::ui::space_map::Batch),
+    SpaceMap(WindowId, u64, Result<(), String>),
+    SpaceGone(WindowId, u64, Vec<u32>),
     DiskChanges(WindowId, u64, flit_core::disk_changes::Reply),
     ImportBackedUp(WindowId, Box<settings::ImportPlan>, Result<PathBuf, String>),
     Exported(WindowId, Result<PathBuf, String>),
@@ -245,8 +247,8 @@ fn work<P: ProfilePlatform>(path: Option<PathBuf>, cache: Option<Arc<Mutex<Thumb
                 Job::SpaceMap(id, request, path, ctl) => {
                     let (tx, wake) = (replies.clone(), wake.clone());
                     let started = std::thread::Builder::new().name("flit-space-map".into()).spawn(move || {
-                        let result = crate::space_map::scan(&path, &ctl, |count, size| {
-                            let _ = tx.send(Reply::SpaceProgress(id, request, count, size));
+                        let result = crate::space_map::scan(&path, &ctl, |batch| {
+                            let _ = tx.send(Reply::SpaceBatch(id, request, batch));
                             wake();
                         })
                         .map_err(|e| e.to_string());
@@ -259,6 +261,7 @@ fn work<P: ProfilePlatform>(path: Option<PathBuf>, cache: Option<Arc<Mutex<Thumb
                         reply(Reply::SpaceMap(id, request, Err(e.to_string())));
                     }
                 }
+                Job::SpaceCheck(id, request, paths) => reply(Reply::SpaceGone(id, request, crate::space_map::missing(paths))),
                 Job::DiskChanges(id, request, req) => {
                     let exporting = matches!(req, flit_core::disk_changes::Request::Export { .. });
                     let (tx, wake) = (replies.clone(), wake.clone());

@@ -226,8 +226,9 @@ impl<P: Platform> Handler<P> {
                     }
                 }
                 settings::Reply::Portable(target, request, result) => self.with_window(target, |st| st.app.on_portable_metadata(request, result)),
-                settings::Reply::SpaceProgress(target, request, count, size) => self.with_window(target, |st| st.app.on_space_progress(request, count, size)),
-                settings::Reply::SpaceMap(target, request, result) => self.with_window(target, |st| st.app.on_space_map(request, result)),
+                settings::Reply::SpaceBatch(target, request, batch) => self.with_window(target, |st| st.app.on_space_batch(request, batch, Instant::now())),
+                settings::Reply::SpaceMap(target, request, result) => self.with_window(target, |st| st.app.on_space_done(request, result)),
+                settings::Reply::SpaceGone(target, request, gone) => self.with_window(target, |st| st.app.on_space_gone(request, &gone)),
                 settings::Reply::DiskChanges(target, request, result) => self.with_window(target, |st| st.app.on_disk_changes(request, result)),
                 settings::Reply::Exported(target, Ok(path)) => self.status(target, flit_core::tr!(S::UiAppExported, path = path.display())),
                 settings::Reply::Exported(target, Err(e)) => {

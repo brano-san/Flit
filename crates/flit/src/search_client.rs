@@ -1,12 +1,16 @@
 use crate::find::{self, Found, Hit};
+use crate::space_map::Extensions;
 use crossbeam_channel::{unbounded, Receiver, RecvTimeoutError, Sender};
 use flit_core::i18n::S;
 use flit_core::path::PathKind;
+use flit_core::provider::OpCtl;
 use flit_core::tags::TagCell;
 use flit_core::tr;
+use flit_core::ui::space_map::{Batch, DIR};
 use flit_core::ui::{IndexState, IndexVolume, SearchBackend, SearchEvent, SearchKey, SearchRequest, SearchRow, SearchScope, SearchSort, SearchSource};
 use flit_core::{FsPath, Location};
 use flit_platform::{start_indexer, Duplex, FilePlatform, IndexSource, PlatformError, ProfilePlatform, SearchPlatform, Service, Wake, WindowId};
+use flit_proto::listing::EntryBatch;
 use flit_proto::transport::{handshake, read_frame_limited, write_frame_buffered, Hello, Protocol, MAX_FRAME};
 use flit_proto::ProtoError;
 use flit_search::engine::MAX_ROWS;
@@ -14,6 +18,7 @@ use flit_search::index::lowercase;
 use flit_search::proto::{Message, Sort, SortKey, VolumeInfo, VolumeState, VERSION, WITHOUT_CLOSE};
 use flit_search::query::{self, Clock, Query};
 use flit_search::session::{Session, SharedIndex, FIRST_PAGE};
+use flit_search::sizes::MAX_ENTRIES;
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::PathBuf;
@@ -27,6 +32,7 @@ const HELLO_TIMEOUT: Duration = Duration::from_secs(2);
 const IDLE_POLL: Duration = Duration::from_millis(500);
 const FRAME_TIMEOUT: Duration = Duration::from_secs(10);
 const SERVICE_RETRY: Duration = Duration::from_secs(60);
+const CLUSTER: u64 = 4096;
 const INDEX_IDLE: Duration = Duration::from_secs(30 * 60);
 
 type Conn<P> = <<P as SearchPlatform>::Service as Service>::Conn;
@@ -46,6 +52,7 @@ enum Cmd {
     Req(WindowId, Arc<WindowSearch>, SearchRequest),
     Lost(WindowId, String),
     Forget(WindowId),
+    Sizes(WindowId, u64, FsPath, OpCtl),
     Finished(WindowId, u64),
     Metadata { portable: bool, tags: bool },
 }
@@ -98,6 +105,10 @@ impl SearchClient {
             latest.facets.store(if *open { *gen } else { 0 }, Ordering::Release);
         }
         let _ = self.tx.send(Cmd::Req(window, latest, req));
+    }
+
+    pub fn sizes(&self, window: WindowId, id: u64, path: FsPath, ctl: OpCtl) {
+        let _ = self.tx.send(Cmd::Sizes(window, id, path, ctl));
     }
 
     pub fn forget(&mut self, window: WindowId) {
@@ -170,7 +181,65 @@ pub fn to_event(msg: Message, backend: SearchBackend, note: &Option<String>) -> 
         Message::IndexStatus { volumes } => SearchEvent::Status { backend, volumes: volumes.into_iter().map(volume).collect(), note: note.clone() },
         Message::Error { gen, message } => SearchEvent::QueryError { gen, message },
         Message::Query { .. } | Message::GetRows { .. } | Message::GetFolders { .. } | Message::GetFacets { .. } | Message::Close => return None,
+        Message::GetSizes { .. } | Message::Sizes { .. } | Message::SizesDone { .. } => return None,
     })
+}
+
+#[derive(Default)]
+struct Sizes {
+    batch: Batch,
+    extensions: Extensions,
+    folders: Vec<bool>,
+}
+
+impl Sizes {
+    fn add(&mut self, entries: &EntryBatch, parents: &[u32], windows_names: bool) -> bool {
+        if self.folders.is_empty() {
+            self.folders.push(true);
+        }
+        let Ok(rows) = entries.entries(windows_names) else { return false };
+        if entries.len() != parents.len() || self.folders.len() + parents.len() > MAX_ENTRIES {
+            return false;
+        }
+        for ((name, meta), &parent) in rows.zip(parents) {
+            if self.folders.get(parent as usize) != Some(&true) {
+                return false;
+            }
+            let folder = meta.attrs & flit_core::listing::attr::DIR != 0;
+            let kind = if folder { DIR } else { self.extensions.kind(name, &mut self.batch.kinds) };
+            self.batch.push(parent, name, kind, meta.size, meta.size.checked_next_multiple_of(CLUSTER).unwrap_or(meta.size));
+            self.folders.push(folder);
+        }
+        true
+    }
+}
+
+fn indexed_sizes(index: &SharedIndex, path: &FsPath, ctl: &OpCtl) -> Option<Batch> {
+    let mut sizes = Sizes::default();
+    let mut sound = true;
+    let found = flit_search::sizes::sizes(index, path, None, &|| ctl.is_cancelled(), &mut |m| {
+        if let Message::Sizes { entries, parents } = m {
+            sound = sound && sizes.add(&entries, &parents, path.sep() == b'\\');
+        }
+    });
+    (found && sound).then_some(sizes.batch)
+}
+
+fn remote_sizes<C: Duplex>(mut conn: C, path: FsPath, ctl: &OpCtl) -> Option<Batch> {
+    let windows_names = path.sep() == b'\\';
+    write_frame_buffered(&mut conn, &Message::GetSizes { path }, &mut Vec::new()).ok()?;
+    conn.set_read_timeout(Some(FRAME_TIMEOUT));
+    let mut sizes = Sizes::default();
+    let mut buf = Vec::new();
+    while !ctl.is_cancelled() {
+        match read_frame_limited::<_, Message>(&mut conn, &mut buf, MAX_FRAME).ok()? {
+            Message::Sizes { entries, parents } if sizes.add(&entries, &parents, windows_names) => {}
+            Message::Sizes { .. } => return None,
+            Message::SizesDone { found } => return found.then_some(sizes.batch),
+            _ => {}
+        }
+    }
+    None
 }
 
 enum Kind {
@@ -292,7 +361,7 @@ fn greet<C: Duplex>(connect: &dyn Fn() -> Result<C, PlatformError>, version: u32
     conn.set_read_timeout(Some(HELLO_TIMEOUT));
     match handshake(&mut conn, &Hello::new(Protocol::Index, version)) {
         Ok(_) => Ok((conn, version)),
-        Err(ProtoError::VersionMismatch { theirs: WITHOUT_CLOSE, .. }) if version != WITHOUT_CLOSE => greet(connect, WITHOUT_CLOSE),
+        Err(ProtoError::VersionMismatch { theirs, .. }) if (WITHOUT_CLOSE..version).contains(&theirs) => greet(connect, theirs),
         Err(e @ ProtoError::VersionMismatch { .. }) => {
             tracing::warn!("flit-indexd is from another Flit version ({e}); update Flit and the service together and restart the service");
             Err(format!("flit-indexd: {e}"))
@@ -379,6 +448,7 @@ impl<P: SearchPlatform + FilePlatform + ProfilePlatform + 'static> Worker<P> {
                 Ok(Cmd::Indexing(on)) => self.set_indexing(on),
                 Ok(Cmd::Req(window, latest, req)) => self.request(window, latest, req),
                 Ok(Cmd::Lost(window, why)) => self.lost(window, why),
+                Ok(Cmd::Sizes(window, id, path, ctl)) => self.sizes(window, id, path, ctl),
                 Ok(Cmd::Finished(window, gen)) => self.publish(window, gen),
                 Ok(Cmd::Metadata { portable, tags }) => {
                     self.portable = portable;
@@ -401,6 +471,36 @@ impl<P: SearchPlatform + FilePlatform + ProfilePlatform + 'static> Worker<P> {
     fn send(&self, window: WindowId, ev: SearchEvent) {
         if self.out.send((window, ev)).is_ok() {
             (self.wake)();
+        }
+    }
+
+    fn sizes(&self, window: WindowId, id: u64, path: FsPath, ctl: OpCtl) {
+        if !self.indexing || ctl.is_cancelled() {
+            return;
+        }
+        let conn = match (&self.local, &self.remote_failed) {
+            (Some(_), _) => None,
+            (None, None) => match greet(&*self.connect, VERSION) {
+                Ok((conn, VERSION)) => Some(conn),
+                _ => return,
+            },
+            (None, Some(_)) => return,
+        };
+        let (local, out, wake) = (self.local.clone(), self.out.clone(), self.wake.clone());
+        let answer = move || {
+            let batch = match (local, conn) {
+                (Some(index), _) => indexed_sizes(&index, &path, &ctl),
+                (None, Some(conn)) => remote_sizes(conn, path, &ctl),
+                (None, None) => None,
+            };
+            if let Some(batch) = batch.filter(|_| !ctl.is_cancelled()) {
+                if out.send((window, SearchEvent::Sizes { id, batch })).is_ok() {
+                    wake();
+                }
+            }
+        };
+        if let Err(e) = std::thread::Builder::new().name("flit-index-sizes".into()).spawn(answer) {
+            tracing::warn!("cannot read folder sizes from the index: {e}");
         }
     }
 

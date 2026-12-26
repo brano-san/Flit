@@ -418,6 +418,7 @@ impl App {
         if let Some((x, _)) = at {
             self.move_tab(self.tab_slot(x));
         }
+        self.adopt_map();
         self.reload(self.tabs.cur, now);
         self.after_tab_change();
     }

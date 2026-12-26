@@ -458,6 +458,14 @@ pub const TAG_COLORS: [(S, u32); 10] = [
     (S::ThemeTagColorGray, 0x7A7574),
 ];
 
+const SPACE_LIGHT: [Color; 8] = [Color::rgb(0x257DE0), Color::rgb(0xF47230), Color::rgb(0x00B894), Color::rgb(0xF2A600), Color::rgb(0xEE7FAC), Color::rgb(0x008A17), Color::rgb(0x6A4CE2), Color::rgb(0xEC4647)];
+const SPACE_DARK: [Color; 8] = [Color::rgb(0x338CED), Color::rgb(0xE76624), Color::rgb(0x00A888), Color::rgb(0xD28E05), Color::rgb(0xE24D8B), Color::rgb(0x0AAC23), Color::rgb(0x9887EF), Color::rgb(0xEB6263)];
+
+pub(crate) fn space_color(slot: usize, bg: Color) -> Color {
+    let colors = if is_dark(bg) { SPACE_DARK } else { SPACE_LIGHT };
+    colors[slot % colors.len()]
+}
+
 pub(crate) fn git_status_color(s: GitStatus) -> Color {
     match s {
         GitStatus::Modified | GitStatus::Renamed => Color::rgb(0xD0_8A_1E),

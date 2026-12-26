@@ -1506,6 +1506,9 @@ impl App {
         }
         self.job_done(tab, id, error.as_deref().filter(|_| !cancelled), cancelled, now);
         self.reload_released_preview();
+        if let Some(done) = report.as_ref().filter(|r| changes_source(&r.op)) {
+            self.recheck_maps(done);
+        }
         if report.is_some() {
             self.check_places();
             self.effects.push(Effect::RefreshPlaces);

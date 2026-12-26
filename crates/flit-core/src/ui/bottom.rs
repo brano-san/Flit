@@ -303,7 +303,7 @@ impl App {
         let filter_end = self.nav.filter.field.x + self.s(super::filter::MIN_W) + 2.0 * bw + self.s(10.0);
         let limit = filter_end + reserve;
         let tab = self.tab();
-        let current = tab.view.as_ref().filter(|v| v.snap().gen == tab.gen && !tab.location().is_home_page());
+        let current = tab.view.as_ref().filter(|v| v.snap().gen == tab.gen && !tab.paged());
         let counters = current.map(|v| {
             let (spec, all, shown) = (v.snap().view, v.all_counts(), v.shown_counts());
             let label = |n: usize, total: usize, hidden: bool| match hidden {
@@ -541,7 +541,7 @@ pub(super) fn bar_piece(dl: &mut crate::render::DrawList, t: &Theme, face: Rect,
 
 fn current_view(a: &App) -> Option<&crate::view::DirView> {
     let tab = a.tab();
-    tab.view.as_ref().filter(|v| v.snap().gen == tab.gen && !tab.location().is_home_page())
+    tab.view.as_ref().filter(|v| v.snap().gen == tab.gen && !tab.paged())
 }
 
 #[cfg(test)]

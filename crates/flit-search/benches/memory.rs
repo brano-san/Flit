@@ -8,12 +8,11 @@ use flit_core::hash::{FxHashMap, FxHashSet};
 use flit_core::listing::{ChangeKind, Label};
 use flit_core::open::{OpenTarget, Route};
 use flit_core::preview::{json, FolderSummary};
-use flit_core::provider::OpCtl;
 use flit_core::query_attrs::{finish_folder_counts, FacetCounts};
 use flit_core::sort::{self, CaseMode, ViewSpec};
 use flit_core::tags::{FileKey, TagStore, Tagged, Tags};
 use flit_core::thumbs::ThumbAtlas;
-use flit_core::ui::space_map::Report;
+use flit_core::ui::space_map::{Batch, Report, NO_EXTENSION};
 use flit_core::ui::{App, Effect, Persisted};
 use flit_core::view::DirView;
 use flit_core::{DirChange, DirSnapshot, Entry, FsPath, ListingBuilder, Location, Meta, ProviderRequest};
@@ -308,13 +307,17 @@ fn metadata() {
     b.listing.set_label(0, "Фотографии");
     stage("relabel", || b.keys.relabel(&b.listing));
     assert_eq!(b.keys.len(), names.len());
-    let ctl = OpCtl::default();
     let map = stage("space_map", || {
         let mut map = Report::new();
-        for (k, name) in names.iter().enumerate() {
-            map.push(0, name.as_bytes(), 1, k as u64);
+        for (k, part) in names.chunks(4096).enumerate() {
+            let mut batch = Batch::default();
+            for (i, name) in part.iter().enumerate() {
+                let size = (k * 4096 + i) as u64;
+                batch.push(0, name.as_bytes(), NO_EXTENSION, size, size);
+            }
+            map.apply(batch);
         }
-        map.finish(&ctl);
+        map.sort(0);
         map
     });
     assert_eq!(map.children(0).len(), names.len());

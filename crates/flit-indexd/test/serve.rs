@@ -222,3 +222,33 @@ fn a_closed_search_keeps_the_connection_and_stops_answering() {
     drop(client);
     assert!(task.join().unwrap().is_ok());
 }
+
+#[test]
+fn folder_sizes_are_served_only_from_a_finished_index() {
+    for ready in [true, false] {
+        let (mut client, server) = pair();
+        let index = shared();
+        if ready {
+            index.set_volume(flit_search::proto::VolumeInfo { id: "C:".into(), label: String::new(), file_system: "NTFS".into(), files: 10, state: flit_search::proto::VolumeState::Ready });
+        }
+        let task = std::thread::spawn(move || serve(server, index, || 0));
+        handshake(&mut client, &Hello::new(Protocol::Index, VERSION)).unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(10)));
+        write_frame(&mut client, &Message::GetSizes { path: flit_core::FsPath::parse(r"C:\").unwrap() }).unwrap();
+        let mut buf = Vec::new();
+        let mut files = 0;
+        let found = loop {
+            match read_frame::<_, Message>(&mut client, &mut buf).unwrap() {
+                Message::Sizes { entries, parents } => {
+                    assert_eq!(parents, vec![0; entries.len()]);
+                    files += entries.len();
+                }
+                Message::SizesDone { found } => break found,
+                _ => {}
+            }
+        };
+        assert_eq!((found, files), (ready, if ready { 10 } else { 0 }));
+        drop(client);
+        assert!(task.join().unwrap().is_ok());
+    }
+}

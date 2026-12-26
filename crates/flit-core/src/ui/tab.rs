@@ -127,6 +127,7 @@ pub struct Tab {
     pub(super) sizing: (u64, FxHashSet<u32>),
     pub(super) recount: Recount,
     pub(super) last_used: u64,
+    pub(super) map: Option<Box<super::space_map::Map>>,
 }
 
 impl Tab {
@@ -155,6 +156,7 @@ impl Tab {
         Self {
             id,
             last_used: 0,
+            map: None,
             view_loc: at.clone(),
             trail: at.clone(),
             ghosts: Vec::new(),
@@ -230,6 +232,14 @@ impl Tab {
         ViewSpec { deep: false, tree: false, ..self.view_spec }
     }
 
+    pub(super) fn map_shown(&self) -> bool {
+        self.map.as_ref().is_some_and(|m| m.shows(self.location(), self.history.back_list().len()))
+    }
+
+    pub(super) fn paged(&self) -> bool {
+        self.location().is_home_page() || self.map_shown()
+    }
+
     pub fn title(&self) -> String {
         let mut s = match self.crumbs.last() {
             Some((label, _)) => label.clone(),
@@ -237,6 +247,9 @@ impl Tab {
         };
         if self.deep() {
             s.push_str(SUBFOLDERS_MARK);
+        }
+        if self.map_shown() {
+            return crate::tr!(crate::i18n::S::SpaceMapTab, name = s);
         }
         s
     }
@@ -281,7 +294,7 @@ impl Tab {
         self.stats = LoadStats::default();
         self.keep_git_root();
         let path = loc.path().clone();
-        if loc.is_home_page() || super::network::network_address(&path).is_some() {
+        if self.paged() || super::network::network_address(&path).is_some() {
             fx.push(Effect::Provider { provider, req: ProviderRequest::Watch { tab: self.id, gen, path: None } });
             let empty = DirSnapshot { gen, path, listing: Listing::default(), keys: SortKeys::new(case), order: Vec::new(), view: self.view_spec, done: true, error: None, elapsed: Duration::ZERO };
             let cached = self.network_cache.iter().find(|snap| snap.path == empty.path);

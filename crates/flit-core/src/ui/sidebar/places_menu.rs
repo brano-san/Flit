@@ -19,6 +19,8 @@ impl App {
                 }
             }
             PlaceCmd::CopyPath(loc) => self.effects.push(Effect::SetClipboard(loc.display().into_owned())),
+            PlaceCmd::SpaceMap(path) => self.open_map(path, now),
+            PlaceCmd::Map(cmd) => self.map_command(cmd, now),
             PlaceCmd::Terminal(dir) => self.effects.push(launch(Launch::Terminal { dirs: vec![dir], admin: false })),
             PlaceCmd::Pin(loc) => self.toggle_pin(loc),
             PlaceCmd::MovePin(loc, by) => self.move_pin(loc, by),
@@ -93,6 +95,9 @@ impl App {
                 m.place(S::MenuCopyPath.t(), PlaceCmd::CopyPath(loc.clone()), false);
                 if !lib && !offline {
                     m.place(S::MenuOpenInTerminal.t(), PlaceCmd::Terminal(p.clone()), false);
+                }
+                if !offline && !a.nav.sidebar.state.files.contains(&loc) && a.mappable(p) {
+                    m.place(S::SpaceMapTitle.t(), PlaceCmd::SpaceMap(p.clone()), false);
                 }
             }
             m.separator();

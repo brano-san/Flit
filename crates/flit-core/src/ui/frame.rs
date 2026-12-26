@@ -276,6 +276,9 @@ impl App {
         let active = self.tabs.panels.here == self.tabs.panels.active;
         if self.on_home() {
             self.draw_home(g, files);
+        } else if self.on_map() {
+            self.draw_map(g, files);
+            self.draw_git_bar(g, files);
         } else {
             self.draw_list(g, arena, files);
             self.draw_panes(g, files);

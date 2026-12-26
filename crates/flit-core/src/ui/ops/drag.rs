@@ -115,6 +115,7 @@ impl App {
                 Hit::HeaderEmpty => self.header_menu(x, y, None),
                 h @ (Hit::Side(_) | Hit::SidePin(_) | Hit::SideHeader(_) | Hit::SideEmpty) => self.side_menu(x, y, h),
                 h @ (Hit::HomeItem(_) | Hit::HomeEmpty) => self.home_menu(x, y, h),
+                Hit::Map(spot) => self.map_menu(x, y, spot),
                 Hit::Address => self.address_menu(x, y),
                 Hit::Crumb(i) => self.crumb_menu(x, y, i),
                 _ => {}
@@ -366,7 +367,7 @@ impl App {
             Hit::NewTab => Some(Target::NewTab),
             Hit::Header(_) | Hit::HeaderEmpty | Hit::ColSep(_) | Hit::Encoding | Hit::Bin(_) => None,
             Hit::SideHeader(Section::Bookmarks) | Hit::SideEmpty => Some(Target::Pin),
-            Hit::SideHeader(_) | Hit::HomeItem(_) | Hit::HomeEmpty => None,
+            Hit::SideHeader(_) | Hit::HomeItem(_) | Hit::HomeEmpty | Hit::Map(_) => None,
             Hit::Splitter | Hit::FilterField | Hit::FilterClose | Hit::PanelSep(_) | Hit::Menu | Hit::QuickToggle => None,
             Hit::PaletteRow(_) | Hit::PaletteKeys(_) | Hit::PaletteField | Hit::PaletteBox | Hit::PaletteOutside | Hit::PaletteClose | Hit::PaletteDescribe | Hit::PaletteScroll(_) => None,
             Hit::OpsButton | Hit::OpsPanel | Hit::OpsRow(_) | Hit::OpsClear | Hit::OpsCancel(_) | Hit::OpsPause(_) | Hit::OpsMore(_) | Hit::OpsMenu(_) => None,

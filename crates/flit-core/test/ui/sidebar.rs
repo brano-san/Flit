@@ -630,7 +630,7 @@ fn item_menus_offer_place_commands() {
     assert!(m.shell, "items keep Show more options");
     assert_eq!(m.items, [FsPath::parse(r"E:\").unwrap()]);
     assert!(matches!(&m.menu[0], MenuItem::Submenu { label, items } if label == S::MenuOpenIn.t() && labels(items) == ["Open", "Open in new tab", "Open in new window", "Open In Right Split", "Open In Bottom Split"]));
-    assert_eq!(labels(&m.menu), ["Open", "Open in new tab", "Open in new window", "Open In Right Split", "Open In Bottom Split", "Copy path", "Open in terminal", "Pin to sidebar", "Eject", "Rename", "Properties"]);
+    assert_eq!(labels(&m.menu), ["Open", "Open in new tab", "Open in new window", "Open In Right Split", "Open In Bottom Split", "Copy path", "Open in terminal", "Space map", "Pin to sidebar", "Eject", "Rename", "Properties"]);
     run(&mut app, &m, "Eject");
     assert!(app.drain_effects().any(|e| matches!(e, Effect::Provider { req: ProviderRequest::Launch { launch: Launch::Eject(d), .. }, .. } if d == FsPath::parse(r"E:\").unwrap())));
     click(app.nav.sidebar.rects[0], &mut app, MouseButton::Right);

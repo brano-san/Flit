@@ -46,6 +46,14 @@ pub use flit_core::text::TextBackend as Text;
 
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
+pub struct SpaceEntry<'a> {
+    pub name: &'a [u8],
+    pub directory: bool,
+    pub bytes: u64,
+    pub disk: u64,
+    pub id: u64,
+}
+
 pub type OpenSink = Arc<std::sync::Mutex<Option<Sender<Open>>>>;
 
 pub struct MountPrompt {

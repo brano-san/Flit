@@ -207,6 +207,10 @@ impl Session {
                 }
             }
             Message::Close => self.current = None,
+            Message::GetSizes { path } => {
+                let found = crate::sizes::sizes(&self.shared, &path, self.access.as_deref(), &|| false, out);
+                out(Message::SizesDone { found });
+            }
             _ => {}
         }
     }

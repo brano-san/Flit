@@ -22,6 +22,9 @@ fn all_messages() -> Vec<Message> {
         },
         Message::Error { gen: 1, message: "bad query".into() },
         Message::Close,
+        Message::GetSizes { path: flit_core::FsPath::parse(r"C:\Work").unwrap() },
+        Message::Sizes { entries: EntryBatch::default(), parents: vec![0, 1, 1] },
+        Message::SizesDone { found: true },
     ]
 }
 

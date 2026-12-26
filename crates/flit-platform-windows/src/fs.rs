@@ -2,7 +2,7 @@ use flit_core::desktop_ini::DesktopIni;
 use flit_core::listing::{attr, DirStats, Meta};
 use flit_core::path::PathKind;
 use flit_core::{FsError, FsErrorKind, FsPath, ListingBuilder};
-use flit_platform::Fs;
+use flit_platform::{Fs, SpaceEntry};
 use std::cell::RefCell;
 use std::mem::offset_of;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -388,7 +388,7 @@ fn query_records(first: bool, record: &mut DirectoryRecord, mut query: impl FnMu
     Ok(true)
 }
 
-type EntryVisit<'a> = dyn FnMut(&[u16], Meta, u64, i64, bool) + 'a;
+type EntryVisit<'a> = dyn FnMut(&[u16], Meta, u64, i64, u64) + 'a;
 
 pub(crate) fn each_id_entry(buf: &[u64], used: usize, visit: &mut EntryVisit) -> Result<(), FsError> {
     each_entry(buf, used, DirectoryRecord::WithId, visit)
@@ -416,20 +416,20 @@ fn each_entry(buf: &[u64], used: usize, record: DirectoryRecord, f: &mut EntryVi
         if end > remaining || end < name_offset || len == 0 || !len.is_multiple_of(2) || len > end - name_offset || !next.is_multiple_of(8) {
             return Err(invalid());
         }
-        let (name, meta, id, accessed, reparse) = unsafe {
+        let (name, meta, id, accessed, disk) = unsafe {
             let id = match record {
                 DirectoryRecord::Full => 0,
                 DirectoryRecord::WithId => (*e.cast::<FILE_ID_BOTH_DIR_INFORMATION>()).FileId as u64,
             };
             let name = std::slice::from_raw_parts(base.add(off + name_offset).cast::<u16>(), len / 2);
             let attrs = map_attrs((*e).FileAttributes, (*e).EaSize);
-            (name, Meta { size: (*e).EndOfFile as u64, modified: (*e).LastWriteTime, created: (*e).CreationTime, attrs }, id, (*e).LastAccessTime, (*e).FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0)
+            (name, Meta { size: (*e).EndOfFile as u64, modified: (*e).LastWriteTime, created: (*e).CreationTime, attrs }, id, (*e).LastAccessTime, (*e).AllocationSize as u64)
         };
         if name.len() > u16::MAX as usize / 3 && char::decode_utf16(name.iter().copied()).map(|unit| unit.map_or(3, char::len_utf8)).sum::<usize>() > u16::MAX as usize {
             return Err(invalid());
         }
         if name != [b'.' as u16] && name != [b'.' as u16, b'.' as u16] {
-            f(name, meta, id, accessed, reparse);
+            f(name, meta, id, accessed, disk);
         }
         if next == 0 {
             return Ok(());
@@ -688,7 +688,7 @@ impl Fs for NtFs {
 #[path = "../test/fs.rs"]
 mod tests;
 
-fn visit_directory(dir: &FsPath, mut visit: impl FnMut(&[u16], Meta, u64, bool) -> bool) -> Result<(), FsError> {
+fn visit_directory(dir: &FsPath, mut visit: impl FnMut(&[u16], Meta, u64, u64) -> bool) -> Result<(), FsError> {
     let h = open_directory(dir, FILE_LIST_DIRECTORY.0, false, true)?;
     let mut buf = LIST_BUFFER.take();
     buf.resize(BUFFER / 8, 0);
@@ -698,8 +698,8 @@ fn visit_directory(dir: &FsPath, mut visit: impl FnMut(&[u16], Meta, u64, bool) 
     while more {
         let Some(used) = query_dir(HANDLE(h.as_raw_handle()), &mut buf, first, &mut record)? else { break };
         first = false;
-        each_entry(&buf, used, record, &mut |name, meta, id, _, reparse| {
-            more = more && visit(name, meta, id, reparse);
+        each_entry(&buf, used, record, &mut |name, meta, id, _, disk| {
+            more = more && visit(name, meta, id, disk);
         })?;
     }
     LIST_BUFFER.set(buf);
@@ -715,15 +715,15 @@ pub(crate) fn bin_entries(dir: &FsPath, job: &flit_platform::Job) -> Result<flit
     Ok(listing)
 }
 
-pub fn space_entries(dir: &FsPath, mut visit: impl FnMut(&[u8], bool, u64, u64) -> bool) -> std::io::Result<bool> {
+pub fn space_entries(dir: &FsPath, mut visit: impl FnMut(SpaceEntry<'_>) -> bool) -> std::io::Result<bool> {
     let mut bytes = Vec::new();
-    visit_directory(dir, |name, meta, id, reparse| {
-        if reparse || operation_entry(name, meta).is_none() {
+    visit_directory(dir, |name, meta, id, disk| {
+        if meta.attrs & attr::LINK != 0 || operation_entry(name, meta).is_none() {
             return true;
         }
         bytes.clear();
         flit_core::name::push_utf16(&mut bytes, name);
-        visit(&bytes, meta.attrs & attr::DIR != 0, meta.size, id)
+        visit(SpaceEntry { name: &bytes, directory: meta.attrs & attr::DIR != 0, bytes: meta.size, disk, id })
     })
     .map_err(|e| std::io::Error::from_raw_os_error(e.code as i32))?;
     Ok(true)

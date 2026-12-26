@@ -545,7 +545,7 @@ pub static ACTIONS: &[Action] = &[
     Action::new("file.join", G::Folder, S::SegmentsJoin, S::SegmentsDescribeJoin, &[], |a, _| a.segments_dialog(false)),
     Action::new("file.dedup", G::Folder, S::DedupTitle, S::DedupDescribe, &[], |a, _| a.dedup_selection()),
     Action::new("file.metadata", G::Folder, S::PortableMetaTitle, S::PortableMetaDescribe, &[], |a, _| a.file_metadata()),
-    Action::new("folder.space_map", G::Folder, S::SpaceMapTitle, S::SpaceMapDescribe, &[], |a, _| a.space_map()),
+    Action::new("folder.space_map", G::Folder, S::SpaceMapTitle, S::SpaceMapDescribe, &[], |a, now| a.space_map(now)),
     Action::new("disk.changes", G::Folder, S::DiskChangesTitle, S::DiskChangesDescribe, &[], |a, _| a.disk_changes()),
     Action::new("settings.export", G::Flit, S::ActionsSettingsExport, S::DescribeSettingsExport, &[], |a, _| a.ask_export_settings()),
     Action::new("settings.import", G::Flit, S::ActionsSettingsImport, S::DescribeSettingsImport, &[], |a, _| a.ask_import_settings()),
@@ -748,7 +748,10 @@ impl App {
         }
         let kind = self.current_location().path().kind();
         let (home, bin, library) = (kind == PathKind::Home, kind == PathKind::RecycleBin, self.current_library().is_some());
-        let no_files = home || bin || kind == PathKind::Computer;
+        let map = self.on_map();
+        let no_files = home || bin || map || kind == PathKind::Computer;
+        let home_only = kind == PathKind::Home;
+        let home = home || map;
         match id.split('.').next().unwrap_or_default() {
             _ if id == "git.sync" => self.git_can_sync(),
             _ if matches!(id, "git.abort" | "git.show_conflicts") => self.git_sequence().is_some(),
@@ -761,7 +764,7 @@ impl App {
             "filter" if id == "filter.save" => !no_files && self.tab().filter.as_ref().is_some_and(|f| !f.text().trim().is_empty()),
             "filter" => !no_files,
             "bin" => bin,
-            "home" => home,
+            "home" => home_only,
             "library" => library,
             "panel" => self.panel_available(id),
             "tags" if id == "tags.quick" => self.quick_tags || (self.taggable_here() && !self.tag_defs().is_empty() && !self.selected_items().is_empty()),

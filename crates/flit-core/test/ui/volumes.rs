@@ -216,10 +216,10 @@ fn this_computer_mounts_an_unmounted_volume_and_offers_mount_unmount_and_eject()
         pick(app, name);
         labels(&app.collect(|a, m| a.computer_drive_items(m)))
     };
-    assert_eq!(verbs(&mut app, "/media/ann/STICK"), [S::MenuEject.t(), S::MenuUnmount.t()]);
+    assert_eq!(verbs(&mut app, "/media/ann/STICK"), [S::SpaceMapTitle.t(), S::MenuEject.t(), S::MenuUnmount.t()]);
     assert_eq!(verbs(&mut app, "/dev/sdc1"), [S::MenuMount.t()]);
     assert_eq!(verbs(&mut app, "/dev/sdd2"), [S::SidebarDriveUnlock.t()]);
-    assert!(verbs(&mut app, "/").is_empty());
+    assert_eq!(verbs(&mut app, "/"), [S::SpaceMapTitle.t()]);
     let i = pick(&mut app, "/dev/sdc1");
     app.open_entry(i, Instant::now());
     assert_eq!(launches(&mut app), [Launch::Mount(p("/dev/sdc1"))]);

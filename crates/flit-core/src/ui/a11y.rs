@@ -1,7 +1,7 @@
 use super::actions::ACTIONS;
 use super::bottom::BottomHit;
 use super::describe::description;
-use super::{App, Column, Focus, Hit, LayoutMode};
+use super::{space_map, App, Column, Focus, Hit, LayoutMode};
 use super::focus::ORDER;
 use crate::a11y::{Role, Tree};
 use crate::hash;
@@ -173,6 +173,11 @@ impl App {
             if self.focus == Focus::List {
                 focus = Some(node);
             }
+        } else if self.on_map() {
+            let node = self.map_accessibility(&mut t, &mut targets);
+            if self.focus == Focus::List {
+                focus = Some(node);
+            }
         } else if l.list.w > 0.0 {
             let details = l.mode == LayoutMode::Details;
             let files = t.add(0, FILES, if details { Role::DataGrid } else { Role::List }, S::A11yRegionFiles.t(), union([l.header, l.list]));
@@ -286,7 +291,7 @@ impl App {
             t.add(0, id, if message.error { Role::Alert } else { Role::Status }, &message.text, l.bar_pieces[1]);
         }
 
-        if let Some(notice) = self.list_notice().filter(|_| !self.search.active && !self.on_home()) {
+        if let Some(notice) = self.list_notice().filter(|_| !self.search.active && !self.tab().paged()) {
             let tab = self.tab();
             t.add(0, hash::hash(&("notice", tab.id, tab.gen)) | LEAF, Role::Status, notice.t(), l.list);
         }
@@ -358,6 +363,7 @@ impl App {
                 Hit::SearchRow(row) => self.accessible_search_id(row) == Some(id),
                 Hit::SearchField => self.search.active,
                 Hit::HomeItem(i) => !self.search.active && self.on_home() && self.home_a11y_id(i) == Some(id),
+                Hit::Map(_) => !self.search.active && self.on_map(),
                 Hit::OpsRow(_) | Hit::OpsPause(_) | Hit::OpsCancel(_) => self.job_a11y_id(hit) == Some(id),
                 Hit::DialogButton(_) | Hit::DialogCheck | Hit::Form(_) | Hit::FormFlag(..) | Hit::FormInfo(_) | Hit::FormTile(..) => false,
                 _ => true,
@@ -384,6 +390,7 @@ impl App {
             Some(Hit::OpsButton) => self.toggle_jobs(),
             Some(Hit::OpsRow(row)) => self.point_job(row),
             Some(Hit::HomeItem(i)) => self.open_home_item(i, false, now),
+            Some(Hit::Map(spot)) => self.map_invoke(spot, true, now),
             Some(Hit::MenuEntry(k)) => self.menu_a11y_entry(k, true, now),
             Some(Hit::Form(k)) => self.form_a11y_invoke(k),
             Some(Hit::FormFlag(k, j)) => self.form_a11y_flag(k, j, true),
@@ -409,6 +416,8 @@ impl App {
             Hit::DialogCheck => self.focus_dialog_check(),
             Hit::OpsRow(row) => self.point_job(row),
             Hit::HomeItem(i) => self.point_home(i),
+            Hit::Map(space_map::Spot::Tile(_) | space_map::Spot::Row(_) | space_map::Spot::File(_)) => self.a11y_select(id, self.clock()),
+            Hit::Map(_) => self.focus = Focus::List,
             Hit::FilterField => self.open_focused_filter(),
             Hit::SearchRow(row) => self.focus_search_result(Some(row)),
             Hit::SearchField => self.focus_search_result(None),
@@ -447,6 +456,7 @@ impl App {
             }
             Some(Hit::HomeItem(_) | Hit::FilterField | Hit::SearchRow(_) | Hit::SearchField | Hit::PaletteRow(_) | Hit::Preview(super::preview_pane::PaneHit::JsonAction(..))) => self.a11y_focus(id),
             Some(Hit::FormTile(k, i)) => self.form_tile(k, i, false),
+            Some(Hit::Map(spot)) => self.map_invoke(spot, false, now),
             Some(_) => self.a11y_invoke(id, now),
             None => {}
         }

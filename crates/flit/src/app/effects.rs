@@ -239,7 +239,13 @@ impl<P: Platform> Handler<P> {
             Effect::StartDrag(paths) => window.start_drag(paths),
             Effect::ShellProps { tab, gen, ask, dir, names, shell, portable } => self.workers.preview(PreviewJob::ColumnProps { window: id, tab, gen, ask, dir, names, system: shell, portable }),
             Effect::PortableMetadata { id: request, req } => self.settings.send(Job::Portable(id, request, req)),
-            Effect::SpaceMap { id: request, path, ctl } => self.settings.send(Job::SpaceMap(id, request, path, ctl)),
+            Effect::SpaceMap { id: request, path, ctl, draft } => {
+                if draft {
+                    self.search.sizes(id, request, path.clone(), ctl.clone());
+                }
+                self.settings.send(Job::SpaceMap(id, request, path, ctl));
+            }
+            Effect::SpaceCheck { id: request, paths } => self.settings.send(Job::SpaceCheck(id, request, paths)),
             Effect::DiskChanges { id: request, request: req } => self.settings.send(Job::DiskChanges(id, request, req)),
             effect @ (Effect::Pinned(_) | Effect::PinnedCleared | Effect::PinnedFiles(_)) => {
                 let wake = !matches!(&effect, Effect::PinnedFiles(_));

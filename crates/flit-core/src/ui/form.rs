@@ -390,7 +390,7 @@ impl App {
                 }
             }
         }
-        if self.map_key(key, m.shift) || self.update_scroll_key(key, m) {
+        if self.update_scroll_key(key, m) {
             return true;
         }
         let Some(f) = &mut self.dialogs.form else { return false };
@@ -574,9 +574,6 @@ impl App {
         let d = t.add(0, FORM_ID, Role::Dialog, &f.title, f.rect);
         t.nodes[d].help = f.note.clone();
         let mut focus = d;
-        if let Kind::SpaceMap(map) = &f.kind {
-            focus = map.a11y(t, targets, d, self.style.decimal).unwrap_or(d);
-        }
         for (k, (c, &r)) in f.controls.iter().zip(&f.rows).enumerate() {
             let r = if matches!(c, Control::Choice { .. } | Control::Picker { .. }) { f.choice_rect(k) } else { f.visible_row(r) };
             let (role, label, value) = match c {
@@ -622,9 +619,6 @@ impl App {
         let n = f.controls.len();
         for (b, (label, &r)) in f.buttons.iter().zip(&f.button_rects).enumerate() {
             let node = put(t, targets, d, Hit::Form(n + b), Role::Button, label, r);
-            if let Kind::SpaceMap(map) = &f.kind {
-                t.nodes[node].enabled = map.enabled(b);
-            }
             if f.focus == n + b {
                 focus = node;
             }
@@ -648,16 +642,6 @@ impl App {
 
     pub(super) fn form_tile(&mut self, k: usize, i: usize, apply: bool) {
         let Some(f) = &mut self.dialogs.form else { return };
-        if let Kind::SpaceMap(map) = &mut f.kind {
-            let activate = map.select(i);
-            f.focus = map.slot();
-            if apply && activate {
-                self.form_submit(super::space_map::TREE);
-            }
-            self.layout();
-            self.dirty = true;
-            return;
-        }
         let Some(Control::Tiles(tiles)) = f.controls.get_mut(k) else { return };
         if i >= tiles.tiles.len() {
             return;
@@ -676,12 +660,6 @@ impl App {
             _ => return false,
         };
         let Some(f) = &mut self.dialogs.form else { return false };
-        if let Kind::SpaceMap(map) = &mut f.kind {
-            map.scroll(delta);
-            self.layout();
-            self.dirty = true;
-            return true;
-        }
         let Some(Control::Tiles(tiles)) = f.controls.get_mut(k) else { return false };
         tiles.scroll_by(-delta * 48.0 * f.document.scale);
         let (x, y) = f.document.pointer;
@@ -719,11 +697,6 @@ impl App {
         if matches!(f.kind, Kind::Properties(_)) && f.close_rect.contains(x, y) {
             return Some(Hit::Form(f.controls.len() + if f.buttons.len() > 1 { f.buttons.len() } else { 0 }));
         }
-        if let Kind::SpaceMap(map) = &f.kind {
-            if let Some(hit) = map.hit(x, y) {
-                return Some(hit);
-            }
-        }
         if let Some(b) = f.button_rects.iter().position(|r| r.contains(x, y)) {
             return Some(Hit::Form(f.controls.len() + b));
         }
@@ -754,9 +727,6 @@ impl App {
         let s = |v: f32| (v * sc).round();
         let Some(f) = &mut self.dialogs.form else { return };
         f.properties_buttons();
-        if f.layout_map(w, h, sc) {
-            return;
-        }
         if matches!(f.kind, Kind::Update(_)) {
             f.layout_update(w, h, sc);
             return;
@@ -827,9 +797,6 @@ impl App {
             return;
         }
         let sc = form_scale(self.size.0, self.size.1, self.scale);
-        if self.draw_map(g, t, sc) {
-            return;
-        }
         let (font, small, bold) = (FontStyle::new(FontFamily::Ui, 13.0 * sc, false), FontStyle::new(FontFamily::Ui, 12.0 * sc, false), FontStyle::new(FontFamily::Ui, 16.0 * sc, true));
         let icons = FontStyle::new(FontFamily::Icons, 10.0 * sc, false);
         let s = |v: f32| (v * sc).round();

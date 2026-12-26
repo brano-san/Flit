@@ -140,6 +140,7 @@ pub enum SearchEvent {
     FacetTags { gen: u64, counts: Vec<(String, u64)> },
     Status { backend: SearchBackend, volumes: Vec<IndexVolume>, note: Option<String> },
     QueryError { gen: u64, message: String },
+    Sizes { id: u64, batch: super::space_map::Batch },
 }
 
 const COLUMNS: [(S, SearchKey); 4] = [(S::DetailsColumnName, SearchKey::Name), (S::SearchColumnFolder, SearchKey::Folder), (S::DetailsColumnSize, SearchKey::Size), (S::DetailsColumnModified, SearchKey::Modified)];
@@ -646,6 +647,10 @@ impl App {
     }
 
     pub fn on_search_event(&mut self, ev: SearchEvent, now: Instant) {
+        let ev = match ev {
+            SearchEvent::Sizes { id, batch } => return self.on_space_draft(id, batch),
+            ev => ev,
+        };
         let s = &mut self.search;
         if matches!(s.phase, SearchPhase::Failed(_)) && !matches!(ev, SearchEvent::Status { .. }) {
             return;

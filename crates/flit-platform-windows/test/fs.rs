@@ -242,7 +242,7 @@ fn directory_records_stop_at_the_returned_byte_count_and_next_header() {
     buf[offset / 8] = 2 << (8 * (offset % 8));
     for (record, header) in [(DirectoryRecord::Full, offset_of!(FILE_FULL_DIR_INFORMATION, FileName)), (DirectoryRecord::WithId, offset_of!(FILE_ID_BOTH_DIR_INFORMATION, FileName))] {
         let mut delivered = 0;
-        let mut visit = |_: &[u16], _: Meta, _: u64, _: i64, _: bool| delivered += 1;
+        let mut visit = |_: &[u16], _: Meta, _: u64, _: i64, _: u64| delivered += 1;
         for used in [0, header - 1, header + 1, size_of_val(&buf) + 1] {
             assert!(each_entry(&buf, used, record, &mut visit).is_err());
         }
@@ -267,9 +267,9 @@ fn compact_and_tagged_directory_records_return_the_same_files_and_metadata() {
         let mut buf = vec![0; BUFFER / 8];
         let used = query_dir(HANDLE(h.as_raw_handle()), &mut buf, true, &mut record).unwrap().unwrap();
         let mut files = std::collections::BTreeMap::new();
-        each_entry(&buf, used, record, &mut |name, meta, id, accessed, reparse| {
+        each_entry(&buf, used, record, &mut |name, meta, id, accessed, disk| {
             assert_eq!(id == 0, record == DirectoryRecord::Full);
-            files.insert(String::from_utf16(name).unwrap(), (meta, accessed, reparse));
+            files.insert(String::from_utf16(name).unwrap(), (meta, accessed, disk));
         })
         .unwrap();
         files

@@ -127,13 +127,24 @@ impl App {
         self.add_tab(r, view, show_hidden, now);
     }
 
+    pub(super) fn add_map_tab(&mut self, r: Route, map: Box<space_map::Map>, now: Instant) {
+        let t = self.tab();
+        let (view, show_hidden) = (t.folder_view(), t.view_spec.show_hidden);
+        self.place_tab(r, view, show_hidden, Some(map), now);
+    }
+
     pub(super) fn add_tab(&mut self, r: Route, view: FolderView, show_hidden: bool, now: Instant) {
+        self.place_tab(r, view, show_hidden, None, now);
+    }
+
+    fn place_tab(&mut self, r: Route, view: FolderView, show_hidden: bool, map: Option<Box<space_map::Map>>, now: Instant) {
         let id = self.tabs.next_tab;
         self.tabs.next_tab += 1;
         let shown = self.tabs.items.get(self.tabs.cur).and_then(|c| c.view.as_ref().filter(|v| v.snap().done && v.snap().error.is_none() && c.view_loc == r.folder && *c.location() == r.folder).map(|v| v.snap().clone()));
         let mut t = Tab::new(id, r.folder, ViewSpec { show_hidden, ..ViewSpec::default() });
         t.set_folder_view(view);
-        if let Some(snap) = shown {
+        t.map = map;
+        if let Some(snap) = shown.filter(|_| t.map.is_none()) {
             t.view = Some(crate::view::DirView::new(snap));
         }
         let at = (self.tabs.cur + 1).min(self.tabs.items.len());
@@ -239,6 +250,9 @@ impl App {
     }
 
     pub fn refresh(&mut self, now: Instant) {
+        if self.on_map() {
+            return self.map_rescan();
+        }
         self.reload(self.tabs.cur, now);
         self.begin_network(self.tabs.cur);
     }

@@ -68,6 +68,9 @@ impl App {
         let Some(i) = v.selected().next() else { return };
         let Some(location) = t.entry_location(i) else { return };
         let path = location.path().clone();
+        if self.mappable(&path) && self.drive_at(&path).is_none_or(|d| !d.unmounted && !d.offline()) {
+            m.place(S::SpaceMapTitle.t(), PlaceCmd::SpaceMap(path.clone()), false);
+        }
         if self.drive_at(&path).is_some_and(|d| d.removable && !d.unmounted && d.path.kind() == PathKind::Unix) {
             m.place(S::MenuEject.t(), PlaceCmd::Eject(path.clone()), false);
         }

@@ -450,7 +450,8 @@ pub enum Effect {
     StartDrag(Vec<FsPath>),
     ShellProps { tab: TabId, gen: u64, ask: u64, dir: FsPath, names: Vec<(Vec<u8>, bool)>, shell: bool, portable: bool },
     PortableMetadata { id: u64, req: crate::portable_meta::Request },
-    SpaceMap { id: u64, path: crate::path::FsPath, ctl: crate::provider::OpCtl },
+    SpaceMap { id: u64, path: crate::path::FsPath, ctl: crate::provider::OpCtl, draft: bool },
+    SpaceCheck { id: u64, paths: Vec<(u32, crate::path::FsPath)> },
     DiskChanges { id: u64, request: crate::disk_changes::Request },
     Pinned(Vec<Location>),
     PinnedCleared,
@@ -603,6 +604,7 @@ enum Hit {
     SideHeader(Section),
     HomeItem(usize),
     HomeEmpty,
+    Map(space_map::Spot),
     Splitter,
     FilterField,
     FilterClose,
@@ -673,6 +675,7 @@ enum Drag {
     Tab { origin: usize, x: f32, y: f32, moved: bool, torn: bool },
     PanelSep { sep: usize, start: f32, first: f32 },
     OptionsThumb { grab: f32 },
+    MapThumb { grab: f32 },
     MenuMove { from: usize, to: Option<usize> },
 }
 

@@ -215,6 +215,7 @@ impl App {
         }
         self.strip_pointer(x, y);
         self.settings_tip(x, y);
+        self.map_pointer(x, y);
         if self.autoscroll_move(self.along_of(x, y)) || self.ops_mouse_move(x, y) || self.nav_mouse_move(x) || self.marquee_move(x, y) {
             return;
         }
@@ -256,6 +257,7 @@ impl App {
             Drag::Preview { hit, start, size } => return self.preview_drag(hit, x, y, start, size),
             Drag::PanelSep { sep, start, first } => return self.drag_sep(sep, x, y, start, first),
             Drag::OptionsThumb { grab } => return self.drag_settings_thumb(y, grab),
+            Drag::MapThumb { grab } => return self.drag_map_thumb(y, grab),
             Drag::MenuMove { from, .. } => return self.drag_menu_row(from, y),
             Drag::Marquee | Drag::None => {}
         }
@@ -531,6 +533,7 @@ impl App {
             Hit::SidePin(i) => self.toggle_pin_item(i, now),
             Hit::SideHeader(s) => self.toggle_section(s),
             Hit::HomeItem(i) => self.open_home_item(i, self.mods.ctrl, now),
+            Hit::Map(spot) => self.map_click(spot, now),
             Hit::FilterClose => self.close_filter(),
             Hit::PaletteRow(i) => self.run_palette_item(i, now),
             Hit::PaletteKeys(i) => self.palette_shortcuts(i),
@@ -644,7 +647,7 @@ impl App {
         if self.form_insert(c.encode_utf8(&mut [0; 4])) || self.jobs_char(c) || self.settings_insert(c.encode_utf8(&mut [0; 4])) || self.ops_char(c) || self.inspector_insert(c.encode_utf8(&mut [0; 4])) {
             return;
         }
-        if self.nav_insert(c.encode_utf8(&mut [0; 4])) {
+        if self.nav_insert(c.encode_utf8(&mut [0; 4])) || (self.focus == Focus::List && self.on_map()) {
             return;
         }
         if self.quick_tags && self.focus == Focus::List && ('1'..='9').contains(&c) && self.mods == Mods::default() {

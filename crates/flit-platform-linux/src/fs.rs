@@ -4,7 +4,7 @@ use flit_core::provider::Totals;
 use flit_core::sort::ViewSpec;
 use flit_core::tags::{FileKey, Tags};
 use flit_core::{FsError, FsErrorKind, FsPath, ListingBuilder, Meta};
-use flit_platform::Fs;
+use flit_platform::{Fs, SpaceEntry};
 use rustix::fs::{self, AtFlags, Mode, OFlags, StatxAttributes, StatxFlags, CWD};
 use rustix::process;
 use std::collections::{HashMap, HashSet};
@@ -705,7 +705,7 @@ impl Fs for LinuxFs {
 #[path = "../test/fs.rs"]
 mod tests;
 
-pub fn space_entries(dir: &FsPath, mut visit: impl FnMut(&[u8], bool, u64, u64) -> bool) -> io::Result<bool> {
+pub fn space_entries(dir: &FsPath, mut visit: impl FnMut(SpaceEntry<'_>) -> bool) -> io::Result<bool> {
     let path = host(dir).ok_or(io::ErrorKind::InvalidInput)?;
     let fd = open_dir_at(CWD, &cstring(path.as_os_str().as_bytes())?)?;
     let fd = fd.as_fd();
@@ -722,7 +722,7 @@ pub fn space_entries(dir: &FsPath, mut visit: impl FnMut(&[u8], bool, u64, u64) 
         if node.dev != dev || node.mounted_on(dev) || !(node.is_dir() || node.kind() == libc::S_IFREG) {
             return true;
         }
-        visit(name.to_bytes(), node.is_dir(), node.size, node.ino)
+        visit(SpaceEntry { name: name.to_bytes(), directory: node.is_dir(), bytes: node.size, disk: node.allocated(), id: node.ino })
     })?;
     Ok(complete)
 }

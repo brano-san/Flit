@@ -64,7 +64,7 @@ impl App {
     }
 
     pub(super) fn nav_hit(&self, x: f32, y: f32) -> Option<Hit> {
-        self.palette_hit(x, y).or_else(|| self.sidebar_hit(x, y)).or_else(|| self.filter_hit(x, y)).or_else(|| self.home_hit(x, y))
+        self.palette_hit(x, y).or_else(|| self.sidebar_hit(x, y)).or_else(|| self.filter_hit(x, y)).or_else(|| self.home_hit(x, y)).or_else(|| self.map_hit(x, y))
     }
 
     pub(super) fn field_menu_key(&mut self, key: Key, m: Mods) -> bool {
@@ -91,7 +91,7 @@ impl App {
         let handled = match self.focus {
             Focus::Filter => self.filter_key(key, m),
             Focus::Sidebar => self.sidebar_key(key, m, now),
-            Focus::List => self.home_key(key, m, now),
+            Focus::List => self.home_key(key, m, now) || self.map_key(key, m, now),
             _ => false,
         };
         handled || self.run_bound(key, m, now)
@@ -108,7 +108,7 @@ impl App {
         self.palette_field().or_else(|| (self.focus == Focus::Filter).then_some(self.nav.filter.field)).or_else(|| (self.focus == Focus::Sidebar && self.nav.sidebar.typing).then_some(self.nav.sidebar.field))
     }
 
-    pub(super) fn nav_wheel(&mut self, dy: f32) -> bool {
+    pub(super) fn nav_wheel(&mut self, dy: f32, now: Instant) -> bool {
         if self.nav.palette.is_some() {
             self.palette_wheel(dy);
             return true;
@@ -119,6 +119,10 @@ impl App {
         }
         if matches!(self.hover, Hit::HomeItem(_) | Hit::HomeEmpty) {
             self.home_wheel(dy);
+            return true;
+        }
+        if matches!(self.hover, Hit::Map(_)) {
+            self.map_wheel(dy, now);
             return true;
         }
         false
@@ -135,6 +139,10 @@ impl App {
         }
         if !matches!(button, MouseButton::Left | MouseButton::Middle | MouseButton::Right) {
             return palette_hit;
+        }
+        if let Hit::Map(spot) = h {
+            self.map_down(spot, y, button, clicks, now);
+            return true;
         }
         let inspector = h == Hit::Preview(PaneHit::Filter) && button != MouseButton::Middle;
         let ours = palette_hit || inspector || matches!(h, Hit::Side(_) | Hit::SidePin(_) | Hit::SideEmpty | Hit::SideHeader(_) | Hit::HomeItem(_) | Hit::HomeEmpty | Hit::Splitter | Hit::FilterField | Hit::FilterClose | Hit::QuickField | Hit::QuickClear);

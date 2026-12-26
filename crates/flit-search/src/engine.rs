@@ -24,6 +24,9 @@ pub type Cancel<'a> = &'a (dyn Fn() -> bool + Sync);
 
 pub trait Visibility: Send + Sync {
     fn can_list(&self, v: &VolumeIndex, dir: u32) -> bool;
+    fn can_open(&self, _volume: &str, _id: u64, _path: &[u8]) -> bool {
+        false
+    }
 }
 
 #[derive(Default, Clone)]
@@ -117,18 +120,18 @@ fn same_path(path: &FsPath, left: &[u8], right: &[u8]) -> bool {
     }
 }
 
-fn on_volume(v: &VolumeIndex, path: &FsPath) -> bool {
+pub(crate) fn on_volume(v: &VolumeIndex, path: &FsPath) -> bool {
     let root = v.root.strip_suffix(&[v.sep]).unwrap_or(&v.root);
     path.sep() == v.sep && path.as_bytes().get(..root.len()).is_some_and(|prefix| same_path(path, root, prefix) && path.as_bytes().get(root.len()).is_none_or(|&b| b == v.sep))
 }
 
-fn at_volume_root(v: &VolumeIndex, path: &FsPath) -> bool {
+pub(crate) fn at_volume_root(v: &VolumeIndex, path: &FsPath) -> bool {
     let root = v.root.strip_suffix(&[v.sep]).unwrap_or(&v.root);
     let bytes = path.as_bytes();
     path.sep() == v.sep && same_path(path, root, bytes.strip_suffix(&[v.sep]).unwrap_or(bytes))
 }
 
-fn path_ids(v: &VolumeIndex, path: &FsPath, cancel: Cancel<'_>) -> Option<Vec<u32>> {
+pub(crate) fn path_ids(v: &VolumeIndex, path: &FsPath, cancel: Cancel<'_>) -> Option<Vec<u32>> {
     let root = v.root.strip_suffix(&[v.sep]).unwrap_or(&v.root);
     let components: Vec<_> = path.as_bytes()[root.len()..].rsplit(|&b| b == v.sep).filter(|c| !c.is_empty()).collect();
     let matches = |mut i| {
@@ -224,7 +227,7 @@ impl PathScope {
     }
 }
 
-fn at_root(v: &VolumeIndex, i: u32) -> bool {
+pub(crate) fn at_root(v: &VolumeIndex, i: u32) -> bool {
     i == NONE || v.attrs[i as usize].bits() & ROOT != 0
 }
 

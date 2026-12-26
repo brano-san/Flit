@@ -3,6 +3,7 @@ pub mod index;
 pub mod proto;
 pub mod query;
 pub mod session;
+pub mod sizes;
 pub mod snapshot;
 
 #[cfg(test)]

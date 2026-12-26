@@ -1,7 +1,7 @@
 use flit_proto::listing::EntryBatch;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 6;
+pub const VERSION: u32 = 7;
 pub const WITHOUT_CLOSE: u32 = 5;
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +49,9 @@ pub enum Message {
     GetFacets { gen: u64, open: bool },
     Facets { gen: u64, counts: flit_core::query_attrs::Facets },
     Close,
+    GetSizes { path: flit_core::FsPath },
+    Sizes { entries: EntryBatch, parents: Vec<u32> },
+    SizesDone { found: bool },
 }
 
 #[cfg(test)]

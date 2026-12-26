@@ -63,25 +63,37 @@ impl TokenAccess {
 impl Visibility for TokenAccess {
     fn can_list(&self, v: &VolumeIndex, dir: u32) -> bool {
         let key = if dir == NONE { ROOT_KEY } else { v.ids[dir as usize] };
+        self.known_or(&v.id, key, || match dir {
+            NONE => v.root.clone(),
+            _ => {
+                let mut bytes = Vec::new();
+                v.path_into(dir, false, &mut Vec::new(), &mut bytes);
+                bytes
+            }
+        })
+    }
+
+    fn can_open(&self, volume: &str, id: u64, path: &[u8]) -> bool {
+        self.known_or(volume, id, || path.to_vec())
+    }
+}
+
+impl TokenAccess {
+    fn known_or(&self, volume: &str, key: u64, path: impl FnOnce() -> Vec<u8>) -> bool {
         {
             let cache = self.cache.read().unwrap_or_else(|e| e.into_inner());
             if cache.0.elapsed() < FORGET_AFTER {
-                if let Some(&known) = cache.1.get(v.id.as_str()).and_then(|m| m.get(&key)) {
+                if let Some(&known) = cache.1.get(volume).and_then(|m| m.get(&key)) {
                     return known;
                 }
             }
         }
-        let mut bytes = Vec::new();
-        match dir {
-            NONE => bytes.extend_from_slice(&v.root),
-            _ => v.path_into(dir, false, &mut Vec::new(), &mut bytes),
-        }
-        let allowed = FsPath::parse_bytes(&bytes).is_some_and(|p| self.check(&p.to_wide(true)));
+        let allowed = FsPath::parse_bytes(&path()).is_some_and(|p| self.check(&p.to_wide(true)));
         let mut cache = self.cache.write().unwrap_or_else(|e| e.into_inner());
         if cache.0.elapsed() >= FORGET_AFTER {
             *cache = (Instant::now(), Cache::new());
         }
-        cache.1.entry(v.id.clone()).or_default().insert(key, allowed);
+        cache.1.entry(volume.to_owned()).or_default().insert(key, allowed);
         allowed
     }
 }
