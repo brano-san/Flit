@@ -788,6 +788,30 @@ fn only_active_searches_and_local_subscriptions_need_a_timer() {
 }
 
 #[test]
+fn a_closed_search_learns_that_the_index_finished_reading_a_drive() {
+    let (me, rx) = unbounded();
+    let (out, events) = unbounded();
+    let mut w = Worker::<crate::P>::new(rx, me, out, Arc::new(|| {}), || 0, tag_cell(&[]));
+    let latest = window_search(1);
+    let index = SharedIndex::new();
+    let drive = |state| VolumeInfo { id: "C:".into(), label: String::new(), file_system: "NTFS".into(), files: 3, state };
+    index.set_volume(drive(VolumeState::Scanning { progress: 0.5 }));
+    w.local = Some(index.clone());
+    w.remote_failed = Some("no service".into());
+    w.links.insert(7, Link::Local { session: Session::new(index.clone(), || 0), latest: latest.clone() });
+    w.latests.insert(7, latest.clone());
+    w.request(7, latest, SearchRequest::Close);
+    w.tick();
+    assert_eq!(w.tick_interval(), Some(TICK), "a drive is still being read");
+    events.try_iter().for_each(drop);
+    index.set_volume(drive(VolumeState::Ready));
+    w.tick();
+    let told: Vec<_> = events.try_iter().collect();
+    assert!(matches!(&told[..], [(7, SearchEvent::Status { volumes, .. })] if volumes.len() == 1 && volumes[0].state == flit_core::ui::IndexState::Ready), "{told:?}");
+    assert!(w.tick_interval().is_some_and(|wait| wait > INDEX_IDLE / 2), "nothing is left to follow");
+}
+
+#[test]
 fn portable_ratings_and_comments_are_read_by_a_walk_of_the_folder() {
     let dir = crate::find::tests::Scratch::new("portable-terms", &["one.txt"]);
     let folder = flit_core::Location::from_local(dir.path());

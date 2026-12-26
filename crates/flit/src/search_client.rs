@@ -362,7 +362,7 @@ impl<P: SearchPlatform + FilePlatform + ProfilePlatform + 'static> Worker<P> {
     fn tick_interval(&self) -> Option<Duration> {
         if self.hits.values().any(Hits::running) {
             Some(LIVE_TICK)
-        } else if self.links.iter().any(|(window, link)| matches!(link, Link::Local { .. }) && self.last_query.contains_key(window)) || (self.tags_enabled && self.hits.values().any(|hit| matches!(hit.kind, Kind::Tags { .. }))) {
+        } else if self.follows_local_index() || (self.tags_enabled && self.hits.values().any(|hit| matches!(hit.kind, Kind::Tags { .. }))) {
             Some(TICK)
         } else {
             self.idle_since.map(|since| self.idle.saturating_sub(since.elapsed()))
@@ -440,6 +440,12 @@ impl<P: SearchPlatform + FilePlatform + ProfilePlatform + 'static> Worker<P> {
         if !self.links.values().any(|link| matches!(link, Link::Local { .. })) {
             self.local = None;
         }
+    }
+
+    fn follows_local_index(&self) -> bool {
+        let mut windows = self.links.iter().filter(|(_, link)| matches!(link, Link::Local { .. })).map(|(window, _)| window).peekable();
+        let scanning = || self.local.as_ref().is_some_and(|index| index.status().1.iter().any(|v| matches!(v.state, VolumeState::Scanning { .. })));
+        windows.peek().is_some() && (windows.any(|window| self.last_query.contains_key(window)) || scanning())
     }
 
     fn retire_idle_index(&mut self) {
