@@ -42,7 +42,19 @@ pub(super) struct Kept {
     pub properties: bool,
 }
 
-pub(super) type UndoBar = (usize, Instant);
+#[derive(Clone, Copy, Debug)]
+pub(super) struct UndoBar {
+    pub count: usize,
+    pub since: Instant,
+    pub entry: u64,
+}
+
+#[derive(Default)]
+pub(super) struct Recount {
+    pub started: Option<Instant>,
+    pub took: Duration,
+    pub due: Option<Instant>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum LiveOff {
@@ -54,6 +66,7 @@ pub(super) struct Status {
     pub text: String,
     pub error: bool,
     pub issued: Instant,
+    pub waiting: bool,
 }
 
 pub struct Tab {
@@ -103,6 +116,7 @@ pub struct Tab {
     pub(super) filter: Option<Field>,
     pub(super) panes: Vec<Pane>,
     pub(super) git: Option<std::sync::Arc<crate::git::GitInfo>>,
+    pub(super) git_stale: bool,
     pub(super) zoom: u8,
     pub(super) subfolders: bool,
     pub(super) deep_search: Option<Location>,
@@ -111,6 +125,7 @@ pub struct Tab {
     pub(super) hidden_types: FxHashSet<u64>,
     pub(super) retain_filter: bool,
     pub(super) sizing: (u64, FxHashSet<u32>),
+    pub(super) recount: Recount,
     pub(super) last_used: u64,
 }
 
@@ -129,7 +144,11 @@ impl Tab {
 
     fn set_status(&mut self, message: &str, error: bool) {
         let text = crate::redact::passwords(&crate::i18n::localize(message)).into_owned();
-        self.status = Some(Status { text, error, issued: Instant::now() });
+        self.status = Some(Status { text, error, issued: Instant::now(), waiting: false });
+    }
+
+    pub(super) fn waiting_notice(&mut self) {
+        self.status = Some(Status { text: crate::i18n::S::UiJobWaitingDrive.t().to_owned(), error: false, issued: Instant::now(), waiting: true });
     }
 
     pub(super) fn new(id: TabId, at: Location, view_spec: ViewSpec) -> Self {
@@ -157,6 +176,7 @@ impl Tab {
             fit_column: None,
             loading: None,
             sizing: (0, FxHashSet::default()),
+            recount: Recount::default(),
             sizes_cancel: GenToken::default(),
             view: None,
             network_listing: false,
@@ -181,6 +201,7 @@ impl Tab {
             filter: None,
             panes: Vec::new(),
             git: None,
+            git_stale: false,
             zoom: 0,
             subfolders: false,
             deep_search: None,
@@ -196,12 +217,25 @@ impl Tab {
         self.history.current()
     }
 
+    pub(super) fn lists_subfolders(&self) -> bool {
+        let path = self.location().path();
+        self.location().provider() == ProviderId::Local && path.is_file_system() || crate::archive::split(path).is_some()
+    }
+
+    pub(super) fn deep(&self) -> bool {
+        self.lists_subfolders() && (self.subfolders || self.deep_search.is_some())
+    }
+
+    pub(super) fn flat_spec(&self) -> ViewSpec {
+        ViewSpec { deep: false, tree: false, ..self.view_spec }
+    }
+
     pub fn title(&self) -> String {
         let mut s = match self.crumbs.last() {
             Some((label, _)) => label.clone(),
             None => crate::redact::passwords(&name::display(self.location().file_name())).into_owned(),
         };
-        if self.subfolders {
+        if self.deep() {
             s.push_str(SUBFOLDERS_MARK);
         }
         s
@@ -438,11 +472,13 @@ impl Tab {
         }
         let Some(v) = self.view.as_mut() else { return false };
         let changed: Vec<Vec<u8>> = if self.props.is_idle() { Vec::new() } else { self.pending_diffs.iter().map(|c| c.name.clone()).collect() };
+        let counted: Vec<u32> = if self.sizing.1.is_empty() { Vec::new() } else { self.pending_diffs.iter().filter_map(|c| v.find(&c.name)).collect() };
         self.reveal_pending |= v.apply_all(self.pending_diffs.drain(..));
         for name in changed {
             let at = v.find(&name);
             self.props.forget(&name, at);
         }
+        self.count_again(&counted);
         self.check_trail();
         true
     }
@@ -601,20 +637,33 @@ impl Tab {
         self.sizing.0 == self.gen && self.sizing.1.contains(&i)
     }
 
+    pub(super) fn count_again(&mut self, changed: &[u32]) {
+        for &i in changed.iter().filter(|&&i| self.sizing.0 == self.gen && self.sizing.1.contains(&i)) {
+            if let Some(v) = self.view.as_mut().filter(|v| v.listing().entries[i as usize].attrs & attr::DELETED == 0) {
+                v.recount_later(i);
+            }
+        }
+    }
+
     pub(super) fn stop_sizes(&mut self) {
         self.sizes_cancel.set(u64::MAX);
         self.sizes_cancel = GenToken::default();
-        self.sizing.1.clear();
+        let counted = std::mem::take(&mut self.sizing.1);
+        if let Some(v) = self.view.as_mut().filter(|v| v.snap().gen == self.sizing.0) {
+            v.recount_cancelled(counted);
+        }
+        self.recount = Recount::default();
     }
 
-    pub(super) fn size_items(&self) -> Vec<(u32, Vec<u8>)> {
+    pub(super) fn size_items(&self, stale: bool) -> Vec<(u32, Vec<u8>)> {
         let Some(v) = &self.view else { return Vec::new() };
         let l = v.listing();
         v.rows()
             .iter()
             .filter(|&&i| {
                 let e = &l.entries[i as usize];
-                e.is_dir() && e.attrs & (attr::LINK | attr::VOLUME | attr::SIZE_KNOWN) == 0 && !self.sizing(i)
+                let wanted = e.attrs & attr::SIZE_KNOWN == 0 || stale && v.stale_sizes().contains(&i);
+                e.is_dir() && e.attrs & (attr::LINK | attr::VOLUME) == 0 && wanted && !self.sizing(i)
             })
             .map(|&i| {
                 let mut rel = Vec::new();

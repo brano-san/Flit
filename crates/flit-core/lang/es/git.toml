@@ -106,6 +106,7 @@ integration_help = "Mostrar indicadores de estado de Git e información del repo
 destination = "Carpeta de destino"
 cleanup_failed = "No se pudo eliminar el repositorio en {path} tras cancelar la clonación: {error}"
 in_progress = "Otra clonación ya está utilizando {path}."
+enter_url = "Introduzca la URL de un repositorio"
 
 [stash]
 restore = "Restaurar los cambios guardados"

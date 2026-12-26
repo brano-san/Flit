@@ -14,6 +14,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 const TERMINALS: [&str; 19] =
@@ -942,13 +943,16 @@ impl FileOps for LinuxShell {
         out
     }
 
-    fn clipboard_files(&mut self) -> Result<(Vec<FsPath>, bool), PlatformError> {
+    fn clipboard_files(&mut self) -> Result<(Vec<FsPath>, Option<u64>), PlatformError> {
         let own = OWN_FILES.lock().unwrap_or_else(|e| e.into_inner()).clone();
         clipboard_files_from(own, crate::window::clipboard_types())
     }
 
-    fn clear_clipboard(&mut self) {
-        OWN_FILES.lock().unwrap_or_else(|e| e.into_inner()).take();
+    fn clear_clipboard(&mut self, cut: u64) {
+        let mut own = OWN_FILES.lock().unwrap_or_else(|e| e.into_inner());
+        if own.take_if(|own| own.copy == cut).is_some() {
+            crate::window::release_files();
+        }
     }
 
     fn clipboard_data(&mut self, dest: &FsPath) -> Option<FileOp> {
@@ -1081,7 +1085,19 @@ fn place_icon_name(path: &FsPath) -> &'static str {
     }
 }
 
-static OWN_FILES: std::sync::Mutex<Option<(String, bool)>> = std::sync::Mutex::new(None);
+#[derive(Clone)]
+struct OwnFiles {
+    list: String,
+    cut: bool,
+    copy: u64,
+}
+
+static OWN_FILES: std::sync::Mutex<Option<OwnFiles>> = std::sync::Mutex::new(None);
+static COPIES: AtomicU64 = AtomicU64::new(1);
+
+pub(crate) fn holds_files() -> bool {
+    OWN_FILES.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+}
 
 pub fn uri_list(paths: &[FsPath]) -> String {
     paths.iter().map(|p| crate::uri::file_uri(p.as_bytes()) + "\r\n").collect()
@@ -1100,23 +1116,23 @@ pub fn parse_file_list(bytes: &[u8]) -> (Vec<FsPath>, bool) {
 
 pub fn remember_files(paths: &[FsPath], cut: bool) -> String {
     let list = uri_list(paths);
-    *OWN_FILES.lock().unwrap_or_else(|e| e.into_inner()) = Some((list.clone(), cut));
+    *OWN_FILES.lock().unwrap_or_else(|e| e.into_inner()) = Some(OwnFiles { list: list.clone(), cut, copy: COPIES.fetch_add(1, Ordering::Relaxed) });
     list
 }
 
-fn clipboard_files_from(own: Option<(String, bool)>, native: Option<crate::clipboard::Payload>) -> Result<(Vec<FsPath>, bool), PlatformError> {
+fn clipboard_files_from(own: Option<OwnFiles>, native: Option<crate::clipboard::Payload>) -> Result<(Vec<FsPath>, Option<u64>), PlatformError> {
     let found = native.as_deref().and_then(crate::clipboard::files).or_else(helper_files);
     let (paths, cut) = match found {
         Some((paths, cut)) => {
-            let ours = own.as_ref().filter(|(list, _)| parse_file_list(list.as_bytes()).0 == paths);
-            (paths, cut || ours.is_some_and(|o| o.1))
+            let ours = own.as_ref().filter(|own| parse_file_list(own.list.as_bytes()).0 == paths);
+            (paths, cut || ours.is_some_and(|own| own.cut))
         }
-        None => own.map(|(list, cut)| (parse_file_list(list.as_bytes()).0, cut)).unwrap_or_default(),
+        None => own.as_ref().map(|own| (parse_file_list(own.list.as_bytes()).0, own.cut)).unwrap_or_default(),
     };
     if paths.is_empty() {
         return Err(empty_clipboard(native.is_some(), wayland()));
     }
-    Ok((paths, cut))
+    Ok((paths, cut.then(|| own.map_or(0, |own| own.copy))))
 }
 
 fn empty_clipboard(native: bool, wayland: bool) -> PlatformError {

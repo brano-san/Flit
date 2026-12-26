@@ -423,13 +423,8 @@ pub fn desktop_id(desktop: &Path, data: &[PathBuf]) -> String {
 
 pub fn use_app(config: &Path, mime: &str, id: &str) -> io::Result<()> {
     let list = config.join("mimeapps.list");
-    let current = match std::fs::read_to_string(&list) {
-        Ok(t) => t,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(e),
-    };
-    std::fs::create_dir_all(config)?;
-    std::fs::write(&list, flit_core::mimeapps::use_app(&current, mime, id))
+    let current = crate::text_file::read(&list)?;
+    crate::text_file::update(&list, current.as_deref(), &flit_core::mimeapps::use_app(current.as_deref().unwrap_or_default(), mime, id))
 }
 
 fn config_home() -> io::Result<PathBuf> {

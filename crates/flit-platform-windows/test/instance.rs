@@ -42,11 +42,95 @@ fn forwards_open_to_the_listener() {
     let rx = start_server(&pipe);
     let open = parse_args(&[b"--new-window".to_vec(), b"C:\\Windows".to_vec()], None);
     let deadline = Instant::now() + Duration::from_secs(3);
-    while forward(&pipe, &open).is_err() {
+    while !matches!(ask(&pipe, &Request::Open(open.clone())), Answer::Reply(Reply::Accepted)) {
         assert!(Instant::now() < deadline, "listener never came up");
         std::thread::sleep(Duration::from_millis(20));
     }
     assert_eq!(rx.recv_timeout(Duration::from_secs(1)).unwrap(), open);
+}
+
+#[test]
+fn a_start_during_the_exit_of_the_primary_becomes_the_primary() {
+    let (pipe, mutex) = (test_pipe("exiting"), format!(r"Local\flit-test-exiting-{}", std::process::id()).encode_utf16().chain(Some(0)).collect::<Vec<u16>>());
+    let exiting = claim(&mutex).unwrap().unwrap().0 as usize;
+    let (server, sink): (_, OpenSink) = (pipe.clone(), Arc::new(Mutex::new(None)));
+    std::thread::spawn(move || listen_loop(server, sink, Arc::new(|| {})));
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        unsafe { CloseHandle(HANDLE(exiting as _)) }.unwrap();
+    });
+    let open = Request::Open(Open::default());
+    assert!(matches!(PipeInstance::acquire_named(&mutex, pipe, &open), Instance::Primary(_)));
+}
+
+fn raw_frame(r: &mut impl Read) -> io::Result<Vec<u8>> {
+    let mut len = [0; 4];
+    r.read_exact(&mut len)?;
+    let mut payload = vec![0; u32::from_le_bytes(len) as usize];
+    r.read_exact(&mut payload)?;
+    Ok(payload)
+}
+
+const OPEN: u8 = 0;
+const ACCEPTED: [u8; 1] = [0];
+const EXITING: [u8; 1] = [1];
+
+fn start_old_server(pipe: &[u16], clients: usize) -> std::thread::JoinHandle<Vec<Vec<u8>>> {
+    let pipe = pipe.to_vec();
+    std::thread::spawn(move || {
+        (0..clients)
+            .map(|_| {
+                let h = unsafe { CreateNamedPipeW(PCWSTR(pipe.as_ptr()), PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT, PIPE_UNLIMITED_INSTANCES, 64 * 1024, 64 * 1024, 0, None) };
+                assert!(!h.is_invalid());
+                let _ = unsafe { ConnectNamedPipe(h, None) };
+                let f = unsafe { File::from_raw_handle(h.0) };
+                let ours = Hello::new(Protocol::Instance, 3);
+                read_hello(&mut Deadline::new(&f), &ours).unwrap();
+                flit_proto::transport::write_frame(&mut &f, &ours).unwrap();
+                let request = raw_frame(&mut Deadline::new(&f)).unwrap();
+                if request[0] == OPEN {
+                    (&f).write_all(&[1, 0, 0, 0, ACCEPTED[0]]).unwrap();
+                    let _ = (&f).read(&mut [0; 1]);
+                }
+                request
+            })
+            .collect()
+    })
+}
+
+#[test]
+fn a_new_start_works_with_a_running_older_flit() {
+    let (pipe, mutex) = (test_pipe("older-server"), format!(r"Local\flit-test-older-server-{}", std::process::id()).encode_utf16().chain(Some(0)).collect::<Vec<u16>>());
+    let running = claim(&mutex).unwrap().unwrap();
+    let server = start_old_server(&pipe, 2);
+    let open = Request::Open(Open { paths: vec![br"C:\Windows".to_vec()], ..Default::default() });
+    let started = Instant::now();
+    assert!(matches!(PipeInstance::acquire_named(&mutex, pipe.clone(), &open), Instance::Forwarded));
+    assert!(matches!(PipeInstance::acquire_named(&mutex, pipe, &Request::Probe), Instance::Forwarded), "a start in the background leaves the older Flit alone");
+    assert!(started.elapsed() < READ_TIMEOUT, "{:?}", started.elapsed());
+    let requests = server.join().unwrap();
+    assert!(requests[0].windows(10).any(|w| w == br"C:\Windows"));
+    unsafe { CloseHandle(running) }.unwrap();
+}
+
+#[test]
+fn an_older_start_works_with_a_running_new_flit() {
+    let ask = |pipe: &[u16]| {
+        let f = connect(pipe).unwrap();
+        let mut request = Vec::new();
+        instance::write_request(&mut request, &Request::Open(Open::default())).unwrap();
+        (&f).write_all(&request).unwrap();
+        read_hello(&mut Deadline::new(&f), &Hello::new(Protocol::Instance, 3)).unwrap();
+        raw_frame(&mut Deadline::new(&f)).unwrap()
+    };
+    let running = test_pipe("older-client");
+    let rx = start_server(&running);
+    assert_eq!(ask(&running), ACCEPTED);
+    assert_eq!(rx.recv_timeout(Duration::from_secs(1)).unwrap(), Open::default());
+    let (exiting, sink): (_, OpenSink) = (test_pipe("older-client-exit"), Arc::new(Mutex::new(None)));
+    let server = exiting.clone();
+    std::thread::spawn(move || listen_loop(server, sink, Arc::new(|| {})));
+    assert_eq!(ask(&exiting), EXITING, "an unknown answer at once makes the older start open its own window");
 }
 
 #[test]

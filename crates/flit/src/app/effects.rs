@@ -4,9 +4,33 @@ use flit_core::ui::{NavState, WindowCmd};
 
 fn picker_allows(effect: &Effect) -> bool {
     match effect {
-        Effect::NewWindow(_) | Effect::NewNetworkWindow(_) | Effect::Settings(_) | Effect::Update(_) | Effect::ShellMenu(_) | Effect::RestoreSession | Effect::StartDrag(_) => false,
+        Effect::NewWindow(_) | Effect::NewNetworkWindow(_) | Effect::Settings(_) | Effect::Update(_) | Effect::ShellMenu(_) | Effect::RestoreSession | Effect::DeclineSession | Effect::StartDrag(_) => false,
         Effect::Provider { req, .. } => matches!(req, ProviderRequest::List { .. } | ProviderRequest::Watch { .. } | ProviderRequest::DirSizes { .. }),
         _ => true,
+    }
+}
+
+fn share_profile_edit<'a>(effect: Effect, saved: &mut Saved, apps: impl Iterator<Item = &'a mut App>) {
+    match effect {
+        Effect::SavedServer(change) => {
+            change.apply(&mut saved.side.saved_servers);
+            for app in apps {
+                app.apply_server_change(&change);
+            }
+        }
+        Effect::SidebarContents(prefs) => {
+            saved.side.copy_contents(&prefs);
+            for app in apps {
+                app.set_sidebar_contents(&prefs);
+            }
+        }
+        Effect::SearchHistory(history) => {
+            for app in apps {
+                app.set_search_history(history.clone());
+            }
+            saved.tools.searches = history;
+        }
+        _ => {}
     }
 }
 
@@ -144,8 +168,17 @@ impl<P: Platform> Handler<P> {
             Effect::TabOver(at) => self.tab_over(window, at),
             Effect::RestoreSession => {
                 if let Some(s) = self.crashed.take() {
+                    self.start_writer();
                     self.queued_windows.extend(s.windows());
                     self.open_next(window);
+                }
+            }
+            Effect::DeclineSession => {
+                if self.crashed.take().is_some() {
+                    self.start_writer();
+                    if let Some(w) = &self.writer {
+                        w.send(self.session());
+                    }
                 }
             }
             Effect::Cursor(c) => window.set_cursor(c),
@@ -228,11 +261,9 @@ impl<P: Platform> Handler<P> {
                     tracing::warn!("cannot check network discovery: {error}");
                 }
             }
-            Effect::SavedServer(change) => {
-                change.apply(&mut self.saved.side.saved_servers);
-                for app in self.windows.iter_mut().filter(|(w, _)| **w != id).map(|(_, st)| &mut st.app).chain(self.pending.iter_mut()) {
-                    app.apply_server_change(&change);
-                }
+            effect @ (Effect::SavedServer(_) | Effect::SidebarContents(_) | Effect::SearchHistory(_)) => {
+                let others = self.windows.iter_mut().filter(|(w, _)| **w != id).map(|(_, st)| &mut st.app).chain(self.pending.iter_mut());
+                share_profile_edit(effect, &mut self.saved, others);
                 self.save_state();
                 (self.wake)();
             }
@@ -255,6 +286,9 @@ impl<P: Platform> Handler<P> {
 
     fn window_cmd(&mut self, window: &Win<P>, cmd: WindowCmd) {
         let id = window.id();
+        if matches!(cmd, WindowCmd::Quit | WindowCmd::Close) {
+            self.with_window(id, |st| st.placement = Some(window.placement()));
+        }
         match cmd {
             WindowCmd::Minimize => window.minimize(),
             WindowCmd::ToggleMaximize => window.toggle_maximize(),
@@ -287,6 +321,7 @@ impl<P: Platform> Handler<P> {
                     if let Some(w) = &self.writer {
                         w.send(self.session());
                     }
+                    (self.wake)();
                 }
             }
         }

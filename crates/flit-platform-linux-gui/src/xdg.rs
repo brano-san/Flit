@@ -1,3 +1,4 @@
+use crate::text_file;
 use flit_core::i18n::S;
 use flit_core::provider::Template;
 use flit_core::ui::{NewTemplate, TemplateNames};
@@ -56,23 +57,32 @@ pub fn default_manager(on: bool) -> std::io::Result<()> {
     let missing = || std::io::Error::new(std::io::ErrorKind::NotFound, "no HOME or XDG_CONFIG_HOME");
     let list = config_home().ok_or_else(missing)?.join("mimeapps.list");
     let saved = config_dir().ok_or_else(missing)?.join("default-manager.backup");
-    let current = std::fs::read_to_string(&list).ok();
+    let current = text_file::read(&list)?;
     if on {
         if !saved.exists() {
-            std::fs::create_dir_all(saved.parent().unwrap_or(Path::new("/")))?;
-            std::fs::write(&saved, mimeapps::backup(current.as_deref()))?;
+            text_file::write(&saved, &mimeapps::backup(current.as_deref()))?;
         }
-        std::fs::create_dir_all(list.parent().unwrap_or(Path::new("/")))?;
-        return std::fs::write(&list, mimeapps::ours(current.as_deref()));
+        return text_file::update(&list, current.as_deref(), &mimeapps::ours(current.as_deref()));
     }
-    let Ok(backup) = std::fs::read_to_string(&saved) else { return Ok(()) };
+    let Some(backup) = text_file::read(&saved)? else { return Ok(()) };
     match mimeapps::restore(&backup, current.as_deref()) {
-        Some(text) => std::fs::write(&list, text)?,
+        Some(text) => text_file::update(&list, current.as_deref(), &text)?,
         None => {
             let _ = std::fs::remove_file(&list);
         }
     }
     std::fs::remove_file(&saved)
+}
+
+pub fn launch_exe() -> std::io::Result<PathBuf> {
+    let exe = std::env::current_exe()?;
+    let (image, dir) = (std::env::var_os("APPIMAGE"), std::env::var_os("APPDIR"));
+    Ok(launch_path(&exe, image.as_deref(), dir.as_deref()))
+}
+
+fn launch_path(exe: &Path, image: Option<&OsStr>, dir: Option<&OsStr>) -> PathBuf {
+    let replaced = || exe.as_os_str().as_bytes().strip_suffix(b" (deleted)").map(|path| Path::new(OsStr::from_bytes(path))).filter(|path| path.is_file());
+    flit_core::mimeapps::appimage_path(exe, image, dir).or_else(replaced).unwrap_or(exe).to_path_buf()
 }
 
 pub fn activation_text(exe: &Path) -> String {
@@ -81,18 +91,16 @@ pub fn activation_text(exe: &Path) -> String {
 
 pub fn swap_file(on: bool, target: &Path, saved: &Path, ours: &str) -> std::io::Result<()> {
     use flit_core::mimeapps;
-    let current = std::fs::read_to_string(target).ok();
+    let current = text_file::read(target)?;
     if on {
         if !saved.exists() {
-            std::fs::create_dir_all(saved.parent().unwrap_or(Path::new("/")))?;
-            std::fs::write(saved, mimeapps::backup(current.as_deref()))?;
+            text_file::write(saved, &mimeapps::backup(current.as_deref()))?;
         }
-        std::fs::create_dir_all(target.parent().unwrap_or(Path::new("/")))?;
-        return std::fs::write(target, ours);
+        return text_file::update(target, current.as_deref(), ours);
     }
-    let Ok(backup) = std::fs::read_to_string(saved) else { return Ok(()) };
+    let Some(backup) = text_file::read(saved)? else { return Ok(()) };
     match mimeapps::original(&backup) {
-        Some(Some(text)) if current.as_deref() == Some(ours) => std::fs::write(target, text)?,
+        Some(Some(text)) if current.as_deref() == Some(ours) => text_file::write(target, text)?,
         Some(None) if current.as_deref() == Some(ours) => std::fs::remove_file(target)?,
         _ => {}
     }
@@ -103,7 +111,7 @@ pub fn bus_activation(on: bool) -> std::io::Result<()> {
     let missing = || std::io::Error::new(std::io::ErrorKind::NotFound, "no HOME or XDG_DATA_HOME");
     let target = data_home().ok_or_else(missing)?.join("dbus-1/services/org.freedesktop.FileManager1.service");
     let saved = config_dir().ok_or_else(missing)?.join("file-manager1.backup");
-    swap_file(on, &target, &saved, &activation_text(&std::env::current_exe()?))
+    swap_file(on, &target, &saved, &activation_text(&launch_exe()?))
 }
 
 pub fn desktop_text(exe: &Path) -> String {
@@ -128,7 +136,7 @@ pub fn desktop_entry(on: bool) -> std::io::Result<()> {
     let missing = || std::io::Error::new(std::io::ErrorKind::NotFound, "no HOME or XDG_DATA_HOME");
     let target = data_home().ok_or_else(missing)?.join("applications").join(flit_core::mimeapps::FLIT_DESKTOP);
     let saved = config_dir().ok_or_else(missing)?.join("desktop-entry.backup");
-    swap_file(on, &target, &saved, &desktop_text(&std::env::current_exe()?))
+    swap_file(on, &target, &saved, &desktop_text(&launch_exe()?))
 }
 
 pub fn runtime_dir() -> Option<PathBuf> {

@@ -46,3 +46,4 @@ admin_tool = "{tool} ist kein Systemprogramm im Besitz von root. Flit kann es da
 admin_not_started = "Der Administrator-Agent konnte nicht starten: {why}"
 admin_unavailable = "Dieser Befehl ist in einem Administrator-Tab nicht verfügbar"
 same_item = "{path}: Quelle und Ziel sind dasselbe Element"
+several_folders = "Die Windows-Shell führt Befehle nur für Elemente aus einem Ordner aus"

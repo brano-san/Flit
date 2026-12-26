@@ -435,6 +435,8 @@ impl App {
         self.tip_hide();
         if self.tab().gen == 0 {
             self.load_tab(self.tabs.cur, None, Instant::now());
+        } else if self.tab().git_stale {
+            self.git_refresh(self.tabs.cur, false);
         }
         self.reopen_tree(self.tabs.cur);
         self.wake_panels();

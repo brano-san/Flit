@@ -462,7 +462,7 @@ fn rar_lzh_and_single_gzip_refuse_addition_without_modifying_bytes() {
 #[cfg(windows)]
 #[test]
 fn rewritten_archives_keep_the_windows_internet_zone_and_propagate_it_when_extracted() {
-    for (format, ext) in FORMATS {
+    for (format, ext) in ALL_FORMATS {
         let t = Temp::new("rewrite-zone");
         t.write("old.txt", b"old");
         t.write("new.txt", b"new");
@@ -563,6 +563,7 @@ fn the_owner_is_given_to_the_temporary_archive_before_anything_is_written() {
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::MetadataExt;
     if unsafe { libc::geteuid() } != 0 {
+        assert!(std::env::var_os("FLIT_TEST_REQUIRE").is_none(), "FLIT_TEST_REQUIRE is set, but only root can give files away");
         return;
     }
     for (format, ext) in ALL_FORMATS {

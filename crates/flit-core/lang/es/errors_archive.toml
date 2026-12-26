@@ -1,5 +1,5 @@
 password_needed = "El archivo comprimido está cifrado. Escriba su contraseña"
-wrong_password = "La contraseña no es correcta"
+wrong_password = "La contraseña no es correcta o el archivo comprimido está dañado"
 inside = "Esto no se puede hacer dentro de un archivo comprimido"
 no_add = "Solo se pueden añadir archivos a un ZIP, 7z, TAR o TAR.GZ"
 encrypted_add = "Se requiere una contraseña. Flit no admite añadir archivos a un 7z cifrado"

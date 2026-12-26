@@ -89,13 +89,10 @@ fn operations(c: &mut Criterion) {
     });
 }
 
-use flit_platform::Job;
-const QUEUE_POLL: std::time::Duration = std::time::Duration::from_millis(50);
-#[path = "../src/path_queue.rs"]
-mod path_queue;
+use flit_platform::{path_queue::PathQueue, Job};
 
 fn reservations(c: &mut Criterion) {
-    let queue = std::sync::Arc::new(path_queue::PathQueue::default());
+    let queue = std::sync::Arc::new(PathQueue::default());
     let job = Job::detached(flit_core::provider::Resolve::Replace);
     let dir = FsPath::parse("/work").ok_or("source").unwrap_or_else(measure::fail);
     let paths = |prefix| (0..1024).map(|i| dir.join(format!("{prefix}-{i}").as_bytes())).collect::<Vec<_>>();
@@ -157,7 +154,7 @@ fn undo(c: &mut Criterion) {
             (source.join(name.as_bytes()), dest.join(name.as_bytes()))
         })
         .collect();
-    let fs = replay::FileSystem { stamp: |_| Ok((Stamp { size: 1, modified: 0, device: 1, file: 1, access: None }, false)), children: |_| Ok(Vec::new()) };
+    let fs = replay::FileSystem { stamp: |_| Ok((Stamp { size: 1, modified: 0, device: 1, file: 1, access: None }, false)), children: |_| Ok(Vec::new()), mounted: |_, same_device| Ok(!same_device) };
     for count in [0, 1024] {
         let prepare = || {
             let job = Job::detached(Resolve::Replace);

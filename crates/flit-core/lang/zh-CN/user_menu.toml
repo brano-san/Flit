@@ -83,3 +83,7 @@ glyph_library = "库"
 glyph_history = "历史记录"
 glyph_pin = "固定"
 glyph_arrow = "向右箭头"
+too_long = "名称、图标、命令、说明或文件名匹配模式过长"
+delete_prompt = "删除子菜单？"
+delete_submenu = "删除子菜单“{name}”"
+delete_commands = ["同时删除其中的 {n} 个命令"]

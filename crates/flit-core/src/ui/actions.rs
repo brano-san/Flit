@@ -214,6 +214,7 @@ pub static ACTIONS: &[Action] = &[
     Action::new("options.open", G::Quick, S::ActionsOptionsOpen, S::DescribeOptionsOpen, &[ctrl(c(','))], |a, _| a.open_settings(None)),
     Action::new("folder.explorer", G::Quick, S::ActionsFolderExplorer, S::DescribeFolderExplorer, &[], |a, _| a.open_explorer()),
     Action::new("folder.file_manager", G::Flit, S::ActionsFolderFileManager, S::DescribeFolderFileManager, &[], |a, _| a.open_file_manager()),
+    Action::new("folder.raise_watch_limit", G::Flit, S::ActionsFolderRaiseWatchLimit, S::DescribeFolderRaiseWatchLimit, &[], |a, _| a.raise_watch_limit()),
     Action::new("folder.open_admin", G::Flit, S::ActionsFolderOpenAdmin, S::DescribeFolderOpenAdmin, &[], |a, now| a.open_admin(now)),
     Action::new("app.terminal", G::Quick, S::ActionsAppTerminal, S::DescribeAppTerminal, &[], |a, _| a.open_terminal(false)),
     Action::new("view.extensions", G::Quick, S::ActionsViewExtensions, S::DescribeViewExtensions, &[], |a, _| a.toggle_pref(|p| &mut p.show_extensions)),
@@ -536,6 +537,7 @@ pub static ACTIONS: &[Action] = &[
     Action::new("tags.manage", G::Flit, S::ActionsTagsManage, S::DescribeTagsManage, &[], |a, _| a.open_tag_pick(TagPick::Manage, "")),
     Action::new("tags.quick", G::Flit, S::ActionsTagsQuick, S::DescribeTagsQuick, &[ctrl_shift(c('G'))], |a, _| a.toggle_quick_tags()),
     Action::new("filter.save", G::Flit, S::ActionsFilterSave, S::DescribeFilterSave, &[], |a, _| a.save_current_filter()),
+    Action::new("filter.retain", G::Flit, S::ActionsFilterRetain, S::DescribeFilterRetain, &[], |a, _| a.toggle_retain_filter()),
     Action::new("filter.saved", G::Flit, S::ActionsFilterSaved, S::DescribeFilterSaved, &[], |a, _| a.open_saved_filters()),
     Action::new("tags.open_all", G::Flit, S::ActionsTagsOpenAll, S::DescribeTagsOpenAll, &[], |a, _| a.open_tag_pick(TagPick::OpenAll, "")),
     Action::new("tags.settings", G::Flit, S::ActionsTagsSettings, S::DescribeTagsSettings, &[], |a, _| a.open_settings(Some(Page::Tags))),
@@ -557,6 +559,10 @@ pub static ACTIONS: &[Action] = &[
     Action::new("logs.file", G::Flit, S::ActionsLogsFile, S::DescribeLogsFile, &[ctrl(c('.'))], |a, _| a.open_log_file()),
     Action::new("logs.folder", G::Flit, S::ActionsLogsFolder, S::DescribeLogsFolder, &[ctrl_shift(c('.'))], |a, now| a.open_log_folder(now)),
     Action::new("item.copy_quoted_path", G::Flit, S::ActionsItemCopyQuotedPath, S::DescribeItemCopyQuotedPath, &[ctrl_alt(c('C'))], |a, _| a.copy_paths(Quote::Always)),
+    Action::new("item.copy_names", G::Flit, S::ActionsItemCopyNames, S::DescribeItemCopyNames, &[], |a, _| a.copy_names()),
+    Action::new("item.copy_relative_paths", G::Flit, S::ActionsItemCopyRelativePaths, S::DescribeItemCopyRelativePaths, &[], |a, _| a.copy_relative_paths()),
+    Action::new("item.copy_paths_line", G::Flit, S::ActionsItemCopyPathsLine, S::DescribeItemCopyPathsLine, &[], |a, _| a.copy_paths_line()),
+    Action::new("item.copy_table", G::Flit, S::ActionsItemCopyTable, S::DescribeItemCopyTable, &[], |a, _| a.copy_table()),
     Action::new("app.terminal_admin", G::Flit, S::ActionsAppTerminalAdmin, S::DescribeAppTerminalAdmin, &[ctrl_shift(c('`'))], |a, _| a.open_terminal(true)),
     Action::new("file.paste_into", G::Flit, S::ActionsFilePasteInto, S::DescribeFilePasteInto, &[ctrl_shift(c('V'))], |a, _| a.paste_into_selection()),
     Action::new("file.share", G::Flit, S::ActionsFileShare, S::DescribeFileShare, &[], |a, _| a.share_selection()),
@@ -679,7 +685,7 @@ pub fn index(id: &str) -> Option<usize> {
     ACTIONS.iter().position(|a| a.id == id)
 }
 
-fn smart_quote(text: &str) -> String {
+pub(super) fn smart_quote(text: &str) -> String {
     match text.chars().any(|c| c.is_whitespace() || "&()[]{}^=;!'+,`~".contains(c)) {
         true => format!("\"{text}\""),
         false => text.to_owned(),
@@ -748,8 +754,10 @@ impl App {
             _ if matches!(id, "git.abort" | "git.show_conflicts") => self.git_sequence().is_some(),
             _ if id.ends_with("origin") || id.ends_with(".deleted") => bin,
             _ if id == "home.clear_recent" => true,
+            _ if id == "subfolders.toggle" => self.tab().lists_subfolders(),
             _ if id == "layout.load" => !self.settings.opts.layouts.is_empty(),
             _ if id.starts_with("tab.select_") => id == "tab.select_last" || id.trim_start_matches("tab.select_").parse::<usize>().is_ok_and(|n| n <= self.tabs.items.len()),
+            _ if id == "folder.raise_watch_limit" => self.tab().live_off == Some(super::tab::LiveOff::Limit),
             "filter" if id == "filter.save" => !no_files && self.tab().filter.as_ref().is_some_and(|f| !f.text().trim().is_empty()),
             "filter" => !no_files,
             "bin" => bin,
@@ -763,6 +771,7 @@ impl App {
             "search" if id == "search.similar" => !no_files && self.similar_item().is_some(),
             "search" if id == "search.clear_history" => !self.search_history().is_empty(),
             "file" | "archive" => !no_files,
+            "item" if super::copy_list::COPY_LISTS.iter().any(|(list, _)| *list == id) => !home && self.can_copy_list(id),
             "view" | "select" | "item" | "list" => !home,
             "app" => !(no_files || library),
             _ => !(id == "nav.up" && self.current_location().parent().is_none()),
@@ -869,6 +878,10 @@ impl App {
     }
 
     fn clear_selection(&mut self) {
+        let t = self.tab();
+        if t.deep_search.is_some() && t.view.as_ref().is_none_or(|v| v.selected_count() == 0) {
+            return self.close_filter();
+        }
         if let Some(v) = &mut self.tab_mut().view {
             v.clear_selection();
         }
@@ -912,10 +925,9 @@ impl App {
             Quote::Needed => smart_quote(&l.address_text()),
             Quote::Always => format!("\"{}\"", l.address_text()),
         };
-        let sel: Vec<u32> = t.view.as_ref().map(|v| v.selected().collect()).unwrap_or_default();
-        let line_break = if self.caps.unix_paths { "\n" } else { "\r\n" };
-        let text = if sel.is_empty() { text(t.location()) } else { sel.iter().filter_map(|&i| t.entry_location(i).map(|item| text(&item))).collect::<Vec<_>>().join(line_break) };
-        self.effects.push(Effect::SetClipboard(text));
+        let picked = self.picked_as_shown();
+        let lines = if picked.is_empty() { vec![text(t.location())] } else { picked.into_iter().filter_map(|i| t.entry_location(i)).map(|item| text(&item)).collect() };
+        self.copy_lines(lines);
     }
 
     pub(super) fn as_path_quote(&self) -> Quote {

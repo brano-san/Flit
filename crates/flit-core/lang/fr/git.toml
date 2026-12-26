@@ -106,6 +106,7 @@ integration_help = "Afficher les indicateurs d’état Git et les informations d
 destination = "Dossier de destination"
 cleanup_failed = "Impossible de supprimer le dépôt dans {path} après l’annulation du clonage : {error}"
 in_progress = "Un autre clonage utilise déjà {path}."
+enter_url = "Entrez l’URL d’un dépôt"
 
 [stash]
 restore = "Restaurer les modifications remisées"

@@ -58,12 +58,15 @@ fn a_shebang_turns_plain_text_into_highlighted_code() {
 
 #[test]
 fn decodes_boms_and_cut_utf8() {
-    assert_eq!(decode(b"\xEF\xBB\xBFhi"), "hi");
-    assert_eq!(decode(&[0xFF, 0xFE, b'h', 0, 0x3F, 0x04]), "hп");
-    assert_eq!(decode(&[0xFE, 0xFF, 0, b'h']), "h");
+    assert_eq!(decode(b"\xEF\xBB\xBFhi"), ("hi".into(), "UTF-8 BOM"));
+    assert_eq!(decode(&[0xFF, 0xFE, b'h', 0, 0x3F, 0x04]), ("hп".into(), "UTF-16 LE"));
+    assert_eq!(decode(&[0xFE, 0xFF, 0, b'h']), ("h".into(), "UTF-16 BE"));
     let s = "привет".as_bytes();
-    assert_eq!(decode(&s[..s.len() - 1]), "приве");
-    assert!(decode(b"a\xFFb").contains('\u{FFFD}'));
+    assert_eq!(decode(&s[..s.len() - 1]), ("приве".into(), "UTF-8"));
+    assert_eq!(decode("я\u{E9}\u{E9}".as_bytes()).1, "UTF-8");
+    assert_eq!(decode(b"\xD1\x8F\xD1\x8F a\xFFb"), ("яя a\u{FFFD}b".into(), ""));
+    let cut = [&vec![b'a'; TEXT_BYTES - 1][..], b"\xD0"].concat();
+    assert_eq!(decode(&cut), ("a".repeat(TEXT_BYTES - 1).into(), "UTF-8"), "the read limit can cut the first letter of a text");
 }
 
 #[test]
@@ -317,8 +320,98 @@ fn rtf_text_uses_the_declared_code_page() {
 #[test]
 fn invalid_utf8_is_not_labelled_utf8() {
     let label = |bytes: &[u8]| build(Kind::Text, bytes).encoding;
-    assert_eq!(label(b"\xcf\xf0\xe8\xe2\xe5\xf2, world"), "");
+    assert_eq!(label(b"\xcf\xf0\xe8\xe2\xe5\xf2, world"), "windows-1251");
     let text = "привет".as_bytes();
     assert_eq!(label(text), "UTF-8");
     assert_eq!(label(&text[..text.len() - 1]), "UTF-8", "a character cut by the read limit is still UTF-8");
+}
+
+fn encoded(text: &str, encoding: &'static Encoding) -> Vec<u8> {
+    let (bytes, _, lossy) = encoding.encode(text);
+    assert!(!lossy, "{text}");
+    bytes.into_owned()
+}
+
+#[test]
+fn legacy_text_is_read_in_its_own_encoding_and_named() {
+    let russian = "Привет, мир!\r\nЭто обычный текст субтитров: ничего сложного.\r\n";
+    let curly = "It\u{2019}s a \u{201C}quoted\u{201D} line \u{2014} and I don\u{2019}t mind.\r\nWe\u{2019}ll see.\r\n";
+    let cases = [
+        (russian, encoding_rs::WINDOWS_1251, "windows-1251"),
+        (russian, encoding_rs::IBM866, "IBM866"),
+        (curly, encoding_rs::WINDOWS_1252, "windows-1252"),
+        ("Il est allé à Paris, puis à la plage où il fait très beau.\n", encoding_rs::WINDOWS_1252, "windows-1252"),
+        ("これは日本語のテキストです。\nもう一行あります。\n", encoding_rs::SHIFT_JIS, "Shift_JIS"),
+    ];
+    for (text, encoding, name) in cases {
+        let bytes = encoded(text, encoding);
+        for ext in [&b"txt"[..], b"srt", b"nfo"] {
+            let doc = build_file(Kind::Text, ext, &bytes);
+            assert_eq!(texts(&doc).join("\n").trim_end(), text.replace('\r', "").trim_end(), "{name}");
+            assert_eq!(doc.encoding, name);
+        }
+    }
+    let long = encoded(&format!("a{}", "これは日本語のテキストです。".repeat(TEXT_BYTES / 28 + 1)), encoding_rs::SHIFT_JIS);
+    let (cut, rest) = long.split_at(TEXT_BYTES);
+    assert!(encoding_rs::SHIFT_JIS.decode_without_bom_handling(cut).1 && !rest.is_empty(), "the limit falls inside a character");
+    assert_eq!(build(Kind::Text, cut).encoding, "Shift_JIS", "a character cut by the read limit does not change the guess");
+    let csv = build_file(Kind::Text, b"csv", &encoded("имя;город\nАнна;Москва\n", encoding_rs::WINDOWS_1251));
+    assert_eq!((csv.text.as_str(), csv.tables.len(), csv.encoding), ("имя\tгород\nАнна\tМосква", 1, "windows-1251"));
+}
+
+#[test]
+fn the_last_word_of_a_legacy_file_counts_without_a_newline() {
+    for (text, encoding, name) in [
+        ("Привет", encoding_rs::WINDOWS_1251, "windows-1251"),
+        ("Меню", encoding_rs::WINDOWS_1251, "windows-1251"),
+        ("Всё", encoding_rs::WINDOWS_1251, "windows-1251"),
+        ("ВСЁ", encoding_rs::WINDOWS_1251, "windows-1251"),
+        ("Привет", encoding_rs::IBM866, "IBM866"),
+        ("Meet me at the caf\u{E9}", encoding_rs::WINDOWS_1252, "windows-1252"),
+    ] {
+        let doc = build(Kind::Text, &encoded(text, encoding));
+        assert_eq!((doc.encoding, doc.text.as_str()), (name, text));
+    }
+}
+
+#[test]
+fn a_damaged_byte_does_not_turn_utf8_into_a_legacy_encoding() {
+    let mut log = "Привет, это журнал в UTF-8\nвторая строка\n".as_bytes().to_vec();
+    log.push(0xFF);
+    log.extend("ещё строка\n".as_bytes());
+    let doc = build(Kind::Text, &log);
+    assert_eq!(doc.encoding, "");
+    assert_eq!(doc.text.matches('\u{FFFD}').count(), 1);
+    assert!(doc.text.starts_with("Привет, это журнал") && doc.text.ends_with("\u{FFFD}ещё строка"), "{}", doc.text);
+}
+
+#[test]
+fn a_long_csv_stays_a_table_that_ends_at_a_whole_row() {
+    let row = |i: usize| (0..10).map(|c| format!("cell{i:03}{c}")).collect::<Vec<_>>();
+    let csv: String = (0..150).map(|i| row(i).join(",") + "\r\n").collect();
+    for cut in 0..90 {
+        let source = csv.replacen("cell0000", &format!("cell0000{}", "x".repeat(cut)), 1);
+        let doc = build_file(Kind::Text, b"csv", source.as_bytes());
+        assert_eq!(doc.tables.len(), 1, "{cut}");
+        assert!(doc.truncated && !doc.text.contains('\r'));
+        let rows = &doc.tables[0].rows;
+        assert!(rows.len() > 100 && rows.iter().all(|r| r.len() == 10));
+        assert_eq!(doc.text.lines().last().unwrap(), row(rows.len() - 1).join("\t"));
+    }
+    let single = build_file(Kind::Text, b"csv", "a,".repeat(TEXT_CHARS).as_bytes());
+    assert!(single.tables.is_empty() && single.truncated);
+}
+
+#[test]
+fn mostly_ascii_legacy_files_are_guessed_from_their_few_letters() {
+    for (text, encoding, name) in [
+        ("PERFORMER \"Кино\"\nTITLE \"Группа крови\"\nFILE \"album.flac\" WAVE\n", encoding_rs::WINDOWS_1251, "windows-1251"),
+        ("; настройки\n[main]\nlanguage=ru\npath=C:\\Games\n", encoding_rs::WINDOWS_1251, "windows-1251"),
+        ("Grüße aus München, schöne Straße.\n", encoding_rs::WINDOWS_1252, "windows-1252"),
+        ("The caf\u{E9} is open.\n", encoding_rs::WINDOWS_1252, "windows-1252"),
+        ("Zażółć gęślą jaźń, proszę.\n", encoding_rs::WINDOWS_1250, "windows-1250"),
+    ] {
+        let doc = build(Kind::Text, &encoded(text, encoding));
+        assert_eq!((doc.encoding, texts(&doc).join("\n")), (name, text.to_owned()));
+    }
 }

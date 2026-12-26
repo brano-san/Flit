@@ -99,18 +99,170 @@ impl FileOps for TransferFixture {
         crate::fileops::checked_op(op, job, self)
     }
 
-    fn clipboard_files(&mut self) -> Result<(Vec<FsPath>, bool), PlatformError> {
+    fn clipboard_files(&mut self) -> Result<(Vec<FsPath>, Option<u64>), PlatformError> {
         unreachable!()
     }
 
-    fn clear_clipboard(&mut self) {}
+    fn clear_clipboard(&mut self, _cut: u64) {}
 
     fn undo_fs(&self) -> Option<replay::FileSystem> {
-        Some(replay::FileSystem { stamp: undo_stamp, children: undo_children })
+        Some(undo_fs())
     }
 
     fn can_restore(&self, backup: &FsPath, original: &FsPath) -> bool {
         crate::recycle::is_original(backup, original)
+    }
+}
+
+#[test]
+fn a_case_change_of_a_non_ascii_name_is_undone_and_redone() {
+    for by_rename in [true, false] {
+        let mut t = TransferFixture::new();
+        let from = t.write(r"source\фото.jpg", b"photo");
+        let to = t.path(r"source\Фото.jpg");
+        let op = if by_rename { FileOp::Rename { item: from.clone(), name: to.file_name().to_vec() } } else { FileOp::MoveTo(vec![(from.clone(), to.clone())]) };
+        let names = |t: &TransferFixture| std::fs::read_dir(t.dir.join("source")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect::<Vec<_>>();
+        let report = t.apply(op);
+        assert_eq!(names(&t), ["Фото.jpg"]);
+        let (undone, redo) = t.execute(report.undo.checked.unwrap());
+        assert!(undone.error.is_none(), "{:?}", undone.error);
+        assert_eq!(names(&t), ["фото.jpg"]);
+        let (redone, _) = t.execute(redo.unwrap());
+        assert!(redone.error.is_none(), "{:?}", redone.error);
+        assert_eq!(names(&t), ["Фото.jpg"]);
+    }
+}
+
+fn replaced_by_a_link(t: &mut TransferFixture, kind: LinkKind) -> (FsPath, flit_core::provider::OpReport) {
+    crate::com_sta();
+    let from = t.write(r"source\a.bin", b"new");
+    let to = t.path("destination").join(&link_name(&from, kind));
+    std::fs::write(crate::fileops::std_path(&to), b"old").unwrap();
+    let op = match kind {
+        LinkKind::Shortcut => FileOp::Link { items: vec![from], dest: t.path("destination") },
+        _ => FileOp::LinkAs { items: vec![from], dest: t.path("destination"), kind },
+    };
+    let report = t.apply(op);
+    assert_eq!(report.items.len(), 1);
+    assert_ne!(std::fs::read(crate::fileops::std_path(&to)).unwrap(), b"old");
+    (to, report)
+}
+
+#[test]
+fn a_file_replaced_by_a_link_goes_to_the_bin_and_undo_brings_it_back() {
+    for kind in [LinkKind::Hard, LinkKind::Shortcut] {
+        let mut t = TransferFixture::new();
+        let (to, report) = replaced_by_a_link(&mut t, kind);
+        assert!(matches!(&report.undo.replaced[..], [(target, Some(_))] if *target == to), "{:?}", report.undo.replaced);
+        let (undone, _) = t.execute(flit_core::undo::inverse(&report).unwrap());
+        assert!(undone.error.is_none(), "{:?}", undone.error);
+        assert_eq!(std::fs::read(crate::fileops::std_path(&to)).unwrap(), b"old");
+        assert_eq!(t.read(r"source\a.bin"), b"new");
+    }
+}
+
+#[test]
+fn undo_refuses_when_a_link_replaced_a_file_that_could_not_go_to_the_bin() {
+    let mut t = TransferFixture::new();
+    t.shell_only = true;
+    let (to, report) = replaced_by_a_link(&mut t, LinkKind::Hard);
+    assert_eq!(report.undo.replaced, vec![(to, None)]);
+    assert_eq!(flit_core::undo::inverse(&report), Some(Step::Refuse(S::ErrorsOpsUndoBackup.en())));
+}
+
+#[test]
+fn a_link_that_cannot_take_the_name_gives_the_old_file_back() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let t = TransferFixture::new();
+    let from = t.write(r"source\a.bin", b"new");
+    t.write(r"destination\Link to a.bin", b"old");
+    let held = std::cell::RefCell::new(None);
+    let hold_link = |kind: LinkKind, item: &FsPath, link: &FsPath| {
+        crate::links::create(kind, item, link)?;
+        *held.borrow_mut() = Some(std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ.0).open(crate::fileops::std_path(link)).unwrap());
+        Ok(())
+    };
+    let job = Job::detached(Resolve::Replace);
+    let mut engine = Engine { recycle: &t, make_link: &hold_link, ..Engine::new(&job) };
+    engine.links(&[from], &t.path("destination"), LinkKind::Hard);
+    assert!(engine.done.is_empty() && engine.error().is_some());
+    held.borrow_mut().take();
+    assert_eq!(t.read(r"destination\Link to a.bin"), b"old");
+    assert!(job.take_replaced().is_empty());
+}
+
+#[test]
+fn a_replaced_file_that_cannot_come_back_stops_the_links_and_is_named_in_the_error() {
+    for elevated in [false, true] {
+        let t = TransferFixture::new();
+        let items = [t.write(r"source\a.bin", b"new"), t.write(r"source\b.bin", b"new")];
+        t.write(r"destination\Link to a.bin", b"old");
+        let taken = t.dir.join(r"destination\Link to a.bin");
+        let recycle = NameTaken { bin: &t, taken };
+        let place = |_: LinkKind, _: &FsPath, link: &FsPath| {
+            if elevated {
+                return Err(ERROR_PRIVILEGE_NOT_HELD.to_hresult().into());
+            }
+            std::fs::write(crate::fileops::std_path(link), b"link").unwrap();
+            Ok(())
+        };
+        let elevate = |pairs: &[(FsPath, FsPath)]| {
+            pairs.iter().for_each(|(_, link)| std::fs::write(crate::fileops::std_path(link), b"link").unwrap());
+            Ok(())
+        };
+        let ctl = flit_core::provider::OpCtl::new(Some(Resolve::Replace));
+        let answer = ctl.clone();
+        let job = Job::asking(
+            ctl,
+            Box::new(|_| {}),
+            Box::new(|_| {}),
+            Box::new(move |failure: Failure| {
+                assert_eq!(failure.error.kind, PlatformErrorKind::SymlinkPrivilege, "no retry is offered once the old file is stuck in the bin");
+                answer.answer_failure(Recover::Retry, false);
+            }),
+        );
+        let mut engine = Engine { recycle: &recycle, make_link: &place, elevate_links: &elevate, ..Engine::new(&job) };
+        engine.links(&items, &t.path("destination"), LinkKind::Symbolic);
+        assert!(engine.done.is_empty());
+        let records = job.take_replaced();
+        let [(target, Some(backup))] = &records[..] else { panic!("{records:?}") };
+        assert_eq!(*target, t.path(r"destination\Link to a.bin"));
+        assert_eq!(std::fs::read(crate::fileops::std_path(backup)).unwrap(), b"old");
+        assert!(engine.error().unwrap().message.contains(backup.display().as_ref()), "{:?}", engine.error());
+        assert_eq!(t.read(r"destination\Link to a.bin"), b"other");
+        assert_eq!(std::fs::read_dir(t.dir.join("destination")).unwrap().count(), 1);
+    }
+}
+
+#[test]
+fn a_name_that_ntfs_tells_apart_by_its_letters_can_be_replaced() {
+    let mut t = TransferFixture::new();
+    let from = t.write("source\\stra\u{1e9e}e.jpg", b"new");
+    let to = t.write("source\\stra\u{df}e.jpg", b"old");
+    assert_eq!(std::fs::read_dir(t.dir.join("source")).unwrap().count(), 2);
+    let report = t.apply(FileOp::MoveTo(vec![(from.clone(), to.clone())]));
+    assert!(!exists(&from));
+    assert_eq!(std::fs::read(crate::fileops::std_path(&to)).unwrap(), b"new");
+    let (undone, _) = t.execute(flit_core::undo::inverse(&report).unwrap());
+    assert!(undone.error.is_none(), "{:?}", undone.error);
+    assert_eq!(std::fs::read(crate::fileops::std_path(&from)).unwrap(), b"new");
+    assert_eq!(std::fs::read(crate::fileops::std_path(&to)).unwrap(), b"old");
+}
+
+struct NameTaken<'a> {
+    bin: &'a TransferFixture,
+    taken: PathBuf,
+}
+
+impl Recycle for NameTaken<'_> {
+    fn direct(&self, path: &FsPath) -> Option<FsPath> {
+        let backup = self.bin.direct(path);
+        std::fs::write(&self.taken, b"other").unwrap();
+        backup
+    }
+
+    fn shell(&self, _: &FsPath, _: &Job) -> Result<FsPath, PlatformError> {
+        unreachable!()
     }
 }
 
@@ -697,7 +849,7 @@ fn reporting_a_large_directory_does_not_enumerate_descendants_and_trash_can_be_u
     let original = t.path(r"source\large");
     std::fs::create_dir(crate::fileops::std_path(&original)).unwrap();
     let backup = t.put_in_bin(&original).unwrap();
-    let fs = replay::FileSystem { stamp: undo_stamp, children: |_| panic!("reporting and restoring a recycled directory require only the selected root") };
+    let fs = replay::FileSystem { stamp: undo_stamp, children: |_| panic!("reporting and restoring a recycled directory require only the selected root"), ..undo_fs() };
     let job = Job::detached(Resolve::Replace);
     let report = replay::report(FileOp::Trash(vec![original.clone()]), vec![(original.clone(), backup)], Some(fs), &job);
     let Some(Step::Checked(plan)) = flit_core::undo::inverse(&report) else { panic!("expected checked restore") };
@@ -754,7 +906,7 @@ fn undo_reports_when_the_file_identity_cannot_be_read() {
     let t = TransferFixture::new();
     let from = t.path(r"source\file");
     let to = t.path(r"destination\file");
-    let fs = replay::FileSystem { stamp: |_| Err(std::io::Error::from(std::io::ErrorKind::Unsupported)), children: |_| unreachable!() };
+    let fs = replay::FileSystem { stamp: |_| Err(std::io::Error::from(std::io::ErrorKind::Unsupported)), children: |_| unreachable!(), ..undo_fs() };
     let job = Job::detached(Resolve::Replace);
     let op = FileOp::MoveTo(vec![(from.clone(), to.clone())]);
     let report = replay::report(op, vec![(from, to)], Some(fs), &job);
@@ -1045,7 +1197,7 @@ fn an_unfinished_record_is_kept_while_its_drive_is_not_connected() {
 }
 
 fn without_ids() -> replay::FileSystem {
-    replay::FileSystem { stamp: |_| Err(std::io::ErrorKind::Unsupported.into()), children: undo_children }
+    replay::FileSystem { stamp: |_| Err(std::io::ErrorKind::Unsupported.into()), ..undo_fs() }
 }
 
 fn renumbered_by_name() -> replay::FileSystem {
@@ -1054,7 +1206,7 @@ fn renumbered_by_name() -> replay::FileSystem {
         let file = if flit_platform::pending::is_delete_name(path.file_name()) { stamp.file ^ 1 } else { stamp.file };
         Ok((flit_core::undo::Stamp { file, ..stamp }, directory))
     };
-    replay::FileSystem { stamp, children: undo_children }
+    replay::FileSystem { stamp, ..undo_fs() }
 }
 
 #[test]
@@ -1172,7 +1324,7 @@ fn a_target_changed_after_placement_is_not_taken_away_by_the_rollback() {
         undo_stamp(path)
     };
     let job = Job::detached(Resolve::Replace);
-    let mut engine = Engine { recycle: &t, files: replay::FileSystem { stamp, children: undo_children }, pending_state: Some(t.dir.join("state")), ..Engine::new(&job) };
+    let mut engine = Engine { recycle: &t, files: replay::FileSystem { stamp, ..undo_fs() }, pending_state: Some(t.dir.join("state")), ..Engine::new(&job) };
     assert!(engine.replace_file(&from, &to, 8, Mode::Across).is_err());
     drop(source);
     let backup = job.take_replaced().remove(0).1.unwrap();

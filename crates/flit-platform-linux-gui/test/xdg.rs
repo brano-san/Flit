@@ -129,8 +129,11 @@ fn the_desktop_entry_announces_startup_and_offers_a_new_window() {
     assert!(action.contains("\nName[ru]=Новое окно\n"), "{text}");
 }
 
+static INTEGRATION_USERS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn the_desktop_entry_lands_in_the_test_data_home_and_goes_away() {
+    let _one_at_a_time = INTEGRATION_USERS.lock().unwrap_or_else(|e| e.into_inner());
     let entry = data_home().unwrap().join("applications/flit.desktop");
     desktop_entry(true).unwrap();
     let text = std::fs::read_to_string(&entry).unwrap();
@@ -141,6 +144,7 @@ fn the_desktop_entry_lands_in_the_test_data_home_and_goes_away() {
 
 #[test]
 fn turning_the_default_manager_on_and_off_restores_the_test_home() {
+    let _one_at_a_time = INTEGRATION_USERS.lock().unwrap_or_else(|e| e.into_inner());
     let config = config_home().unwrap();
     let list = config.join("mimeapps.list");
     let original = "[Default Applications]\nx-directory/normal=nemo.desktop\n";
@@ -149,9 +153,58 @@ fn turning_the_default_manager_on_and_off_restores_the_test_home() {
     default_manager(true).unwrap();
     let text = std::fs::read_to_string(&list).unwrap();
     assert!(text.contains("inode/directory=flit.desktop") && text.contains("x-directory/normal=flit.desktop"), "{text}");
+    let written = |p: &Path| std::fs::metadata(p).map(|m| (std::os::unix::fs::MetadataExt::ino(&m), m.modified().unwrap())).unwrap();
+    let before = written(&list);
+    default_manager(true).unwrap();
+    assert_eq!(written(&list), before, "the next start has nothing to change");
     default_manager(false).unwrap();
     assert_eq!(std::fs::read_to_string(&list).unwrap(), original);
-    let _ = std::fs::remove_file(&list);
+    let saved = config_dir().unwrap().join("default-manager.backup");
+    let foreign = b"[Default Applications]\ntext/plain=caf\xE9.desktop\n";
+    std::fs::write(&list, foreign).unwrap();
+    assert!(default_manager(true).is_err());
+    assert!(!saved.exists(), "a list Flit cannot read must not be saved as a missing one");
+    std::fs::create_dir_all(saved.parent().unwrap()).unwrap();
+    std::fs::write(&saved, flit_core::mimeapps::backup(Some(original))).unwrap();
+    assert!(default_manager(false).is_err());
+    assert_eq!(std::fs::read(&list).unwrap(), foreign);
+    std::fs::remove_file(&saved).unwrap();
+    std::fs::remove_file(&list).unwrap();
+}
+
+#[test]
+fn an_unreadable_list_of_applications_leaves_the_whole_integration_as_it_was() {
+    use flit_platform::SystemPlatform;
+    let _one_at_a_time = INTEGRATION_USERS.lock().unwrap_or_else(|e| e.into_inner());
+    let (config, data) = (config_home().unwrap(), data_home().unwrap());
+    let list = config.join("mimeapps.list");
+    let (entry, service) = (data.join("applications/flit.desktop"), data.join("dbus-1/services/org.freedesktop.FileManager1.service"));
+    let backups = ["default-manager.backup", "desktop-entry.backup", "file-manager1.backup"].map(|name| config_dir().unwrap().join(name));
+    assert!(under_test_root(&list) && under_test_root(&entry));
+    let files = || [&list, &entry, &service].into_iter().chain(&backups).map(|p| std::fs::read(p).ok()).collect::<Vec<_>>();
+    let refused = |on| {
+        let readable = std::fs::read(&list).ok();
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(&list, b"[Default Applications]\ntext/plain=caf\xE9.desktop\n").unwrap();
+        let before = files();
+        assert!(crate::Linux::integrate(on).is_err());
+        assert_eq!(files(), before);
+        match readable {
+            Some(text) => std::fs::write(&list, text).unwrap(),
+            None => std::fs::remove_file(&list).unwrap(),
+        }
+    };
+    assert!(backups.iter().all(|p| under_test_root(p)) && under_test_root(&service));
+    for left_by_a_stopped_run in [&list, &entry, &service].into_iter().chain(&backups) {
+        let _ = std::fs::remove_file(left_by_a_stopped_run);
+    }
+    assert!(files().iter().all(Option::is_none));
+    refused(true);
+    crate::Linux::integrate(true).unwrap();
+    assert!(files().iter().all(Option::is_some));
+    refused(false);
+    crate::Linux::integrate(false).unwrap();
+    assert!(files().iter().all(Option::is_none), "{:?}", files());
 }
 
 #[test]
@@ -212,4 +265,20 @@ fn built_in_templates_carry_their_string_keys_and_files_keep_their_own_names() {
     assert_eq!(keys[1], Some(TemplateNames { label: S::MenuTextDocument, stem: S::MenuNewTextDocument }), "the text document is renamed when the language changes");
     assert_eq!(keys.iter().filter(|k| k.is_some()).count(), 4);
     assert_eq!((all[4].label(), all[4].stem(), all[4].names), ("Report", "Report", None), "a file in Templates keeps its file name");
+}
+
+#[test]
+fn an_appimage_is_registered_under_its_own_path_and_a_replaced_program_without_the_deleted_mark() {
+    let image = Some(OsStr::new("/home/ann/Flit.AppImage"));
+    for mount in ["/tmp/.mount_FlitAAA", "/tmp/.mount_FlitBBB"] {
+        let exe = Path::new(mount).join("usr/bin/flit");
+        assert_eq!(launch_path(&exe, image, Some(OsStr::new(mount))), Path::new("/home/ann/Flit.AppImage"));
+        assert_eq!(launch_path(&exe, None, None), exe);
+    }
+    let t = Temp::new("replaced-program");
+    let program = t.path().join("flit");
+    let running = t.path().join("flit (deleted)");
+    assert_eq!(launch_path(&running, None, None), running);
+    std::fs::write(&program, "").unwrap();
+    assert_eq!(launch_path(&running, None, None), program);
 }

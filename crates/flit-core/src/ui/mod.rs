@@ -31,6 +31,7 @@ mod view_rules;
 mod marquee;
 mod menu;
 mod menu_editor;
+mod menu_keys;
 mod nav;
 pub use nav::PrimaryPaste;
 mod network;
@@ -61,6 +62,7 @@ mod describe;
 mod keymap;
 mod popup;
 mod context;
+mod copy_list;
 pub mod options;
 mod own_menu;
 mod open_with;
@@ -86,7 +88,7 @@ mod window_layout;
 mod events;
 mod frame;
 
-pub use ops::{base_name_len, batch_names, changes_extension, choose_effect, drop_effect, same_volume, unique_name, validate_name, DragEvent, NewTemplate, ShellMenu, Spot, TemplateNames, SHELL_VERBS};
+pub use ops::{base_name_len, batch_names, BatchItem, changes_extension, choose_effect, drop_effect, same_volume, unique_name, validate_name, DragEvent, NewTemplate, ShellMenu, Spot, TemplateNames, SHELL_VERBS};
 pub use palette::CommandUsage;
 pub use search::{thousands, IndexState, IndexVolume, SearchBackend, SearchEvent, SearchKey, SearchRequest, SearchRow, SearchScope, SearchSort, SearchSource, MAX_HISTORY};
 pub use sidebar::{Drive, KnownFolder, NavPrefs, NavState, Places, QuickPrefs, SavedServer, Section};
@@ -298,6 +300,10 @@ const fn file_columns<const N: usize>(shell: &[Column], git: &[Column]) -> [Colu
 
 impl Column {
     pub(super) fn title(self) -> &'static str {
+        self.label().t()
+    }
+
+    pub(super) fn label(self) -> S {
         match self {
             Column::Name => S::DetailsColumnName,
             Column::Modified => S::DetailsColumnModified,
@@ -335,7 +341,6 @@ impl Column {
             Column::Comment => S::PortableMetaComment,
             Column::PortableTags => S::PortableMetaTags,
         }
-        .t()
     }
     pub(super) fn field(self) -> Option<SortField> {
         Some(match self {
@@ -451,6 +456,8 @@ pub enum Effect {
     PinnedCleared,
     SavedServer(ServerChange),
     PinnedFiles(Vec<Location>),
+    SidebarContents(Box<NavPrefs>),
+    SearchHistory(Vec<String>),
     PinFolders(Vec<FsPath>),
     CheckPlaces(Vec<FsPath>),
     Library(crate::library::LibraryOp),
@@ -469,6 +476,7 @@ pub enum Effect {
     MoveTab { tab: MovedTab, at: Option<(f32, f32)>, last: bool },
     TabOver(Option<(f32, f32)>),
     RestoreSession,
+    DeclineSession,
     Tags(TagRequest),
     Settings(SettingsCmd),
     Share(Vec<FsPath>),

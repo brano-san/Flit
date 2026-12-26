@@ -339,7 +339,11 @@ fn an_error_keeps_a_readable_width_in_narrow_windows_and_its_tooltip_has_the_who
 #[test]
 fn undo_after_a_delete_stays_on_a_narrow_bar() {
     let mut app = at_width(480, true);
-    app.tab_mut().undo = Some((3, Instant::now()));
+    let path = crate::path::FsPath::parse(r"C:\Work\a.txt").unwrap();
+    app.start_op(crate::provider::FileOp::Trash(vec![path.clone()]), crate::undo::Origin::Fresh, crate::ui::ops::Then::Nothing);
+    let (tab, id, op) = app.drain_effects().find_map(|e| if let Effect::Provider { req: crate::provider::ProviderRequest::Op { tab, id, op, .. }, .. } = e { Some((tab, id, op)) } else { None }).unwrap();
+    let report = crate::provider::OpReport::new(op, vec![(path.clone(), crate::path::FsPath::parse(r"C:\$Recycle.Bin\S\$R1").unwrap())]);
+    app.on_provider_event(crate::provider::ProviderEvent::OpDone { tab, id, error: None, report: Some(report) }, Instant::now());
     harness::frame(&mut app);
     let undo = bar(&app, BottomHit::Undo).expect("Undo is offered");
     assert!(undo.x >= app.layout.bar_pieces[0].right());
@@ -374,4 +378,22 @@ fn the_filter_shows_no_number_without_a_listing() {
     let mut app = harness::app(&["a.txt"]);
     app.go_home_page(false, Instant::now());
     assert_eq!(app.filter_placeholder(&Bump::new()), "Filter...");
+}
+
+#[test]
+fn keeping_the_filter_and_raising_the_watch_limit_are_commands() {
+    let mut app = harness::app(&["a.txt"]);
+    let now = Instant::now();
+    assert!(app.run_action("filter.retain", now));
+    assert!(app.prefs.retain_filter && app.tab().retain_filter);
+    assert!(app.run_action("filter.retain", now));
+    assert!(!app.prefs.retain_filter && !app.tab().retain_filter);
+    let asks = |app: &mut App| app.drain_effects().filter(|e| matches!(e, Effect::Settings(crate::ui::SettingsCmd::RaiseWatchLimit))).count();
+    app.caps.unix_paths = true;
+    app.run_action("folder.raise_watch_limit", now);
+    assert_eq!(asks(&mut app), 0, "a watched folder needs no higher limit");
+    let (tab, gen) = (app.tab().id, app.tab().gen);
+    app.on_provider_event(crate::provider::ProviderEvent::Unwatched { tab, gen, limit: true }, now);
+    assert!(app.run_action("folder.raise_watch_limit", now));
+    assert_eq!(asks(&mut app), 1);
 }

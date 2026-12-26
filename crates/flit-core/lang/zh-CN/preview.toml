@@ -56,6 +56,7 @@ no_extension = "无扩展名"
 lines = ["筛选 {n} 行…"]
 files = ["筛选 {n} 个文件…"]
 nodes = ["筛选 {n} 个节点…"]
+no_match = "没有匹配项。"
 
 [pretty]
 button = "格式化"

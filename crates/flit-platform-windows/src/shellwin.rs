@@ -136,76 +136,117 @@ impl State {
     }
 }
 
+trait WindowList {
+    fn add(&self, hwnd: isize, location: &VARIANT, object: &ComObject<Browser>) -> windows::core::Result<i32>;
+    fn navigate(&self, cookie: i32, location: &VARIANT) -> windows::core::Result<()>;
+    fn remove(&self, cookie: i32) -> windows::core::Result<()>;
+}
+
+impl WindowList for IShellWindows {
+    fn add(&self, hwnd: isize, location: &VARIANT, object: &ComObject<Browser>) -> windows::core::Result<i32> {
+        let thread = unsafe { GetWindowThreadProcessId(HWND(hwnd as _), None) };
+        let cookie = unsafe { self.RegisterPending(thread as i32, location, &VARIANT::default(), SWC_BROWSER)? };
+        let app: IWebBrowser2 = object.to_interface();
+        if let Err(e) = unsafe { self.Register(&app.cast::<IDispatch>()?, hwnd as i32, SWC_BROWSER) } {
+            let _ = self.remove(cookie);
+            return Err(e);
+        }
+        Ok(cookie)
+    }
+
+    fn navigate(&self, cookie: i32, location: &VARIANT) -> windows::core::Result<()> {
+        unsafe { self.OnNavigate(cookie, location) }
+    }
+
+    fn remove(&self, cookie: i32) -> windows::core::Result<()> {
+        unsafe { self.Revoke(cookie) }
+    }
+}
+
 struct Registration {
     cookie: i32,
     folder: Vec<u16>,
     object: ComObject<Browser>,
 }
 
+struct Joined<L: WindowList> {
+    list: L,
+    registered: HashMap<isize, Registration>,
+}
+
 fn work(rx: Receiver<Msg>) {
     if crate::apartment::enter(crate::apartment::Model::Mta).is_err() {
         return;
     }
-    let mut shell: Option<IShellWindows> = None;
-    let mut registered: HashMap<isize, Registration> = HashMap::new();
+    let folders = || with(|s| if s.on { s.folders.iter().map(|(h, f)| (*h, f.clone())).collect() } else { Vec::new() });
+    serve(rx, || unsafe { CoCreateInstance::<_, IShellWindows>(&ShellWindows, None, CLSCTX_ALL) }, folders);
+}
+
+fn serve<L: WindowList>(rx: Receiver<Msg>, connect: impl Fn() -> windows::core::Result<L>, folders: impl Fn() -> Vec<(isize, Vec<u16>)>) {
+    let mut joined: Option<Joined<L>> = None;
     for msg in rx {
-        if let Msg::Ack(done) = msg {
-            let _ = done.send(());
-            continue;
-        }
-        let windows = match &shell {
-            Some(w) => w.clone(),
-            None => match unsafe { CoCreateInstance::<_, IShellWindows>(&ShellWindows, None, CLSCTX_ALL) } {
-                Ok(w) => shell.insert(w).clone(),
-                Err(e) => {
-                    tracing::info!("no shell window list to join: {e}");
-                    continue;
-                }
-            },
-        };
         match msg {
+            Msg::Ack(done) => {
+                let _ = done.send(());
+            }
             Msg::Off => {
-                for (_, r) in registered.drain() {
-                    let _ = unsafe { windows.Revoke(r.cookie) };
-                }
+                joined.take();
             }
             Msg::Set(hwnd, folder) => {
-                if let Err(e) = set(&windows, &mut registered, hwnd, folder) {
-                    tracing::info!("cannot list a Flit window among the shell windows: {e}");
+                let listed = joined.as_mut().is_some_and(|j| j.set(hwnd, folder));
+                if !listed {
+                    joined.take();
+                    joined = Joined::with_all(&connect, folders());
                 }
             }
-            Msg::Ack(_) => {}
         }
     }
 }
 
-fn set(windows: &IShellWindows, registered: &mut HashMap<isize, Registration>, hwnd: isize, folder: Option<Vec<u16>>) -> windows::core::Result<()> {
-    let pidl = folder.as_deref().and_then(parse);
-    let (Some(folder), Some(pidl)) = (folder, pidl) else {
-        if let Some(r) = registered.remove(&hwnd) {
-            unsafe { windows.Revoke(r.cookie)? };
+impl<L: WindowList> Joined<L> {
+    fn with_all(connect: impl Fn() -> windows::core::Result<L>, folders: Vec<(isize, Vec<u16>)>) -> Option<Self> {
+        if folders.is_empty() {
+            return None;
         }
-        return Ok(());
-    };
-    let location = unsafe { InitVariantFromBuffer(pidl.as_ptr().cast(), pidl.len() as u32)? };
-    if let Some(r) = registered.get_mut(&hwnd) {
-        if r.folder != folder {
-            *lock(&r.object.folder) = pidl;
-            unsafe { windows.OnNavigate(r.cookie, &location)? };
-            r.folder = folder;
+        let list = connect().inspect_err(|e| tracing::info!("no shell window list to join: {e}")).ok()?;
+        let mut joined = Self { list, registered: HashMap::new() };
+        for (hwnd, folder) in folders {
+            joined.set(hwnd, Some(folder));
         }
-        return Ok(());
+        Some(joined)
     }
-    let object = ComObject::new(Browser { hwnd, folder: Mutex::new(pidl), dispatch: browser_type() });
-    let thread = unsafe { GetWindowThreadProcessId(HWND(hwnd as _), None) };
-    let cookie = unsafe { windows.RegisterPending(thread as i32, &location, &VARIANT::default(), SWC_BROWSER)? };
-    let app: IWebBrowser2 = object.to_interface();
-    if let Err(e) = unsafe { windows.Register(&app.cast::<IDispatch>()?, hwnd as i32, SWC_BROWSER) } {
-        let _ = unsafe { windows.Revoke(cookie) };
-        return Err(e);
+
+    fn set(&mut self, hwnd: isize, folder: Option<Vec<u16>>) -> bool {
+        self.try_set(hwnd, folder).inspect_err(|e| tracing::info!("cannot list a Flit window among the shell windows: {e}")).is_ok()
     }
-    registered.insert(hwnd, Registration { cookie, folder, object });
-    Ok(())
+
+    fn try_set(&mut self, hwnd: isize, folder: Option<Vec<u16>>) -> windows::core::Result<()> {
+        let pidl = folder.as_deref().and_then(parse);
+        let (Some(folder), Some(pidl)) = (folder, pidl) else {
+            return self.registered.remove(&hwnd).map_or(Ok(()), |r| self.list.remove(r.cookie));
+        };
+        let location = unsafe { InitVariantFromBuffer(pidl.as_ptr().cast(), pidl.len() as u32)? };
+        if let Some(r) = self.registered.get_mut(&hwnd) {
+            if r.folder != folder {
+                *lock(&r.object.folder) = pidl;
+                self.list.navigate(r.cookie, &location)?;
+                r.folder = folder;
+            }
+            return Ok(());
+        }
+        let object = ComObject::new(Browser { hwnd, folder: Mutex::new(pidl), dispatch: browser_type() });
+        let cookie = self.list.add(hwnd, &location, &object)?;
+        self.registered.insert(hwnd, Registration { cookie, folder, object });
+        Ok(())
+    }
+}
+
+impl<L: WindowList> Drop for Joined<L> {
+    fn drop(&mut self) {
+        for r in self.registered.values() {
+            let _ = self.list.remove(r.cookie);
+        }
+    }
 }
 
 pub(crate) fn parse(folder: &[u16]) -> Option<Vec<u8>> {

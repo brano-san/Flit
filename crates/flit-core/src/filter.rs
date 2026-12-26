@@ -287,10 +287,6 @@ impl NameFilter {
         Some(Self { include, exclude, attributes, invalid, matched: Vec::new(), rows: Vec::new() })
     }
 
-    pub fn matches_name(&self, name: &[u8], buf: &mut String) -> bool {
-        (self.include.is_empty() || self.include.iter().any(|p| p.matches(name, buf))) && !self.exclude.iter().any(|p| p.matches(name, buf))
-    }
-
     fn matches_entry(&self, listing: &Listing, i: u32, buf: &mut String) -> bool {
         if self.invalid || !self.attributes.iter().all(|(a, negated)| a.matches(listing, i) != *negated) {
             return false;
@@ -318,6 +314,10 @@ impl NameFilter {
             }
             _ => false,
         }
+    }
+
+    pub(crate) fn invalid(&self) -> bool {
+        self.invalid
     }
 
     pub fn needle(&self) -> Option<&str> {

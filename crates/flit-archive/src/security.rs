@@ -2,13 +2,17 @@ use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::Path;
 
-pub(crate) fn create(path: &Path) -> io::Result<File> {
+pub(crate) const RESTORED: u32 = 0o777;
+pub(crate) const OPENED: u32 = 0o666;
+
+#[cfg_attr(not(unix), allow(unused_variables))]
+pub(crate) fn create(path: &Path, mode: u32) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
+        options.mode(mode);
     }
     options.open(path)
 }
@@ -27,6 +31,22 @@ pub(crate) fn hard_links(file: &File) -> io::Result<u64> {
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }.map_err(|e| io::Error::from_raw_os_error(e.code().0 & 0xFFFF))?;
     Ok(info.nNumberOfLinks as u64)
+}
+
+#[cfg(unix)]
+pub(crate) fn limit_mode(path: &Path, created: &std::fs::Metadata) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = path.symlink_metadata()?.permissions().mode() & 0o7777;
+    let kept = mode & created.permissions().mode() & 0o777;
+    if mode != kept {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(kept))?;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+pub(crate) fn limit_mode(_: &Path, _: &std::fs::Metadata) -> io::Result<()> {
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]

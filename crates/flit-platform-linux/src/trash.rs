@@ -47,10 +47,14 @@ fn private_dirs(p: &Path) -> io::Result<()> {
 }
 
 pub fn percent_encode(path: &[u8]) -> String {
+    percent_encode_keeping(path, b"-_.~/")
+}
+
+pub fn percent_encode_keeping(path: &[u8], keep: &[u8]) -> String {
     const HEX: &[u8] = b"0123456789ABCDEF";
     let mut encoded = String::with_capacity(path.len());
     for &byte in path {
-        if byte.is_ascii_alphanumeric() || b"-_.~/".contains(&byte) {
+        if byte.is_ascii_alphanumeric() || keep.contains(&byte) {
             encoded.push(byte as char);
         } else {
             encoded.push('%');

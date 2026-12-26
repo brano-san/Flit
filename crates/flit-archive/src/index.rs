@@ -1,4 +1,5 @@
 use crate::names::{self, fold};
+use crate::rar::{self, Rar};
 use crate::tarball::{Entries, Tarball};
 use crate::{corrupt, io_error, password_error, std_path};
 use flit_core::archive::{self, Encoding, Format, Secret};
@@ -252,6 +253,10 @@ pub(crate) fn sevenz_index(path: &Path, password: Option<&Secret>) -> Result<(Ve
     Ok((raws, a))
 }
 
+pub(crate) fn sevenz_encrypted(block: &sevenz_rust2::Block) -> bool {
+    block.coders.iter().any(|c| c.encoder_method_id() == sevenz_rust2::EncoderMethod::ID_AES256_SHA256)
+}
+
 pub fn sevenz_error(e: sevenz_rust2::Error, had_password: bool) -> PlatformError {
     match e {
         sevenz_rust2::Error::PasswordRequired => password_error(had_password),
@@ -393,23 +398,22 @@ pub fn fuzz_archive_headers(bytes: &[u8]) -> Result<(Format, Vec<Vec<u8>>), Plat
     let names = match format {
         Format::Zip => zip_entries(&mut reader, bytes.len() as u64, 0)?.into_iter().map(|entry| entry.name).collect(),
         Format::Gz | Format::TarGz => gz_head(bytes).ok_or_else(|| corrupt("The GZip header is damaged"))?.name.into_iter().collect(),
+        Format::Tar => {
+            reader.set_position(0);
+            tar_index(Tarball::new(reader).entries_with_seek())?.into_iter().map(|entry| entry.name).collect()
+        }
         _ => Vec::new(),
     };
     Ok((format, names))
 }
 
 pub(crate) fn rar_index(path: &Path, password: Option<&Secret>, offset_min: i32) -> Result<Vec<Raw>, PlatformError> {
-    let list = match password {
-        Some(p) => unrar_ng::Archive::with_password(path, p.0.as_bytes()).open_for_listing(),
-        None => unrar_ng::Archive::new(path).open_for_listing(),
-    }
-    .map_err(|e| rar_error(e, password.is_some()))?;
+    let mut archive = Rar::open(path, password, rar::Mode::List)?;
     let mut out = Vec::new();
-    for h in list {
-        let h = h.map_err(|e| rar_error(e, password.is_some()))?;
-        let name = h.filename.to_string_lossy().into_owned().into_bytes();
-        let modified = dos_ticks((h.file_time >> 16) as u16, h.file_time as u16, offset_min);
-        out.push(Raw { name, utf8: true, size: h.unpacked_size, modified, dir: h.is_directory(), mode: None, link: h.file_attr & 0x400 != 0 });
+    while let Some(h) = archive.next()? {
+        archive.skip(&mut || true)?;
+        let modified = dos_ticks((h.dos_time >> 16) as u16, h.dos_time as u16, offset_min);
+        out.push(Raw { name: h.name.into_bytes(), utf8: true, size: h.size, modified, dir: h.dir, mode: None, link: h.link });
     }
     Ok(out)
 }
@@ -449,15 +453,6 @@ fn lzh_index(path: &Path, offset_min: i32) -> Result<Vec<Raw>, PlatformError> {
         if !r.seek_next_file().map_err(lzh_error)? {
             return Ok(out);
         }
-    }
-}
-
-pub fn rar_error(e: unrar_ng::error::UnrarError, had_password: bool) -> PlatformError {
-    use unrar_ng::error::Code;
-    match e.code {
-        Code::MissingPassword => password_error(had_password),
-        Code::BadPassword => password_error(true),
-        code => corrupt(&format!("The RAR archive cannot be read ({code:?})")),
     }
 }
 

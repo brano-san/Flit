@@ -26,7 +26,6 @@ pub fn startup_windows(startup: &Startup, previous: Option<&Session>, restore_al
     }
 }
 
-/// Map the requested window last so it gets focus even without a Wayland activation token.
 pub fn open_requested_window_last(windows: &mut std::collections::VecDeque<(WindowSession, Option<Placement>)>, routes: &[flit_core::open::Route]) {
     let Some(mut target) = windows.len().checked_sub(1) else { return };
     for route in routes.iter().take(flit_core::ui::MAX_ROUTES) {
@@ -141,7 +140,14 @@ impl Files {
         let _ = std::fs::remove_file(&self.marker);
     }
 
-    pub fn finish(&self, snapshot: Option<&Session>) {
+    pub fn writer(&self, unanswered: bool) -> Option<Writer> {
+        (!unanswered).then(|| Writer::start(self.session.clone()))
+    }
+
+    pub fn finish(&self, snapshot: Option<&Session>, unopened: bool, unanswered: bool) {
+        if unopened || unanswered {
+            return;
+        }
         if snapshot.is_none_or(|s| write(&self.session, s)) {
             self.unmark();
         }

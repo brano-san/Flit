@@ -13,3 +13,5 @@ undo_failed = "Flit n’a pas pu annuler ou rétablir entièrement l’opératio
 report_too_large = "Le rapport de l’opération est trop volumineux pour être transmis."
 delete_inventory_limit = "Ce dossier contient trop d’éléments pour une suppression définitive avec récupération après incident. La limite est de {count} éléments et l’inventaire doit faire moins de {mib} Mio."
 no_exclusive_rename = "Ce système de fichiers ne peut pas renommer sans risquer d’écraser un autre élément. Flit a donc laissé l’élément à sa place"
+delete_nested_mount = "Un système de fichiers est monté sur « {path} » dans ce dossier. Flit n’a donc pas supprimé le dossier. Démontez-le, puis réessayez"
+too_many_items = "Trop d’éléments pour une seule opération. Sélectionnez-en moins et réessayez."

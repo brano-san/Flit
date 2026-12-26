@@ -227,8 +227,23 @@ impl std::fmt::Display for InventoryLimit {
 
 impl std::error::Error for InventoryLimit {}
 
+#[derive(Debug)]
+struct NestedMount(String);
+
+impl std::fmt::Display for NestedMount {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&flit_core::tr_en!(S::ErrorsOpsDeleteNestedMount, path = self.0))
+    }
+}
+
+impl std::error::Error for NestedMount {}
+
 pub fn inventory_error(error: &io::Error, lang: flit_core::i18n::Lang) -> Option<String> {
-    error.get_ref()?.downcast_ref::<InventoryLimit>()?;
+    let error = error.get_ref()?;
+    if let Some(NestedMount(path)) = error.downcast_ref() {
+        return Some(flit_core::i18n::fill(S::ErrorsOpsDeleteNestedMount.in_lang(lang), &[("path", path)]));
+    }
+    error.downcast_ref::<InventoryLimit>()?;
     Some(flit_core::i18n::fill(S::ErrorsOpsDeleteInventoryLimit.in_lang(lang), &[("count", &MAX_OBJECTS), ("mib", &(MAX_INVENTORY >> 20))]))
 }
 
@@ -242,9 +257,9 @@ fn check_inventory(count: usize, bytes: u64, cancelled: bool) -> io::Result<()> 
     Ok(())
 }
 
-fn walk(path: &FsPath, fs: FileSystem, cancelled: impl Fn() -> bool, mut visit: impl FnMut(FsPath, (u64, u64)) -> io::Result<()>) -> io::Result<()> {
+fn walk(root: &FsPath, fs: FileSystem, cancelled: impl Fn() -> bool, mut visit: impl FnMut(FsPath, (u64, u64)) -> io::Result<()>) -> io::Result<()> {
     let mut count = 0;
-    let mut paths = vec![path.clone()];
+    let mut paths = vec![root.clone()];
     let mut bytes = 0u64;
     let mut device = None;
     while let Some(path) = paths.pop() {
@@ -252,8 +267,10 @@ fn walk(path: &FsPath, fs: FileSystem, cancelled: impl Fn() -> bool, mut visit: 
         count += 1;
         check_inventory(count, bytes, cancelled())?;
         let (stamp, directory) = (fs.stamp)(&path)?;
-        if *device.get_or_insert(stamp.device) != stamp.device {
-            return Err(io::Error::other("the staged tree crosses a mount point"));
+        let same = *device.get_or_insert(stamp.device) == stamp.device;
+        if (directory || !same) && (fs.mounted)(&path, same)? {
+            let inside = path.display().chars().skip(root.display().chars().count() + 1).collect();
+            return Err(io::Error::other(NestedMount(inside)));
         }
         if directory {
             paths.extend((fs.children)(&path)?);
@@ -469,19 +486,19 @@ pub fn recover(state: &Path, live: impl Fn(u32) -> bool, fs: FileSystem, remove:
         let record = Record { log, identity, active: None };
         let deleting = path.file_name().starts_with(DELETE_PREFIX);
         let result = match (fs.stamp)(&path) {
-            Ok((stamp, _)) if !record.matches(stamp) => {
+            Ok((stamp, _)) if stamp.file != identity.1 => {
                 if deleting {
                     Err(io::Error::from(io::ErrorKind::WouldBlock))
                 } else {
                     Ok(())
                 }
             }
-            Ok((_, directory)) => {
+            Ok((stamp, directory)) => {
                 let armed = record.log.with_extension("delete").is_file() && !record.log.with_extension("restore").is_file();
                 match &original {
                     Some((original, hidden)) if !armed => restore(&path, original, *hidden),
                     _ if deleting && directory => match recorded_objects(&record.log) {
-                        Some(entries) if entries.get(&path) == Some(&record.identity) => remove_tree(entries, &path, fs, &remove),
+                        Some(entries) if entries.get(&path) == Some(&record.identity) => remove_tree(entries, &path, HashMap::from([(identity.0, stamp.device)]), fs, &remove),
                         _ => match &original {
                             Some((original, hidden)) => {
                                 record.keep();
@@ -531,7 +548,14 @@ fn volume_present(path: &FsPath, device: u64, fs: FileSystem) -> bool {
     false
 }
 
-fn remove_tree(mut before: Objects, path: &FsPath, fs: FileSystem, remove: &impl Fn(&FsPath) -> io::Result<()>) -> io::Result<()> {
+fn is_device(devices: &mut HashMap<u64, u64>, recorded: u64, now: u64) -> bool {
+    match devices.get(&recorded) {
+        Some(&known) => known == now,
+        None => !devices.values().any(|&other| other == now) && devices.insert(recorded, now).is_none(),
+    }
+}
+
+fn remove_tree(mut before: Objects, path: &FsPath, mut devices: HashMap<u64, u64>, fs: FileSystem, remove: &impl Fn(&FsPath) -> io::Result<()>) -> io::Result<()> {
     let changed = || io::Error::other("the staged tree contains objects outside its original inventory");
     let mut entries = Vec::new();
     walk(
@@ -539,7 +563,7 @@ fn remove_tree(mut before: Objects, path: &FsPath, fs: FileSystem, remove: &impl
         fs,
         || false,
         |path, identity| {
-            if before.remove(&path) != Some(identity) {
+            if !before.remove(&path).is_some_and(|(device, file)| file == identity.1 && is_device(&mut devices, device, identity.0)) {
                 return Err(changed());
             }
             entries.push((path, identity));

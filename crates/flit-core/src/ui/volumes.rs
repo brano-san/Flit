@@ -97,8 +97,9 @@ impl App {
         self.dirty |= k == self.tabs.cur;
     }
 
-    pub(super) fn submit_unlock(&mut self, f: Form) -> Option<Form> {
+    pub(super) fn submit_unlock(&mut self, mut f: Form) -> Option<Form> {
         if f.text(1).is_empty() {
+            f.say(S::SidebarDrivePassphraseEnter.t(), true);
             return Some(f);
         }
         let passphrase = Secret(f.text(1).to_owned());

@@ -56,7 +56,7 @@ fn every_default_shortcut_reads_back_and_stays_assignable() {
 }
 
 #[test]
-fn the_file_keeps_unknown_ids_reports_bad_entries_and_resets_clashes() {
+fn the_file_keeps_unknown_ids_reports_bad_entries_and_resets_two_customs_that_clash() {
     let j = json!({
         "file.copy": ["Ctrl+C", "ctrl+ins", "Ctrl+C"],
         "nav.refresh": [],
@@ -73,28 +73,43 @@ fn the_file_keeps_unknown_ids_reports_bad_entries_and_resets_clashes() {
     assert_eq!(k.keys(at("file.copy")), [ctrl(Key::Char('C')), ctrl(Key::Insert)]);
     assert!(k.keys(at("nav.refresh")).is_empty() && k.is_custom(at("nav.refresh")));
     assert_eq!(k.owner(key(Key::F(5))), None, "a command can have no shortcut at all");
-    for id in ["file.cut", "file.paste", "edit.undo", "edit.redo", "tab.new", "view.hidden", "select.all"] {
+    for id in ["file.cut", "file.paste", "edit.undo", "edit.redo", "view.hidden"] {
         assert_eq!(k.keys(at(id)), ACTIONS[at(id)].keys, "{id} keeps its defaults");
     }
+    assert_eq!(k.keys(at("select.all")), [ctrl(Key::Char('T'))], "the user's shortcut wins over the default of tab.new");
+    assert_eq!(k.owner(ctrl(Key::Char('T'))), Some(at("select.all")));
+    let rest: Vec<Chord> = ACTIONS[at("tab.new")].keys.iter().copied().filter(|&c| c != ctrl(Key::Char('T'))).collect();
+    assert_eq!(k.keys(at("tab.new")), rest);
     let all = problems.join("\n");
-    for part in [
-        "shortcuts of file.cut in the settings file are not a list",
-        "\"Banana\" in the shortcuts of file.paste is not a key",
-        "5 in the shortcuts of edit.undo",
-        "Y cannot be a shortcut of edit.redo",
-        "Ctrl+G was given to both tab.new and view.hidden",
-        "Ctrl+T was given to both tab.new and select.all",
-    ] {
+    for part in ["shortcuts of file.cut in the settings file are not a list", "\"Banana\" in the shortcuts of file.paste is not a key", "5 in the shortcuts of edit.undo", "Y cannot be a shortcut of edit.redo", "Ctrl+G was given to both tab.new and view.hidden"] {
         assert!(all.contains(part), "{part} in\n{all}");
     }
+    assert!(!all.contains("Ctrl+T"), "{all}");
     let out = k.to_json();
     assert_eq!(out["future.command"], json!(["Ctrl+Q"]));
     assert!(out.get("file.copy").is_none(), "the defaults written out again are not custom");
     assert_eq!(out["nav.refresh"], json!([]));
-    assert!(out.get("tab.new").is_none() && out.get("file.paste").is_none());
+    assert!(out.get("view.hidden").is_none() && out.get("file.paste").is_none());
     assert_eq!(parse(&out), Some((k, Vec::new())));
     assert_eq!(parse(&json!({})).map(|(k, _)| k), Some(defaults()));
     assert!(parse(&json!(["Ctrl+C"])).is_none());
+}
+
+#[test]
+fn every_shortcut_of_the_user_survives_defaults_that_want_the_same_keys() {
+    let (i, keys) = ACTIONS.iter().enumerate().filter(|(_, a)| a.rebindable()).map(|(i, a)| (i, a.defaults(false))).find(|(_, k)| k.len() == 2).expect("a command with two default shortcuts");
+    let names: Vec<String> = keys.iter().map(chord_text).collect();
+    let file = json!({ "theme.light": [names[0], "Ctrl+Alt+L"], "theme.dark": [names[1]] });
+    let (k, problems) = parse_for(&file, false).unwrap();
+    assert_eq!(problems, [] as [String; 0]);
+    assert_eq!((k.owner(keys[0]), k.owner(keys[1])), (Some(at("theme.light")), Some(at("theme.dark"))));
+    assert_eq!(k.keys(at("theme.light")).len(), 2, "the other shortcut of the command stays too");
+    assert!(k.keys(i).is_empty());
+    let out = k.to_json();
+    assert_eq!((&out["theme.light"], &out["theme.dark"]), (&file["theme.light"], &file["theme.dark"]));
+    assert_eq!(parse_for(&out, false), Some((k, Vec::new())), "reading the written file changes nothing");
+    let both = json!({ "tab.new": ACTIONS[at("tab.new")].defaults(false).iter().map(chord_text).collect::<Vec<_>>(), "select.all": ["Ctrl+T"] });
+    assert!(parse_for(&both, false).unwrap().1[0].contains("Ctrl+T was given to both"), "a default written out by the user counts as chosen");
 }
 
 #[test]
@@ -105,9 +120,10 @@ fn commands_added_by_later_stages_take_part_in_remapping_and_clashes() {
         assert!(index(id).is_some(), "{id}");
     }
     let (k, problems) = parse(&json!({"file.copy": ["Ctrl+Alt+T"], "theme.light": ["Ctrl+Alt+L"]})).unwrap();
-    assert_eq!(k.keys(toggle), [ctrl_alt(Key::Char('T'))]);
-    assert_eq!(k.keys(at("file.copy")), [ctrl(Key::Char('C')), ctrl(Key::Insert)]);
-    assert!(problems.iter().any(|p| p.contains("Ctrl+Alt+T was given to both file.copy and theme.toggle") || p.contains("Ctrl+Alt+T was given to both theme.toggle and file.copy")), "{problems:?}");
+    assert!(k.keys(toggle).is_empty(), "the theme toggle gives its default up");
+    assert_eq!(k.keys(at("file.copy")), [ctrl_alt(Key::Char('T'))]);
+    assert_eq!(k.keys(at("theme.light")), [ctrl_alt(Key::Char('L'))]);
+    assert_eq!(problems, [] as [String; 0]);
     let mut a = app();
     a.edit_keys(|m| m.assign(at("theme.light"), None, ctrl_alt(Key::Char('T'))));
     assert!(a.keymap().keys(toggle).is_empty(), "taking Ctrl+Alt+T leaves the theme toggle without a shortcut");

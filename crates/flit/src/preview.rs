@@ -41,7 +41,7 @@ pub(crate) fn icon_container(path: &FsPath, ext: &str) -> bool {
     }
     if ext.eq_ignore_ascii_case("msc") {
         let Some(bytes) = head(path, 8192) else { return false };
-        let xml = preview::decode(&bytes);
+        let xml = preview::decode(&bytes).0;
         let mut reader = quick_xml::Reader::from_str(&xml);
         reader.config_mut().trim_text(true);
         loop {

@@ -862,6 +862,19 @@ fn renames_refuse_taken_names_but_change_case() {
 }
 
 #[test]
+fn a_chain_of_renames_from_its_end_replaces_nothing() {
+    let t = TempDir::new("chain");
+    let files = ["DSC1.txt", "Trip (1).txt", "Trip (2).txt", "Trip (3).txt"].map(|name| t.path(name));
+    for name in ["DSC1.txt", "Trip (1).txt", "Trip (2).txt"] {
+        t.file(name, name);
+    }
+    let pairs = (0..3).rev().map(|k| (files[k].clone(), files[k + 1].clone())).collect();
+    let out = ShellCom::new().unwrap().file_op(&FileOp::MoveTo(pairs), &Job::detached(Resolve::Replace));
+    assert!(out.error.is_none(), "{:?}", out.error);
+    assert_eq!(["Trip (1).txt", "Trip (2).txt", "Trip (3).txt"].map(|name| read(&t, name)), ["DSC1.txt", "Trip (1).txt", "Trip (2).txt"]);
+}
+
+#[test]
 fn devices_refuse_what_the_shell_cannot_do_on_them() {
     let phone = FsPath::device(b"Pixel 7").unwrap().join(b"DCIM");
     let job = Job::detached(flit_core::provider::Resolve::Skip);
@@ -1000,8 +1013,15 @@ fn attribute_changes_touch_only_read_only_and_hidden_and_stop_at_a_missing_item(
     assert_eq!(win_attributes(archive | FILE_ATTRIBUTE_HIDDEN.0, attr::READONLY, attr::HIDDEN), archive | FILE_ATTRIBUTE_READONLY.0);
     assert_eq!(win_attributes(FILE_ATTRIBUTE_HIDDEN.0, 0, attr::HIDDEN), FILE_ATTRIBUTE_NORMAL.0);
     assert_eq!(win_attributes(FILE_ATTRIBUTE_DIRECTORY.0 | archive, attr::HIDDEN, 0), archive | FILE_ATTRIBUTE_HIDDEN.0);
+    let (pinned, unpinned) = (FILE_ATTRIBUTE_PINNED.0, FILE_ATTRIBUTE_UNPINNED.0);
+    assert_eq!(win_attributes(archive | pinned, attr::HIDDEN, 0), archive | pinned | FILE_ATTRIBUTE_HIDDEN.0);
+    assert_eq!(win_attributes(FILE_ATTRIBUTE_HIDDEN.0 | unpinned, 0, attr::HIDDEN), unpinned);
     let t = TempDir::new("attrs-missing");
     let a = t.file("a.txt", "a");
+    let wide = a.to_wide(true);
+    unsafe { SetFileAttributesW(PCWSTR(wide.as_ptr()), FILE_FLAGS_AND_ATTRIBUTES(archive | pinned)) }.unwrap();
+    assert!(set_attributes(std::slice::from_ref(&a), attr::HIDDEN, 0, false).error.is_none());
+    assert_eq!(unsafe { GetFileAttributesW(PCWSTR(wide.as_ptr())) }, archive | pinned | FILE_ATTRIBUTE_HIDDEN.0, "a file kept on this device stays pinned");
     let out = set_attributes(&[a.clone(), t.path("gone.txt")], attr::HIDDEN, 0, false);
     assert_eq!(out.items, [(a.clone(), a)]);
     assert!(out.error.is_some());

@@ -1,6 +1,8 @@
 use flit_core::open::OpenTarget;
 use flit_core::Open;
+use flit_platform::single_instance::deliver;
 use flit_platform::{OpenSink, Wake};
+use flit_proto::instance::{Reply, Request};
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::ptr::NonNull;
 
@@ -103,6 +105,7 @@ const INTROSPECTION: &CStr = c"<node><interface name=\"org.freedesktop.FileManag
 <method name=\"ShowItems\"><arg type=\"as\" direction=\"in\"/><arg type=\"s\" direction=\"in\"/></method>\
 <method name=\"ShowItemProperties\"><arg type=\"as\" direction=\"in\"/><arg type=\"s\" direction=\"in\"/></method>\
 </interface></node>";
+const SHOW_METHODS: [&str; 3] = ["ShowFolders", "ShowItems", "ShowItemProperties"];
 const TYPE_METHOD_CALL: c_int = 1;
 const TYPE_ARRAY: c_int = b'a' as c_int;
 const TYPE_STRING: c_int = b's' as c_int;
@@ -337,6 +340,14 @@ impl Message<'_> {
         }
     }
 
+    fn refuse(&self, conn: &Connection<'_>, error: &CStr, reason: &CStr) {
+        let raw = unsafe { (self.api.new_error)(self.raw.as_ptr(), error.as_ptr(), reason.as_ptr()) };
+        if let Some(raw) = NonNull::new(raw) {
+            conn.send(&Message { api: self.api, raw });
+            conn.flush();
+        }
+    }
+
     fn reply(&self, conn: &Connection<'_>, xml: Option<&CStr>) {
         if let Some(r) = self.method_return(xml) {
             conn.send(&r);
@@ -370,16 +381,19 @@ pub fn serve(address: &str, opens: OpenSink, wake: Wake, ready: impl FnOnce(bool
             let Some((member, iface)) = msg.method() else { continue };
             if member == "Introspect" {
                 msg.reply(&conn, Some(INTROSPECTION));
-            } else if iface.is_empty() || iface == "org.freedesktop.FileManager1" {
+            } else if (iface.is_empty() || iface == "org.freedesktop.FileManager1") && SHOW_METHODS.contains(&member.as_str()) {
                 let (uris, startup_id) = msg.args();
                 if let Some(open) = request(&member, &uris) {
                     crate::window::startup_token(startup_id);
-                    let sent = opens.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|tx| tx.send(open).is_ok());
-                    if sent {
-                        wake();
+                    if deliver(&opens, Request::Open(open)) == Reply::Exiting {
+                        msg.refuse(&conn, c"org.freedesktop.DBus.Error.Failed", c"Flit is exiting");
+                        continue;
                     }
+                    wake();
                 }
                 msg.reply(&conn, None);
+            } else {
+                msg.refuse(&conn, c"org.freedesktop.DBus.Error.UnknownMethod", c"Unknown file manager request");
             }
         }
         if !conn.wait(-1) {

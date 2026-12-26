@@ -158,7 +158,7 @@ fn deep(root: &Path, walls: &HashMap<Vec<u8>, bool>, limit: usize, keep_going: &
     let mut go = |_: &ListingBuilder<'_>| true;
     let mut b = ListingBuilder::new(flit_core::sort::CaseMode::Sensitive, &mut go);
     LinuxFs.read_dir(&FsPath::parse(root.to_str().unwrap()).unwrap(), &mut b).unwrap();
-    read_deep(root, &mut b, walls, limit, keep_going);
+    read_deep(root, &mut b, &ViewSpec::default(), walls, limit, keep_going);
     let l = &b.listing;
     let full = |i: u32| if l.folder(i).is_empty() { l.name(i).to_vec() } else { [l.folder(i), b"/", l.name(i)].concat() };
     let mut names: Vec<String> = (0..l.len() as u32).map(|i| String::from_utf8_lossy(&full(i)).into_owned()).collect();
@@ -180,6 +180,18 @@ fn subfolders_never_follow_links_or_enter_walled_mounts_and_stop_on_cancel_or_li
     assert_eq!(deep(t.path(), &walls, 4, &|| true).len(), 4);
     assert_eq!(deep(t.path(), &walls, usize::MAX, &|| false), ["a", "c", "proc"]);
     assert_eq!(deep(&t.path().join("proc"), &walls, usize::MAX, &|| true), ["1"], "a walled folder lists only its own entries");
+}
+
+#[test]
+fn hidden_folders_are_not_entered_unless_hidden_items_show() {
+    let t = Temp::new("deep-hidden");
+    for dir in [".git/objects", "a/.cache"] {
+        std::fs::create_dir_all(t.path().join(dir)).unwrap();
+    }
+    t.file(".git/objects/pack", 1);
+    t.file("a/.cache/x", 1);
+    t.file("a/f.txt", 1);
+    assert_eq!(deep(t.path(), &HashMap::new(), usize::MAX, &|| true), [".git", "a", "a/.cache", "a/f.txt"]);
 }
 
 #[test]
@@ -216,7 +228,7 @@ fn names_listed_in_a_dot_hidden_file_are_hidden_in_listings_scans_and_deep_reads
     let mut keep = |_: &ListingBuilder<'_>| true;
     let mut b = ListingBuilder::new(flit_core::sort::CaseMode::Sensitive, &mut keep);
     LinuxFs.read_dir(&FsPath::parse(t.path().to_str().unwrap()).unwrap(), &mut b).unwrap();
-    read_deep(t.path(), &mut b, &HashMap::new(), DEEP_LIMIT, &|| true);
+    read_deep(t.path(), &mut b, &ViewSpec { show_hidden: true, ..ViewSpec::default() }, &HashMap::new(), DEEP_LIMIT, &|| true);
     let l = b.listing;
     let attrs = |n: &[u8]| (0..l.len() as u32).filter(|&i| l.name(i) == n).map(|i| l.entries[i as usize].attrs & attr::HIDDEN != 0).collect::<Vec<_>>();
     assert_eq!(attrs(b"snap"), [true]);
@@ -505,4 +517,37 @@ fn attribute_growth_retries_only_range_errors_and_stops_after_three_reads() {
     assert_eq!(err.kind(), io::ErrorKind::Other);
     let error = grown(8, || Ok(1), |_| Err(rustix::io::Errno::ACCESS)).unwrap_err();
     assert_eq!(error.raw_os_error(), Some(libc::EACCES));
+}
+
+#[test]
+fn every_listing_skips_items_flit_is_working_on_and_shows_what_a_crash_left() {
+    let t = Temp::new("stage-names");
+    std::fs::create_dir(t.path().join("sub")).unwrap();
+    let state = t.path().join("state");
+    let mut records = Vec::new();
+    for dir in [t.path().to_path_buf(), t.path().join("sub")] {
+        std::fs::create_dir(dir.join(".flit-stage-1-0.flit-partial")).unwrap();
+        std::fs::write(dir.join("doomed"), b"x").unwrap();
+        let original = fs_path(&dir.join("doomed"));
+        let stamp = (crate::ops::undo_fs().stamp)(&original).unwrap().0;
+        records.push(flit_platform::pending::stage_delete(&state, &original, stamp, false, rename_local_noreplace).unwrap());
+    }
+    let staged: Vec<Vec<u8>> = records.iter().map(|(path, _)| path.file_name().to_vec()).collect();
+    let listed = || {
+        let mut keep = |_: &ListingBuilder<'_>| true;
+        let mut b = ListingBuilder::new(flit_core::sort::CaseMode::Sensitive, &mut keep);
+        LinuxFs.read_dir(&fs_path(t.path()), &mut b).unwrap();
+        read_deep(t.path(), &mut b, &ViewSpec { show_hidden: true, ..ViewSpec::default() }, &HashMap::new(), DEEP_LIMIT, &|| true);
+        let l = b.listing;
+        let mut found: Vec<_> = (0..l.len() as u32).map(|i| (l.name(i).to_vec(), l.entries[i as usize].attrs & attr::HIDDEN != 0)).filter(|(name, _)| name.windows(6).any(|part| part == b".flit-")).collect();
+        found.sort();
+        let mut scans: Vec<_> = [t.path().to_path_buf(), t.path().join("sub")].iter().flat_map(|dir| scanned(dir)).map(|(name, meta)| (name, meta.attrs & attr::HIDDEN != 0)).filter(|(name, _)| name.starts_with(b".flit-")).collect();
+        scans.sort();
+        (found, scans)
+    };
+    assert_eq!(listed(), (vec![], vec![]));
+    drop(records);
+    let mut left: Vec<_> = staged.into_iter().map(|name| (name, false)).collect();
+    left.sort();
+    assert_eq!(listed(), (left.clone(), left));
 }

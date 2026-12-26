@@ -1,5 +1,5 @@
 password_needed = "Das Archiv ist verschlüsselt. Geben Sie das Kennwort ein"
-wrong_password = "Das Kennwort ist falsch"
+wrong_password = "Das Kennwort ist falsch oder das Archiv ist beschädigt"
 inside = "Dies ist innerhalb eines Archivs nicht möglich"
 no_add = "Dateien können nur zu ZIP-, 7z-, TAR- und TAR.GZ-Archiven hinzugefügt werden"
 encrypted_add = "Ein Kennwort ist erforderlich. Flit kann keine Dateien zu verschlüsselten 7z-Archiven hinzufügen"

@@ -134,6 +134,74 @@ fn a_registered_flit_window_receives_the_item_the_shell_asks_it_to_select() {
     assert!(gone.is_some(), "turning the setting off takes the window off the list");
 }
 
+struct FakeList {
+    id: usize,
+    calls: Arc<Mutex<Vec<(usize, String)>>>,
+    dead: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl FakeList {
+    fn call(&self, what: String) -> windows::core::Result<()> {
+        if self.dead.load(std::sync::atomic::Ordering::SeqCst) >= self.id {
+            return Err(windows::Win32::Foundation::RPC_E_DISCONNECTED.into());
+        }
+        self.calls.lock().unwrap().push((self.id, what));
+        Ok(())
+    }
+}
+
+impl WindowList for FakeList {
+    fn add(&self, hwnd: isize, _: &VARIANT, _: &ComObject<Browser>) -> windows::core::Result<i32> {
+        self.call(format!("add {hwnd}"))?;
+        Ok(hwnd as i32)
+    }
+
+    fn navigate(&self, cookie: i32, _: &VARIANT) -> windows::core::Result<()> {
+        self.call(format!("navigate {cookie}"))
+    }
+
+    fn remove(&self, cookie: i32) -> windows::core::Result<()> {
+        self.call(format!("remove {cookie}"))
+    }
+}
+
+#[test]
+fn every_window_joins_the_new_list_after_the_shell_drops_the_old_one() {
+    let wide = |p: &std::path::Path| p.to_string_lossy().encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let here = crate::test_temp();
+    let above = here.parent().unwrap().to_path_buf();
+    let folders = Arc::new(Mutex::new(vec![(1, wide(&here)), (2, wide(&here))]));
+    let (calls, dead, made) = (Arc::new(Mutex::new(Vec::new())), Arc::new(std::sync::atomic::AtomicUsize::new(0)), std::sync::atomic::AtomicUsize::new(0));
+    let (tx, rx) = unbounded();
+    let worker = {
+        let (folders, calls, dead) = (folders.clone(), calls.clone(), dead.clone());
+        std::thread::spawn(move || {
+            crate::apartment::enter(crate::apartment::Model::Mta).unwrap();
+            serve(rx, || Ok(FakeList { id: made.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1, calls: calls.clone(), dead: dead.clone() }), || folders.lock().unwrap().clone());
+        })
+    };
+    let seen = |msgs: Vec<Msg>| {
+        let (done, wait) = bounded(1);
+        msgs.into_iter().chain([Msg::Ack(done)]).for_each(|m| tx.send(m).unwrap());
+        wait.recv_timeout(Duration::from_secs(5)).unwrap();
+        let mut seen: Vec<_> = std::mem::take(&mut *calls.lock().unwrap());
+        seen.sort();
+        seen
+    };
+    let said = |list: usize, what: &[&str]| what.iter().map(|w| (list, w.to_string())).collect::<Vec<_>>();
+    assert_eq!(seen(vec![Msg::Set(1, Some(wide(&here))), Msg::Set(2, Some(wide(&here)))]), said(1, &["add 1", "add 2"]));
+    folders.lock().unwrap()[0].1 = wide(&above);
+    assert_eq!(seen(vec![Msg::Set(1, Some(wide(&above)))]), said(1, &["navigate 1"]));
+    dead.store(1, std::sync::atomic::Ordering::SeqCst);
+    folders.lock().unwrap()[0].1 = wide(&here);
+    assert_eq!(seen(vec![Msg::Set(1, Some(wide(&here)))]), said(2, &["add 1", "add 2"]));
+    assert_eq!(seen(vec![Msg::Off]), said(2, &["remove 1", "remove 2"]));
+    dead.store(2, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(seen(vec![Msg::Set(1, Some(wide(&here)))]), said(3, &["add 1", "add 2"]), "turning the setting on again asks for a fresh list");
+    drop(tx);
+    worker.join().unwrap();
+}
+
 #[test]
 fn navigation_reads_paths_id_lists_and_special_folders_and_the_window_flags() {
     crate::apartment::enter(crate::apartment::Model::Mta).unwrap();

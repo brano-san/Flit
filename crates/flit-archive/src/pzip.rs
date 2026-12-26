@@ -10,6 +10,7 @@ use std::sync::Mutex;
 const CHUNK: usize = 1 << 20;
 const DICT: usize = 32 << 10;
 const MAX_PIECES: usize = 4096;
+const MADE_BY_UNIX: u16 = 3 << 8;
 const BIG: u64 = 0xFFFF_0000;
 const FULL: u64 = u32::MAX as u64;
 
@@ -135,6 +136,7 @@ fn pack(pieces: &mut [Piece], level: u8, threads: usize, store: bool) -> Result<
 struct Entry {
     name: Vec<u8>,
     dir: bool,
+    mode: u32,
     time: u16,
     date: u16,
     method: u16,
@@ -193,11 +195,13 @@ impl Entry {
         }
         let mut h = Vec::with_capacity(70 + self.name.len());
         h.extend(0x0201_4b50u32.to_le_bytes());
-        h.extend(45u16.to_le_bytes());
+        h.extend((if cfg!(unix) { MADE_BY_UNIX | 45 } else { 45 }).to_le_bytes());
         self.fixed(&mut h);
         h.extend((if extra.is_empty() { 0 } else { extra.len() as u16 + 4 }).to_le_bytes());
         h.extend([0; 6]);
-        h.extend((if self.dir { 0x10u32 } else { 0 }).to_le_bytes());
+        let kind = if self.dir { 0o040_000 } else { 0o100_000 };
+        let unix = if cfg!(unix) { (kind | self.mode) << 16 } else { 0 };
+        h.extend((unix | if self.dir { 0x10 } else { 0 }).to_le_bytes());
         h.extend((self.offset.min(FULL) as u32).to_le_bytes());
         h.extend(&self.name);
         if !extra.is_empty() {
@@ -232,7 +236,7 @@ impl<W: Write + Seek> Out<W> {
             let at = zip_time(s.modified, env.utc_offset);
             let method = if s.dir { 0 } else { self.method };
             let crc = crc32fast::Hasher::new();
-            self.entries.push(Entry { name, dir: s.dir, time: at.timepart(), date: at.datepart(), method, zip64: !s.dir && s.size >= BIG, offset: self.pos, crc, csize: 0, size: 0 });
+            self.entries.push(Entry { name, dir: s.dir, mode: s.mode, time: at.timepart(), date: at.datepart(), method, zip64: !s.dir && s.size >= BIG, offset: self.pos, crc, csize: 0, size: 0 });
         }
         let body = if self.method == 0 || s.dir { &p.data } else { &p.out };
         let e = self.entries.last_mut().ok_or_else(|| corrupt("ZIP piece has no entry"))?;

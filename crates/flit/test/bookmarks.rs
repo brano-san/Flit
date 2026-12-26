@@ -75,3 +75,36 @@ fn bookmarks_pending_windows_receive_the_new_folders_and_files() {
     assert_eq!(waiting.files, [file]);
     assert_eq!(waiting.files, nav.files);
 }
+
+#[test]
+fn edits_of_the_shared_profile_reach_the_other_windows_and_the_saved_state() {
+    let folder = location(r"C:\Photos");
+    let prefs = flit_core::ui::NavPrefs { recent_cleared: 5, hidden: vec!["storage".into()], ..Default::default() };
+    let window = |k: TabId| {
+        let mut app = app(folder.clone(), k * TAB_STRIDE);
+        app.set_nav_prefs(prefs.clone());
+        app.set_search_history(vec!["private".into()]);
+        app
+    };
+    let (mut source, mut other, mut pending) = (window(0), window(1), window(2));
+    let mut saved = Saved::new(Persisted::default(), None).with_side(prefs.clone()).with_tools(tools(&source));
+    let share = |source: &mut App, others: [&mut App; 2], saved: &mut Saved| {
+        let effects: Vec<_> = source.drain_effects().collect();
+        let mut others = others;
+        for effect in effects {
+            share_profile_edit(effect, saved, others.iter_mut().map(|app| &mut **app));
+        }
+    };
+    share(&mut other, [&mut source, &mut pending], &mut saved);
+
+    assert!(other.run_action("quick_access.compact", Instant::now()), "the compact sidebar belongs to one window");
+    assert!(source.run_action("search.clear_history", Instant::now()));
+    assert!(source.run_action("quick_access.sections", Instant::now()));
+    share(&mut source, [&mut other, &mut pending], &mut saved);
+    for app in [&other, &pending] {
+        assert!(app.search_history().is_empty());
+        assert!(app.nav_prefs().hidden.is_empty());
+    }
+    assert!(saved.tools.searches.is_empty() && saved.side.hidden.is_empty());
+    assert!(other.nav_prefs().compact && !source.nav_prefs().compact && !saved.side.compact);
+}

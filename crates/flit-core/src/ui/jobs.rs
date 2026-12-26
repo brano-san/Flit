@@ -92,6 +92,7 @@ impl ConflictReview {
     }
 }
 
+const BULK_CHOICES: [&[Resolve]; 2] = [&[Resolve::Replace, Resolve::Skip, Resolve::KeepBoth, Resolve::SkipSame, Resolve::ReplaceOlder], &REVIEW_CHOICES];
 const CONFLICT_ANSWERS: [S; 3] = [S::UiButtonReplace, S::UiButtonKeepBoth, S::UiButtonSkip];
 const POLICY_BUTTONS: [S; 2] = [S::UiButtonSkipSame, S::UiButtonReplaceOlder];
 const UNREADABLE_BUTTONS: [S; 2] = [S::UiButtonSkip, S::UiButtonCancel];
@@ -573,7 +574,10 @@ impl App {
                 j.progress = progress;
                 j.sample(now);
             }
-            None => self.form_progress(id, &progress),
+            None => {
+                self.op_waits(id, progress.stage == Stage::Queued);
+                self.form_progress(id, &progress);
+            }
         }
         self.dirty = true;
     }
@@ -622,9 +626,9 @@ impl App {
             return;
         }
         let Some((id, conflicts)) = self.dialogs.conflict_batches.pop_front() else { return };
-        let bulk = |folders| std::iter::once(S::UiConflictPerItem.t().to_owned()).chain(REVIEW_CHOICES.iter().map(|&choice| review_label(choice, folders))).collect();
+        let bulk = |control: usize| std::iter::once(S::UiConflictPerItem.t().to_owned()).chain(BULK_CHOICES[control].iter().map(|&choice| review_label(choice, control == 1))).collect();
         let review = ConflictReview::new(conflicts);
-        let mut controls = vec![Control::choice(S::UiConflictAllFiles.t(), bulk(false), 0), Control::choice(S::UiConflictAllFolders.t(), bulk(true), 0)];
+        let mut controls = vec![Control::choice(S::UiConflictAllFiles.t(), bulk(0), 0), Control::choice(S::UiConflictAllFolders.t(), bulk(1), 0)];
         controls.extend(review.controls());
         self.dialogs.form = Some(Form::new(super::archive::Kind::ConflictTable { id, review }, S::UiConflictReviewTitle.t(), controls, vec![S::ArchiveOk.t(), S::UiButtonCancel.t()]));
     }
@@ -633,25 +637,30 @@ impl App {
         let Some(form) = self.dialogs.form.as_mut() else { return };
         let selected = form.choice(index);
         let super::archive::Kind::ConflictTable { review, .. } = &mut form.kind else { return };
-        let mut detail = String::new();
+        let row = index.checked_sub(2).and_then(|at| review.visible.get(at).copied());
+        if let Some(row) = row.filter(|&row| selected == review_actions(&review.conflicts[row]).len()) {
+            let c = &review.conflicts[row];
+            let incoming = meta_line(S::UiConflictNew, &c.from, self.utc_offset_min, &self.style);
+            let current = meta_line(S::UiConflictExisting, &c.to, self.utc_offset_min, &self.style);
+            if let Some(Control::Choice { sel, .. }) = form.controls.get_mut(index) {
+                *sel = review.choices[row];
+            }
+            form.say(format!("{incoming} · {current}"), false);
+            return self.layout_form();
+        }
         let mut folder_change = index == 1;
         if index < 2 && selected > 0 {
-            let choice = REVIEW_CHOICES[selected - 1];
+            let choice = BULK_CHOICES[index][selected - 1];
             for (c, selection) in review.conflicts.iter().zip(&mut review.choices) {
                 if usize::from(review_folder(c)) == index && (index == 0 || choice != Resolve::Replace || review_merge(c)) {
+                    let Some(action) = choice.decide(c) else { continue };
                     let actions = review_actions(c);
-                    *selection = actions.iter().position(|&action| action == choice).unwrap_or(actions.len() - 1);
+                    *selection = actions.iter().position(|&a| a == action).unwrap_or(actions.len() - 1);
                 }
             }
-        } else if let Some(&row) = index.checked_sub(2).and_then(|row| review.visible.get(row)) {
-            let c = &review.conflicts[row];
+        } else if let Some(row) = row {
             review.choices[row] = selected;
-            folder_change = review_merge(c);
-            if selected == review_actions(c).len() {
-                let incoming = meta_line(S::UiConflictNew, &c.from, self.utc_offset_min, &self.style);
-                let current = meta_line(S::UiConflictExisting, &c.to, self.utc_offset_min, &self.style);
-                detail = format!("{incoming} · {current}");
-            }
+            folder_change = review_merge(&review.conflicts[row]);
         }
         if folder_change {
             let visible = review.visible_rows();
@@ -668,25 +677,13 @@ impl App {
                 }
             }
         }
-        form.say(detail, false);
+        form.say("", false);
         self.layout_form();
     }
 
-    pub(super) fn submit_conflict_table(&mut self, mut form: Form, id: OpId) -> Option<Form> {
+    pub(super) fn submit_conflict_table(&mut self, form: Form, id: OpId) -> Option<Form> {
         let super::archive::Kind::ConflictTable { review, .. } = &form.kind else { return None };
-        if review.visible.iter().any(|&row| review.choices[row] == review_actions(&review.conflicts[row]).len()) {
-            form.say(S::UiConflictChooseActions.t(), true);
-            return Some(form);
-        }
-        let answers = review
-            .conflicts
-            .iter()
-            .zip(&review.choices)
-            .map(|(c, &choice)| {
-                let actions = review_actions(c);
-                actions.get(choice).copied().unwrap_or_else(|| actions[review_default(c)])
-            })
-            .collect();
+        let answers = review.conflicts.iter().zip(&review.choices).map(|(c, &choice)| review_actions(c)[choice]).collect();
         if let Some(job) = self.job_mut(id) {
             job.asking = false;
             job.ctl.answer_conflicts(answers);
@@ -798,6 +795,10 @@ impl App {
 
     pub fn offer_restore(&mut self) {
         self.push_ask(Ask::Restore { session: true, dump: None });
+    }
+
+    pub fn offers_restore(&self) -> bool {
+        self.dialogs.asks.iter().any(|ask| matches!(ask, Ask::Restore { session: true, .. }))
     }
 
     pub fn offer_crash_report(&mut self, session: bool, dump: FsPath) {
@@ -1137,6 +1138,7 @@ impl App {
                         self.push_ask(Ask::Restore { session, dump: None });
                     }
                 }
+                _ if session => self.effects.push(super::Effect::DeclineSession),
                 _ => {}
             },
             Ask::ReplaceExport { path, text, .. } if button == 0 => {
@@ -1796,7 +1798,9 @@ fn review_label(choice: Resolve, merge: bool) -> String {
         Resolve::Replace if merge => S::UiConflictMergeFolders,
         Resolve::Replace => S::UiButtonReplace,
         Resolve::Skip => S::UiButtonSkip,
-        _ => S::UiConflictRenameIncoming,
+        Resolve::KeepBoth => S::UiConflictRenameIncoming,
+        Resolve::SkipSame => S::UiButtonSkipSame,
+        Resolve::ReplaceOlder => S::UiButtonReplaceOlder,
     }
     .t()
     .to_owned()

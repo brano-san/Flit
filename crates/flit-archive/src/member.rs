@@ -1,4 +1,5 @@
-use crate::index::{self, rar_error, sevenz_error, Raw};
+use crate::index::{self, sevenz_error, Raw};
+use crate::rar::{self, Rar};
 use crate::tarball::{Entries, Tarball};
 use crate::{corrupt, io_error};
 use flit_core::archive::Format;
@@ -204,25 +205,27 @@ pub fn read_member(path: &Path, name: &str, max: u64) -> Result<Vec<u8>, Platfor
             found.ok_or_else(missing)?
         }
         Format::Rar => {
-            let mut cursor = unrar_ng::Archive::new(path).open_for_processing().map_err(|e| rar_error(e, false))?;
-            let solid = cursor.is_solid();
+            let mut archive = Rar::open(path, None, rar::Mode::Process)?;
             let mut skipped = 0u64;
-            while let Some(header) = cursor.read_header().map_err(|e| rar_error(e, false))? {
-                let entry = header.entry();
-                if entry.is_file() && entry.filename.to_string_lossy() == name {
-                    if entry.unpacked_size > max || skipped.saturating_add(entry.unpacked_size) > max {
+            while let Some(entry) = archive.next()? {
+                if !entry.dir && !entry.redirected && entry.name == name {
+                    if entry.size > max || skipped.saturating_add(entry.size) > max {
                         return Err(too_large());
                     }
-                    let (data, _) = header.read().map_err(|e| rar_error(e, false))?;
-                    return if data.len() as u64 > max { Err(too_large()) } else { Ok(data) };
+                    let mut out = Vec::with_capacity(entry.size.min(1 << 20) as usize);
+                    archive.read(&mut |data| {
+                        out.extend_from_slice(data);
+                        true
+                    })?;
+                    return Ok(out);
                 }
-                if solid {
-                    skipped = skipped.saturating_add(entry.unpacked_size);
+                if archive.solid {
+                    skipped = skipped.saturating_add(entry.size);
                     if skipped > max {
                         return Err(too_large());
                     }
                 }
-                cursor = header.skip().map_err(|e| rar_error(e, false))?;
+                archive.skip(&mut || true)?;
             }
             Err(missing())
         }

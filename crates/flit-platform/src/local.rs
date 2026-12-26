@@ -1,3 +1,4 @@
+use crate::path_queue::{ActiveOp, PathQueue, PathTurn, QUEUE_POLL};
 use crate::{FileOps, Fs, Job, MountPrompt, PlatformError, Provider, Shell, Wake, Watcher};
 use crate::scheduler::{LaneKey, Priority, Progress, Scheduler};
 use crossbeam_channel::{bounded, unbounded, Sender};
@@ -20,7 +21,7 @@ use std::time::{Duration, Instant};
 
 pub(crate) const PARTIAL_EVERY: Duration = Duration::from_millis(16);
 pub(crate) const PARTIAL_COST_FACTOR: u32 = 4;
-const QUEUE_POLL: Duration = Duration::from_millis(50);
+const ARM_LIMIT: Duration = Duration::from_millis(300);
 
 type PickerMime = fn(&FsPath) -> Option<Arc<[String]>>;
 
@@ -138,9 +139,12 @@ impl Gate {
                 return None;
             }
             if job.progress().stage != Stage::Queued {
+                drop(busy);
                 job.update(|p| p.stage = Stage::Queued);
+                busy = self.busy.lock().unwrap_or_else(|e| e.into_inner());
+            } else {
+                busy = self.freed.wait_timeout(busy, QUEUE_POLL).unwrap_or_else(|e| e.into_inner()).0;
             }
-            busy = self.freed.wait_timeout(busy, QUEUE_POLL).unwrap_or_else(|e| e.into_inner()).0;
         }
         busy.insert(key.clone());
         Some(Turn { gate: self, key })
@@ -165,14 +169,10 @@ fn quick(op: &FileOp) -> bool {
     matches!(op, FileOp::Rename { .. } | FileOp::NewFolder { .. } | FileOp::NewFile { .. } | FileOp::NewStream { .. } | FileOp::Link { .. } | FileOp::Restore(_) | FileOp::FolderIcon { .. })
 }
 
-#[path = "path_queue.rs"]
-mod path_queue;
-use path_queue::{ActiveOp, PathQueue, PathTurn};
-
 enum WatchCmd {
     Bin,
     BinChanged,
-    Arm { tab: TabId, gen: u64, path: FsPath, cancel: GenToken, armed: Sender<()> },
+    Arm { tab: TabId, gen: u64, path: Option<FsPath>, cancel: GenToken, armed: Option<Sender<()>> },
     Stop { tab: TabId, gen: u64 },
 }
 
@@ -181,6 +181,7 @@ pub struct LocalProvider {
     sizes: Sender<SizesJob>,
     ops: Sender<OpMsg>,
     shell: Sender<(TabId, ShellJob)>,
+    mounts: Sender<(TabId, ShellJob)>,
     hashes: Sender<HashMsg>,
     watch: Sender<WatchCmd>,
     pending_watch: Mutex<HashMap<TabId, (u64, FsPath)>>,
@@ -206,6 +207,7 @@ fn start_watcher<W: Watcher>(events: Sender<ProviderEvent>, wake: Wake) -> Resul
     spawn("flit-watch-ctl".into(), move || {
         let mut deadline = None;
         let mut generation = 0;
+        let mut slow = HashMap::new();
         loop {
             let cmd = if let Some(at) = deadline {
                 if Instant::now() >= at {
@@ -235,10 +237,21 @@ fn start_watcher<W: Watcher>(events: Sender<ProviderEvent>, wake: Wake) -> Resul
                     deadline.get_or_insert_with(|| Instant::now() + Duration::from_millis(180));
                 }
                 WatchCmd::Arm { tab, gen, path, cancel, armed } => {
+                    let began = Instant::now();
                     if cancel.is_current(gen) {
-                        watcher.watch(tab, gen, Some(&path));
+                        watcher.watch(tab, gen, path.as_ref());
                     }
-                    let _ = armed.send(());
+                    let reload = if began.elapsed() < ARM_LIMIT {
+                        slow.remove(&tab);
+                        true
+                    } else {
+                        slow.insert(tab, path.clone()) != Some(path)
+                    };
+                    let listed_first = armed.is_some_and(|armed| armed.send(()).is_err());
+                    if listed_first && reload && cancel.is_current(gen) {
+                        let _ = events.send(ProviderEvent::Rescan { tab, gen });
+                        wake();
+                    }
                 }
                 WatchCmd::Stop { tab, gen } => watcher.watch(tab, gen, None),
             }
@@ -288,9 +301,9 @@ fn start_sizes<F: Fs>(fs: Arc<F>, events: Sender<ProviderEvent>, wake: Wake) -> 
     Ok(sizes)
 }
 
-fn start_shell<S: Shell + FileOps + 'static>(events: Sender<ProviderEvent>, wake: Wake) -> Result<Sender<(TabId, ShellJob)>, PlatformError> {
+fn start_shell<S: Shell + FileOps + 'static>(name: &str, events: Sender<ProviderEvent>, wake: Wake) -> Result<Sender<(TabId, ShellJob)>, PlatformError> {
     let (shell, shell_rx) = unbounded::<(TabId, ShellJob)>();
-    spawn("flit-shell-open".into(), move || {
+    spawn(name.into(), move || {
         let mut sh = S::new();
         for (tab, job) in shell_rx {
             let connect = match &job {
@@ -356,7 +369,7 @@ fn start_hashes<F: Fs>(fs: Arc<F>, events: Sender<ProviderEvent>, wake: Wake) ->
     Ok(hashes)
 }
 
-fn run_transfer<S: Shell + FileOps>(fs: &dyn Fs, gate: &Gate, path_turn: &PathTurn, op: FileOp, cut: bool, job: &Job) -> Finished {
+fn run_transfer<S: Shell + FileOps>(fs: &dyn Fs, gate: &Gate, path_turn: &PathTurn, op: FileOp, cut: Option<u64>, job: &Job) -> Finished {
     let cancelled = |op| (Some(OpError::new(crate::PlatformErrorKind::Cancelled, CANCELLED)), Some(OpReport::new(op, Vec::new())), Vec::new());
     if !path_turn.wait(job) {
         return cancelled(op);
@@ -385,7 +398,7 @@ fn run_transfer<S: Shell + FileOps>(fs: &dyn Fs, gate: &Gate, path_turn: &PathTu
 fn start_operations<F: Fs, S: Shell + FileOps + 'static>(fs: Arc<F>, events: Sender<ProviderEvent>, wake: Wake) -> Result<Sender<OpMsg>, PlatformError> {
     let gate = Arc::new(Gate::default());
     let (ops, ops_rx) = unbounded::<OpMsg>();
-    let (quick_ops, quick_rx) = unbounded::<(FileOp, bool, Job, Reply, PathTurn)>();
+    let (quick_ops, quick_rx) = unbounded::<(FileOp, Option<u64>, Job, Reply, PathTurn)>();
     spawn("flit-quick-ops".into(), move || {
         let mut sh = S::new();
         for (op, cut, job, reply, turn) in quick_rx {
@@ -456,11 +469,12 @@ impl LocalProvider {
         let watch = start_watcher::<W>(events.clone(), wake.clone())?;
         let jobs = start_lists(fs.clone(), threads, watch.clone(), wake.clone())?;
         let sizes = start_sizes(fs.clone(), events.clone(), wake.clone())?;
-        let shell = start_shell::<S>(events.clone(), wake.clone())?;
+        let shell = start_shell::<S>("flit-shell-open", events.clone(), wake.clone())?;
+        let mounts = start_shell::<S>("flit-shell-mount", events.clone(), wake.clone())?;
         let hashes = start_hashes(fs.clone(), events.clone(), wake.clone())?;
         let paths = Arc::new(PathQueue::default());
         let ops = start_operations::<_, S>(fs.clone(), events.clone(), wake.clone())?;
-        Ok(Self { jobs, sizes, ops, shell, hashes, watch, pending_watch: Mutex::default(), paths, tags: TagCell::default(), measure_fs: fs, measure_events: events, measure_wake: wake, picker_mime: None })
+        Ok(Self { jobs, sizes, ops, shell, mounts, hashes, watch, pending_watch: Mutex::default(), paths, tags: TagCell::default(), measure_fs: fs, measure_events: events, measure_wake: wake, picker_mime: None })
     }
 
     pub fn with_picker_mime(mut self, picker_mime: PickerMime) -> Self {
@@ -583,7 +597,11 @@ impl Provider for LocalProvider {
             }
             ProviderRequest::Op { tab, id, op, ctl } => self.ops.send(OpMsg { tab, id, op, ctl, active: self.paths.accept() }).map_err(drop),
             ProviderRequest::Open { tab, path } => self.shell.send((tab, ShellJob::Open(path))).map_err(drop),
-            ProviderRequest::Launch { tab, launch } => self.shell.send((tab, ShellJob::Launch(launch))).map_err(drop),
+            ProviderRequest::Launch { tab, launch } => {
+                let mounting = matches!(launch, Launch::Mount(_) | Launch::Unlock { .. } | Launch::Unmount(_) | Launch::Eject(_) | Launch::MapDrive(_) | Launch::Disconnect(_));
+                let queue = if mounting { &self.mounts } else { &self.shell };
+                queue.send((tab, ShellJob::Launch(launch))).map_err(drop)
+            }
             ProviderRequest::Access { tab, id, items } => self.shell.send((tab, ShellJob::Access(id, items))).map_err(drop),
             ProviderRequest::Hash { tab, id, file, kinds, ctl } => self.hashes.send(HashMsg { tab, id, file, kinds, ctl }).map_err(drop),
             ProviderRequest::Measure { tab, id, items, ctl } => {
@@ -605,26 +623,26 @@ fn same_dir(item: &FsPath, dir: &FsPath) -> bool {
     item.parent().is_some_and(|p| p.as_bytes().eq_ignore_ascii_case(dir.as_bytes()))
 }
 
-fn resolve_paste<S: FileOps>(sh: &mut S, op: FileOp) -> Result<(FileOp, bool), OpError> {
+fn resolve_paste<S: FileOps>(sh: &mut S, op: FileOp) -> Result<(FileOp, Option<u64>), OpError> {
     Ok(match op {
         FileOp::Paste { dest } => match sh.clipboard_files() {
-            Ok((items, true)) => (FileOp::Move { items: items.into_iter().filter(|i| !same_dir(i, &dest)).collect(), dest }, true),
-            Ok((items, false)) => (FileOp::Copy { items, dest }, false),
-            Err(_) if sh.clipboard_content() => (FileOp::Paste { dest }, false),
+            Ok((items, cut @ Some(_))) => (FileOp::Move { items: items.into_iter().filter(|i| !same_dir(i, &dest)).collect(), dest }, cut),
+            Ok((items, None)) => (FileOp::Copy { items, dest }, None),
+            Err(_) if sh.clipboard_content() => (FileOp::Paste { dest }, None),
             Err(e) => match sh.clipboard_data(&dest) {
-                Some(op) => (op, false),
+                Some(op) => (op, None),
                 None => return Err(e.operation_error()),
             },
         },
-        FileOp::PasteLink { dest } => (FileOp::Link { items: sh.clipboard_files().map_err(|e| e.operation_error())?.0, dest }, false),
-        FileOp::PasteLinkAs { dest, kind } => (FileOp::LinkAs { items: sh.clipboard_files().map_err(|e| e.operation_error())?.0, dest, kind }, false),
-        op => (op, false),
+        FileOp::PasteLink { dest } => (FileOp::Link { items: sh.clipboard_files().map_err(|e| e.operation_error())?.0, dest }, None),
+        FileOp::PasteLinkAs { dest, kind } => (FileOp::LinkAs { items: sh.clipboard_files().map_err(|e| e.operation_error())?.0, dest, kind }, None),
+        op => (op, None),
     })
 }
 
 type Finished = (Option<OpError>, Option<OpReport>, Vec<FsPath>);
 
-fn perform<S: FileOps>(sh: &mut S, op: FileOp, cut: bool, job: &Job) -> Finished {
+fn perform<S: FileOps>(sh: &mut S, op: FileOp, cut: Option<u64>, job: &Job) -> Finished {
     if matches!(&op, FileOp::Move { items, .. } if items.is_empty()) {
         return (None, Some(OpReport::new(op, Vec::new())), Vec::new());
     }
@@ -639,8 +657,8 @@ fn perform<S: FileOps>(sh: &mut S, op: FileOp, cut: bool, job: &Job) -> Finished
         FileOp::Segments { source, dest, part_size } => crate::segments::run(sh, source, dest, *part_size, job),
         _ => crate::dedup::run(sh, &op, job).unwrap_or_else(|| sh.file_op(&op, job)),
     };
-    if cut && out.error.is_none() {
-        sh.clear_clipboard();
+    if let Some(cut) = cut.filter(|_| out.error.is_none()) {
+        sh.clear_clipboard(cut);
     }
     let untrashable = out.error.as_ref().map(|e| e.untrashable.clone()).unwrap_or_default();
     (out.error.map(|e| e.operation_error()), Some(crate::replay::report(op, out.items, fs, job)), untrashable)
@@ -713,7 +731,9 @@ fn list_remote(fs: Arc<dyn Fs>, mut job: ListJob, watch: Sender<WatchCmd>, wake:
             worker_wake();
         };
         let mut partial = None;
+        let mut share_failed = false;
         let send = |snap: Arc<DirSnapshot>| {
+            share_failed = snap.error.as_ref().is_some_and(|e| !matches!(e.kind, FsErrorKind::NotFound | FsErrorKind::AccessDenied | FsErrorKind::NotADirectory));
             if cfg!(panic = "unwind") {
                 partial = (!snap.done).then(|| snap.clone());
             }
@@ -730,8 +750,7 @@ fn list_remote(fs: Arc<dyn Fs>, mut job: ListJob, watch: Sender<WatchCmd>, wake:
             std::panic::resume_unwind(payload);
         }
         if let Some(dir) = arm.filter(|_| arm_cancel.is_current(gen)) {
-            let (armed, _) = bounded(1);
-            let _ = watch.send(WatchCmd::Arm { tab, gen, path: dir, cancel: arm_cancel, armed });
+            let _ = watch.send(WatchCmd::Arm { tab, gen, path: (!share_failed).then_some(dir), cancel: arm_cancel, armed: None });
         }
         let _ = finished.send(());
     })
@@ -745,8 +764,8 @@ fn run_list<F: Fs + ?Sized>(fs: &F, job: ListJob, watch: &Sender<WatchCmd>, wake
     }
     if let Some(dir) = arm {
         let (armed, wait) = bounded(1);
-        if watch.send(WatchCmd::Arm { tab, gen, path: dir, cancel: cancel.clone(), armed }).is_ok() {
-            let _ = wait.recv();
+        if watch.send(WatchCmd::Arm { tab, gen, path: Some(dir), cancel: cancel.clone(), armed: Some(armed) }).is_ok() {
+            let _ = wait.recv_timeout(ARM_LIMIT);
         }
     }
     list(fs, gen, &path, view, case, tags, &out, &cancel, wake, picker_mime);
@@ -926,8 +945,8 @@ fn list_with_publish<F: Fs + ?Sized>(fs: &F, gen: u64, path: &FsPath, view: View
     if let Err(e) = &result {
         tracing::warn!("cannot list {}: {e}", path.display());
     }
-    if view.deep && result.is_ok() && matches!(path.kind(), PathKind::Drive | PathKind::Unc | PathKind::Verbatim | PathKind::Unix) {
-        fs.read_deep(path, &mut b, &|| cancel.is_current(gen));
+    if view.deep && result.is_ok() && path.is_file_system() {
+        fs.read_deep(path, &mut b, &view, &|| cancel.is_current(gen));
     }
     let mut listing = std::mem::take(&mut b.listing);
     let mut keys = std::mem::replace(&mut b.keys, SortKeys::new(case));
@@ -1029,17 +1048,24 @@ pub fn measure<F: Fs + ?Sized>(fs: &F, items: &[(FsPath, Option<u64>)], keep_goi
     t
 }
 
-pub fn read_deep<F: Fs + ?Sized>(fs: &F, root: &FsPath, b: &mut ListingBuilder<'_>, keep_going: &dyn Fn() -> bool) {
+pub fn descends(attrs: u32, name: &[u8], view: &ViewSpec) -> bool {
+    attrs & (attr::DIR | attr::LINK) == attr::DIR && !flit_core::sort::concealed(attrs, name, view)
+}
+
+pub fn folders_to_read(listing: &Listing, view: &ViewSpec) -> Vec<Vec<u8>> {
+    let folders = (0..listing.len() as u32).filter(|&i| listing.is_root(i) && descends(listing.entries[i as usize].attrs, listing.name(i), view));
+    folders.map(|i| listing.name(i).to_vec()).collect()
+}
+
+pub fn read_deep<F: Fs + ?Sized>(fs: &F, root: &FsPath, b: &mut ListingBuilder<'_>, view: &ViewSpec, keep_going: &dyn Fn() -> bool) {
     let sep = flit_core::view::separator(root.kind());
-    let case = b.keys.case();
-    let l = &b.listing;
-    let mut stack: Vec<Vec<u8>> = (0..l.len() as u32).filter(|&i| l.entries[i as usize].attrs & (attr::DIR | attr::LINK | attr::NESTED) == attr::DIR).map(|i| l.name(i).to_vec()).collect();
+    let mut stack = folders_to_read(&b.listing, view);
     while let Some(rel) = stack.pop() {
         if !keep_going() {
             return;
         }
         let mut each_batch = |_: &ListingBuilder<'_>| keep_going();
-        let mut sub = ListingBuilder::entries_only(case, &mut each_batch);
+        let mut sub = b.child(&mut each_batch);
         if fs.read_dir(&root.join(&rel), &mut sub).is_err() {
             continue;
         }
@@ -1049,8 +1075,9 @@ pub fn read_deep<F: Fs + ?Sized>(fs: &F, root: &FsPath, b: &mut ListingBuilder<'
             if e.attrs & attr::STREAM != 0 {
                 continue;
             }
-            b.push_nested(l.name(k), e.meta(), e.accessed, &rel);
-            if e.attrs & (attr::DIR | attr::LINK) == attr::DIR {
+            let i = b.push_nested(l.name(k), e.meta(), e.accessed, &rel);
+            b.listing.set_tags(i, e.tags);
+            if descends(e.attrs, l.name(k), view) {
                 let mut child = rel.clone();
                 child.push(sep);
                 child.extend_from_slice(l.name(k));

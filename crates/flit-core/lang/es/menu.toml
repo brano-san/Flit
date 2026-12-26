@@ -88,6 +88,11 @@ include_subfolders = "Incluir subcarpetas"
 
 address_copy = "Copiar la dirección"
 address_edit = "Editar"
+copy_list = "Copiar lista"
+copy_names = "Nombres"
+copy_relative_paths = "Rutas relativas"
+copy_paths_line = "Rutas en una sola línea"
+copy_table = "Nombres, tamaños y fechas"
 
 [sort]
 name = "Nombre"

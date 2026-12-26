@@ -46,3 +46,4 @@ admin_tool = "{tool} is not a system program that belongs to root, so Flit does 
 admin_not_started = "The administrator agent could not start: {why}"
 admin_unavailable = "This command is not available in an administrator tab"
 same_item = "{path}: the source and the destination are the same item"
+several_folders = "The Windows shell runs commands only on items from one folder"

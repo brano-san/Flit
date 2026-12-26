@@ -2,6 +2,7 @@ use super::edit::EditAction;
 use super::field::{is_menu_key, Field, FieldKey, TextCmd};
 use super::fuzzy::fuzzy;
 use super::menu::{paint_command_icon, Mark, MenuImage, MenuItem};
+use super::menu_keys::{item_key, join};
 use super::popup::{clip_row, submenu_key, Entry, MenuOutcome};
 use super::widgets::{baseline, Button, Edge, Paint, Unfold};
 use crate::i18n::S;
@@ -99,6 +100,7 @@ pub(super) fn roles(cmds: &[super::menu::Cmd]) -> Vec<Option<Role>> {
 struct Node {
     label: String,
     path: String,
+    key: String,
     keys: String,
     depth: usize,
     hidden: bool,
@@ -175,17 +177,17 @@ fn flatten(items: &[MenuItem], depth: usize, parent: &str, next: &mut usize, out
         let path = if parent.is_empty() || label.is_empty() { label.clone() } else { format!("{parent}{PATH_SEP}{label}") };
         match item {
             MenuItem::Command { keys, checked, stay, mark, icon, image, disabled, .. } => {
-                out.push(Node { label, path, keys: keys.clone(), depth, hidden: false, what: What::Command { id: *next, checked: *checked, stay: *stay, mark: *mark, icon, image: image.clone(), disabled: *disabled } });
+                out.push(Node { label, key: path.clone(), path, keys: keys.clone(), depth, hidden: false, what: What::Command { id: *next, checked: *checked, stay: *stay, mark: *mark, icon, image: image.clone(), disabled: *disabled } });
                 *next += 1;
             }
             MenuItem::Submenu { items, .. } => {
                 let at = out.len();
-                out.push(Node { label, path: path.clone(), keys: String::new(), depth, hidden: false, what: What::Submenu { end: 0 } });
+                out.push(Node { label, path: path.clone(), key: path.clone(), keys: String::new(), depth, hidden: false, what: What::Submenu { end: 0 } });
                 flatten(items, depth + 1, &path, next, out);
                 out[at].what = What::Submenu { end: out.len() };
             }
-            MenuItem::Header(_) => out.push(Node { label, path, keys: String::new(), depth, hidden: false, what: What::Header }),
-            MenuItem::Separator => out.push(Node { label, path, keys: String::new(), depth, hidden: false, what: What::Separator }),
+            MenuItem::Header(_) => out.push(Node { label, path, key: String::new(), keys: String::new(), depth, hidden: false, what: What::Header }),
+            MenuItem::Separator => out.push(Node { label, path, key: String::new(), keys: String::new(), depth, hidden: false, what: What::Separator }),
         }
     }
 }
@@ -258,7 +260,7 @@ impl ContextMenu {
 
     pub fn arrange(&mut self, hidden: &[String], order: &[String]) {
         for n in &mut self.nodes {
-            n.hidden = matches!(n.what, What::Command { id, .. } if self.suppressed_terminal == Some(id)) || (!n.path.is_empty() && hidden.contains(&n.path));
+            n.hidden = matches!(n.what, What::Command { id, .. } if self.suppressed_terminal == Some(id)) || (!n.key.is_empty() && hidden.contains(&n.key));
         }
         let shell = if order.is_empty() { self.shell } else { None };
         let list_opening = self.roles.contains(&Some(Role::ListOpening));
@@ -269,7 +271,7 @@ impl ContextMenu {
             if n.what == What::Separator {
                 group += 1;
             } else {
-                if let Some(p) = order.iter().position(|o| *o == n.path) {
+                if let Some(p) = order.iter().position(|o| *o == n.key) {
                     anchor = p as isize;
                 }
                 if !n.hidden {
@@ -310,7 +312,7 @@ impl ContextMenu {
         let available = terminals.any(|terminal| {
             self.nodes.iter().enumerate().any(|(at, node)| {
                 let command = matches!(node.what, What::Command { id, disabled: false, .. } if id == terminal);
-                command && !hidden.contains(&node.path) && !self.nodes[..at].iter().any(|parent| matches!(parent.what, What::Submenu { end } if at < end) && hidden.contains(&parent.path))
+                command && !hidden.contains(&node.key) && !self.nodes[..at].iter().any(|parent| matches!(parent.what, What::Submenu { end } if at < end) && hidden.contains(&parent.key))
             })
         });
         self.suppressed_terminal = available.then_some(fallback);
@@ -321,19 +323,43 @@ impl ContextMenu {
         self.arrange(&[], &[]);
     }
 
-    fn role(&self, i: usize) -> Option<Role> {
-        if self.shell.is_some_and(|(from, _)| i >= from) {
-            return (self.nodes[i].label == S::MenuOpenWith.t()).then_some(Role::Opening);
+    pub(super) fn set_keys(&mut self, cmds: &[super::menu::Cmd]) {
+        let mut parents: Vec<(usize, String)> = Vec::new();
+        for i in 0..self.nodes.len() {
+            while parents.last().is_some_and(|(end, _)| *end <= i) {
+                parents.pop();
+            }
+            if matches!(self.nodes[i].what, What::Header | What::Separator) {
+                continue;
+            }
+            let parent = parents.last().map_or("", |(_, key)| key);
+            let cmd = self.first_command(i).and_then(|id| cmds.get(id));
+            let submenu = matches!(self.nodes[i].what, What::Submenu { .. });
+            let key = join(parent, &item_key(parent, &self.nodes[i].label, cmd, submenu));
+            if let What::Submenu { end } = self.nodes[i].what {
+                parents.push((end, key.clone()));
+            }
+            self.nodes[i].key = key;
         }
+        self.rebuild();
+    }
+
+    fn first_command(&self, i: usize) -> Option<usize> {
         let end = match self.nodes[i].what {
             What::Submenu { end } => end,
             _ => i + 1,
         };
-        let id = self.nodes[i..end].iter().find_map(|n| match n.what {
+        self.nodes[i..end].iter().find_map(|n| match n.what {
             What::Command { id, .. } => Some(id),
             _ => None,
-        })?;
-        self.roles.get(id).copied().flatten()
+        })
+    }
+
+    fn role(&self, i: usize) -> Option<Role> {
+        if self.shell.is_some_and(|(from, _)| i >= from) {
+            return (self.nodes[i].label == S::MenuOpenWith.t()).then_some(Role::Opening);
+        }
+        self.roles.get(self.first_command(i)?).copied().flatten()
     }
 
     pub fn lift_shell(&mut self, own: usize, keep_tail: bool) {
@@ -353,7 +379,7 @@ impl ContextMenu {
     }
 
     pub fn seen(&self) -> Vec<String> {
-        self.nodes.iter().filter(|n| !n.label.is_empty() && matches!(n.what, What::Command { .. } | What::Submenu { .. })).map(|n| n.path.clone()).collect()
+        self.nodes.iter().filter(|n| !n.label.is_empty() && matches!(n.what, What::Command { .. } | What::Submenu { .. })).map(|n| n.key.clone()).collect()
     }
 
     #[cfg(test)]
@@ -393,7 +419,7 @@ impl ContextMenu {
     }
 
     fn pinned_node(&self, key: &str) -> Option<usize> {
-        self.nodes.iter().position(|n| n.path == key && self.offered_command(n))
+        self.nodes.iter().position(|n| n.key == key && self.offered_command(n))
     }
 
     fn offered_command(&self, node: &Node) -> bool {
@@ -752,7 +778,7 @@ impl ContextMenu {
 
     fn pin_outcome(&self, k: usize) -> MenuOutcome {
         let Some(Row::Node { node, pinned, .. }) = self.rows.get(k) else { return MenuOutcome::Open };
-        MenuOutcome::Pin(self.nodes[*node].path.clone(), !pinned, self.star_rect(k))
+        MenuOutcome::Pin(self.nodes[*node].key.clone(), !pinned, self.star_rect(k))
     }
 
     fn activate(&mut self, k: usize) -> MenuOutcome {

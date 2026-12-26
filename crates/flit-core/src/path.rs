@@ -293,6 +293,10 @@ impl FsPath {
         self.kind
     }
 
+    pub fn is_file_system(&self) -> bool {
+        matches!(self.kind, PathKind::Drive | PathKind::Unc | PathKind::Verbatim | PathKind::Unix)
+    }
+
     pub fn as_bytes(&self) -> &[u8] {
         &self.s
     }
@@ -319,6 +323,10 @@ impl FsPath {
         } else {
             self.s.eq_ignore_ascii_case(&other.s)
         }
+    }
+
+    pub fn same_in_any_case(&self, other: &Self) -> bool {
+        self.same(other) || !self.case_sensitive() && self.beside(other) && name::folded(self.file_name()) == name::folded(other.file_name())
     }
 
     pub fn is_inside(&self, folder: &Self) -> bool {

@@ -50,6 +50,20 @@ fn tables_show_their_columns_first_rows_and_row_counts() {
 }
 
 #[test]
+fn a_large_table_leaves_the_next_tables_their_rows_and_counts() {
+    let scratch = Scratch::new("large", CATALOG);
+    let whole = scratch.read().unwrap();
+    let mut file = File::open(&scratch.0).unwrap();
+    let limited = read_within(&mut file, 15).unwrap();
+    let big = &limited.tables[2];
+    assert_eq!((&big.rows, big.more), (&whole.tables[2].rows, true));
+    assert!(big.total < whole.tables[2].total);
+    for at in [0, 1, 3] {
+        assert_eq!(limited.tables[at], whole.tables[at]);
+    }
+}
+
+#[test]
 fn create_statements_give_names_keys_and_the_rowid_alias() {
     let plain = columns("CREATE TABLE t (id INTEGER PRIMARY KEY, \"a,b\" TEXT CHECK (length(\"a,b\") > 0), c NUMERIC(10, 2))");
     assert_eq!(plain, Columns { names: row(&["id", "a,b", "c"]), alias: Some(0), key: vec![0], real: Vec::new(), without_rowid: false });

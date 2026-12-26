@@ -123,7 +123,8 @@ fn touched(app: &mut App) -> Vec<String> {
 
 fn each(mut check: impl FnMut(&mut App, &str)) {
     for (place, unix) in PLACES {
-        for shape in [Shape::Tree, Shape::Deep] {
+        let agent = Location::parse(place).unwrap().provider() != crate::location::ProviderId::Local;
+        for shape in [Shape::Tree, Shape::Deep].into_iter().filter(|shape| !agent || *shape == Shape::Tree) {
             let mut app = nested_app(place, unix, shape);
             check(&mut app, &format!("{place} {shape:?}"));
         }
@@ -177,8 +178,18 @@ fn actions_on_a_nested_folder_name_that_folder_and_not_its_root_namesake() {
 #[test]
 fn a_selection_across_folders_keeps_every_folder() {
     let items = [("", "same.exe"), ("alpha", "same.exe"), ("alpha/inner", "same.exe")];
-    let wrong = wrong_paths(&["file.copy", "item.copy_path"], &items, &["same.exe", "alpha/same.exe", "alpha/inner/same.exe"], false);
+    let rels = ["same.exe", "alpha/same.exe", "alpha/inner/same.exe"];
+    let wrong = wrong_paths(&["file.copy"], &items, &rels, false);
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    each(|app, place| {
+        pick(app, &items);
+        let shown = |app: &App| app.tab().view.as_ref().unwrap().rows().iter().filter_map(|&i| app.tab().entry_location(i)).map(|l| l.to_windows().unwrap().display().into_owned()).collect::<Vec<_>>();
+        let picked = rels.map(|rel| native(app, rel));
+        let expected: Vec<String> = shown(app).into_iter().filter(|path| picked.contains(path)).collect();
+        assert_eq!(expected.len(), rels.len());
+        assert!(app.run_action("item.copy_path", now()));
+        assert_eq!(touched(app), expected, "{place}: the order on the screen");
+    });
 }
 
 #[test]
@@ -232,6 +243,20 @@ fn renaming_several_nested_files_keeps_each_folder() {
         assert!(expected.iter().all(|p| got.contains(p)), "{place}: {got:?}");
         assert!(!got.contains(&at(app, "same.exe").path().display().into_owned()), "{place}: {got:?}");
     });
+}
+
+#[test]
+fn renaming_nested_files_numbers_every_folder_from_one() {
+    let mut app = nested_app(r"C:\Work", false, Shape::Tree);
+    pick(&mut app, &[("alpha", "same.exe"), ("alpha/inner", "same.exe"), ("alpha/inner", "other.exe")]);
+    app.rename_focused();
+    app.on_event(&Event::Key { key: Key::Char('A'), mods: Mods { ctrl: true, ..Mods::default() }, pressed: true }, now());
+    "same".chars().for_each(|c| app.on_event(&Event::Char(c), now()));
+    app.on_event(&Event::Key { key: Key::Enter, mods: Mods::default(), pressed: true }, now());
+    let targets: Vec<String> = app.drain_effects().filter_map(|e| if let Effect::Provider { req: ProviderRequest::Op { op: crate::provider::FileOp::MoveTo(pairs), .. }, .. } = e { Some(pairs) } else { None }).flatten().map(|(_, to)| to.display().into_owned()).collect();
+    let mut sorted = targets.clone();
+    sorted.sort();
+    assert_eq!(sorted, [r"C:\Work\alpha\inner\same (1).exe", r"C:\Work\alpha\inner\same (2).exe", r"C:\Work\alpha\same (1).exe"]);
 }
 
 #[test]

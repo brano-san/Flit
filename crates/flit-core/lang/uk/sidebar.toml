@@ -100,6 +100,7 @@ login_answer = "Відповідь"
 login_continue = "Продовжити"
 label_prompt = "Нова мітка диска"
 label_enter = "Enter — перейменувати диск"
+passphrase_enter = "Введіть парольну фразу"
 
 [quick]
 created = "Створено:"

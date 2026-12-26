@@ -20,7 +20,7 @@ fn key(p: &FsPath) -> Vec<u8> {
     if p.case_sensitive() {
         return p.as_bytes().to_vec();
     }
-    std::str::from_utf8(p.as_bytes()).map_or_else(|_| p.as_bytes().to_ascii_lowercase(), |u| u.to_lowercase().into_bytes())
+    flit_core::name::folded(p.as_bytes())
 }
 
 pub(crate) struct Sidecar {

@@ -1,4 +1,4 @@
-use super::{decode, encoding_of, GenToken, Tone};
+use super::{decode, GenToken, Tone};
 use std::borrow::Cow;
 use std::fmt::Write;
 use std::sync::Arc;
@@ -145,7 +145,8 @@ pub fn parse(bytes: &[u8], ext: &[u8], current: impl Fn() -> bool) -> Result<Tre
     if !current() {
         return Err(Error::Cancelled);
     }
-    let text = normalize(decode(bytes), ext, &current)?;
+    let (text, encoding) = decode(bytes);
+    let text = normalize(text.into_owned(), ext, &current)?;
     let raw = text.as_bytes();
     let mut nodes: Vec<Node> = Vec::new();
     let mut visible = Vec::new();
@@ -212,7 +213,7 @@ pub fn parse(bytes: &[u8], ext: &[u8], current: impl Fn() -> bool) -> Result<Tre
     if nodes.capacity() - nodes.len() >= 4096 {
         nodes.shrink_to_fit();
     }
-    let data = Arc::new(Data { text, nodes, depth: max_depth, encoding: encoding_of(bytes) });
+    let data = Arc::new(Data { text, nodes, depth: max_depth, encoding });
     Ok(Tree { data, visible })
 }
 

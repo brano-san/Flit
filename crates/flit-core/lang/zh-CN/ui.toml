@@ -138,7 +138,6 @@ all_folders = "所有文件夹"
 per_item = "逐项选择"
 rename_incoming = "重命名新项目"
 compare = "比较"
-choose_actions = "请为每个项目选择操作后再继续。"
 merge_folders = "合并"
 
 [export]
@@ -202,6 +201,7 @@ undo_history_group = "撤消有依赖关系的操作"
 undo_history_block = "依赖操作：{operation}"
 undo_history_move = "移动"
 undo_history_operation = "文件操作"
+select_send = "选择要复制或移动的项目"
 
 [drop]
 copy = "复制到 %1"

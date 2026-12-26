@@ -83,3 +83,7 @@ glyph_library = "Bibliothek"
 glyph_history = "Verlauf"
 glyph_pin = "Anheften"
 glyph_arrow = "Pfeil nach rechts"
+too_long = "Name, Symbol, Befehl, Beschreibung oder Dateimuster sind zu lang"
+delete_prompt = "Untermenü löschen?"
+delete_submenu = "Untermenü „{name}“ löschen"
+delete_commands = ["Löscht auch {n} Befehl darin", "Löscht auch {n} Befehle darin"]

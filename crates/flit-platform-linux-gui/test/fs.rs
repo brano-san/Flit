@@ -245,6 +245,18 @@ fn network_folders_are_also_polled_and_local_ones_only_watched() {
 }
 
 #[test]
+fn a_missing_network_folder_is_read_again_after_an_operation_of_flit() {
+    let t = Temp::new("missing-share-folder");
+    let (mut w, rx) = watcher();
+    w.poll = crate::poll::Poll::new(w.events.clone(), w.wake.clone(), Duration::from_secs(3600));
+    w.remote = |_| true;
+    w.watch(62, 4, Some(&fs_path(&t.path().join("new"))));
+    assert!(matches!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), ProviderEvent::Unwatched { tab: 62, gen: 4, .. }));
+    rescan_blind();
+    assert!(std::iter::from_fn(|| rx.recv_timeout(Duration::from_millis(500)).ok()).any(|e| matches!(e, ProviderEvent::Rescan { tab: 62, gen: 4 })));
+}
+
+#[test]
 fn a_drive_mounted_while_the_trash_is_shown_reloads_only_the_trash_tabs() {
     let (mut w, rx) = watcher();
     let t = Temp::new("trash-mount");

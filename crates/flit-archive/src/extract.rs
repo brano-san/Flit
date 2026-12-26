@@ -1,5 +1,6 @@
-use crate::index::{self, lzh_error, rar_error, sevenz_error, Index, Item};
+use crate::index::{self, lzh_error, sevenz_error, Index, Item};
 use crate::names::fold;
+use crate::rar::{self, Rar};
 use crate::tarball::{Entries, Tarball};
 use crate::{corrupt, io_error, password_error, std_path, Env};
 use flit_core::archive::{self, Format, Place, Secret};
@@ -58,7 +59,7 @@ pub fn numbered_by(name: &str, is_dir: bool, taken: impl Fn(&str) -> bool) -> St
 }
 
 pub fn numbered(dir: &Path, name: &str, is_dir: bool) -> String {
-    numbered_by(name, is_dir, |n| dir.join(n).exists())
+    numbered_by(name, is_dir, |n| dir.join(n).symlink_metadata().is_ok())
 }
 
 fn first(rel: &str) -> &str {
@@ -95,6 +96,7 @@ struct Plan<'a> {
     index: &'a Index,
     steps: Vec<(usize, String)>,
     target: FsPath,
+    modes: u32,
 }
 
 impl Plan<'_> {
@@ -122,6 +124,7 @@ struct Out<'a> {
     skipped: Vec<String>,
     made: HashSet<PathBuf>,
     zone: Option<Vec<u8>>,
+    modes: u32,
 }
 
 impl Out<'_> {
@@ -202,15 +205,19 @@ impl Out<'_> {
                 Ok(Some(Destination { path: parent.join(name), replace: None }))
             }
             Some(Resolve::Skip | Resolve::SkipSame | Resolve::ReplaceOlder) => {
-                self.skipped.push(rel);
-                self.job.update(|p| {
-                    p.items += 1;
-                    p.bytes = p.bytes.saturating_add(item.size);
-                });
+                self.skip(rel, item);
                 Ok(None)
             }
             None => Err(cancelled()),
         }
+    }
+
+    fn skip(&mut self, rel: String, item: &Item) {
+        self.skipped.push(rel);
+        self.job.update(|p| {
+            p.items += 1;
+            p.bytes = p.bytes.saturating_add(item.size);
+        });
     }
 
     fn part(dest: &Path) -> PathBuf {
@@ -249,7 +256,8 @@ impl Out<'_> {
     fn file(&mut self, item: &Item, rel: &str, declared: bool, reader: &mut dyn Read, read_failure: fn(io::Error) -> PlatformError) -> Result<(), PlatformError> {
         let Some(dest) = self.prepare(item, rel)? else { return Ok(()) };
         let part = if dest.replace.is_none() && declared && item.size <= DIRECT { dest.path.clone() } else { Self::part(&dest.path) };
-        let file = File::create_new(&part).map_err(io_error)?;
+        let mode = item.mode.map_or(0, |m| u32::from(m) & 0o777);
+        let file = crate::security::create(&part, if mode == 0 { 0o666 } else { (mode | 0o600) & self.modes }).map_err(io_error)?;
         let result = self.write(file, item, declared, reader, read_failure);
         self.commit(&part, dest, result)
     }
@@ -313,14 +321,15 @@ fn stream(plan: &Plan<'_>, out: &mut Out<'_>, password: Option<&Secret>) -> Resu
     let open = || File::open(&path).map_err(io_error).map(BufReader::new);
     let by_ordinal: HashMap<usize, (usize, &str)> = plan.steps.iter().map(|(i, rel)| (plan.index.items[*i].ordinal, (*i, rel.as_str()))).collect();
     let last = by_ordinal.keys().copied().max().unwrap_or(0);
-    let put = |out: &mut Out<'_>, i: usize, rel: &str, reader: &mut dyn Read| {
+    let put_or = |out: &mut Out<'_>, i: usize, rel: &str, reader: &mut dyn Read, read_failure: fn(io::Error) -> PlatformError| {
         let item = &plan.index.items[i];
         if item.dir {
             out.dir(rel)
         } else {
-            out.file(item, rel, plan.index.declared, reader, read_error)
+            out.file(item, rel, plan.index.declared, reader, read_failure)
         }
     };
+    let put = |out: &mut Out<'_>, i: usize, rel: &str, reader: &mut dyn Read| put_or(out, i, rel, reader, read_error);
     match plan.index.format {
         Format::Zip => {
             let mut zip = zip::ZipArchive::new(crate::member::ArchiveReader::new(open()?)).map_err(|e| zip_error(e, false))?;
@@ -355,12 +364,13 @@ fn stream(plan: &Plan<'_>, out: &mut Out<'_>, password: Option<&Secret>) -> Resu
             let mut failure: Option<PlatformError> = None;
             for b in blocks {
                 let mut o = a.stream_map.block_first_file_index[b];
+                let read_failure: fn(io::Error) -> PlatformError = if index::sevenz_encrypted(&a.blocks[b]) { |_| password_error(true) } else { read_error };
                 let decoder = sevenz_rust2::BlockDecoder::new_with_memory_limit(threads, crate::index::SEVENZ_UNLIMITED_KB, b, a, &pw, &mut src);
                 let result = decoder.for_each_entries(&mut |_, reader| {
                     let cur = o;
                     o += 1;
                     if let Some(&(i, rel)) = by_ordinal.get(&cur) {
-                        if let Err(e) = put(out, i, rel, reader) {
+                        if let Err(e) = put_or(out, i, rel, reader, read_failure) {
                             failure = Some(e);
                             return Ok(false);
                         }
@@ -446,52 +456,58 @@ impl Read for Checked<'_> {
     }
 }
 
-fn rar(plan: &Plan<'_>, out: &mut Out<'_>, by_ordinal: &HashMap<usize, (usize, &str)>, last: usize, password: Option<&Secret>) -> Result<(), PlatformError> {
-    let path = std_path(plan.archive);
-    let had = password.is_some();
-    let mut cursor = match password {
-        Some(p) => unrar_ng::Archive::with_password(&path, p.0.as_bytes()).open_for_processing(),
-        None => unrar_ng::Archive::new(&path).open_for_processing(),
-    }
-    .map_err(|e| rar_error(e, had))?;
-    let mut o = 0usize;
-    while let Some(header) = cursor.read_header().map_err(|e| rar_error(e, had))? {
-        if o > last {
-            break;
+fn rar_file(archive: &mut Rar, item: &Item, dest: Destination, out: &mut Out<'_>) -> Result<(), PlatformError> {
+    let part = Out::part(&dest.path);
+    let created = crate::security::create(&part, out.modes).and_then(|f| f.metadata()).map_err(io_error)?;
+    let job = out.job;
+    let result = archive
+        .extract(&part, &mut |data| {
+            job.update(|p| p.bytes = p.bytes.saturating_add(data.len() as u64));
+            !job.cancelled()
+        })
+        .and_then(|()| crate::security::limit_mode(&part, &created).map_err(io_error));
+    if result.is_ok() {
+        if let Ok(f) = File::options().write(true).open(&part) {
+            stamp(&f, item.modified);
         }
-        cursor = match by_ordinal.get(&o) {
-            Some(&(i, rel)) if !plan.index.items[i].dir => {
-                let item = &plan.index.items[i];
-                match out.prepare(item, rel)? {
-                    Some(dest) => {
-                        let part = Out::part(&dest.path);
-                        File::create_new(&part).map_err(io_error)?;
-                        let (next, result) = match header.extract_to(&part) {
-                            Ok(next) => (next, File::options().write(true).open(&part).map(|f| stamp(&f, item.modified)).map_err(io_error)),
-                            Err(e) => {
-                                let _ = fs::remove_file(&part);
-                                return Err(rar_error(e, had));
-                            }
-                        };
-                        if result.is_ok() {
-                            out.job.update(|p| p.bytes = p.bytes.saturating_add(item.size));
-                        }
-                        out.commit(&part, dest, result)?;
-                        next
-                    }
-                    None => header.skip().map_err(|e| rar_error(e, had))?,
-                }
-            }
-            Some(&(_, rel)) => {
+    }
+    out.commit(&part, dest, result)
+}
+
+fn rar(plan: &Plan<'_>, out: &mut Out<'_>, by_ordinal: &HashMap<usize, (usize, &str)>, last: usize, password: Option<&Secret>) -> Result<(), PlatformError> {
+    if by_ordinal.is_empty() {
+        return Ok(());
+    }
+    let job = out.job;
+    let mut archive = Rar::open(&std_path(plan.archive), password, rar::Mode::Process)?;
+    let mut o = 0usize;
+    while o <= last {
+        let Some(entry) = archive.next()? else { return Err(corrupt(DAMAGED)) };
+        let step = by_ordinal.get(&o).filter(|_| !entry.split_before).map(|&(i, rel)| (&plan.index.items[i], rel));
+        if step.is_some_and(|(item, _)| crate::names::safe_path(&entry.name).as_ref() != Some(&item.path)) {
+            return Err(corrupt(DAMAGED));
+        }
+        let file = match step {
+            Some((item, rel)) if item.dir => {
                 out.dir(rel)?;
-                header.skip().map_err(|e| rar_error(e, had))?
+                None
             }
-            None => header.skip().map_err(|e| rar_error(e, had))?,
+            Some((item, rel)) if entry.redirected => {
+                out.skip(rel.to_owned(), item);
+                None
+            }
+            Some((item, rel)) => out.prepare(item, rel)?.map(|dest| (item, dest)),
+            None => None,
         };
-        if out.job.cancelled() {
+        let done = match file {
+            Some((item, dest)) => rar_file(&mut archive, item, dest, out),
+            None => archive.skip(&mut || !job.cancelled()),
+        };
+        if job.cancelled() {
             return Err(cancelled());
         }
-        o += 1;
+        done?;
+        o += usize::from(!entry.split_before);
     }
     Ok(())
 }
@@ -529,7 +545,7 @@ fn run(plan: &Plan<'_>, job: &Job, env: &Env<'_>, own: bool, made_target: &mut b
         *made_target = true;
     }
     let zone = crate::zone::read(&std_path(plan.archive));
-    let mut out = Out { created: Vec::new(), job, target: target.clone(), target_fs: plan.target.clone(), archive: plan.archive, renamed: HashMap::new(), cap, free, written: 0, buffer: Vec::new(), skipped: Vec::new(), made: HashSet::new(), zone };
+    let mut out = Out { created: Vec::new(), job, target: target.clone(), target_fs: plan.target.clone(), archive: plan.archive, renamed: HashMap::new(), cap, free, written: 0, buffer: Vec::new(), skipped: Vec::new(), made: HashSet::new(), zone, modes: plan.modes };
     let result = fs::create_dir_all(&target).map_err(io_error).and_then(|()| stream(plan, &mut out, archive::password(plan.archive).as_ref()));
     let created = out.created;
     match result {
@@ -586,7 +602,7 @@ pub fn archives(list: &[FsPath], dest: Option<&FsPath>, place: Place, job: &Job,
     let mut notes = Vec::new();
     for (a, index, target, own) in &work {
         let mut made_target = false;
-        let plan = Plan { archive: a, index, steps: index.items.iter().enumerate().map(|(i, it)| (i, it.path.clone())).collect(), target: target.clone() };
+        let plan = Plan { archive: a, index, steps: index.items.iter().enumerate().map(|(i, it)| (i, it.path.clone())).collect(), target: target.clone(), modes: crate::security::RESTORED };
         let result = run(&plan, job, env, *own, &mut made_target);
         let (created, outcome) = match result {
             Ok((created, skipped)) => (created, Ok(skipped)),
@@ -661,10 +677,10 @@ fn select(archive: &FsPath, items: &[FsPath], members: &[Item], job: &Job) -> Re
     Ok(Selection { steps, sources })
 }
 
-pub fn entries(archive: &FsPath, items: &[FsPath], dest: &FsPath, job: &Job, env: &Env<'_>) -> Outcome {
+pub fn entries(archive: &FsPath, items: &[FsPath], dest: &FsPath, modes: u32, job: &Job, env: &Env<'_>) -> Outcome {
     let index = index::open(archive, env.utc_offset).map_err(|e| (Vec::new(), named(archive, e)))?;
     let Selection { steps, sources } = select(archive, items, &index.items, job).map_err(|e| (Vec::new(), e))?;
-    let plan = Plan { archive, index: &index, steps, target: dest.clone() };
+    let plan = Plan { archive, index: &index, steps, target: dest.clone(), modes };
     job.update(|p| {
         p.stage = Stage::Running;
         p.total_items = plan.steps.len() as u64;

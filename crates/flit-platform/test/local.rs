@@ -115,10 +115,10 @@ impl FileOps for NoShell {
         };
         OpOutcome { items, error: None }
     }
-    fn clipboard_files(&mut self) -> Result<(Vec<FsPath>, bool), PlatformError> {
+    fn clipboard_files(&mut self) -> Result<(Vec<FsPath>, Option<u64>), PlatformError> {
         Err(PlatformError::new(-1, "empty"))
     }
-    fn clear_clipboard(&mut self) {}
+    fn clear_clipboard(&mut self, _cut: u64) {}
 }
 
 fn p(s: &str) -> FsPath {
@@ -185,10 +185,10 @@ impl FileOps for BusyShell {
         }
         OpOutcome::default()
     }
-    fn clipboard_files(&mut self) -> Result<(Vec<FsPath>, bool), PlatformError> {
+    fn clipboard_files(&mut self) -> Result<(Vec<FsPath>, Option<u64>), PlatformError> {
         Err(PlatformError::new(-1, "empty"))
     }
-    fn clear_clipboard(&mut self) {}
+    fn clear_clipboard(&mut self, _cut: u64) {}
 }
 
 #[test]
@@ -227,10 +227,10 @@ impl FileOps for GateShell {
         }
         OpOutcome::default()
     }
-    fn clipboard_files(&mut self) -> Result<(Vec<FsPath>, bool), PlatformError> {
+    fn clipboard_files(&mut self) -> Result<(Vec<FsPath>, Option<u64>), PlatformError> {
         Err(PlatformError::new(-1, "empty"))
     }
-    fn clear_clipboard(&mut self) {}
+    fn clear_clipboard(&mut self, _cut: u64) {}
 }
 
 #[test]
@@ -282,10 +282,10 @@ impl FileOps for OverlappingShell {
         }
         OpOutcome::default()
     }
-    fn clipboard_files(&mut self) -> Result<(Vec<FsPath>, bool), PlatformError> {
+    fn clipboard_files(&mut self) -> Result<(Vec<FsPath>, Option<u64>), PlatformError> {
         Err(PlatformError::new(-1, "empty"))
     }
-    fn clear_clipboard(&mut self) {}
+    fn clear_clipboard(&mut self, _cut: u64) {}
 }
 
 #[test]
@@ -320,9 +320,9 @@ fn quick_renames_and_restores_wait_for_overlapping_operations_only() {
 #[derive(Default)]
 struct Clip {
     files: Vec<FsPath>,
-    cut: bool,
+    cut: Option<u64>,
     ran: Vec<FileOp>,
-    cleared: bool,
+    cleared: Option<u64>,
     content: bool,
     data: Option<crate::Pasted>,
 }
@@ -336,14 +336,14 @@ impl FileOps for Clip {
         };
         OpOutcome { items, error: None }
     }
-    fn clipboard_files(&mut self) -> Result<(Vec<FsPath>, bool), PlatformError> {
+    fn clipboard_files(&mut self) -> Result<(Vec<FsPath>, Option<u64>), PlatformError> {
         if self.files.is_empty() {
             return Err(PlatformError::new(-1, "no files"));
         }
         Ok((self.files.clone(), self.cut))
     }
-    fn clear_clipboard(&mut self) {
-        self.cleared = true;
+    fn clear_clipboard(&mut self, cut: u64) {
+        self.cleared = Some(cut);
     }
     fn clipboard_content(&mut self) -> bool {
         self.content
@@ -381,27 +381,38 @@ fn paste_leaves_content_without_file_paths_to_the_platform() {
     let mut clip = Clip { content: true, ..Default::default() };
     let (error, report) = run_op(&mut clip, FileOp::Paste { dest: p(r"C:\b") });
     assert_eq!((error, report.map(|r| r.op)), (None, Some(FileOp::Paste { dest: p(r"C:\b") })));
-    assert_eq!((clip.ran, clip.cleared), (vec![FileOp::Paste { dest: p(r"C:\b") }], false));
+    assert_eq!((clip.ran, clip.cleared), (vec![FileOp::Paste { dest: p(r"C:\b") }], None));
     let mut both = Clip { files: vec![p(r"C:\a\x.txt")], content: true, ..Default::default() };
     run_op(&mut both, FileOp::Paste { dest: p(r"C:\b") });
     assert_eq!(both.ran, [FileOp::Copy { items: vec![p(r"C:\a\x.txt")], dest: p(r"C:\b") }], "file paths win over other content");
 }
 
 #[test]
+fn a_finished_move_clears_the_cut_it_pasted_and_not_a_newer_one() {
+    let mut clip = Clip { files: vec![p(r"C:\a\big")], cut: Some(1), ..Default::default() };
+    let (slow, first) = resolve_paste(&mut clip, FileOp::Paste { dest: p(r"D:\") }).unwrap();
+    clip.files = vec![p(r"C:\a\other")];
+    clip.cut = Some(2);
+    resolve_paste(&mut clip, FileOp::Paste { dest: p(r"E:\") }).unwrap();
+    let (error, ..) = perform(&mut clip, slow, first, &Job::detached(flit_core::provider::Resolve::Skip));
+    assert_eq!((error, clip.cleared), (None, Some(1)));
+}
+
+#[test]
 fn paste_resolves_the_clipboard_into_copy_or_move() {
     let files = vec![p(r"C:\a\x.txt"), p(r"C:\B\y.txt")];
-    let mut cut = Clip { files: files.clone(), cut: true, ..Default::default() };
+    let mut cut = Clip { files: files.clone(), cut: Some(5), ..Default::default() };
     let (error, report) = run_op(&mut cut, FileOp::Paste { dest: p(r"C:\b") });
     let moved = FileOp::Move { items: vec![p(r"C:\a\x.txt")], dest: p(r"C:\b") };
     assert_eq!((error, report), (None, Some(OpReport::new(moved.clone(), vec![(p(r"C:\a\x.txt"), p(r"C:\b\x.txt"))]))));
-    assert_eq!((cut.ran, cut.cleared), (vec![moved], true));
+    assert_eq!((cut.ran, cut.cleared), (vec![moved], Some(5)));
 
     let mut copy = Clip { files: files.clone(), ..Default::default() };
     let (_, report) = run_op(&mut copy, FileOp::Paste { dest: p(r"C:\b") });
     assert_eq!(report.unwrap().op, FileOp::Copy { items: files, dest: p(r"C:\b") });
-    assert!(!copy.cleared);
+    assert_eq!(copy.cleared, None);
 
-    let mut here = Clip { files: vec![p(r"C:\b\z")], cut: true, ..Default::default() };
+    let mut here = Clip { files: vec![p(r"C:\b\z")], cut: Some(5), ..Default::default() };
     let (error, report) = run_op(&mut here, FileOp::Paste { dest: p(r"C:\b") });
     assert!(error.is_none() && report.unwrap().items.is_empty() && here.ran.is_empty());
 
@@ -553,10 +564,10 @@ impl FileOps for LinkShell {
     fn file_op(&mut self, _: &FileOp, _: &Job) -> OpOutcome {
         OpOutcome::default()
     }
-    fn clipboard_files(&mut self) -> Result<(Vec<FsPath>, bool), PlatformError> {
+    fn clipboard_files(&mut self) -> Result<(Vec<FsPath>, Option<u64>), PlatformError> {
         Err(PlatformError::new(-1, "empty"))
     }
-    fn clear_clipboard(&mut self) {}
+    fn clear_clipboard(&mut self, _cut: u64) {}
 }
 
 #[test]
@@ -618,10 +629,10 @@ impl FileOps for SlowServerShell {
     fn file_op(&mut self, _: &FileOp, _: &Job) -> OpOutcome {
         OpOutcome::default()
     }
-    fn clipboard_files(&mut self) -> Result<(Vec<FsPath>, bool), PlatformError> {
+    fn clipboard_files(&mut self) -> Result<(Vec<FsPath>, Option<u64>), PlatformError> {
         Err(PlatformError::new(-1, "empty"))
     }
-    fn clear_clipboard(&mut self) {}
+    fn clear_clipboard(&mut self, _cut: u64) {}
 }
 
 #[test]
@@ -667,10 +678,10 @@ impl FileOps for LoginShell {
     fn file_op(&mut self, _: &FileOp, _: &Job) -> OpOutcome {
         OpOutcome::default()
     }
-    fn clipboard_files(&mut self) -> Result<(Vec<FsPath>, bool), PlatformError> {
+    fn clipboard_files(&mut self) -> Result<(Vec<FsPath>, Option<u64>), PlatformError> {
         Err(PlatformError::new(-1, "empty"))
     }
-    fn clear_clipboard(&mut self) {}
+    fn clear_clipboard(&mut self, _cut: u64) {}
 }
 
 fn asked(rx: &crossbeam_channel::Receiver<ProviderEvent>) -> flit_core::provider::MountAnswer {
@@ -1112,12 +1123,59 @@ fn a_deep_listing_walks_every_subfolder_and_marks_nested_items_with_their_folder
 }
 
 #[test]
+fn a_deep_listing_enters_hidden_folders_only_when_hidden_items_show() {
+    struct HiddenFs(MemFs);
+    impl Fs for HiddenFs {
+        fn read_dir(&self, dir: &FsPath, out: &mut ListingBuilder<'_>) -> Result<(), FsError> {
+            self.0.read_dir(dir, out)?;
+            for i in 0..out.listing.len() {
+                let hidden = match out.listing.name(i as u32) {
+                    b"hidden" => attr::HIDDEN,
+                    b"system" => attr::HIDDEN | attr::SYSTEM,
+                    _ => 0,
+                };
+                out.listing.entries[i].attrs |= hidden;
+            }
+            Ok(())
+        }
+        fn seek_penalty(&self, _: &FsPath) -> Option<bool> {
+            None
+        }
+        fn cluster_size(&self, _: &FsPath) -> u64 {
+            4
+        }
+    }
+    let folders = ["", r"\sub", r"\hidden", r"\system", r"\.dot", r"\sub\hidden"];
+    let inner = |k: usize| match k {
+        0 => vec![("sub", true, 0), ("hidden", true, 0), ("system", true, 0), (".dot", true, 0)],
+        1 => vec![("hidden", true, 0), ("s.txt", false, 1)],
+        _ => vec![("in.txt", false, 1)],
+    };
+    let fs = HiddenFs(MemFs(folders.iter().enumerate().map(|(k, f)| (p(&format!(r"C:\r{f}")).as_bytes().to_vec(), inner(k))).collect()));
+    let read = |show_hidden, show_system, hide_dotfiles| {
+        let mut go = |_: &ListingBuilder<'_>| true;
+        let mut b = ListingBuilder::new(CaseMode::Insensitive, &mut go);
+        fs.read_dir(&p(r"C:\r"), &mut b).unwrap();
+        fs.read_deep(&p(r"C:\r"), &mut b, &ViewSpec { deep: true, show_hidden, show_system, hide_dotfiles, ..ViewSpec::default() }, &|| true);
+        let l = &b.listing;
+        let mut found: Vec<String> = (0..l.len() as u32).filter(|&i| !l.folder(i).is_empty()).map(|i| String::from_utf8_lossy(l.folder(i)).into_owned()).collect();
+        found.sort();
+        found.dedup();
+        found
+    };
+    assert_eq!(read(false, false, true), ["sub"]);
+    assert_eq!(read(false, false, false), [".dot", "sub"]);
+    assert_eq!(read(true, false, true), ["hidden", "sub", r"sub\hidden"]);
+    assert_eq!(read(true, true, false), [".dot", "hidden", "sub", r"sub\hidden", "system"]);
+}
+
+#[test]
 fn paste_shortcut_links_the_clipboard_items_into_the_folder() {
     let files = vec![p(r"C:\a\x.txt"), p(r"C:\a\y")];
-    let mut clip = Clip { files: files.clone(), cut: true, ..Default::default() };
+    let mut clip = Clip { files: files.clone(), cut: Some(5), ..Default::default() };
     let (error, _) = run_op(&mut clip, FileOp::PasteLink { dest: p(r"C:\b") });
     assert!(error.is_none());
-    assert_eq!((clip.ran, clip.cleared), (vec![FileOp::Link { items: files, dest: p(r"C:\b") }], false), "a cut clipboard stays as it is");
+    assert_eq!((clip.ran, clip.cleared), (vec![FileOp::Link { items: files, dest: p(r"C:\b") }], None), "a cut clipboard stays as it is");
     let (error, report) = run_op(&mut Clip::default(), FileOp::PasteLink { dest: p(r"C:\b") });
     assert!(error.is_some() && report.is_none());
 }
@@ -1126,13 +1184,13 @@ fn paste_shortcut_links_the_clipboard_items_into_the_folder() {
 fn typed_paste_links_use_the_same_queue_and_do_not_clear_a_cut_clipboard() {
     for kind in [flit_core::provider::LinkKind::Symbolic, flit_core::provider::LinkKind::Junction, flit_core::provider::LinkKind::Hard] {
         let files = vec![p(r"C:\a\x.txt")];
-        let mut clip = Clip { files: files.clone(), cut: true, ..Default::default() };
+        let mut clip = Clip { files: files.clone(), cut: Some(5), ..Default::default() };
         let (error, report) = run_op(&mut clip, FileOp::PasteLinkAs { dest: p(r"C:\b"), kind });
         let expected = FileOp::LinkAs { items: files, dest: p(r"C:\b"), kind };
         assert!(error.is_none());
         assert_eq!(clip.ran.as_slice(), std::slice::from_ref(&expected));
         assert_eq!(report.unwrap().op, expected);
-        assert!(!clip.cleared);
+        assert_eq!(clip.cleared, None);
         let (error, report) = run_op(&mut Clip::default(), FileOp::PasteLinkAs { dest: p(r"C:\b"), kind });
         assert!(error.is_some() && report.is_none());
     }
@@ -1164,22 +1222,22 @@ impl FileOps for StuckBin {
         let error = PlatformError::new(-1, "Cannot move to the Trash").untrashable(items[1..].to_vec());
         OpOutcome { items: vec![(items[0].clone(), p(r"C:\bin\a"))], error: Some(error) }
     }
-    fn clipboard_files(&mut self) -> Result<(Vec<FsPath>, bool), PlatformError> {
+    fn clipboard_files(&mut self) -> Result<(Vec<FsPath>, Option<u64>), PlatformError> {
         Err(PlatformError::new(-1, "empty"))
     }
-    fn clear_clipboard(&mut self) {}
+    fn clear_clipboard(&mut self, _cut: u64) {}
 }
 
 #[test]
 fn untrashable_items_reach_the_core_just_before_the_operation_ends() {
     let trash = FileOp::Trash(vec![p(r"C:\r\a"), p(r"C:\r\b"), p(r"C:\r\c")]);
-    let finished = perform(&mut StuckBin, trash, false, &Job::detached(flit_core::provider::Resolve::Skip));
+    let finished = perform(&mut StuckBin, trash, None, &Job::detached(flit_core::provider::Resolve::Skip));
     assert_eq!(finished.2, vec![p(r"C:\r\b"), p(r"C:\r\c")]);
     let (tx, rx) = unbounded();
     Reply { tab: 7, id: 2, events: tx, wake: Arc::new(|| {}) }.finish(finished);
     assert_eq!(rx.try_recv().unwrap(), ProviderEvent::Untrashable { tab: 7, id: 2, items: vec![p(r"C:\r\b"), p(r"C:\r\c")] });
     assert!(matches!(rx.try_recv().unwrap(), ProviderEvent::OpDone { tab: 7, id: 2, error: Some(_), report: Some(r) } if r.items.len() == 1));
-    assert!(perform(&mut StuckBin, FileOp::Delete(vec![p(r"C:\r\a")]), false, &Job::detached(flit_core::provider::Resolve::Skip)).2.is_empty());
+    assert!(perform(&mut StuckBin, FileOp::Delete(vec![p(r"C:\r\a")]), None, &Job::detached(flit_core::provider::Resolve::Skip)).2.is_empty());
 }
 
 struct LabelFs;
@@ -1275,7 +1333,7 @@ fn undoing_a_deduplication_keeps_its_own_identity_checks() {
     use flit_core::tags::FileKey;
     use flit_core::undo::{self, Step};
     let job = Job::detached(flit_core::provider::Resolve::Skip);
-    let fs = crate::replay::FileSystem { stamp: |_| Err(std::io::ErrorKind::NotFound.into()), children: |_| Ok(Vec::new()) };
+    let fs = crate::replay::FileSystem { stamp: |_| Err(std::io::ErrorKind::NotFound.into()), children: |_| Ok(Vec::new()), mounted: |_, same_device| Ok(!same_device) };
     let (keep, target, trash) = (FsPath::parse("/data/keep.bin").unwrap(), FsPath::parse("/data/copy.bin").unwrap(), FsPath::parse("/trash/files/copy.bin").unwrap());
     let backup = DedupBackup { target: target.clone(), trash, linked: FileKey { volume: 1, id: 2 }, saved: FileKey { volume: 1, id: 3 } };
     let op = FileOp::Dedup { keep: keep.clone(), candidates: vec![target.clone()], backups: vec![backup.clone()] };
@@ -1550,12 +1608,12 @@ fn wait_idle_includes_queued_operations_and_clipboard_resolution() {
         fn file_op(&mut self, _: &FileOp, _: &Job) -> OpOutcome {
             OpOutcome::default()
         }
-        fn clipboard_files(&mut self) -> Result<(Vec<FsPath>, bool), PlatformError> {
+        fn clipboard_files(&mut self) -> Result<(Vec<FsPath>, Option<u64>), PlatformError> {
             READING.0.send(()).unwrap();
             RELEASE.1.recv_timeout(Duration::from_secs(5)).unwrap();
             Err(PlatformError::new(-1, "empty"))
         }
-        fn clear_clipboard(&mut self) {}
+        fn clear_clipboard(&mut self, _cut: u64) {}
     }
     let (tx, rx) = unbounded();
     let provider = LocalProvider::new::<_, NoWatch, SlowClipboard>(fs(), 1, tx, Arc::new(|| {})).unwrap();
@@ -1650,4 +1708,224 @@ fn reserved_paths_follow_filesystem_case_roots_and_component_boundaries() {
             assert_eq!(blocked, b.same(a) || a.is_inside(b) || b.is_inside(a), "{a:?} {b:?}");
         }
     }
+}
+
+#[test]
+fn a_paused_transfer_waiting_for_a_volume_holds_up_nobody_else() {
+    let gate = Arc::new(Gate::default());
+    let job = || Job::detached(flit_core::provider::Resolve::Skip);
+    let first = gate.enter(b"d".to_vec(), &job()).unwrap();
+    let ctl = OpCtl::default();
+    ctl.pause(true);
+    let (queued, stages) = unbounded();
+    let (entered, turns) = unbounded();
+    let waiting = {
+        let (gate, ctl) = (gate.clone(), ctl.clone());
+        std::thread::spawn(move || {
+            let job = Job::new(ctl, Box::new(move |p| queued.send(p.stage).unwrap()), Box::new(|_| {}));
+            entered.send(gate.enter(b"d".to_vec(), &job).is_some()).unwrap();
+        })
+    };
+    std::thread::sleep(Duration::from_millis(150));
+    let (freed, done) = unbounded();
+    let others = {
+        let gate = gate.clone();
+        std::thread::scope(|s| {
+            let released = freed.clone();
+            s.spawn(move || {
+                drop(first);
+                released.send("released").unwrap();
+            });
+            s.spawn(move || {
+                let turn = gate.enter(b"e".to_vec(), &job());
+                freed.send(if turn.is_some() { "entered" } else { "refused" }).unwrap();
+            });
+            let limit = Instant::now() + Duration::from_secs(1);
+            let mut seen = Vec::from_iter(std::iter::from_fn(|| done.recv_deadline(limit).ok()).take(2));
+            ctl.pause(false);
+            seen.sort_unstable();
+            seen
+        })
+    };
+    assert_eq!(others, ["entered", "released"]);
+    assert_eq!(stages.recv_timeout(Duration::from_secs(5)), Ok(Stage::Queued));
+    assert_eq!(turns.recv_timeout(Duration::from_secs(5)), Ok(true));
+    waiting.join().unwrap();
+}
+
+#[test]
+fn a_mount_waiting_for_the_user_does_not_hold_up_opening_files() {
+    use std::sync::LazyLock;
+    static ANSWER: LazyLock<(Sender<()>, crossbeam_channel::Receiver<()>)> = LazyLock::new(unbounded);
+
+    struct AskingShell;
+    impl Shell for AskingShell {
+        fn new() -> Result<Self, PlatformError> {
+            Ok(Self)
+        }
+        fn icon(&mut self, _: &IconRequest) -> Option<Bitmap> {
+            None
+        }
+        fn type_name(&mut self, _: &[u8]) -> Option<String> {
+            None
+        }
+        fn open(&mut self, path: &FsPath) -> Result<(), PlatformError> {
+            Err(PlatformError::new(1, format!("opened {}", path.display())))
+        }
+        fn mount(&mut self, device: &FsPath) -> Result<FsPath, PlatformError> {
+            ANSWER.1.recv_timeout(Duration::from_secs(5)).unwrap();
+            Ok(device.join(b"mounted"))
+        }
+        fn launch(&mut self, launch: &Launch) -> Result<(), PlatformError> {
+            Err(PlatformError::new(1, format!("{launch:?}")))
+        }
+    }
+    impl FileOps for AskingShell {
+        fn file_op(&mut self, _: &FileOp, _: &Job) -> OpOutcome {
+            OpOutcome::default()
+        }
+        fn clipboard_files(&mut self) -> Result<(Vec<FsPath>, Option<u64>), PlatformError> {
+            Err(PlatformError::new(-1, "empty"))
+        }
+        fn clear_clipboard(&mut self, _cut: u64) {}
+    }
+    let (tx, rx) = unbounded();
+    let provider = LocalProvider::new::<_, NoWatch, AskingShell>(fs(), 1, tx, Arc::new(|| {})).unwrap();
+    let next = || rx.recv_timeout(Duration::from_secs(3)).unwrap();
+    let failed = |event: ProviderEvent, tab, text: &str| assert!(matches!(&event, ProviderEvent::OpDone { tab: t, id: 0, error: Some(e), .. } if *t == tab && e.message.starts_with(text)), "{event:?}");
+    let launch = |tab, launch| provider.submit(ProviderRequest::Launch { tab, launch });
+    launch(1, Launch::Mount(p("/dev/sdb1")));
+    launch(1, Launch::Mount(p("/dev/sdc1")));
+    launch(1, Launch::Eject(p("/dev/sdc1")));
+    provider.submit(ProviderRequest::Open { tab: 2, path: p(r"C:\r\a.txt") });
+    launch(2, Launch::Display(p(r"C:\r\a.txt")));
+    failed(next(), 2, r"opened C:\r\a.txt");
+    failed(next(), 2, "Display");
+    assert!(rx.try_recv().is_err());
+    ANSWER.0.send(()).unwrap();
+    assert_eq!(next(), ProviderEvent::Navigate { tab: 1, path: p("/dev/sdb1/mounted") });
+    ANSWER.0.send(()).unwrap();
+    assert_eq!(next(), ProviderEvent::Navigate { tab: 1, path: p("/dev/sdc1/mounted") });
+    failed(next(), 1, "Eject");
+}
+
+#[test]
+fn a_blocked_watch_delays_only_the_watching_of_other_folders() {
+    use std::sync::LazyLock;
+    type Signal = (Sender<String>, crossbeam_channel::Receiver<String>);
+    static ASKED: LazyLock<Signal> = LazyLock::new(unbounded);
+    static RELEASE: LazyLock<Signal> = LazyLock::new(unbounded);
+
+    struct StuckWatch;
+    impl Watcher for StuckWatch {
+        fn new(_: Sender<ProviderEvent>, _: Wake) -> Result<Self, PlatformError> {
+            Ok(Self)
+        }
+        fn watch(&mut self, tab: TabId, gen: u64, dir: Option<&FsPath>) {
+            ASKED.0.send(format!("{tab} {gen} {}", dir.map_or("-".into(), |d| d.display()))).unwrap();
+            let slow = dir.is_some_and(|d| d.file_name() == b"slow");
+            if slow || dir.is_some_and(|d| d.kind() == PathKind::RecycleBin) {
+                RELEASE.1.recv_timeout(Duration::from_secs(5)).unwrap();
+            }
+            if slow {
+                std::thread::sleep(ARM_LIMIT);
+            }
+        }
+    }
+    let (tx, rx) = unbounded();
+    let provider = LocalProvider::new::<_, StuckWatch, NoShell>(HangFs(Mutex::new(None)), 1, tx, Arc::new(|| {})).unwrap();
+    let show = |tab, path: &str| {
+        let (slot, cancel) = (Arc::new(SnapshotSlot::default()), GenToken::default());
+        cancel.set(1);
+        provider.submit(ProviderRequest::Watch { tab, gen: 1, path: Some(p(path)) });
+        provider.submit(request(tab, path, &slot, &cancel));
+        slot
+    };
+    provider.watch_bin();
+    assert!(ASKED.1.recv_timeout(Duration::from_secs(5)).unwrap().starts_with(&LocalProvider::BIN_WATCH.to_string()));
+    let start = Instant::now();
+    assert_eq!(wait_for(&show(2, r"C:\here")).listing.len(), 1);
+    assert!(start.elapsed() < Duration::from_secs(1), "{:?}", start.elapsed());
+    assert!(rx.try_recv().is_err());
+    RELEASE.0.send(String::new()).unwrap();
+    assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(ProviderEvent::Rescan { tab: 2, gen: 1 }));
+    assert_eq!(ASKED.1.recv_timeout(Duration::from_secs(5)).unwrap(), r"2 1 C:\here");
+    let show_slow = |path: &str| {
+        assert_eq!(wait_for(&show(3, path)).listing.len(), 1);
+        RELEASE.0.send(String::new()).unwrap();
+        assert_eq!(ASKED.1.recv_timeout(Duration::from_secs(5)).unwrap(), format!("3 1 {path}"));
+    };
+    show_slow(r"C:\slow");
+    assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(ProviderEvent::Rescan { tab: 3, gen: 1 }), "changes made before the slow watch was set must appear");
+    show_slow(r"C:\slow");
+    assert_eq!(wait_for(&show(4, r"C:\next")).listing.len(), 1);
+    assert_eq!(ASKED.1.recv_timeout(Duration::from_secs(5)).unwrap(), r"4 1 C:\next");
+    assert!(!rx.try_iter().any(|e| matches!(e, ProviderEvent::Rescan { tab: 3, .. })), "a folder that is slow by itself must not reload forever");
+    show_slow(r"C:\other\slow");
+    assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(ProviderEvent::Rescan { tab: 3, gen: 1 }), "another slow folder in the same tab is read again too");
+}
+
+#[test]
+fn a_network_folder_is_watched_unless_its_share_fails() {
+    struct Answer(Option<FsErrorKind>);
+    impl Fs for Answer {
+        fn read_dir(&self, _: &FsPath, _: &mut ListingBuilder<'_>) -> Result<(), FsError> {
+            self.0.map_or(Ok(()), |kind| Err(FsError { kind, code: 1 }))
+        }
+        fn seek_penalty(&self, _: &FsPath) -> Option<bool> {
+            None
+        }
+    }
+    let answers = [(None, true), (Some(FsErrorKind::NotFound), true), (Some(FsErrorKind::AccessDenied), true), (Some(FsErrorKind::NotADirectory), true), (Some(FsErrorKind::Unavailable), false), (Some(FsErrorKind::Other), false)];
+    let (watch, commands) = unbounded();
+    for (error, watched) in answers {
+        let mut job = remote_test_job();
+        let dir = job.path.clone();
+        job.watch = Some(dir.clone());
+        list_remote(Arc::new(Answer(error)), job, watch.clone(), Arc::new(|| {}), REMOTE_TIMEOUT).unwrap();
+        match commands.recv_timeout(Duration::from_secs(5)).unwrap() {
+            WatchCmd::Arm { tab: 1, gen: 1, path, .. } => assert_eq!(path, watched.then_some(dir), "{error:?}"),
+            _ => panic!("unexpected watch command"),
+        }
+    }
+}
+
+#[test]
+fn a_late_network_failure_leaves_the_watch_of_the_next_folder() {
+    use std::sync::LazyLock;
+    type Asked = (u64, bool);
+    static ASKED: LazyLock<(Sender<Asked>, crossbeam_channel::Receiver<Asked>)> = LazyLock::new(unbounded);
+
+    struct LogWatch;
+    impl Watcher for LogWatch {
+        fn new(_: Sender<ProviderEvent>, _: Wake) -> Result<Self, PlatformError> {
+            Ok(Self)
+        }
+        fn watch(&mut self, _: TabId, gen: u64, dir: Option<&FsPath>) {
+            ASKED.0.send((gen, dir.is_some())).unwrap();
+        }
+    }
+    struct Dead;
+    impl Fs for Dead {
+        fn read_dir(&self, _: &FsPath, _: &mut ListingBuilder<'_>) -> Result<(), FsError> {
+            Err(FsError { kind: FsErrorKind::Unavailable, code: 64 })
+        }
+        fn seek_penalty(&self, _: &FsPath) -> Option<bool> {
+            None
+        }
+    }
+    let (held, late) = unbounded();
+    let mut job = remote_test_job();
+    let cancel = job.cancel.clone();
+    job.watch = Some(job.path.clone());
+    list_remote(Arc::new(Dead), job, held, Arc::new(|| {}), REMOTE_TIMEOUT).unwrap();
+    let failure = late.recv_timeout(Duration::from_secs(5)).unwrap();
+    cancel.set(2);
+    let watch = start_watcher::<LogWatch>(unbounded().0, Arc::new(|| {})).unwrap();
+    let show = |gen| WatchCmd::Arm { tab: 1, gen, path: Some(p(r"C:\next")), cancel: cancel.clone(), armed: None };
+    watch.send(show(2)).unwrap();
+    watch.send(failure).unwrap();
+    watch.send(WatchCmd::Stop { tab: 1, gen: 3 }).unwrap();
+    let asked: Vec<_> = (0..2).map(|_| ASKED.1.recv_timeout(Duration::from_secs(5)).unwrap()).collect();
+    assert_eq!(asked, [(2, true), (3, false)]);
 }

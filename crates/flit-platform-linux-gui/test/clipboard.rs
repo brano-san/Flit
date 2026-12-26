@@ -136,3 +136,46 @@ fn large_clipboard_data_goes_in_chunks_and_ends_with_an_empty_one() {
     assert!(needs_incr(1000, 900), "anything above the request limit is too");
     assert!(!needs_incr(1000, 16 << 20), "small data still goes in one piece");
 }
+
+#[test]
+fn a_released_x11_clipboard_is_empty_but_another_owner_keeps_it() {
+    if std::env::var_os("DISPLAY").is_none() {
+        return skip("no X server");
+    }
+    let (conn, _) = XCBConnection::connect(None).unwrap();
+    let name = format!("FLIT_TEST_RELEASE_{}", std::process::id());
+    let selection = intern(&conn, &[&name]).unwrap()[0];
+    let owner = || conn.get_selection_owner(selection).unwrap().reply().unwrap().owner;
+    let first = own_selection(&name, payload(&[p("/tmp/a")], true)).unwrap();
+    assert_eq!(owner(), first.window);
+    let connection = first.conn.clone();
+    first.release().unwrap();
+    assert_eq!(owner(), NONE);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while connection.strong_count() > 0 {
+        assert!(std::time::Instant::now() < deadline, "a released owner closes its connection");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let second = own_selection(&name, payload(&[p("/tmp/b")], true)).unwrap();
+    let other = own_selection(&name, vec![(PNG.to_owned(), vec![1])]).unwrap();
+    second.release().unwrap();
+    assert_eq!(owner(), other.window);
+}
+
+#[test]
+fn moved_files_do_not_take_away_a_picture_whose_owner_got_the_same_window_id() {
+    if std::env::var_os("DISPLAY").is_none() {
+        return skip("no X server");
+    }
+    let (conn, _) = XCBConnection::connect(None).unwrap();
+    let name = format!("FLIT_TEST_REUSED_{}", std::process::id());
+    let selection = intern(&conn, &[&name]).unwrap()[0];
+    let files = own_selection(&name, payload(&[p("/tmp/a")], true)).unwrap();
+    let picture = || {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        own_selection(&name, vec![(PNG.to_owned(), vec![1])]).unwrap().window
+    };
+    let Some(reused) = (0..100).map(|_| picture()).find(|&window| window == files.window) else { return skip("another client took the place of the first owner") };
+    files.release().unwrap();
+    assert_eq!(conn.get_selection_owner(selection).unwrap().reply().unwrap().owner, reused);
+}

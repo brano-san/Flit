@@ -6,8 +6,17 @@ use flit_platform::{FileOps, Job, OpOutcome, PlatformError, std_path};
 use std::fs;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-struct Recovery(FsPath, bool);
+struct Recovery(FsPath, bool, Vec<&'static str>);
 impl FileOps for Recovery {
+    fn release_previews(&mut self, _: &FileOp) {
+        self.2.push("release");
+    }
+
+    fn rename_local_replace(&mut self, from: &FsPath, to: &FsPath) -> Result<(), PlatformError> {
+        self.2.push("replace");
+        fs::rename(std_path(from), std_path(to)).map_err(|e| PlatformError::from_io(&e, e.to_string()))
+    }
+
     fn verify_dedup_data(&mut self, path: &FsPath) -> Result<(), PlatformError> {
         crate::fileops::verify_dedup_data(path)
     }
@@ -41,10 +50,10 @@ impl FileOps for Recovery {
         OpOutcome { items: pairs.clone(), error: None }
     }
 
-    fn clipboard_files(&mut self) -> Result<(Vec<FsPath>, bool), PlatformError> {
+    fn clipboard_files(&mut self) -> Result<(Vec<FsPath>, Option<u64>), PlatformError> {
         unreachable!()
     }
-    fn clear_clipboard(&mut self) {
+    fn clear_clipboard(&mut self, _cut: u64) {
         unreachable!()
     }
 }
@@ -74,7 +83,7 @@ fn replace_and_undo(target_name: &[u8]) {
     for path in [&keep, &target] {
         fs::write(std_path(path), bytes).unwrap();
     }
-    let mut recovery = Recovery(temp.0.clone(), false);
+    let mut recovery = Recovery(temp.0.clone(), false, Vec::new());
     let saved = recovery.file_identity(&target).unwrap();
     let job = Job::detached(Resolve::Skip);
     let op = FileOp::Dedup { keep: keep.clone(), candidates: vec![target.clone()], backups: Vec::new() };
@@ -87,6 +96,7 @@ fn replace_and_undo(target_name: &[u8]) {
     assert!(finished.error.is_none(), "{:?}", finished.error);
     assert_eq!(recovery.file_identity(&target), Some(saved));
     assert_eq!(fs::read(std_path(&target)).unwrap(), bytes);
+    assert_eq!(recovery.2, ["release", "replace", "release", "replace"], "a preview lets go of the file before each replacement");
 }
 
 #[test]
@@ -118,7 +128,7 @@ fn equal_length_files_with_different_bytes_are_not_replaced() {
     let target = temp.0.join(b"different.txt");
     fs::write(std_path(&keep), b"abc").unwrap();
     fs::write(std_path(&target), b"def").unwrap();
-    let mut recovery = Recovery(temp.0.clone(), false);
+    let mut recovery = Recovery(temp.0.clone(), false, Vec::new());
     let saved = recovery.file_identity(&target).unwrap();
     let job = Job::detached(Resolve::Skip);
     let op = FileOp::Dedup { keep, candidates: vec![target.clone()], backups: Vec::new() };
@@ -139,7 +149,7 @@ fn replacement_rejects_an_unknown_stream_on_the_kept_file_by_name() {
         fs::write(std_path(item), b"same").unwrap();
     }
     fs::write(std_path(&stream), b"metadata").unwrap();
-    let mut recovery = Recovery(temp.0.clone(), false);
+    let mut recovery = Recovery(temp.0.clone(), false, Vec::new());
     let first = recovery.file_identity(&target);
     let op = FileOp::Dedup { keep, candidates: vec![target.clone()], backups: Vec::new() };
     let finished = flit_platform::dedup::run(&mut recovery, &op, &Job::detached(Resolve::Skip)).unwrap();
@@ -160,7 +170,7 @@ fn replacement_accepts_download_marks_and_round_trips_the_targets_streams() {
     }
     fs::write(std_path(&temp.0.join(b"keep.txt:Zone.Identifier")), b"[ZoneTransfer]\r\nZoneId=3\r\n").unwrap();
     fs::write(std_path(&stream), b"metadata").unwrap();
-    let mut recovery = Recovery(temp.0.clone(), false);
+    let mut recovery = Recovery(temp.0.clone(), false, Vec::new());
     let job = Job::detached(Resolve::Skip);
     let op = FileOp::Dedup { keep, candidates: vec![target.clone()], backups: Vec::new() };
     let finished = flit_platform::dedup::run(&mut recovery, &op, &job).unwrap();
@@ -181,7 +191,7 @@ fn a_failed_backup_rolls_back_without_losing_the_target_name_or_identity() {
     for item in [&keep, &target] {
         fs::write(std_path(item), b"equal").unwrap();
     }
-    let mut recovery = Recovery(temp.0.clone(), true);
+    let mut recovery = Recovery(temp.0.clone(), true, Vec::new());
     let original = recovery.file_identity(&target);
     let op = FileOp::Dedup { keep, candidates: vec![target.clone()], backups: Vec::new() };
     let outcome = flit_platform::dedup::run(&mut recovery, &op, &Job::detached(Resolve::Skip)).unwrap();

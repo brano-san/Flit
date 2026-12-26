@@ -13,11 +13,11 @@ impl FileOps for Operations {
         OpOutcome { items: pairs[..self.reported].to_vec(), ..Default::default() }
     }
 
-    fn clipboard_files(&mut self) -> Result<(Vec<FsPath>, bool), PlatformError> {
+    fn clipboard_files(&mut self) -> Result<(Vec<FsPath>, Option<u64>), PlatformError> {
         unreachable!()
     }
 
-    fn clear_clipboard(&mut self) {}
+    fn clear_clipboard(&mut self, _cut: u64) {}
 
     fn can_restore(&self, _: &FsPath, _: &FsPath) -> bool {
         self.restorable
@@ -38,7 +38,7 @@ fn entry(path: &FsPath, device: u64) -> io::Result<(Stamp, bool)> {
 }
 
 fn one_volume() -> FileSystem {
-    FileSystem { stamp: |path| entry(path, 1), children: |folder| Ok(vec![folder.join(b"inner")]) }
+    FileSystem { stamp: |path| entry(path, 1), children: |folder| Ok(vec![folder.join(b"inner")]), mounted: |_, same_device| Ok(!same_device) }
 }
 
 fn undo(operations: &mut Operations, step: FileOp, system: FileSystem) -> OpOutcome {
@@ -52,7 +52,8 @@ fn undo(operations: &mut Operations, step: FileOp, system: FileSystem) -> OpOutc
 #[test]
 fn a_folder_with_another_volume_inside_is_not_moved_by_undo() {
     let mounted = FileSystem { stamp: |path| entry(path, if path.file_name() == b"inner" { 2 } else { 1 }), ..one_volume() };
-    for (system, runs) in [(one_volume(), 1), (mounted, 0)] {
+    let subvolume = FileSystem { mounted: |_, _| Ok(false), ..mounted };
+    for (system, runs) in [(one_volume(), 1), (mounted, 0), (subvolume, 1)] {
         let mut operations = Operations { run: 0, restorable: true, reported: 1 };
         let out = undo(&mut operations, FileOp::MoveTo(vec![(path("/after"), path("/before"))]), system);
         assert_eq!((operations.run, out.items.len()), (runs, runs));

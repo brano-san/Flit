@@ -75,6 +75,10 @@ fn deleting_renaming_or_moving_releases_the_previewed_file_and_copying_does_not(
     assert_eq!(releasing(&FileOp::Delete(vec![p(r"C:\a\f.pdf")])), [p(r"C:\a\f.pdf")]);
     assert_eq!(releasing(&FileOp::Rename { item: p(r"C:\a\f.pdf"), name: b"g.pdf".to_vec() }), [p(r"C:\a\f.pdf")]);
     assert_eq!(releasing(&FileOp::MoveTo(vec![(p(r"C:\a\f.pdf"), p(r"D:\f.pdf"))])), [p(r"C:\a\f.pdf")]);
+    let backup = flit_core::provider::DedupBackup { target: p(r"C:\a\b.pdf"), trash: p(r"C:\bin\b.pdf"), linked: flit_core::tags::FileKey { volume: 1, id: 1 }, saved: flit_core::tags::FileKey { volume: 1, id: 2 } };
+    let linked = [p(r"C:\a\f.pdf"), p(r"C:\a\b.pdf")];
+    assert_eq!(releasing(&FileOp::Dedup { keep: linked[0].clone(), candidates: vec![linked[1].clone()], backups: Vec::new() }), linked, "hard links are one file, so a preview of either name holds it");
+    assert_eq!(releasing(&FileOp::RestoreDedup { keep: linked[0].clone(), backups: vec![backup] }), linked);
     assert!(releasing(&FileOp::Copy { items: vec![p(r"C:\a\f.pdf")], dest: p(r"D:\") }).is_empty(), "a copy only reads, so the preview stays");
     assert!(touches(&[p(r"C:\a\f.pdf")], &p(r"c:\A\F.PDF")));
     assert!(touches(&[p(r"C:\a")], &p(r"C:\a\sub\f.pdf")), "a folder that goes away takes the preview inside it");

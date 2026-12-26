@@ -4,6 +4,7 @@ mod index;
 mod member;
 mod names;
 mod pzip;
+mod rar;
 mod security;
 mod tarball;
 pub mod zstd;
@@ -133,7 +134,7 @@ pub fn file_op(op: &FileOp, job: &Job, env: &Env<'_>) -> Option<OpOutcome> {
             }
             let mut located = items.iter().filter_map(|i| locate(i).filter(|(_, inner)| !inner.is_empty()));
             let (archive, _) = located.next()?;
-            Some(done(extract::entries(&archive, items, dest, job, env)))
+            Some(done(extract::entries(&archive, items, dest, security::RESTORED, job, env)))
         }
         op => (!op.all_paths(|p| !inside(p))).then(|| OpOutcome { items: Vec::new(), error: Some(PlatformError::new(-1, flit_core::i18n::S::ErrorsArchiveInside.en())) }),
     }
@@ -145,7 +146,7 @@ fn open(item: &FsPath, job: &Job, env: &Env<'_>) -> extract::Outcome {
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
     let dir = std::env::temp_dir().join("Flit").join(format!("{}-{stamp}-{}", std::process::id(), OPENED.fetch_add(1, Ordering::Relaxed)));
     let dest = FsPath::parse(&dir.to_string_lossy()).ok_or_else(|| (Vec::new(), PlatformError::new(-1, "The temporary folder cannot be used")))?;
-    extract::entries(&archive, std::slice::from_ref(item), &dest, job, env)
+    extract::entries(&archive, std::slice::from_ref(item), &dest, security::OPENED, job, env)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

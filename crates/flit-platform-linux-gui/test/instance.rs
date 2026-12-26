@@ -1,4 +1,5 @@
 use super::*;
+use std::time::Instant;
 use std::io::Write;
 use crate::temp::Temp;
 use crossbeam_channel::unbounded;
@@ -95,6 +96,78 @@ fn a_frozen_window_does_not_swallow_the_next_start() {
         });
         assert!(turned_since(&running, &turns, 7, Duration::from_secs(5)));
     });
+}
+
+#[test]
+fn a_start_during_the_exit_of_the_primary_becomes_the_primary() {
+    let t = Temp::new("instance-exiting");
+    let (lock, socket) = endpoints(t.path());
+    let SocketInstance { listener, _lock } = SocketInstance::claim(&lock, &socket).unwrap().unwrap();
+    std::thread::spawn(move || {
+        let sink: OpenSink = Arc::new(Mutex::new(None));
+        serve(listener.accept().unwrap().0, &sink, &(Arc::new(|| {}) as Wake)).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        drop(_lock);
+    });
+    assert!(matches!(SocketInstance::acquire_in(t.path(), &Open::default()), Instance::Primary(_)));
+}
+
+fn raw_frame(r: &mut impl Read) -> Vec<u8> {
+    let mut len = [0; 4];
+    r.read_exact(&mut len).unwrap();
+    let mut payload = vec![0; u32::from_le_bytes(len) as usize];
+    r.read_exact(&mut payload).unwrap();
+    payload
+}
+
+const OPEN: u8 = 0;
+const ACCEPTED: [u8; 1] = [0];
+const EXITING: [u8; 1] = [1];
+
+fn older_hello() -> flit_proto::transport::Hello {
+    flit_proto::transport::Hello::new(flit_proto::transport::Protocol::Instance, 3)
+}
+
+#[test]
+fn a_new_start_works_with_a_running_older_flit() {
+    let t = Temp::new("instance-older-server");
+    let (lock, socket) = endpoints(t.path());
+    let SocketInstance { listener, _lock } = SocketInstance::claim(&lock, &socket).unwrap().unwrap();
+    let server = std::thread::spawn(move || {
+        [0, 1].map(|_| {
+            let mut s = listener.accept().unwrap().0;
+            flit_proto::transport::read_hello(&mut s, &older_hello()).unwrap();
+            flit_proto::transport::write_frame(&mut s, &older_hello()).unwrap();
+            let request = raw_frame(&mut s);
+            if request[0] == OPEN {
+                s.write_all(&[1, 0, 0, 0, ACCEPTED[0]]).unwrap();
+            }
+            request
+        })
+    });
+    let open = Request::Open(Open { paths: vec![b"/tmp/older".to_vec()], ..Default::default() });
+    let started = Instant::now();
+    assert!(matches!(SocketInstance::lock_or_ask(t.path(), &open), Instance::Forwarded));
+    assert!(matches!(SocketInstance::lock_or_ask(t.path(), &Request::Probe), Instance::Forwarded), "a start in the background leaves the older Flit alone");
+    assert!(started.elapsed() < IO_TIMEOUT, "{:?}", started.elapsed());
+    assert!(server.join().unwrap()[0].windows(10).any(|w| w == b"/tmp/older"));
+    drop(_lock);
+}
+
+#[test]
+fn an_older_start_works_with_a_running_new_flit() {
+    let (tx, rx) = unbounded();
+    for (sink, answer) in [(Some(tx), ACCEPTED), (None, EXITING)] {
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let sink: OpenSink = Arc::new(Mutex::new(sink));
+        let serving = std::thread::spawn(move || serve(server, &sink, &(Arc::new(|| {}) as Wake)));
+        instance::write_request(&mut client, &Request::Open(Open::default())).unwrap();
+        client.set_read_timeout(Some(IO_TIMEOUT)).unwrap();
+        flit_proto::transport::read_hello(&mut client, &older_hello()).unwrap();
+        assert_eq!(raw_frame(&mut client), answer, "an unknown answer at once makes the older start open its own window");
+        serving.join().unwrap().unwrap();
+    }
+    assert_eq!(rx.try_iter().collect::<Vec<_>>(), [Open::default()]);
 }
 
 #[test]

@@ -153,6 +153,42 @@ fn the_compress_dialog_starts_a_background_job_and_remembers_its_choices_without
 }
 
 #[test]
+fn a_typed_password_can_be_shown_before_the_archive_is_made() {
+    let mut app = app_at(r"C:\cmp");
+    deliver(&mut app, &[("a.txt", FILE)]);
+    select(&mut app, &["a.txt"]);
+    app.compress_dialog();
+    app.dialogs.form.as_mut().unwrap().focus = C_PASSWORD;
+    typed(&mut app, "pw");
+    assert!(app.form_text(C_PASSWORD).unwrap().secret);
+    for secret in [false, true, false] {
+        app.dialogs.form.as_mut().unwrap().focus = C_SHOW;
+        key(&mut app, Key::Space, NO);
+        assert_eq!(app.form_text(C_PASSWORD).unwrap().secret, secret);
+    }
+    assert!(!form(&app).checked(C_NAMES));
+    key(&mut app, Key::Enter, NO);
+    let (_, FileOp::Archive(ArchiveOp::Compress { options, .. })) = only(&mut app) else { panic!("no compress op") };
+    assert_eq!(options.password, Some(Secret("pw".into())));
+}
+
+#[test]
+fn extract_and_delete_says_what_is_missing() {
+    let mut app = app_at(r"C:\x");
+    deliver(&mut app, &[("a.txt", FILE)]);
+    app.extract_and_delete();
+    assert_eq!(app.tab().status_text(), Some("Select the archives to extract"));
+    let mut app = app_at(r"C:\x\a.zip");
+    deliver(&mut app, &[("a.txt", PACKED)]);
+    for refused in [App::extract_and_delete as fn(&mut App), App::batch_rename_dialog] {
+        app.tab_mut().status = None;
+        refused(&mut app);
+        assert_eq!(app.tab().status_text(), Some(S::ErrorsArchiveInside.t()));
+    }
+    assert!(ops(&mut app).is_empty());
+}
+
+#[test]
 fn a_password_for_tar_is_refused_inside_the_dialog() {
     let mut app = app_at(r"C:\cmp_tar");
     deliver(&mut app, &[("a.txt", FILE)]);

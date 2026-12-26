@@ -144,7 +144,7 @@ pub fn store(cache: &Path, path: &Path, dir: &str, png: &[u8]) -> Option<PathBuf
         return None;
     }
     let mtime = std::fs::metadata(path).ok()?.mtime();
-    let uri = crate::uri::file_uri(path.as_os_str().as_bytes());
+    let uri = crate::uri::thumbnail_uri(path.as_os_str().as_bytes());
     let data = with_thumb_text(png, &uri, mtime)?;
     let folder = cache.join(dir);
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&folder).ok()?;

@@ -180,6 +180,7 @@ fn bench_moves(c: &mut Criterion, v: &VolumeIndex, label: &str) {
                 }
             };
             let mut trace = std::env::var_os("FLIT_BENCH_ALLOC").is_some();
+            rename(true, false);
             rename(false, trace);
             measure(b, &label, || {
                 rename(true, trace);
@@ -255,7 +256,7 @@ fn bench_maintenance(c: &mut Criterion) {
     g.bench_function("metadata_path_order", |b| {
         let k = 500_000;
         let i = k as u32;
-        let mut record = IndexRecord { id: v.ids[k], parent: v.parent_id(i), name: v.name(i), size: v.sizes[k], modified: v.modified[k], attrs: v.attrs[k].bits() };
+        let mut record = IndexRecord { id: v.ids[k], parent: v.parent_id(i), name: v.name(i), size: v.sizes[k], modified: working.modified[k], attrs: v.attrs[k].bits() };
         working.build_order(Order::Path);
         let rank = working.ranks[Order::Path as usize][k];
         measure(b, "metadata_path_order", || {

@@ -88,6 +88,11 @@ include_subfolders = "Показывать подпапки"
 
 address_copy = "Копировать адрес"
 address_edit = "Изменить"
+copy_list = "Копировать список"
+copy_names = "Имена"
+copy_relative_paths = "Относительные пути"
+copy_paths_line = "Пути в одну строку"
+copy_table = "Имена, размеры и даты"
 
 [sort]
 name = "Имя"

@@ -35,6 +35,8 @@ fn convert(args: &[&str]) -> bool {
 #[test]
 fn freedesktop_names_follow_the_md5_of_the_file_uri() {
     assert_eq!(freedesktop_name(Path::new("/home/jens/photos/me.png")), "c6ee772d9e49320e97ec29a7eb5b1697.png");
+    assert_eq!(freedesktop_name(Path::new("/a/photo (1)+b,c.jpg")), "b14f514cdece244fcb181e778df7e196.png");
+    assert_eq!(freedesktop_name(Path::new(std::ffi::OsStr::from_bytes(b"/a;b#c%d\xC3\xA9\xFF"))), "eb0745e7dfb09f6697407406ef658f07.png");
 }
 
 #[test]

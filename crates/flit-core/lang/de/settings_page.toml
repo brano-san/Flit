@@ -60,6 +60,8 @@ copied = "Versionsinfo kopiert"
 bad_color = "Geben Sie eine Farbe als # und sechs Hexadezimalziffern ein, zum Beispiel #1D2533"
 bad_folder = "Geben Sie den vollständigen Pfad eines Ordners oder Home ein"
 bad_file = "Geben Sie den vollständigen Pfad einer Datei ein"
+path_listed = "Dieser Pfad ist bereits in der Liste"
+bad_exclusion = "Nur ein Ordner mit vollständigem Pfad lässt sich ausschließen, keine Seite wie die Startseite"
 
 [line]
 title = "Einstellungen"

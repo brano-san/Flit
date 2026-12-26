@@ -29,7 +29,7 @@ struct Key {
 impl App {
     pub(super) fn shell_target(&self, items: &[u32], on_items: bool, extended: bool) -> Result<ShellMenu, &'static str> {
         let Some(dir) = self.tab().view_loc.to_windows() else { return Err(crate::i18n::S::UiOpsFolderNotShell.t()) };
-        let items = self.item_paths(items)?;
+        let items = self.item_roots(items)?;
         let kind = if on_items { self.selection_kind() } else { MenuKind::Background };
         Ok(ShellMenu { dir, items, x: 0.0, y: 0.0, extended, menu: Vec::new(), inline: self.shell_items_inline || extended, shell: true, kind })
     }

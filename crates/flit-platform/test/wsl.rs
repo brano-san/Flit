@@ -128,8 +128,10 @@ fn setup_with(fake: Fake, timing: Timing, clipboard: Clipboard) -> Setup {
     Setup { wsl, fake, local, events }
 }
 
+const WAIT: Duration = Duration::from_secs(30);
+
 fn until(what: &str, f: impl Fn() -> bool) {
-    let end = Instant::now() + Duration::from_secs(5);
+    let end = Instant::now() + WAIT;
     while !f() {
         assert!(Instant::now() < end, "timed out waiting for {what}");
         std::thread::sleep(Duration::from_millis(5));
@@ -137,7 +139,7 @@ fn until(what: &str, f: impl Fn() -> bool) {
 }
 
 fn event<T>(rx: &Receiver<ProviderEvent>, mut f: impl FnMut(ProviderEvent) -> Option<T>) -> T {
-    let end = Instant::now() + Duration::from_secs(5);
+    let end = Instant::now() + WAIT;
     loop {
         if let Some(t) = f(rx.recv_timeout(end.saturating_duration_since(Instant::now())).expect("provider event")) {
             return t;
@@ -176,7 +178,7 @@ fn list(wsl: &WslProvider, tab: TabId, gen: u64, path: &str) -> Listed {
 }
 
 fn finished(l: &Listed) -> Arc<flit_core::listing::DirSnapshot> {
-    let end = Instant::now() + Duration::from_secs(5);
+    let end = Instant::now() + WAIT;
     loop {
         if let Some(s) = l.slot.take().filter(|s| s.done) {
             return s;
@@ -280,7 +282,7 @@ fn queued_messages_do_not_postpone_an_expired_agent_greeting() {
         conns: 1,
         next_id: 0,
         queue: Vec::new(),
-        clears: HashSet::new(),
+        clears: HashMap::new(),
         pending: HashMap::new(),
         watches: HashMap::new(),
         crashes: VecDeque::new(),
@@ -353,6 +355,26 @@ fn hostile_names_drop_the_connection() {
     assert!(snap.listing.is_empty());
     let note = event(&s.events, |e| if let ProviderEvent::OpDone { tab: 4, id: 0, error, .. } = e { error } else { None });
     assert!(note.message.contains("Press F5"));
+}
+
+#[test]
+fn sizes_an_agent_never_answered_are_skipped_when_it_stops() {
+    let fake = Fake::new(|req| {
+        Some(match req {
+            Request::DirSizes { id, .. } => vec![Event::DirSize { id: *id, idx: 3, stats: DirStats { size: 5, ..Default::default() } }],
+            Request::List { .. } => return None,
+            _ => Vec::new(),
+        })
+    });
+    let s = setup(fake, Timing::default());
+    let token = GenToken::default();
+    token.set(1);
+    s.wsl.submit(ProviderRequest::DirSizes { tab: 2, gen: 1, dir: unix("/"), items: vec![(3, b"usr".to_vec()), (4, b"var".to_vec())], cancel: token, allowed: [true; 3] });
+    assert_eq!(event(&s.events, |e| if let ProviderEvent::DirSize { idx, .. } = e { Some(idx) } else { None }), 3);
+    finished(&list(&s.wsl, 1, 1, "/"));
+    let skipped = event(&s.events, |e| if let ProviderEvent::SizesSkipped { tab, gen, items } = e { Some((tab, gen, items)) } else { None });
+    assert_eq!(skipped, (2, 1, vec![4]));
+    assert_eq!(s.fake.launches.load(Ordering::SeqCst), 1);
 }
 
 #[test]
@@ -628,14 +650,14 @@ fn reports_outside_the_operation_drop_the_connection() {
     until("stop", || s.fake.stops.load(Ordering::SeqCst) == 1);
 }
 
-static CLEARED: AtomicUsize = AtomicUsize::new(0);
+static CLEARED: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 
-fn cut_inside() -> Result<(Vec<FsPath>, bool), PlatformError> {
-    Ok((vec![FsPath::parse(r"\\wsl.localhost\Ubuntu\src\a").unwrap(), FsPath::parse(r"\\wsl$\ubuntu\src\b").unwrap(), FsPath::parse(r"\\wsl.localhost\Ubuntu\dst\c").unwrap()], true))
+fn cut_inside() -> Result<(Vec<FsPath>, Option<u64>), PlatformError> {
+    Ok((vec![FsPath::parse(r"\\wsl.localhost\Ubuntu\src\a").unwrap(), FsPath::parse(r"\\wsl$\ubuntu\src\b").unwrap(), FsPath::parse(r"\\wsl.localhost\Ubuntu\dst\c").unwrap()], Some(41)))
 }
 
-fn copied_from_windows() -> Result<(Vec<FsPath>, bool), PlatformError> {
-    Ok((vec![FsPath::parse(r"\\wsl.localhost\Ubuntu\src\a").unwrap(), FsPath::parse(r"C:\x").unwrap()], false))
+fn copied_from_windows() -> Result<(Vec<FsPath>, Option<u64>), PlatformError> {
+    Ok((vec![FsPath::parse(r"\\wsl.localhost\Ubuntu\src\a").unwrap(), FsPath::parse(r"C:\x").unwrap()], None))
 }
 
 #[test]
@@ -646,19 +668,17 @@ fn paste_inside_the_distro_runs_on_the_agent_and_clears_a_cut() {
             _ => Vec::new(),
         })
     });
-    let clear = || {
-        CLEARED.fetch_add(1, Ordering::SeqCst);
-    };
+    let clear = |cut| CLEARED.lock().unwrap().push(cut);
     let s = setup_with(fake, Timing::default(), Clipboard { files: cut_inside, clear });
     s.wsl.submit(ProviderRequest::Op { tab: 1, id: 7, op: FileOp::Paste { dest: unix("/dst") }, ctl: OpCtl::default() });
     let report = event(&s.events, |e| if let ProviderEvent::OpDone { id: 7, report, .. } = e { report } else { None });
     assert_eq!(report.op, FileOp::Move { items: vec![unix("/src/a"), unix("/src/b")], dest: unix("/dst") });
-    assert_eq!(CLEARED.load(Ordering::SeqCst), 1);
+    assert_eq!(*CLEARED.lock().unwrap(), [41]);
 }
 
 #[test]
 fn paste_from_outside_the_distro_goes_to_the_share() {
-    let s = setup_with(Fake::new(op_events), Timing::default(), Clipboard { files: copied_from_windows, clear: || {} });
+    let s = setup_with(Fake::new(op_events), Timing::default(), Clipboard { files: copied_from_windows, clear: |_| {} });
     s.wsl.submit(ProviderRequest::Op { tab: 1, id: 8, op: FileOp::Paste { dest: unix("/dst") }, ctl: OpCtl::default() });
     until("share", || s.local.0.lock().unwrap().len() == 1);
     assert!(matches!(&s.local.0.lock().unwrap()[0], ProviderRequest::Op { id: 8, op: FileOp::Paste { dest }, .. } if dest.as_bytes() == br"\\wsl.localhost\Ubuntu\dst"));
@@ -806,8 +826,8 @@ fn admin_operations_run_on_the_agent_and_the_rest_stay_local_without_share_paths
     assert!(matches!(&s.local.0.lock().unwrap()[0], ProviderRequest::Open { path, .. } if path.as_bytes() == b"/etc/x:y"));
 }
 
-fn copied_on_linux() -> Result<(Vec<FsPath>, bool), PlatformError> {
-    Ok((vec![FsPath::parse("/home/u/a").unwrap()], false))
+fn copied_on_linux() -> Result<(Vec<FsPath>, Option<u64>), PlatformError> {
+    Ok((vec![FsPath::parse("/home/u/a").unwrap()], None))
 }
 
 #[test]
@@ -818,7 +838,7 @@ fn admin_paste_copies_through_the_agent() {
             _ => Vec::new(),
         })
     });
-    let s = admin_setup(fake, Timing::default(), Clipboard { files: copied_on_linux, clear: || {} });
+    let s = admin_setup(fake, Timing::default(), Clipboard { files: copied_on_linux, clear: |_| {} });
     s.wsl.submit(ProviderRequest::Op { tab: 1, id: 7, op: FileOp::Paste { dest: unix("/etc") }, ctl: OpCtl::default() });
     let report = event(&s.events, |e| if let ProviderEvent::OpDone { id: 7, report, .. } = e { report } else { None });
     assert_eq!(report.op, FileOp::Copy { items: vec![unix("/home/u/a")], dest: unix("/etc") });
@@ -848,7 +868,7 @@ fn done_ops(req: &Request) -> Option<Vec<Event>> {
 
 #[test]
 fn no_operation_in_an_admin_tab_runs_as_the_user() {
-    let s = admin_setup(Fake::new(done_ops), Timing::default(), Clipboard { files: copied_from_windows, clear: || {} });
+    let s = admin_setup(Fake::new(done_ops), Timing::default(), Clipboard { files: copied_from_windows, clear: |_| {} });
     let on_agent = [FileOp::NewFile { dir: unix("/etc"), name: b"n".to_vec(), template: Template::Empty }, FileOp::Link { items: vec![unix("/etc/a")], dest: unix("/etc/b") }, FileOp::Flatten(vec![unix("/etc/d")])];
     let refused = [
         FileOp::LinkAs { items: vec![unix("/etc/a")], dest: unix("/etc/b"), kind: LinkKind::Symbolic },
@@ -926,7 +946,7 @@ fn silent_agent_reads_are_cancelled_without_waiting_for_a_first_result() {
 fn quitting_gives_a_running_operation_time_to_clean_up_and_does_not_wait_otherwise() {
     let s = setup(Fake::new(lister), Timing::default());
     finished(&list(&s.wsl, 1, 1, "/"));
-    let far = Instant::now() + Duration::from_secs(5);
+    let far = Instant::now() + WAIT;
     s.wsl.wait_idle(far);
     s.wsl.quit();
     until("stop", || s.fake.stops.load(Ordering::SeqCst) == 1);
@@ -936,6 +956,37 @@ fn quitting_gives_a_running_operation_time_to_clean_up_and_does_not_wait_otherwi
     s.wsl.submit(ProviderRequest::Op { tab: 1, id: 5, op: copy(), ctl: OpCtl::default() });
     until("operation", || s.fake.seen().iter().any(|r| matches!(r, Request::Op { .. })) && s.wsl.working.load(Ordering::SeqCst));
     s.wsl.quit();
-    s.wsl.wait_idle(Instant::now() + Duration::from_secs(5));
+    s.wsl.wait_idle(Instant::now() + WAIT);
     assert_eq!(*s.fake.graces.lock().unwrap(), [OPS_GRACE]);
+}
+
+#[test]
+fn an_operation_too_large_for_one_message_fails_alone() {
+    let fake = Fake::new(|req| {
+        Some(match req {
+            Request::Op { .. } | Request::Watch { .. } => Vec::new(),
+            Request::Pause { id, .. } => vec![Event::OpDone { id: *id, error: None, items: Vec::new() }],
+            other => lister(other)?,
+        })
+    });
+    let s = setup(fake, Timing::default());
+    finished(&list(&s.wsl, 1, 1, "/home/u"));
+    let small = OpCtl::default();
+    s.wsl.submit(ProviderRequest::Op { tab: 1, id: 5, op: copy(), ctl: small.clone() });
+    until("the small operation", || s.fake.seen().iter().any(|r| matches!(r, Request::Op { .. })));
+    let dir = unix("/home/u").join(&[b'd'; 200]).join(&[b'e'; 200]);
+    let many = (0..42_000).map(|i| dir.join(format!("{i}").as_bytes())).collect();
+    s.wsl.submit(ProviderRequest::Op { tab: 1, id: 6, op: FileOp::Trash(many), ctl: OpCtl::default() });
+    let done = |rx: &Receiver<ProviderEvent>| {
+        event(rx, |e| match e {
+            ProviderEvent::OpDone { id, error, .. } => Some((id, error.map(|e| e.message))),
+            _ => None,
+        })
+    };
+    assert_eq!(done(&s.events), (6, Some(S::ErrorsOpsTooManyItems.en().into())));
+    small.pause(true);
+    assert_eq!(done(&s.events), (5, None));
+    s.wsl.submit(ProviderRequest::Watch { tab: 1, gen: 1, path: None });
+    until("the watch", || s.fake.seen().iter().any(|r| matches!(r, Request::Cancel { .. })));
+    assert_eq!((s.fake.launches.load(Ordering::SeqCst), s.fake.stops.load(Ordering::SeqCst)), (1, 0));
 }

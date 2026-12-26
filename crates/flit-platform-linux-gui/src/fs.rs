@@ -2,6 +2,7 @@ use crate::places;
 use crossbeam_channel::Sender;
 use flit_core::listing::DirStats;
 use flit_core::path::PathKind;
+use flit_core::sort::ViewSpec;
 use flit_core::ui::WatchLimit;
 use flit_core::{FsError, FsPath, ListingBuilder, ProviderEvent, TabId};
 use flit_platform::{Fs, PlatformError, Wake, Watcher};
@@ -105,10 +106,10 @@ impl Fs for LinuxGuiFs {
         LinuxFs.dir_sizes(dir, items, keep_going, report)
     }
 
-    fn read_deep(&self, root: &FsPath, out: &mut ListingBuilder<'_>, keep_going: &dyn Fn() -> bool) {
+    fn read_deep(&self, root: &FsPath, out: &mut ListingBuilder<'_>, view: &ViewSpec, keep_going: &dyn Fn() -> bool) {
         match flit_archive::locate(root) {
-            Some(_) => flit_platform::read_deep(self, root, out, keep_going),
-            None => LinuxFs.read_deep(root, out, keep_going),
+            Some(_) => flit_platform::read_deep(self, root, out, view, keep_going),
+            None => LinuxFs.read_deep(root, out, view, keep_going),
         }
     }
 

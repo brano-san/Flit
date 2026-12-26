@@ -3,6 +3,7 @@ mod indexer;
 mod local;
 mod platform;
 pub mod parse_process;
+pub mod path_queue;
 mod segments;
 pub mod dedup;
 mod companions;
@@ -14,11 +15,12 @@ mod pace;
 pub mod conflicts;
 pub mod transfer;
 pub mod scheduler;
+pub mod single_instance;
 
 pub use digest::{hash_file, hash_open_file, FileDigest};
 pub use flit_core::provider::PlatformErrorKind;
 pub use indexer::{root_of, start_indexer};
-pub use local::{measure, read_deep, via_unc, LocalProvider, CANCELLED};
+pub use local::{descends, folders_to_read, measure, read_deep, via_unc, LocalProvider, CANCELLED};
 pub use platform::{DevicePlatform, FilePlatform, NetworkPlatform, Platform, ProfilePlatform, SearchPlatform, ShellPlatform, SystemPlatform, WindowPlatform};
 pub use window::{Window, WindowControls, WindowFrame, WindowShell, WindowTransfer};
 pub use wsl::{AgentImage, AgentImages, AgentLauncher, AgentProcess, Clipboard, Timing, WslProvider, OPS_GRACE, UNMAPPABLE};
@@ -33,6 +35,7 @@ use flit_core::ui::{Bitmap, DragEvent, IconRequest};
 use flit_core::digest::HashKind;
 use flit_core::provider::{Access, Accounts, Conflict, Failure, FileOp, Launch, MountAnswer, MountAsk, MountReply, OpCtl, OpProgress, Recover, Resolve, Stage};
 use flit_core::listing::DirStats;
+use flit_core::sort::ViewSpec;
 use flit_core::{FsError, FsPath, ListingBuilder, Meta, Open, ProviderEvent, ProviderRequest, TabId};
 use flit_search::index::{Checkpoint, IndexSink};
 use flit_search::proto::VolumeInfo;
@@ -270,8 +273,8 @@ pub trait Fs: Send + Sync + 'static {
     fn dir_sizes(&self, dir: &FsPath, items: &[(u32, Vec<u8>)], keep_going: &(dyn Fn() -> bool + Sync), report: &(dyn Fn(u32, DirStats) + Sync)) {
         local::dir_sizes(self, dir, items, keep_going, report)
     }
-    fn read_deep(&self, root: &FsPath, out: &mut ListingBuilder<'_>, keep_going: &dyn Fn() -> bool) {
-        local::read_deep(self, root, out, keep_going)
+    fn read_deep(&self, root: &FsPath, out: &mut ListingBuilder<'_>, view: &ViewSpec, keep_going: &dyn Fn() -> bool) {
+        local::read_deep(self, root, out, view, keep_going)
     }
     fn hash(&self, file: &FsPath, kinds: &[HashKind], job: &Job) -> Result<Vec<String>, PlatformError> {
         hash_file(file, kinds, job)
@@ -324,6 +327,17 @@ pub fn std_path(p: &FsPath) -> std::path::PathBuf {
 pub fn std_path(p: &FsPath) -> std::path::PathBuf {
     use std::os::unix::ffi::OsStrExt;
     std::path::PathBuf::from(std::ffi::OsStr::from_bytes(p.as_bytes()))
+}
+
+const MAX_LINKS: usize = 40;
+
+pub fn link_target(path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+    let mut target = path.to_path_buf();
+    for _ in 0..=MAX_LINKS {
+        let Ok(link) = std::fs::read_link(&target) else { return Ok(target) };
+        target = target.with_file_name(link);
+    }
+    Err(std::io::Error::other("too many levels of symbolic links"))
 }
 
 pub trait Watcher: Sized + Send + 'static {
@@ -727,6 +741,7 @@ pub trait FileOps {
     fn file_identity(&mut self, _path: &FsPath) -> Option<flit_core::tags::FileKey> {
         None
     }
+    fn release_previews(&mut self, _op: &FileOp) {}
     fn keep_dedup_backup(&mut self, _path: &FsPath, _original: &FsPath) -> Option<FsPath> {
         None
     }
@@ -743,8 +758,8 @@ pub trait FileOps {
         Err(PlatformError::new(-1, flit_core::i18n::S::ErrorsEngineBadName.en()))
     }
     fn file_op(&mut self, op: &FileOp, job: &Job) -> OpOutcome;
-    fn clipboard_files(&mut self) -> Result<(Vec<FsPath>, bool), PlatformError>;
-    fn clear_clipboard(&mut self);
+    fn clipboard_files(&mut self) -> Result<(Vec<FsPath>, Option<u64>), PlatformError>;
+    fn clear_clipboard(&mut self, cut: u64);
     fn undo_fs(&self) -> Option<replay::FileSystem> {
         None
     }

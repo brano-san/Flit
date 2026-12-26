@@ -127,10 +127,11 @@ pub(super) enum Btn {
     CheckUpdates,
     UndoSystemChanges,
     RegisterArchive,
+    Shortcuts,
 }
 
 impl Btn {
-    const ALL: [Btn; 28] = [
+    const ALL: [Btn; 29] = [
         Btn::AddHome,
         Btn::AddCurrent,
         Btn::AddTyped,
@@ -159,6 +160,7 @@ impl Btn {
         Btn::CheckUpdates,
         Btn::UndoSystemChanges,
         Btn::RegisterArchive,
+        Btn::Shortcuts,
     ];
 
     fn label(self) -> &'static str {
@@ -191,11 +193,13 @@ impl Btn {
             Btn::CheckUpdates => S::UpdatePageCheck.t(),
             Btn::UndoSystemChanges => S::SettingsPageSystemUndoAll.t(),
             Btn::RegisterArchive => S::SettingsPageSystemRegisterAgain.t(),
+            Btn::Shortcuts => S::SettingsTitleKeys.t(),
         }
     }
 }
 
 const PATH_BUTTONS: &[Btn] = &[Btn::AddHome, Btn::AddCurrent, Btn::AddTyped];
+const EXCLUSION_BUTTONS: &[Btn] = &[Btn::AddCurrent, Btn::AddTyped];
 const TAG_BUTTONS: &[Btn] = &[Btn::Rename, Btn::Recolor, Btn::Delete];
 const ENTRY_BUTTONS: &[Btn] = &[Btn::Up, Btn::Edit, Btn::Delete];
 const USER_BUTTONS: &[Btn] = &[Btn::NewEntry, Btn::NewSubmenu];
@@ -323,12 +327,14 @@ pub(super) enum SettingPick {
     Capture { action: usize, old: Option<Chord>, chord: Option<Chord> },
     Color(usize),
     Font(usize),
+    DeleteSubmenu(Box<super::user_menu::UserEntry>),
 }
 
 impl SettingPick {
     pub(super) fn placeholder(&self) -> &'static str {
         match self {
             SettingPick::Text(_) => S::SettingsPagePickText.t(),
+            SettingPick::AddPath(i) if excludes(*i) => SETTINGS[*i].help.t(),
             SettingPick::AddPath(_) => S::SettingsPagePickAddPath.t(),
             SettingPick::Export => S::SettingsPagePickExport.t(),
             SettingPick::Import => S::SettingsPagePickImport.t(),
@@ -338,27 +344,41 @@ impl SettingPick {
             SettingPick::Capture { .. } => S::SettingsPagePickCapture.t(),
             SettingPick::Color(_) => S::SettingsPagePickColor.t(),
             SettingPick::Font(_) => S::SettingsPagePickFont.t(),
+            SettingPick::DeleteSubmenu(_) => S::UserMenuDeletePrompt.t(),
         }
     }
 
     pub(super) fn empty(&self) -> &'static str {
         match self {
             SettingPick::Text(_) => S::SettingsPageHintText.t(),
+            SettingPick::AddPath(i) if excludes(*i) => S::SettingsPageHintText.t(),
             SettingPick::AddPath(_) => S::SettingsPageHintAddPath.t(),
             SettingPick::Export => S::SettingsPageHintExport.t(),
             SettingPick::Import => S::SettingsPageHintImport.t(),
-            SettingPick::Reset | SettingPick::ResetKeys | SettingPick::RegisterArchive | SettingPick::Capture { .. } => "",
+            SettingPick::Reset | SettingPick::ResetKeys | SettingPick::RegisterArchive | SettingPick::Capture { .. } | SettingPick::DeleteSubmenu(_) => "",
             SettingPick::Color(_) => S::SettingsPageHintColor.t(),
             SettingPick::Font(_) => S::SettingsPageHintFont.t(),
         }
     }
 
     pub(super) fn is_input(&self) -> bool {
-        !matches!(self, SettingPick::Reset | SettingPick::ResetKeys | SettingPick::RegisterArchive | SettingPick::Capture { .. } | SettingPick::Font(_))
+        !matches!(self, SettingPick::Reset | SettingPick::ResetKeys | SettingPick::RegisterArchive | SettingPick::Capture { .. } | SettingPick::Font(_) | SettingPick::DeleteSubmenu(_))
     }
 }
 
 pub type SystemChanges = Result<Vec<(S, String)>, String>;
+
+pub(super) fn excludes(i: usize) -> bool {
+    SETTINGS[i].id == settings::SEARCH_EXCLUSIONS
+}
+
+pub(super) fn path_refusal(i: usize, listed: &[crate::location::Location], loc: &crate::location::Location) -> Option<S> {
+    if excludes(i) {
+        App::exclusion_refusal(listed, loc)
+    } else {
+        listed.contains(loc).then_some(S::SettingsPageStatusPageListed)
+    }
+}
 
 #[derive(Default, Clone, Debug, PartialEq)]
 pub struct About {
@@ -783,8 +803,8 @@ impl App {
 
     fn add_path(&mut self, i: usize, loc: crate::location::Location) {
         let mut paths = self.paths_of(i);
-        if paths.contains(&loc) {
-            return self.status(S::SettingsPageStatusPageListed.t());
+        if let Some(why) = path_refusal(i, &paths, &loc) {
+            return self.status(why.t());
         }
         paths.push(loc);
         self.change_setting(i, Value::Paths(paths));
@@ -856,6 +876,7 @@ impl App {
             SettingPick::RegisterArchive if id == 0 => self.effects.push(Effect::Settings(SettingsCmd::RegisterArchive)),
             SettingPick::Capture { action, old, chord } => self.capture_choose(action, old, chord, id),
             SettingPick::Font(i) => self.choose_font(i, id),
+            SettingPick::DeleteSubmenu(entry) if id == 0 => self.delete_user_submenu(&entry),
             _ => {}
         }
     }
@@ -896,7 +917,7 @@ impl App {
                 Some(path) => self.effects.push(Effect::Settings(SettingsCmd::Import(path))),
                 None => self.status_error(S::SettingsPageStatusBadFile.t()),
             },
-            SettingPick::Reset | SettingPick::ResetKeys | SettingPick::RegisterArchive | SettingPick::Capture { .. } | SettingPick::Font(_) => {}
+            SettingPick::Reset | SettingPick::ResetKeys | SettingPick::RegisterArchive | SettingPick::Capture { .. } | SettingPick::Font(_) | SettingPick::DeleteSubmenu(_) => {}
         }
     }
 
@@ -914,6 +935,7 @@ impl App {
                 out.push(Line::Buttons(None, &[Btn::NewTag]));
             }
             Page::Advanced => {
+                out.push(Line::Buttons(None, &[Btn::Shortcuts]));
                 out.push(Line::Info(S::SettingsPageLineCache.t(), size_text(self.about.cache_bytes, self.style.decimal)));
                 out.push(Line::Buttons(None, &[Btn::ClearCache]));
                 out.push(Line::Group(S::SettingsPageLineSettingsFile.t()));
@@ -1014,7 +1036,7 @@ impl App {
         out.push(Line::Setting(i));
         if let Kind::Paths(..) = SETTINGS[i].kind {
             out.extend((0..self.paths_of(i).len()).map(|k| Line::Path(i, k)));
-            out.push(Line::Buttons(Some(i), PATH_BUTTONS));
+            out.push(Line::Buttons(Some(i), if excludes(i) { EXCLUSION_BUTTONS } else { PATH_BUTTONS }));
         }
     }
 
@@ -1026,13 +1048,17 @@ impl App {
             }
             let extra: &[&'static [Btn]] = match page {
                 Page::Tags if self.tags_enabled() => &[&[Btn::NewTag]],
-                Page::Advanced => &[&[Btn::ClearCache], FILE_BUTTONS, &[Btn::Reset], LOG_BUTTONS],
+                Page::Menu => &[USER_BUTTONS, &[Btn::MenuReset]],
+                Page::Advanced => &[&[Btn::Shortcuts], &[Btn::ClearCache], FILE_BUTTONS, &[Btn::Reset], LOG_BUTTONS],
                 Page::About if self.about.store_managed => &[&[Btn::CopyAbout], HELP_BUTTONS, LINK_BUTTONS],
                 Page::About if self.can_register_archives() => &[&[Btn::CopyAbout], &[Btn::CheckUpdates], HELP_BUTTONS, LINK_BUTTONS, &[Btn::RegisterArchive]],
                 Page::About => &[&[Btn::CopyAbout], &[Btn::CheckUpdates], HELP_BUTTONS, LINK_BUTTONS],
                 _ => &[],
             };
             for b in extra.iter().filter(|b| !changed_only && b.iter().any(|b| matches(query, &b.label().to_lowercase()))) {
+                if let Some(kind) = settings::index(settings::MENU_KIND).filter(|&i| **b == [Btn::MenuReset] && !out.contains(&Line::Setting(i))) {
+                    self.setting_lines(kind, out);
+                }
                 out.push(Line::Buttons(None, b));
             }
             if out.len() > start {
@@ -1250,7 +1276,7 @@ impl App {
             return match btn {
                 Btn::Up => self.raise_user_entry(*at),
                 Btn::Edit => self.edit_user_entry(*at),
-                _ => self.delete_user_entry(*at),
+                _ => self.ask_delete_user_entry(*at),
             };
         }
         let owner = match line {
@@ -1279,6 +1305,7 @@ impl App {
             (Btn::MenuReset, ..) => self.reset_menu(),
             (Btn::CheckUpdates, ..) => self.check_updates(true),
             (Btn::UndoSystemChanges, ..) => self.effects.push(Effect::Settings(SettingsCmd::UndoSystemChanges)),
+            (Btn::Shortcuts, ..) => self.open_palette(),
             (Btn::RegisterArchive, ..) => self.effects.push(Effect::Settings(SettingsCmd::RegisterArchive)),
             (Btn::CopyAbout, ..) => {
                 let text = format!("Flit {}\r\n{}", env!("CARGO_PKG_VERSION"), self.about.os);

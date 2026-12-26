@@ -10,7 +10,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::ffi::CStr;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 use windows::core::{w, Interface, Owned, PCSTR, PCWSTR, PSTR};
 use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, HWND, LPARAM, LRESULT, POINT, WPARAM};
@@ -119,7 +119,7 @@ enum Job {
     #[cfg(test)]
     Hang {
         owner: isize,
-        gen: u64,
+        gen: Option<u64>,
         until: std::sync::mpsc::Receiver<()>,
     },
 }
@@ -162,8 +162,10 @@ struct Shown {
     pt: POINT,
 }
 
+#[derive(Default)]
 struct Active {
     menu: Option<IContextMenu>,
+    refused: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -214,7 +216,6 @@ thread_local! {
 
 type Queue = Arc<Mutex<VecDeque<Job>>>;
 
-#[derive(Clone)]
 struct Worker {
     hwnd: isize,
     jobs: Queue,
@@ -290,11 +291,11 @@ fn deliver(owner: isize, gen: Option<u64>, ev: Event) {
     }
 }
 
-fn worker() -> Worker {
+fn worker() -> MutexGuard<'static, Option<Worker>> {
     WATCHDOG.get_or_init(start_watchdog);
     let mut current = locked(&WORKER);
-    if let Some(w) = current.as_ref() {
-        return w.clone();
+    if current.is_some() {
+        return current;
     }
     let jobs: Queue = Arc::new(Mutex::new(VecDeque::new()));
     let theirs = jobs.clone();
@@ -322,9 +323,8 @@ fn worker() -> Worker {
     if let Err(e) = &spawned {
         tracing::warn!("shell menu thread: {e}");
     }
-    let w = Worker { hwnd: spawned.ok().and_then(|_| rx.recv().ok()).unwrap_or(0), jobs };
-    *current = Some(w.clone());
-    w
+    *current = Some(Worker { hwnd: spawned.ok().and_then(|_| rx.recv().ok()).unwrap_or(0), jobs });
+    current
 }
 
 fn start_watchdog() {
@@ -349,23 +349,17 @@ fn start_watchdog() {
 }
 
 fn abandon(s: Stall) {
-    {
-        let mut current = locked(&WORKER);
-        if current.as_ref().is_some_and(|w| w.hwnd == s.worker) {
-            *current = None;
-        }
-    }
+    let left = locked(&WORKER).take_if(|w| w.hwnd == s.worker).map(|w| std::mem::take(&mut *locked(&w.jobs)));
     tracing::warn!("a shell extension stopped answering for {} ms, so shell menus move to a new thread", s.at.elapsed().as_millis());
     if let Some(gen) = s.gen.filter(|&g| g == CURRENT.load(Ordering::SeqCst)) {
         deliver(s.owner, Some(gen), ShellItems::default().event(None));
     }
+    left.into_iter().flatten().for_each(send_job);
 }
 
 fn send_job(job: Job) {
-    let w = worker();
-    if w.hwnd == 0 {
-        return;
-    }
+    let current = worker();
+    let Some(w) = current.as_ref().filter(|w| w.hwnd != 0) else { return };
     locked(&w.jobs).push_back(job);
     unsafe {
         let _ = PostMessageW(Some(HWND(w.hwnd as _)), WM_SHELL_UI, WPARAM(0), LPARAM(0));
@@ -380,7 +374,7 @@ fn next_job() -> Option<Job> {
     MINE.with_borrow(|q| q.as_ref().and_then(|q| locked(q).pop_front()))
 }
 
-fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -393,8 +387,7 @@ pub(crate) fn prefetch(owner: HWND, menu: Option<ShellMenu>) {
         }
     }
     *locked(&WANT) = menu.map(|m| (gen, owner.0 as isize, m));
-    let w = worker();
-    if w.hwnd != 0 {
+    if let Some(w) = worker().as_ref().filter(|w| w.hwnd != 0) {
         unsafe {
             let _ = PostMessageW(Some(HWND(w.hwnd as _)), WM_SHELL_UI, WPARAM(PREFETCH), LPARAM(0));
         }
@@ -531,7 +524,7 @@ fn serve() {
             Job::Warm(menus) => warm(&menus),
             #[cfg(test)]
             Job::Hang { owner, gen, until } => {
-                let _busy = Busy::start(owner, Some(gen));
+                let _busy = Busy::start(owner, gen);
                 let _ = until.recv();
             }
         }
@@ -639,11 +632,19 @@ impl Pidls {
 
     pub(crate) fn ui_object<T: Interface>(&self, hwnd: HWND) -> Result<T, PlatformError> {
         unsafe {
-            let parent: IShellFolder = SHBindToParent(self.first(), None).map_err(err)?;
             let parent_id = ILClone(self.first());
             let _ = ILRemoveLastID(Some(parent_id));
-            let children: Vec<*const ITEMIDLIST> = self.abs.iter().filter(|&&p| ILIsParent(parent_id, p, true).as_bool()).map(|&p| ILFindLastID(p) as *const ITEMIDLIST).collect();
+            let siblings = self.abs[1..].iter().all(|&p| ILIsParent(parent_id, p, true).as_bool());
             ILFree(Some(parent_id));
+            if !siblings {
+                if T::IID != IDataObject::IID {
+                    return Err(PlatformError::new(-1, S::ErrorsEngineSeveralFolders.en()));
+                }
+                let all: Vec<*const ITEMIDLIST> = self.abs.iter().map(|&p| p as *const ITEMIDLIST).collect();
+                return SHCreateShellItemArrayFromIDLists(&all).and_then(|items| items.BindToHandler(None, &BHID_DataObject)).map_err(err);
+            }
+            let parent: IShellFolder = SHBindToParent(self.first(), None).map_err(err)?;
+            let children: Vec<*const ITEMIDLIST> = self.abs.iter().map(|&p| ILFindLastID(p) as *const ITEMIDLIST).collect();
             parent.GetUIObjectOf(hwnd, &children, None).map_err(err)
         }
     }
@@ -721,7 +722,7 @@ unsafe fn query(hwnd: HWND, m: &ShellMenu) -> Result<(IContextMenu, Owned<HMENU>
 }
 
 pub(crate) fn prewarm() {
-    worker();
+    drop(worker());
 }
 
 fn warm(menus: &[ShellMenu]) {
@@ -837,9 +838,17 @@ unsafe fn tidy_separators(hmenu: HMENU) {
 }
 
 unsafe fn fill(hwnd: HWND, m: &ShellMenu, hmenu: HMENU) -> Result<Active, PlatformError> {
-    let mut active = Active { menu: None };
+    let mut active = Active::default();
+    let more = popup().map_err(err)?;
+    let queried = query_into(hwnd, m, if m.inline { hmenu } else { *more }, 0);
+    if queried.as_ref().is_err_and(|e| e.message == S::ErrorsEngineSeveralFolders.en()) {
+        let reason: Vec<u16> = S::ErrorsEngineSeveralFolders.t().encode_utf16().chain([0]).collect();
+        AppendMenuW(hmenu, MF_GRAYED, 0, PCWSTR(reason.as_ptr())).map_err(err)?;
+        active.refused = true;
+        return Ok(active);
+    }
     if m.inline {
-        match query_into(hwnd, m, hmenu, 0) {
+        match queried {
             Ok(menu) => {
                 drop_covered(&menu, hmenu, 0);
                 active.menu = Some(menu);
@@ -848,8 +857,7 @@ unsafe fn fill(hwnd: HWND, m: &ShellMenu, hmenu: HMENU) -> Result<Active, Platfo
         }
         return Ok(active);
     }
-    let more = popup().map_err(err)?;
-    match query_into(hwnd, m, *more, 0) {
+    match queried {
         Ok(menu) => {
             if lift_apps(&menu, *more, hmenu) > 0 {
                 AppendMenuW(hmenu, MF_SEPARATOR, 0, None).map_err(err)?;
@@ -993,6 +1001,9 @@ unsafe fn show_menu(owner: isize, gen: u64, m: &ShellMenu, pt: POINT, ticket: Op
     let active = fill(HWND(owner as _), m, *hmenu)?;
     let entries = shell_items(active.menu.as_ref(), *hmenu);
     drop(busy);
+    if active.refused && ticket.is_some() {
+        deliver(owner, Some(gen), Event::ShellError(S::ErrorsEngineSeveralFolders.t().into()));
+    }
     tracing::info!("context menu shell items ready in {:.1} ms, {} commands, {}", started.elapsed().as_secs_f64() * 1e3, entries.ids.len(), if m.inline { "inline" } else { "in a submenu" });
     SHOWN.set(Some(Shown { _hmenu: hmenu, active, menu: m.clone(), pt, palette: ticket.map(|ticket| (owner, ticket)) }));
     if CURRENT.load(Ordering::SeqCst) != gen {

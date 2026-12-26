@@ -147,8 +147,10 @@ fn a_dropped_link_and_dropped_shell_items_are_saved_later_by_the_operation_on_it
     std::fs::write(root.join("photo.jpg"), "jpeg").unwrap();
     let items: IDataObject = crate::context_menu::Pidls::parse(&[fs(&root.join("photo.jpg"))]).unwrap().ui_object(windows::Win32::Foundation::HWND::default()).unwrap();
     assert!(hold_drop(&items, Content::Items, &dest, None).is_some());
+    let changes = crate::namespace::changes();
     let out = on_worker(dest.clone(), false);
     assert!(out.error.is_none(), "{:?}", out.error);
+    assert!(crate::namespace::changes() > changes, "saved listings of a device the items may have left are read again");
     assert_eq!(std::fs::read_to_string(root.join("dest").join("photo.jpg")).unwrap(), "jpeg");
     assert!(root.join("photo.jpg").exists(), "a copy leaves the original");
     let _ = std::fs::remove_dir_all(&root);

@@ -559,6 +559,33 @@ fn status_tracks_the_backend_and_numbers_are_grouped() {
     assert_eq!(thousands(1234567), "1,234,567");
 }
 
+struct Spoken(std::rc::Rc<std::cell::RefCell<Vec<String>>>);
+
+impl crate::text::TextBackend for Spoken {
+    fn shape(&mut self, text: &str, s: crate::text::FontStyle, out: &mut crate::text::ShapedText) {
+        self.0.borrow_mut().push(text.to_owned());
+        Mono.shape(text, s, out)
+    }
+    fn rasterize(&mut self, key: crate::text::GlyphKey, out: &mut crate::text::GlyphBitmap) -> bool {
+        Mono.rasterize(key, out)
+    }
+    fn metrics(&mut self, s: crate::text::FontStyle) -> crate::text::FontMetrics {
+        Mono.metrics(s)
+    }
+}
+
+#[test]
+fn the_status_of_a_disabled_index_names_the_page_that_turns_it_on() {
+    let mut app = app();
+    app.open_search();
+    app.on_search_event(SearchEvent::Status { backend: SearchBackend::Off, volumes: Vec::new(), note: None }, t0());
+    let page = crate::ui::SETTINGS.iter().find(|s| s.id == "advanced.indexing").unwrap().page;
+    let spoken = std::rc::Rc::default();
+    app.frame(&mut Gfx::new(Spoken(std::rc::Rc::clone(&spoken)), 2048), t0());
+    let wanted = format!("Settings › {};", page.title());
+    assert!(spoken.borrow().iter().any(|t| t.contains(&wanted)), "{wanted} in {:?}", spoken.borrow());
+}
+
 fn scope_of(app: &mut App) -> Option<SearchScope> {
     requests(app).into_iter().rev().find_map(|r| if let SearchRequest::Query { scope, .. } = r { Some(scope) } else { None })
 }
@@ -585,7 +612,11 @@ fn folder_search_runs_live_or_through_a_ready_index_and_the_chip_widens_it() {
     assert_eq!(scope_of(&mut app), Some(SearchScope::All));
     assert_eq!(app.search_folder(), None);
     key(&mut app, Key::Char('F'), CTRL_SHIFT);
-    assert_eq!(scope_of(&mut app), Some(SearchScope::Indexed(here)));
+    assert_eq!(scope_of(&mut app), Some(SearchScope::Indexed(here.clone())));
+    app.close_search();
+    app.on_search_event(SearchEvent::Status { backend: SearchBackend::Fallback, volumes: Vec::new(), note: None }, t0());
+    app.open_folder_search();
+    assert_eq!(scope_of(&mut app), Some(SearchScope::Walk(here)), "an index that stopped while the search was closed is not asked");
     key(&mut app, Key::Char('F'), CTRL_ALT);
     assert_eq!(scope_of(&mut app), Some(SearchScope::All));
     app.close_search();
@@ -678,6 +709,32 @@ fn hidden_tag_queries_stay_in_history_without_breaking_recent_selection() {
     app.set_tags_enabled(true);
     assert_eq!(app.facet_count(), 4);
     assert_eq!(app.search_history(), history);
+}
+
+#[test]
+fn every_edit_of_the_search_history_is_offered_to_other_windows() {
+    fn sent(app: &mut App) -> Vec<Vec<String>> {
+        app.drain_effects().filter_map(|e| if let Effect::SearchHistory(h) = e { Some(h) } else { None }).collect()
+    }
+    let mut app = app();
+    app.set_search_history(vec!["old".into(), "older".into()]);
+    assert!(sent(&mut app).is_empty(), "a received history is not sent back");
+    app.open_search();
+    frame(&mut app);
+    key(&mut app, Key::Up, NO);
+    key(&mut app, Key::Delete, Mods { shift: true, ..NO });
+    assert_eq!(sent(&mut app), [["old"]]);
+    assert_eq!(app.search.recent_sel, Some(0));
+    app.set_search_history(vec!["elsewhere".into()]);
+    assert_eq!(app.search.recent_sel, None, "the selection does not outlive the list it pointed into");
+    key(&mut app, Key::Delete, Mods { shift: true, ..NO });
+    app.on_event(&Event::Char('q'), t0());
+    app.close_search();
+    app.open_search();
+    app.close_search();
+    assert_eq!(sent(&mut app), [["q", "elsewhere"]], "closing the search again changes nothing");
+    app.clear_search_history();
+    assert_eq!(sent(&mut app), [Vec::<String>::new()]);
 }
 
 #[test]
@@ -1116,4 +1173,207 @@ fn the_window_opened_on_all_drives_can_be_narrowed_to_the_current_folder() {
     assert_eq!(scope_of(&mut a), Some(SearchScope::All));
     key(&mut a, Key::Tab, NO);
     assert_eq!(scope_of(&mut a), Some(SearchScope::Walk(Location::parse(r"C:\x").unwrap())));
+}
+
+fn named(names: &[&str]) -> Vec<SearchRow> {
+    names.iter().map(|name| row(name, r"C:\data", false)).collect()
+}
+
+fn opened(a: &mut App) -> Option<String> {
+    a.drain_effects().find_map(|e| match e {
+        Effect::Provider { req: ProviderRequest::Open { path, .. }, .. } => Some(path.display().into_owned()),
+        _ => None,
+    })
+}
+
+#[test]
+fn the_chosen_result_stays_chosen_when_others_appear_before_it() {
+    let live = |gen, total| SearchEvent::Found { gen, total, folders: 1, done: false, source: SearchSource::Walk, warning: None };
+    let indexed = |gen, total| SearchEvent::Done { gen, total, version: total };
+    for event in [&live as &dyn Fn(u64, u64) -> SearchEvent, &indexed] {
+        let mut a = app();
+        a.search_for("report");
+        let gen = gen_of(&a);
+        a.on_search_event(event(gen, 2), t0());
+        a.on_search_event(SearchEvent::Rows { gen, from: 0, rows: named(&["a.txt", "chosen.txt"]) }, t0());
+        a.search.recent_open = false;
+        key(&mut a, Key::Down, NO);
+        key(&mut a, Key::Down, NO);
+        a.drain_effects().for_each(drop);
+        a.on_search_event(event(gen, 3), t0());
+        key(&mut a, Key::Enter, NO);
+        assert_eq!(opened(&mut a).as_deref(), Some(r"C:\data\chosen.txt"), "between the new total and its rows");
+        a.on_search_event(SearchEvent::Rows { gen, from: 0, rows: named(&["a.txt", "b.txt", "chosen.txt"]) }, t0());
+        assert_eq!(a.search.focus, Some(2));
+        assert!(a.search.picked(2) && !a.search.picked(1));
+        key(&mut a, Key::Enter, NO);
+        assert_eq!(opened(&mut a).as_deref(), Some(r"C:\data\chosen.txt"));
+        key(&mut a, Key::Up, NO);
+        key(&mut a, Key::Enter, NO);
+        assert_eq!(opened(&mut a).as_deref(), Some(r"C:\data\b.txt"));
+    }
+}
+
+#[test]
+fn a_chosen_result_that_disappears_is_not_exchanged_for_another_file() {
+    let mut a = app();
+    a.search_for("report");
+    let gen = gen_of(&a);
+    a.on_search_event(SearchEvent::Done { gen, total: 3, version: 1 }, t0());
+    a.on_search_event(SearchEvent::Rows { gen, from: 0, rows: named(&["a.txt", "b.txt", "chosen.txt"]) }, t0());
+    a.search.recent_open = false;
+    key(&mut a, Key::End, CTRL);
+    a.on_search_event(SearchEvent::Done { gen, total: 2, version: 2 }, t0());
+    a.on_search_event(SearchEvent::Rows { gen, from: 0, rows: named(&["a.txt", "b.txt"]) }, t0());
+    assert!(!(0..2).any(|row| a.search.picked(row)), "another file is not shown as chosen");
+    a.drain_effects().for_each(drop);
+    key(&mut a, Key::Enter, NO);
+    assert_eq!(opened(&mut a).as_deref(), Some(r"C:\data\chosen.txt"));
+    assert_eq!(a.search_target().unwrap().0.display(), r"C:\data\chosen.txt");
+    key(&mut a, Key::Up, NO);
+    key(&mut a, Key::Enter, NO);
+    assert_eq!(opened(&mut a).as_deref(), Some(r"C:\data\a.txt"));
+}
+
+#[test]
+fn a_result_picked_before_the_new_rows_arrive_is_the_one_on_screen() {
+    let mut a = app();
+    a.search_for("report");
+    let gen = gen_of(&a);
+    a.on_search_event(SearchEvent::Done { gen, total: 2, version: 1 }, t0());
+    a.on_search_event(SearchEvent::Rows { gen, from: 0, rows: named(&["a.txt", "c.txt"]) }, t0());
+    a.close_search();
+    a.open_search();
+    a.search.recent_open = false;
+    frame(&mut a);
+    let second = a.search_layout().cell(1, 0.0);
+    a.on_event(&Event::MouseDown { x: second.x + 20.0, y: second.y + 5.0, button: MouseButton::Left, clicks: 1 }, t0());
+    assert_eq!(a.search.focus, Some(1));
+    let gen = gen_of(&a);
+    a.on_search_event(SearchEvent::Done { gen, total: 3, version: 2 }, t0());
+    a.on_search_event(SearchEvent::Rows { gen, from: 0, rows: named(&["a.txt", "b.txt", "c.txt"]) }, t0());
+    assert_eq!(a.search.focus, Some(2));
+}
+
+#[test]
+fn a_refresh_of_the_index_keeps_the_rows_below_the_first_page_on_screen() {
+    let mut a = app();
+    a.search_for("f");
+    let gen = gen_of(&a);
+    let total = 200 * PAGE;
+    a.on_search_event(SearchEvent::Done { gen, total, version: 1 }, t0());
+    a.search.scroll = 100.0 * PAGE as f64 * f64::from(a.search_layout().row_h);
+    frame(&mut a);
+    let answer = |a: &mut App| {
+        for r in requests(a) {
+            if let SearchRequest::Rows { gen, from, to } = r {
+                a.on_search_event(SearchEvent::Rows { gen, from, rows: page(from, to - from) }, t0());
+            }
+        }
+    };
+    answer(&mut a);
+    let shown = a.search_row_range().0;
+    let name = |a: &App| a.search.row(shown).map(|r| r.name.clone());
+    let first = name(&a);
+    assert!(first.is_some());
+    for version in 2..5 {
+        a.on_search_event(SearchEvent::Done { gen, total, version }, t0());
+        a.on_search_event(SearchEvent::Rows { gen, from: 0, rows: page(0, PAGE) }, t0());
+        assert_eq!(name(&a), first, "version {version}");
+        assert!(a.accessible_search_id(shown).is_some());
+    }
+    frame(&mut a);
+    let asked = requests(&mut a);
+    assert!(asked.iter().any(|r| matches!(r, SearchRequest::Rows { from, to, .. } if (*from..*to).contains(&shown))), "{asked:?}");
+    a.on_search_event(SearchEvent::Rows { gen, from: shown / PAGE * PAGE, rows: vec![row("newer.txt", r"C:\data", false); PAGE as usize] }, t0());
+    assert_eq!(name(&a).as_deref(), Some(&b"newer.txt"[..]));
+    a.search.set_focus(Some(shown));
+    for step in 1..100 {
+        a.search.scroll = step as f64 * PAGE as f64 * f64::from(a.search_layout().row_h);
+        frame(&mut a);
+        answer(&mut a);
+        a.on_search_event(SearchEvent::Done { gen, total, version: 5 + step }, t0());
+    }
+    assert!(a.search.stale.len() <= KEEP_ROWS + 8 * PAGE as usize, "{} old rows", a.search.stale.len());
+    assert_eq!(a.search_target().unwrap().0.display(), r"C:\data\newer.txt", "scrolling away does not lose the chosen file");
+}
+
+#[test]
+fn a_page_cut_next_to_the_chosen_result_is_loaded_again() {
+    let pages = 200;
+    let show = |a: &mut App, page_shown: u64| {
+        a.search.scroll = (page_shown * PAGE + 20) as f64 * f64::from(a.search_layout().row_h);
+        frame(a);
+        for r in requests(a) {
+            if let SearchRequest::Rows { gen, from, to } = r {
+                a.on_search_event(SearchEvent::Rows { gen, from, rows: page(from, to - from) }, t0());
+            }
+        }
+    };
+    let mut cut_next_to_the_choice = [false; 2];
+    for distance in 26..36 {
+        for down in [true, false] {
+            let at = |step: u64| if down { step } else { pages - 1 - step };
+            let chosen = if down { at(distance) * PAGE } else { (at(distance) + 1) * PAGE - 1 };
+            let mut a = app();
+            a.search_for("f");
+            let gen = gen_of(&a);
+            a.on_search_event(SearchEvent::Done { gen, total: pages * PAGE, version: 1 }, t0());
+            for step in 0..70 {
+                show(&mut a, at(step));
+                if step == distance {
+                    a.search.set_focus(Some(chosen));
+                }
+            }
+            let left = (at(distance) * PAGE..(at(distance) + 1) * PAGE).filter(|r| a.search.rows.contains_key(r)).count() as u64;
+            cut_next_to_the_choice[usize::from(down)] |= left > 0 && left < PAGE;
+            assert_eq!(a.search_target().unwrap().0.display(), format!(r"C:\data\f{chosen}.txt"));
+            show(&mut a, at(distance));
+            let blank = (at(distance) * PAGE..(at(distance) + 1) * PAGE).filter(|&r| a.search.row(r).is_none()).count();
+            assert_eq!(blank, 0, "rows next to {chosen} stay blank");
+            assert!(a.search.picked(chosen) && a.search.anchor.is_none());
+        }
+    }
+    assert_eq!(cut_next_to_the_choice, [true; 2], "the cut went through the page of the chosen result");
+}
+
+#[test]
+fn the_chosen_result_folder_stays_visible_and_ends_with_the_search_or_its_scope() {
+    let parent = |a: &mut App| {
+        requests(a).into_iter().rev().find_map(|r| match r {
+            SearchRequest::Query { paths, .. } => Some(paths.parent.map(|p| p.display().into_owned())),
+            _ => None,
+        })
+    };
+    let chosen = || {
+        let mut a = app();
+        a.open_search();
+        a.toggle_search_folders();
+        let gen = gen_of(&a);
+        a.on_search_event(SearchEvent::Done { gen, total: 3, version: 0 }, t0());
+        a.on_search_event(SearchEvent::Folders { gen, counts: vec![(br"C:\Work".to_vec(), 2), (br"C:\Old".to_vec(), 1)] }, t0());
+        a.choose_result_folder(0, t0());
+        a
+    };
+    let mut a = chosen();
+    assert_eq!(parent(&mut a), Some(Some(r"C:\Work".into())));
+    a.search_paste("photo");
+    assert_eq!(parent(&mut a), Some(Some(r"C:\Work".into())), "other words keep the folder");
+    let gen = gen_of(&a);
+    a.on_search_event(SearchEvent::Done { gen, total: 0, version: 0 }, t0());
+    a.on_search_event(SearchEvent::Folders { gen, counts: Vec::new() }, t0());
+    assert_eq!(a.search.folders_summary, [(br"C:\Work".to_vec(), 0)]);
+    requests(&mut a);
+    a.choose_result_folder(0, t0());
+    assert_eq!(parent(&mut a), Some(None));
+    let mut a = chosen();
+    a.close_search();
+    a.open_search();
+    assert_eq!(parent(&mut a), Some(None), "a search opened again covers every folder");
+    let mut a = chosen();
+    a.toggle_scope();
+    assert_eq!(parent(&mut a), Some(None), "another scope");
+    let mut a = chosen();
+    a.open_folder_search();
+    assert_eq!(parent(&mut a), Some(None), "another folder");
 }

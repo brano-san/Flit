@@ -381,6 +381,7 @@ fn a_crash_report_offers_its_folder_and_then_the_session() {
     app.answer(0);
     assert_eq!(app.tab().view_loc, Location::parse(r"C:\logs").unwrap());
     assert_eq!((app.asking(), app.dialog_buttons()), (Some("restore"), vec!["Restore", "Not now"]));
+    assert!(!app.drain_effects().any(|e| matches!(e, Effect::DeclineSession)), "looking at the report is not an answer");
     app.answer(0);
     assert!(app.drain_effects().any(|e| matches!(e, Effect::RestoreSession)));
 }
@@ -393,7 +394,7 @@ fn a_crash_report_without_a_session_only_opens_the_folder() {
     assert_eq!(app.dialog_text().unwrap().0, "Flit crashed last time");
     app.answer(1);
     assert_eq!(app.asking(), None);
-    assert!(!app.drain_effects().any(|e| matches!(e, Effect::RestoreSession)));
+    assert!(!app.drain_effects().any(|e| matches!(e, Effect::RestoreSession | Effect::DeclineSession)));
 }
 
 #[test]
@@ -786,10 +787,9 @@ fn one_conflict_review_applies_file_and_folder_choices_independently() {
     let form = app.dialogs.form.as_ref().unwrap();
     assert_eq!((form.choice(2), form.choice(3)), (1, 0));
     choose(&mut app, 2, 3);
-    assert!(app.dialogs.form.as_ref().unwrap().note.contains("15 B"));
-    app.form_submit(0);
-    assert!(app.dialogs.form.as_ref().unwrap().error);
-    choose(&mut app, 2, 1);
+    let form = app.dialogs.form.as_ref().unwrap();
+    assert!(form.note.contains("15 B") && form.note.contains("25 B"));
+    assert_eq!((form.choice(2), form.error), (1, false), "a comparison leaves the chosen action");
 
     let (ready, shown) = std::sync::mpsc::channel();
     let observer = ctl.clone();
@@ -952,6 +952,52 @@ fn folder_review_defaults_to_merge_and_hides_children_when_the_folder_is_renamed
     assert_eq!(form.choice(3), 1);
     app.form_submit(0);
     assert!(app.dialogs.form.is_none());
+}
+
+#[test]
+fn comparing_a_folder_keeps_its_action_and_its_children() {
+    let mut app = app_at(r"C:\x");
+    let (id, _) = paste(&mut app);
+    let dir = Meta { attrs: crate::listing::attr::DIR, ..Default::default() };
+    let folder = Conflict { source: p(r"C:\in\tree"), target: p(r"C:\out\tree"), from: dir, to: dir };
+    let file = Conflict { source: folder.source.join(b"file"), target: folder.target.join(b"file"), ..sizes(1, 2) };
+    app.job_conflicts(id, vec![folder, file]);
+    app.choose_form_option(2, 3);
+    let form = app.dialogs.form.as_ref().unwrap();
+    assert_eq!((form.controls.len(), form.choice(2)), (4, 0));
+    assert!(!form.note.is_empty());
+}
+
+#[test]
+fn all_files_can_skip_identical_ones_or_replace_older_ones() {
+    let mut app = app_at(r"C:\x");
+    let (id, _) = paste(&mut app);
+    let dated = |name: &str, from: i64, to: i64| {
+        let meta = |modified| Meta { size: 5, modified, ..Default::default() };
+        Conflict { source: p(r"C:\in").join(name.as_bytes()), target: p(r"C:\x").join(name.as_bytes()), from: meta(from * 100_000_000), to: meta(to * 100_000_000) }
+    };
+    let dir = Meta { attrs: crate::listing::attr::DIR, ..Default::default() };
+    let folder = Conflict { source: p(r"C:\in\tree"), target: p(r"C:\x\tree"), from: dir, to: dir };
+    app.job_conflicts(id, vec![dated("same", 1, 1), dated("newer", 2, 1), dated("older", 1, 2), folder]);
+    let rows = |app: &App| {
+        let form = app.dialogs.form.as_ref().unwrap();
+        [2, 3, 4, 5].map(|row| {
+            let Control::Choice { options, sel, .. } = &form.controls[row] else { panic!("expected a choice") };
+            options[*sel].clone()
+        })
+    };
+    assert_eq!(rows(&app), ["Rename incoming", "Rename incoming", "Rename incoming", "Merge"]);
+    let bulk = |app: &mut App, label: S| {
+        let Control::Choice { options, .. } = &app.dialogs.form.as_ref().unwrap().controls[0] else { panic!("expected a choice") };
+        let at = options.iter().position(|o| o == label.t()).unwrap();
+        app.choose_form_option(0, at);
+    };
+    bulk(&mut app, S::UiButtonSkipSame);
+    assert_eq!(rows(&app), ["Skip", "Rename incoming", "Rename incoming", "Merge"], "files that differ keep their own action");
+    bulk(&mut app, S::UiButtonReplaceOlder);
+    assert_eq!(rows(&app), ["Skip", "Replace", "Skip", "Merge"]);
+    let Control::Choice { options, .. } = &app.dialogs.form.as_ref().unwrap().controls[1] else { panic!("expected a choice") };
+    assert_eq!(options.len(), 1 + REVIEW_CHOICES.len(), "folders have no dates to compare");
 }
 
 #[test]

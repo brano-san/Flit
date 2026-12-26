@@ -71,6 +71,10 @@ fn dropping_a_repository_prefills_clone_and_other_urls_still_save_a_link() {
     assert_eq!(app.drag(&dropped, now), drop_effect::COPY);
     let f = app.dialogs.form.as_ref().unwrap();
     assert_eq!(f.text(0), url);
+    app.dialogs.form.as_mut().unwrap().set_text(0, " ");
+    app.form_submit(0);
+    let f = app.dialogs.form.as_ref().expect("an empty address keeps the form open");
+    assert_eq!((f.note.as_str(), f.error), ("Enter the URL of a repository", true));
     assert!(matches!(&f.kind, Kind::GitClone { dir, .. } if dir.display() == r"C:\x"));
     app.form_submit(1);
     assert!(app.drain_effects().all(|e| !matches!(e, Effect::Git(GitRequest::RunTracked { .. }) | Effect::Provider { req: ProviderRequest::Op { .. }, .. })));
@@ -731,6 +735,29 @@ fn changes_refresh_only_repositories() {
     app.on_git(ev);
     app.on_provider_event(ProviderEvent::Changes { tab, gen, changes: Vec::new() }, Instant::now());
     assert!(matches!(git_requests(&app.drain_effects().collect::<Vec<_>>()).as_slice(), [GitRequest::Status { changed: true, .. }]));
+}
+
+#[test]
+fn a_background_tab_reads_its_status_once_when_it_is_selected() {
+    let (mut app, _) = app_in(r"C:\x", &["a.txt"]);
+    let (tab, gen) = (app.tab().id, app.tab().gen);
+    let ev = repo(&app);
+    app.on_git(ev);
+    app.run_action("tab.duplicate", Instant::now());
+    assert_ne!(app.tab().id, tab);
+    app.drain_effects().for_each(drop);
+    let asked = |app: &mut App| git_requests(&app.drain_effects().collect::<Vec<_>>()).iter().filter(|r| matches!(r, GitRequest::Status { tab: t, .. } if *t == tab)).count();
+    for _ in 0..3 {
+        app.on_provider_event(ProviderEvent::Changes { tab, gen, changes: Vec::new() }, Instant::now());
+    }
+    app.on_git(GitEvent::Done { tab, op: GitOp::Fetch, error: None, url: None });
+    assert_eq!(asked(&mut app), 0, "nobody sees this tab");
+    app.select_tab(0);
+    assert_eq!(app.tab().id, tab);
+    assert_eq!(asked(&mut app), 1);
+    app.select_tab(1);
+    app.select_tab(0);
+    assert_eq!(asked(&mut app), 0, "nothing has changed since");
 }
 
 #[test]

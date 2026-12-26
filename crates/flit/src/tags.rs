@@ -72,11 +72,7 @@ impl Book {
     }
 
     fn locked_store(path: &Path) -> io::Result<(fs::File, TagStore)> {
-        if let Some(dir) = path.parent() {
-            fs::create_dir_all(dir)?;
-        }
-        let lock = fs::File::options().create(true).truncate(false).read(true).write(true).open(path.with_extension("lock"))?;
-        lock.lock()?;
+        let lock = crate::schema::lock(path)?;
         let decode = |b: &[u8]| postcard::from_bytes::<TagFile<TagStore>>(b).ok().filter(|t| t.version == FILE_VERSION && t.store.tags.len() <= tags::MAX_TAGS).map(|t| t.store);
         let store = crate::schema::load(path, FILE_VERSION, &MIGRATIONS, decode)?.unwrap_or_default();
         Ok((lock, store))

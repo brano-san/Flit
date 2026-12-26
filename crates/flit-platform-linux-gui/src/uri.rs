@@ -1,7 +1,11 @@
-use flit_platform_linux::{percent_decode, percent_encode};
+use flit_platform_linux::{percent_decode, percent_encode, percent_encode_keeping};
 
 pub(crate) fn file_uri(path: &[u8]) -> String {
     format!("file://{}", percent_encode(path))
+}
+
+pub(crate) fn thumbnail_uri(path: &[u8]) -> String {
+    format!("file://{}", percent_encode_keeping(path, b"-_.~/!$&'()*+,:=@"))
 }
 
 pub(crate) fn path_of_uri(uri: &[u8]) -> Option<Vec<u8>> {

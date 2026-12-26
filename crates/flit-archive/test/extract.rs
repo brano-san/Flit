@@ -12,7 +12,7 @@ fn extraction_rejects_an_unrepresentable_total_before_accessing_the_destination(
     let path = FsPath::parse("/data.zip").unwrap();
     let items = [u64::MAX, 1].into_iter().enumerate().map(|(ordinal, size)| Item { path: ordinal.to_string(), key: ordinal.to_string(), size, modified: 0, dir: false, mode: None, ordinal }).collect();
     let index = Index { format: Format::Zip, by_parent: Default::default(), items, rejected: Vec::new(), declared: true, entries: 2, packed: 100, unpacked: u64::MAX, sevenz: None, links: Vec::new(), link_ordinals: Vec::new(), shadowed: false, legacy: None };
-    let plan = Plan { archive: &path, index: &index, steps: vec![(0, "0".into()), (1, "1".into())], target: path.clone() };
+    let plan = Plan { archive: &path, index: &index, steps: vec![(0, "0".into()), (1, "1".into())], target: path.clone(), modes: crate::security::RESTORED };
     let env = Env { utc_offset: 0, free_space: &|_| panic!("unexpected disk access") };
     assert!(check(&plan, &env).is_err());
 }

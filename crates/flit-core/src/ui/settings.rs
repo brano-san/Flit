@@ -62,7 +62,7 @@ impl SettingsState {
     }
 }
 
-const MAX_PATHS: usize = 64;
+pub(super) const MAX_PATHS: usize = 256;
 const MAX_STRINGS: usize = 256;
 const MAX_TEXT: usize = 4096;
 pub const SCHEMA: u64 = 5;
@@ -78,6 +78,7 @@ pub const LONG_PATHS: &str = "files.long_paths";
 pub const TAGS_ENABLED: &str = "general.tags_enabled";
 pub const BUILTIN_ARCHIVES: &str = "files.builtin_archives";
 pub const NEEDS_BUILTIN_ARCHIVES: [&str; 3] = ["general.menu_compress", "files.archives_as_folders", "files.archive_format"];
+pub const SEARCH_EXCLUSIONS: &str = "advanced.search_exclusions";
 pub const PROTOCOL_LINKS: &str = "advanced.protocol_links";
 pub const AUTOSTART: &str = "advanced.autostart";
 pub const QUICK_ACCESS_SYNC: &str = "advanced.quick_access_sync";
@@ -605,7 +606,7 @@ pub static SETTINGS: &[Setting] = &[
     toggle("files.sizes_network", Page::Data, S::OptionsTitleSizesNetwork, S::OptionsHelpSizesNetwork, |a| a.settings.opts.sizes_network, |a, on| a.set_sizes_allowed(2, on)),
     toggle("files.git_integration", Page::Data, S::GitCloneIntegration, S::GitCloneIntegrationHelp, |a| a.prefs.git_integration, |a, on| a.set_git_integration(on)),
     toggle("advanced.indexing", Page::Data, S::SettingsTitleAdvancedIndexing, S::SettingsHelpAdvancedIndexing, |a| a.indexing, |a, on| a.set_indexing(on)),
-    Setting { id: "advanced.search_exclusions", page: Page::Data, title: S::SettingsTitleAdvancedSearchExclusions, help: S::SettingsHelpAdvancedSearchExclusions, kind: Kind::Paths(|a| a.search.exclusions.clone(), |a, paths| a.set_search_exclusions(paths)) },
+    Setting { id: SEARCH_EXCLUSIONS, page: Page::Data, title: S::SettingsTitleAdvancedSearchExclusions, help: S::SettingsHelpAdvancedSearchExclusions, kind: Kind::Paths(|a| a.search.exclusions.clone(), |a, paths| a.set_search_exclusions(paths)) },
     toggle("input.act_on_press", Page::Input, S::OptionsTitleActOnPress, S::OptionsHelpActOnPress, |a| a.settings.opts.act_on_press, |a, on| a.settings.opts.act_on_press = on),
     toggle(CHECKBOXES, Page::Input, S::OptionsTitleSelectionBoxes, S::OptionsHelpSelectionBoxes, |a| a.prefs.checkboxes, |a, on| a.set_pref(|p| &mut p.checkboxes, on)),
     toggle(
@@ -898,6 +899,7 @@ pub fn parse(text: &str) -> Doc {
     } else if migrate(&mut map, doc.schema, SCHEMA, &MIGRATIONS) {
         doc.schema = SCHEMA;
     }
+    super::menu_keys::stabilise(&mut map);
     for (k, v) in map {
         if k == "tags" {
             let list = v.as_array().map(|a| a.iter().filter_map(|t| Some(Tag { name: t.get("name")?.as_str()?.to_owned(), color: parse_color(t.get("color")?.as_str()?)? })).collect::<Vec<_>>());
@@ -983,7 +985,6 @@ impl App {
                 applied += 1;
             }
         }
-        self.group_folder_opening();
         self.layout();
         self.dirty = true;
         applied

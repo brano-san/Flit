@@ -97,7 +97,7 @@ type Row = (Vec<u8>, Vec<u8>, u64);
 
 impl Model {
     fn dirs(&self) -> Vec<u64> {
-        self.records.iter().filter(|(_, r)| r.is_dir()).map(|(&id, _)| id).collect()
+        self.records.iter().filter(|(_, r)| r.is_dir() && r.attrs & attr::LINK == 0).map(|(&id, _)| id).collect()
     }
 
     fn chain(&self, id: u64) -> Vec<u64> {
@@ -123,8 +123,9 @@ impl Model {
     fn create(&mut self, rng: &mut Rng, v: &mut VolumeIndex, parent: u64, dir: bool) {
         self.next += 1;
         let hidden = if rng.below(6) == 0 { attr::HIDDEN } else { 0 };
+        let link = if dir && rng.below(5) == 0 { attr::LINK } else { 0 };
         let size = if dir { 0 } else { rng.below(12) as u64 * 300 };
-        let record = Record { parent, name: random_name(rng), size, modified: (TODAY - rng.below(20) as i64) * DAY, attrs: hidden | if dir { attr::DIR } else { 0 } };
+        let record = Record { parent, name: random_name(rng), size, modified: (TODAY - rng.below(20) as i64) * DAY, attrs: hidden | link | if dir { attr::DIR } else { 0 } };
         self.records.insert(self.next, record);
         self.put(v, self.next);
     }
@@ -273,7 +274,7 @@ impl World {
                 }
                 let path = model.path(id);
                 let plain = Plain { name: &r.name, lower_name: &lowercase(&r.name), path: &path, lower_path: &lowercase(&path), size: r.size, modified: r.modified, dir: r.is_dir() };
-                let count = (!(filtered && r.is_dir() && private(id))).then(|| children.get(&id).copied().unwrap_or(0));
+                let count = (r.attrs & attr::LINK == 0 && !(filtered && r.is_dir() && private(id))).then(|| children.get(&id).copied().unwrap_or(0));
                 let facts = Facts { attrs: r.attrs, children: count, depth: Some(model.chain(id).len() as u32), ..Default::default() };
                 if query.matches_with(&plain, facts, &|_| false, &|_| false) {
                     facets.add(&r.name, Meta { size: r.size, modified: r.modified, created: 0, attrs: r.attrs }, 0);

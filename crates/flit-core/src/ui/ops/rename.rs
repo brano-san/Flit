@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::batch_rename::{fold, order};
 
 impl App {
     pub(in crate::ui) fn rename_target(&self) -> Option<u32> {
@@ -57,15 +58,33 @@ impl App {
         }
         v.focus = Some(idx);
         v.anchor = Some(idx);
-        let gen = v.snap().gen;
+        let (gen, key, dir) = (v.snap().gen, v.listing().key(idx), t.view_loc.clone());
         t.status = None;
         let tab = t.id;
         self.reveal_focus(false);
         self.tab_mut().scroll_x = 0.0;
-        self.ops.rename = Some(Rename { tab, gen, idx, edit, scroll: 0.0, rect: Rect::default(), click: None, selecting: None, batch, confirmed: None, hint: None, volume });
+        self.ops.rename = Some(Rename { tab, dir, key, gen, idx, edit, scroll: 0.0, rect: Rect::default(), click: None, selecting: None, batch, confirmed: None, hint: None, volume });
         self.ops.slow = None;
         self.focus = Focus::List;
         self.dirty = true;
+    }
+
+    pub(super) fn follow_rename(&mut self) -> bool {
+        let Some(r) = &mut self.ops.rename else { return false };
+        let t = &self.tabs.items[self.tabs.cur];
+        let view = t.view.as_ref().filter(|_| t.id == r.tab && same_location(&t.view_loc, &r.dir));
+        let found = view.and_then(|v| {
+            if v.snap().gen != r.gen {
+                let idx = v.locate(std::slice::from_ref(&r.key))[0].filter(|_| !r.batch)?;
+                (r.idx, r.gen, r.hint) = (idx, v.snap().gen, None);
+            }
+            Some(v.is_visible(r.idx))
+        });
+        let coming = || !r.batch && view.is_some_and(|v| !v.snap().done || t.tree.awaits_folder(&r.key.scope, v.separator()));
+        if !found.unwrap_or_else(coming) {
+            self.ops.rename = None;
+        }
+        found == Some(true)
     }
 
     pub fn is_renaming(&self) -> bool {
@@ -174,11 +193,15 @@ impl App {
     }
 
     pub(super) fn commit_rename(&mut self) -> bool {
+        let ready = self.follow_rename();
         let Some(mut r) = self.ops.rename.take() else { return true };
+        if !ready {
+            return self.keep_renaming(r, S::UiStatusLoading.t());
+        }
         let windows = self.names_like_windows();
         let t = self.tab();
-        let Some(v) = t.view.as_ref().filter(|v| t.id == r.tab && v.snap().gen == r.gen) else { return true };
-        let (old, key) = (v.listing().name(r.idx).to_vec(), v.listing().key(r.idx));
+        let Some(v) = &t.view else { return true };
+        let old = v.listing().name(r.idx).to_vec();
         if let Some(volume) = r.volume.take() {
             let drive = FsPath::parse_bytes(&[old.as_slice(), b"\\"].concat());
             if let Some(drive) = drive.filter(|_| r.edit.text != volume) {
@@ -224,8 +247,7 @@ impl App {
         let (tab, before) = (self.tab().id, self.ops.next_id);
         self.start_op_on(provider, tab, FileOp::Rename { item, name: target.file_name().to_vec() }, Origin::Fresh, Then::Select);
         if self.ops.next_id != before {
-            let dir = self.tab().view_loc.clone();
-            self.ops.retry = Some(Retry { id: self.ops.next_id, tab, dir, old: key, text: r.edit.text });
+            self.ops.retry = Some(Retry { id: self.ops.next_id, tab, dir: r.dir, old: r.key, text: r.edit.text });
         }
         true
     }
@@ -259,23 +281,33 @@ impl App {
         let t = self.tab();
         let Some(v) = &t.view else { return };
         let l = v.listing();
-        let live = |i: &u32| l.entries[*i as usize].attrs & attr::DELETED == 0;
-        let taken: FxHashSet<Vec<u8>> = (0..l.len() as u32).filter(live).filter(|&i| !v.is_selected(i)).map(|i| l.name(i).to_ascii_lowercase()).collect();
-        let items: Vec<(&[u8], bool)> = v.rows().iter().filter(|&&i| v.is_selected(i)).map(|&i| (l.name(i), l.entries[i as usize].is_dir())).collect();
-        let names = batch_names(base, &items, |n| taken.contains(n));
         let mut entries = Entries::new(l, &t.view_loc);
-        let dirs: Option<Vec<Location>> = v.rows().iter().filter(|&&i| v.is_selected(i)).map(|&i| entries.dir(i).cloned()).collect();
-        let Some(dirs) = dirs else { return self.status(S::UiOpsNamesNotShell.t()) };
-        let renamed = items.iter().zip(&names).zip(&dirs).filter(|(((old, _), new), _)| *old != new.as_slice());
-        let pairs: Option<Vec<(FsPath, FsPath)>> = renamed.map(|(((old, _), new), dir)| Some((op_path(&dir.join(old))?, op_path(&dir.join(new))?))).collect();
-        let (provider, tab) = (dirs.first().map_or(ProviderId::Local, Location::provider), t.id);
-        match pairs {
-            Some(p) if p.is_empty() => {}
-            Some(p) => {
-                self.tab_mut().status = None;
-                self.start_op_on(provider, tab, FileOp::MoveTo(p), Origin::Fresh, Then::Select);
-            }
-            None => self.status(S::UiOpsNamesNotShell.t()),
+        let (mut folders, mut dirs, mut items) = (FxHashMap::<Location, usize>::default(), Vec::new(), Vec::new());
+        for &i in v.rows().iter().filter(|&&i| v.is_selected(i)) {
+            let Some(dir) = entries.dir(i).cloned() else { return self.status(S::UiOpsNamesNotShell.t()) };
+            let next = folders.len();
+            items.push(BatchItem { folder: *folders.entry(dir.clone()).or_insert(next), name: l.name(i), dir: l.entries[i as usize].is_dir() });
+            dirs.push(dir);
+        }
+        let key = |folder: usize, name: &[u8]| [&folder.to_le_bytes()[..], &fold(name, true)].concat();
+        let others = (0..l.len() as u32).filter(|&i| l.entries[i as usize].attrs & attr::DELETED == 0 && !v.is_selected(i));
+        let mut taken: FxHashSet<Vec<u8>> = others.filter_map(|i| Some(key(*folders.get(entries.dir(i)?)?, l.name(i)))).collect();
+        let old: Vec<Vec<u8>> = items.iter().map(|item| key(item.folder, item.name)).collect();
+        let plan = |taken: &FxHashSet<Vec<u8>>| {
+            let names = batch_names(base, &items, |folder, name| taken.contains(&key(folder, name)));
+            let new: Vec<Vec<u8>> = names.iter().zip(&items).map(|(name, item)| key(item.folder, name)).collect();
+            let changed: Vec<usize> = (0..items.len()).filter(|&k| names[k] != items[k].name).collect();
+            let pairs = order(&old, &new, &changed)?.into_iter().map(|k| (dirs[k].join(items[k].name), dirs[k].join(&names[k])));
+            Some(pairs.collect::<Vec<_>>())
+        };
+        let pairs = plan(&taken).or_else(|| {
+            taken.extend(old.iter().cloned());
+            plan(&taken)
+        });
+        let tab = t.id;
+        if let Some(pairs) = pairs.filter(|pairs| !pairs.is_empty()) {
+            self.tab_mut().status = None;
+            self.start_renames(tab, pairs);
         }
     }
 
@@ -286,7 +318,7 @@ impl App {
             return true;
         }
         if let Some(r) = self.ops.rename.as_ref().filter(|_| key == Key::Apps || (key == Key::F(10) && m.shift && !m.ctrl && !m.alt)) {
-            let row = self.tab().view.as_ref().and_then(|v| v.row_of(r.idx));
+            let row = self.tab().view.as_ref().filter(|v| v.snap().gen == r.gen).and_then(|v| v.row_of(r.idx));
             let rect = row.and_then(|row| self.row_rect(row)).map_or(r.rect, |c| self.name_edit_rect(c));
             self.rename_menu(rect.x, rect.bottom());
             return true;
@@ -310,7 +342,8 @@ impl App {
     }
 
     fn rename_step(&mut self, back: bool) {
-        let Some(idx) = self.ops.rename.as_ref().filter(|r| !r.batch).map(|r| r.idx) else {
+        let ready = self.follow_rename();
+        let Some(idx) = self.ops.rename.as_ref().filter(|r| ready && !r.batch).map(|r| r.idx) else {
             self.commit_rename();
             return;
         };
@@ -362,15 +395,16 @@ impl App {
     }
 
     pub(super) fn draw_rename<B: TextBackend>(&mut self, g: &mut Gfx<B>, th: &Theme) {
-        let Some(row) = self.ops.rename.as_ref().and_then(|r| {
-            let t = self.tab();
-            t.view.as_ref().filter(|_| t.id == r.tab).and_then(|v| v.row_of(r.idx))
-        }) else {
+        let t = self.tab();
+        let Some(r) = self.ops.rename.as_ref().filter(|r| r.tab == t.id) else { return };
+        let current = t.view.as_ref().filter(|v| v.snap().gen == r.gen);
+        let cell = current.and_then(|v| self.row_rect(v.row_of(r.idx)?));
+        if current.is_some() && cell.is_none() {
             return;
-        };
+        }
         let list = self.layout.list;
-        let Some(rect) = self.row_rect(row).map(|c| self.name_edit_rect(c)) else { return };
-        if let Some(cell) = self.row_rect(row) {
+        let rect = cell.map_or(r.rect, |c| self.name_edit_rect(c));
+        if let Some(cell) = cell {
             let veil = self.look.palette.area(crate::theme::Area::Files).bg.alpha(RENAME_VEIL);
             g.dl.set_clip(Some(list));
             g.dl.rect(Rect::new(list.x, list.y, list.w, (cell.y - list.y).max(0.0)), veil);

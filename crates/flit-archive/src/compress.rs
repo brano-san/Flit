@@ -23,15 +23,23 @@ pub(crate) struct Source {
     pub(crate) dir: bool,
     pub(crate) size: u64,
     pub(crate) modified: i64,
+    pub(crate) mode: u32,
     required: bool,
 }
 
-fn collect(items: &[FsPath], prefix: &str, whole_roots: bool, job: &Job) -> Result<Vec<Source>, PlatformError> {
+fn collect(items: &[FsPath], prefix: &str, whole_roots: bool, occupied: &dyn Fn(&str) -> bool, job: &Job) -> Result<Vec<Source>, PlatformError> {
+    let key = |name: &str| if cfg!(windows) { fold(name) } else { name.to_owned() };
+    let mut taken: HashSet<String> = items.iter().map(|i| key(&flit_core::name::display(i.file_name()))).collect();
+    let mut used = HashSet::new();
     let mut out = Vec::new();
     for item in items {
-        let name = flit_core::name::display(item.file_name()).into_owned();
+        let mut name = flit_core::name::display(item.file_name()).into_owned();
         let before = out.len();
         let root = std_path(item);
+        if !used.insert(key(&name)) {
+            name = numbered_by(&name, root.is_dir(), |n| taken.contains(&key(n)) || occupied(n));
+            taken.insert(key(&name));
+        }
         while let Err((path, error)) = walk(root.clone(), item.clone(), format!("{prefix}{name}"), !whole_roots, &mut Followed::new(&root), job, &mut out) {
             if !whole_roots {
                 return Err(error);
@@ -134,8 +142,19 @@ fn visit(path: &Path, from: &FsPath, name: &str, followed: &mut Followed<'_>, ou
     let mut inner = if dir { children(fs::read_dir(path))? } else { Vec::new() };
     followed.folders.extend(target);
     inner.sort();
-    out.push(Source { path: path.to_owned(), from: from.clone(), name: name.to_owned(), dir, size: if dir { 0 } else { meta.len() }, modified: meta.modified().map_or(0, ticks), required: false });
+    out.push(Source { path: path.to_owned(), from: from.clone(), name: name.to_owned(), dir, size: if dir { 0 } else { meta.len() }, modified: meta.modified().map_or(0, ticks), mode: mode_of(&meta), required: false });
     Ok(inner)
+}
+
+fn mode_of(meta: &fs::Metadata) -> u32 {
+    #[cfg(unix)]
+    return std::os::unix::fs::MetadataExt::mode(meta) & 0o777;
+    #[cfg(not(unix))]
+    if meta.is_dir() {
+        0o755
+    } else {
+        0o644
+    }
 }
 
 struct Progress<'a, R> {
@@ -435,7 +454,7 @@ fn zip_entries<W: Write + Seek>(z: &mut zip::ZipWriter<W>, sources: &[Source], l
         e => corrupt(&e.to_string()),
     };
     for s in sources {
-        let base = zip::write::SimpleFileOptions::default().compression_method(method).compression_level((level > 0).then_some(level as i64)).last_modified_time(zip_time(s.modified, env.utc_offset)).large_file(s.size >= 0xFFFF_FFFF);
+        let base = zip::write::SimpleFileOptions::default().compression_method(method).compression_level((level > 0).then_some(level as i64)).last_modified_time(zip_time(s.modified, env.utc_offset)).large_file(s.size >= 0xFFFF_FFFF).unix_permissions(s.mode);
         let opts = match password {
             Some(pw) if !s.dir => base.with_aes_encryption(zip::AesMode::Aes256, pw),
             _ => base,
@@ -522,7 +541,7 @@ fn tar_header(s: &Source) -> tar::Header {
     let mut h = tar::Header::new_gnu();
     h.set_entry_type(if s.dir { tar::EntryType::Directory } else { tar::EntryType::Regular });
     h.set_size(if s.dir { 0 } else { s.size });
-    h.set_mode(if s.dir { 0o755 } else { 0o644 });
+    h.set_mode(s.mode);
     h.set_mtime((s.modified / 10_000_000 - 11_644_473_600).max(0) as u64);
     h
 }
@@ -600,7 +619,7 @@ pub fn compress(items: &[FsPath], archive: &FsPath, options: &Compression, job: 
     if items.is_empty() {
         return Ok(Vec::new());
     }
-    let sources = collect(items, "", false, job).map_err(fail)?;
+    let sources = collect(items, "", false, &|_| false, job).map_err(fail)?;
     if sources.is_empty() {
         return Ok(Vec::new());
     }
@@ -660,6 +679,11 @@ pub fn compress(items: &[FsPath], archive: &FsPath, options: &Compression, job: 
     }
 }
 
+fn root_of<'a>(source: &'a Source, prefix: &str) -> &'a str {
+    let rest = &source.name[prefix.len()..];
+    rest.split('/').next().unwrap_or(rest)
+}
+
 pub fn add(items: &[FsPath], archive: &FsPath, inner: &str, job: &Job, env: &Env<'_>) -> Outcome {
     let fail = |e| (Vec::new(), e);
     let path = std_path(archive);
@@ -668,7 +692,7 @@ pub fn add(items: &[FsPath], archive: &FsPath, inner: &str, job: &Job, env: &Env
         return Err(fail(PlatformError::new(-1, flit_core::i18n::S::ErrorsArchiveNoAdd.en())));
     }
     let index = index::open(archive, env.utc_offset).map_err(|e| fail(if format == Format::SevenZ && e.code == archive::PASSWORD_CODE { encrypted_add() } else { e }))?;
-    if index.sevenz.as_ref().is_some_and(|a| a.blocks.iter().flat_map(|b| &b.coders).any(|c| c.encoder_method_id() == sevenz_rust2::EncoderMethod::ID_AES256_SHA256)) {
+    if index.sevenz.as_ref().is_some_and(|a| a.blocks.iter().any(index::sevenz_encrypted)) {
         return Err(fail(encrypted_add()));
     }
     if index.shadowed {
@@ -687,17 +711,19 @@ pub fn add(items: &[FsPath], archive: &FsPath, inner: &str, job: &Job, env: &Env
         return Err(fail(PlatformError::new(-1, "Items inside archives cannot be added to an archive; extract them first")));
     }
     let prefix = if inner.is_empty() { String::new() } else { format!("{inner}/") };
-    let mut sources = collect(items, &prefix, true, job).map_err(fail)?;
     let key_prefix = fold(&prefix);
     let mut drop_roots: HashSet<String> = HashSet::new();
     let mut rename: HashMap<String, String> = HashMap::new();
     let mut skip: HashSet<String> = HashSet::new();
     let links: Vec<String> = index.links.iter().map(|l| fold(l)).collect();
     let taken = |k: &str| index.items.iter().map(|i| &i.key).chain(&links).any(|key| key == k || (key.starts_with(k) && key.as_bytes().get(k.len()) == Some(&b'/')));
+    let occupied = |name: &str| taken(&format!("{key_prefix}{}", fold(name)));
+    let mut sources = collect(items, &prefix, true, &occupied, job).map_err(fail)?;
+    let mut roots: HashSet<String> = sources.iter().map(|s| fold(root_of(s, &prefix))).collect();
     for item in items {
-        let name = flit_core::name::display(item.file_name()).into_owned();
+        let Some(name) = sources.iter().find(|s| s.from == *item).map(|s| root_of(s, &prefix).to_owned()) else { continue };
         let key = format!("{key_prefix}{}", fold(&name));
-        if !sources.iter().any(|s| s.from == *item) || !taken(&key) {
+        if !taken(&key) {
             continue;
         }
         let existing = Meta { attrs: 0, ..Meta::default() };
@@ -707,7 +733,8 @@ pub fn add(items: &[FsPath], archive: &FsPath, inner: &str, job: &Job, env: &Env
                 drop_roots.insert(key);
             }
             Some(Resolve::KeepBoth) => {
-                let fresh = numbered_by(&name, from.attrs & flit_core::listing::attr::DIR != 0, |n| taken(&format!("{key_prefix}{}", fold(n))));
+                let fresh = numbered_by(&name, from.attrs & flit_core::listing::attr::DIR != 0, |n| roots.contains(&fold(n)) || occupied(n));
+                roots.insert(fold(&fresh));
                 rename.insert(name, fresh);
             }
             Some(Resolve::Skip | Resolve::SkipSame | Resolve::ReplaceOlder) => {
@@ -716,14 +743,14 @@ pub fn add(items: &[FsPath], archive: &FsPath, inner: &str, job: &Job, env: &Env
             None => return Err(fail(cancelled())),
         }
     }
-    sources.retain(|s| !skip.contains(s.name[prefix.len()..].split('/').next().unwrap_or("")));
+    sources.retain(|s| !skip.contains(root_of(s, &prefix)));
     for s in &mut sources {
-        let rest = &s.name[prefix.len()..];
-        let root = rest.split('/').next().unwrap_or(rest);
-        s.required = drop_roots.contains(&format!("{key_prefix}{}", fold(root)));
+        let root = root_of(s, &prefix);
+        let required = drop_roots.contains(&format!("{key_prefix}{}", fold(root)));
         if let Some(new) = rename.get(root) {
-            s.name = format!("{prefix}{new}{}", &rest[root.len()..]);
+            s.name = format!("{prefix}{new}{}", &s.name[prefix.len() + root.len()..]);
         }
+        s.required = required;
     }
     if sources.is_empty() {
         return Ok(Vec::new());
@@ -734,7 +761,7 @@ pub fn add(items: &[FsPath], archive: &FsPath, inner: &str, job: &Job, env: &Env
     if job.cancelled() {
         return Err(fail(cancelled()));
     }
-    let file = crate::security::create(&part).map_err(|e| fail(io_error(e)))?;
+    let file = crate::security::create(&part, 0o600).map_err(|e| fail(io_error(e)))?;
     let result = (|| -> Result<(), PlatformError> {
         crate::security::preserve(&original, &part).map_err(io_error)?;
         let written = file.try_clone().map_err(io_error)?;
@@ -775,10 +802,8 @@ pub fn add(items: &[FsPath], archive: &FsPath, inner: &str, job: &Job, env: &Env
         if job.cancelled() {
             return Err(cancelled());
         }
-        if format != Format::Zip {
-            if let Some(zone) = crate::zone::read(&real) {
-                crate::zone::mark_checked(&part, &zone).map_err(io_error)?;
-            }
+        if let Some(zone) = crate::zone::read(&real) {
+            crate::zone::mark_checked(&part, &zone).map_err(io_error)?;
         }
         crate::security::finish(&original, &part).map_err(io_error)?;
         security::check(&real, expected).map_err(io_error)?;

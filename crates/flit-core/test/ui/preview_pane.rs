@@ -3,7 +3,7 @@ use crate::input::{Event, Key, Mods};
 use crate::listing::{DirSnapshot, Listing, Meta};
 use crate::location::Location;
 use crate::sort::{self, CaseMode, SortKeys};
-use crate::text::tests::Mono;
+use crate::text::{tests::Mono, FontMetrics, GlyphBitmap, GlyphKey, ShapedText};
 use crate::ui::Persisted;
 use std::sync::Arc;
 use std::time::Duration;
@@ -2622,4 +2622,245 @@ fn folders_and_extensionless_files_have_distinct_types() {
     frame(&mut a);
     assert_eq!(a.preview.types.len(), 2);
     assert_ne!(a.preview.types[0].dir, a.preview.types[1].dir);
+}
+
+#[test]
+fn tags_in_the_basic_view_can_be_clicked_and_do_not_catch_the_wheel() {
+    use crate::tags::{TagRequest, TagStore, Tags, COLORS};
+    let mut a = app((1200, 260));
+    let mut store = TagStore { tags: Vec::new(), files: Default::default() };
+    store.add("Work", COLORS[0].1).unwrap();
+    store.add("Old", COLORS[1].1).unwrap();
+    a.set_tags(Arc::new(Tags::new(1, &store, &Default::default())));
+    a.set_pane_state(PaneState { visible: true, ..Default::default() });
+    select(&mut a, "c.docx");
+    frame(&mut a);
+    let gen = requests(&mut a).pop().unwrap().gen;
+    a.on_preview(gen, PreviewData::Basic { poster: None, note: None });
+    let rows = (0..20).map(|i| (format!("Field {i}"), "value".to_owned())).collect();
+    a.on_preview(gen, PreviewData::Facts { poster: None, groups: vec![PropGroup { title: "Book".into(), rows }] });
+    frame(&mut a);
+    a.preview.scroll = 60.0;
+    frame(&mut a);
+    a.drain_effects().for_each(drop);
+    let click = |a: &mut App, hit: PaneHit| {
+        let r = a.preview_rect(hit).unwrap();
+        mouse(a, (r.x + r.w / 2.0, r.y + r.h / 2.0), MouseButton::Left, 1);
+    };
+    click(&mut a, PaneHit::Tag(1));
+    let set: Vec<TagRequest> = a.drain_effects().filter_map(|e| if let Effect::Tags(r) = e { Some(r) } else { None }).collect();
+    assert_eq!(set, [TagRequest::Set { items: vec![FsPath::parse(r"C:\work\c.docx").unwrap()], tag: 1, on: true }]);
+    let r = a.preview_rect(PaneHit::Tag(0)).unwrap();
+    a.on_event(&Event::MouseMove { x: r.x + 4.0, y: r.y + 4.0 }, Instant::now());
+    assert_eq!(a.hover, Hit::Preview(PaneHit::Tag(0)));
+    let before = a.preview.scroll;
+    assert!(a.preview_wheel(0.0, -1.0, false, Instant::now()));
+    assert!(a.preview.scroll > before, "the wheel over a tag scrolls the text under it");
+    a.preview.scroll = f32::MAX;
+    frame(&mut a);
+    frame(&mut a);
+    assert!(a.preview.scroll > 60.0 && a.preview_rect(PaneHit::Tag(0)).is_none(), "a tag scrolled out of sight takes no clicks");
+    a.preview.scroll = 60.0;
+    frame(&mut a);
+    click(&mut a, PaneHit::NewTag);
+    assert!(a.nav.palette.is_some());
+    a.nav.palette = None;
+    a.preview_click(PaneHit::Title);
+    frame(&mut a);
+    assert!(a.preview_rect(PaneHit::Tag(0)).is_none(), "the card shows its own tags");
+    assert_eq!(a.preview.chips.len(), 3);
+}
+
+#[derive(Default)]
+struct Logged(Vec<String>);
+
+impl TextBackend for Logged {
+    fn shape(&mut self, text: &str, style: FontStyle, out: &mut ShapedText) {
+        self.0.push(text.to_owned());
+        Mono.shape(text, style, out);
+    }
+    fn rasterize(&mut self, key: GlyphKey, out: &mut GlyphBitmap) -> bool {
+        Mono.rasterize(key, out)
+    }
+    fn metrics(&mut self, style: FontStyle) -> FontMetrics {
+        Mono.metrics(style)
+    }
+}
+
+fn drawn(a: &mut App) -> Vec<String> {
+    let mut g = Gfx::new(Logged::default(), 2048);
+    a.frame(&mut g, Instant::now());
+    g.text.0
+}
+
+#[test]
+fn an_active_inspector_filter_stays_in_sight_after_enter_and_names_an_empty_result() {
+    let mut a = text_preview((1200, 700), "alpha\nbeta");
+    a.animations = false;
+    a.prefs.status_bar = false;
+    a.open_inspector_filter();
+    assert!(a.inspector_insert("beta"));
+    press(&mut a, Key::Enter, NO);
+    frame(&mut a);
+    assert_eq!(a.focus, Focus::List);
+    assert!(a.preview.r.foot.h > 0.0 && a.preview.r.filter.w > 0.0);
+    assert!(a.preview_rect(PaneHit::FilterClear).is_some());
+    select(&mut a, "docs");
+    frame(&mut a);
+    let mut f = FolderSummary::default();
+    f.add(b"other.txt", false, false, 1, 0);
+    a.on_preview(a.preview.gen, PreviewData::Folder(f.finish(true)));
+    let text = drawn(&mut a);
+    assert!(text.iter().any(|s| s == S::SearchNoMatch.t()) && text.iter().all(|s| s != S::PreviewFolderEmpty.t()), "{text:?}");
+    a.on_preview(a.preview.gen, PreviewData::Folder(FolderSummary::default().finish(true)));
+    assert!(drawn(&mut a).iter().any(|s| s == S::PreviewFolderEmpty.t()));
+    a.on_preview(a.preview.gen, PreviewData::Doc(preview::text_doc("gamma", None)));
+    assert!(drawn(&mut a).iter().any(|s| s == S::PreviewFilterNoMatch.t()));
+    a.on_preview(a.preview.gen, PreviewData::Image(Bitmap { width: 2, height: 1, rgba: vec![255; 8] }));
+    frame(&mut a);
+    frame(&mut a);
+    assert_eq!(a.preview.r.foot.h, 0.0, "a picture has nothing to filter");
+    a.on_preview(a.preview.gen, PreviewData::Doc(preview::text_doc("gamma", None)));
+    frame(&mut a);
+    frame(&mut a);
+    let cross = a.preview_rect(PaneHit::FilterClear).unwrap();
+    mouse(&mut a, (cross.x + cross.w / 2.0, cross.y + cross.h / 2.0), MouseButton::Left, 1);
+    frame(&mut a);
+    assert!(a.preview.filter.is_none() && a.preview.r.foot.h == 0.0);
+    a.open_inspector_filter();
+    press(&mut a, Key::Enter, NO);
+    frame(&mut a);
+    assert_eq!(a.preview.r.foot.h, 0.0, "an empty filter leaves with the focus");
+}
+
+#[test]
+fn a_folder_longer_than_its_preview_says_so() {
+    for extra in [0, 1] {
+        let mut a = app((1200, 700));
+        a.set_pane_state(PaneState { visible: true, ..Default::default() });
+        select(&mut a, "docs");
+        frame(&mut a);
+        let mut f = FolderSummary::default();
+        for i in 0..preview::FOLDER_ROWS + extra {
+            f.add(format!("{i}.txt").as_bytes(), false, false, 1, 0);
+        }
+        a.on_preview(a.preview.gen, PreviewData::Folder(f.finish(true)));
+        frame(&mut a);
+        a.preview.scroll = a.preview.extent;
+        frame(&mut a);
+        let partial = |a: &mut App| drawn(a).iter().any(|s| s == S::PreviewSummaryPartial.t());
+        assert_eq!(partial(&mut a), extra == 1);
+        a.open_inspector_filter();
+        assert!(a.inspector_insert("missing"));
+        assert_eq!(partial(&mut a), extra == 1);
+        assert!(drawn(&mut a).iter().any(|s| s == S::SearchNoMatch.t()));
+    }
+}
+
+fn rewrite(a: &mut App, name: &str, size: u64) {
+    let t = a.tab();
+    let snap = t.view.as_ref().unwrap().snap().clone();
+    let mut listing = Listing::default();
+    let mut keys = SortKeys::new(CaseMode::Insensitive);
+    for (i, e) in snap.listing.entries.iter().enumerate() {
+        let n = snap.listing.name(i as u32);
+        let size = if n == name.as_bytes() { size } else { e.size };
+        let i = listing.push(n, Meta { attrs: e.attrs, size, modified: e.modified, ..Default::default() });
+        keys.push(listing.name(i));
+    }
+    t.slot.publish(Arc::new(DirSnapshot { gen: snap.gen, path: snap.path.clone(), listing, keys, order: snap.order.clone(), view: snap.view, done: true, error: None, elapsed: Duration::from_millis(1) }));
+    a.poll();
+    select(a, name);
+}
+
+#[test]
+fn a_file_written_while_it_is_shown_keeps_its_place_and_its_source_view() {
+    let long = (0..500).map(|i| format!("line {i}\n")).collect::<String>();
+    let mut a = fixture((1200, 700), "notes.md", 1.0);
+    a.set_pane_state(PaneState { visible: true, ..Default::default() });
+    select(&mut a, "notes.md");
+    frame(&mut a);
+    a.preview.source_override = Some(true);
+    frame(&mut a);
+    let answer = |a: &mut App, text: &str| {
+        let gen = requests(a).pop().expect("a new version is read again").gen;
+        a.on_preview(gen, PreviewData::Doc(preview::text_doc(text, None)));
+        frame(a);
+    };
+    answer(&mut a, &long);
+    a.preview.scroll = 700.0;
+    frame(&mut a);
+    rewrite(&mut a, "notes.md", 200);
+    frame(&mut a);
+    answer(&mut a, &long);
+    assert_eq!((a.preview.scroll, a.preview.source), (700.0, true));
+    rewrite(&mut a, "notes.md", 300);
+    a.frame(&mut Gfx::new(Mono, 2048), Instant::now() + Duration::from_secs(2));
+    assert!(matches!(a.preview.content, Content::Loading));
+    a.drain_effects().for_each(drop);
+    rewrite(&mut a, "notes.md", 400);
+    frame(&mut a);
+    answer(&mut a, &long);
+    assert_eq!(a.preview.scroll, 700.0, "two writes before an answer keep the place too");
+    rewrite(&mut a, "notes.md", 10);
+    frame(&mut a);
+    let gen = requests(&mut a).pop().unwrap().gen;
+    a.on_preview(gen, PreviewData::Doc(preview::text_doc("short", None)));
+    assert!(a.frame(&mut Gfx::new(Mono, 2048), Instant::now()), "a shorter text needs one more frame to come into sight");
+    assert_eq!(a.preview.scroll, 0.0);
+    a.preview_click(PaneHit::Source);
+    frame(&mut a);
+    answer(&mut a, &long);
+    a.preview.scroll = 300.0;
+    a.preview_click(PaneHit::Source);
+    frame(&mut a);
+    assert_eq!(a.preview.scroll, 0.0, "another view starts at its top");
+    for _ in 0..2 {
+        a.reload_preview();
+        frame(&mut a);
+        answer(&mut a, &long);
+        assert_eq!(a.preview.scroll, 0.0, "a preview replaced on request starts at its top");
+        a.preview.scroll = 300.0;
+    }
+    select(&mut a, "b.png");
+    frame(&mut a);
+    assert_eq!(a.preview.source_override, None);
+}
+
+#[test]
+fn a_picture_or_pdf_written_while_it_is_shown_keeps_its_place() {
+    for pdf in [false, true] {
+        let mut a = canvas_fixture(pdf, 1.0, (1200, 700), InspectorAt::Right);
+        a.inspector_toggle(PaneTool::Scale(Scale::Original));
+        (a.preview.scroll, a.preview.hscroll) = (900.0, 40.0);
+        frame(&mut a);
+        assert_eq!((a.preview.scroll, a.preview.hscroll), (900.0, 40.0));
+        rewrite(&mut a, if pdf { "document.pdf" } else { "a.jpg" }, 200);
+        a.drain_effects().for_each(drop);
+        frame(&mut a);
+        let gen = requests(&mut a).pop().unwrap().gen;
+        let data = if pdf { PreviewData::Pdf(preview::pdf::Document { pages: vec![Some(preview::pdf::Size { width: 612.0, height: 792.0 }); 4], ..Default::default() }) } else { PreviewData::Image(Bitmap { width: 1439, height: 7435, rgba: vec![] }) };
+        a.on_preview(gen, data);
+        frame(&mut a);
+        assert_eq!((a.preview.scroll, a.preview.hscroll), (900.0, 40.0), "{pdf}");
+    }
+}
+
+#[test]
+fn details_of_a_file_left_behind_are_cancelled() {
+    let mut a = app((1200, 700));
+    a.set_pane_state(PaneState { visible: true, details: true, ..Default::default() });
+    let ask = |a: &mut App, name: &str| {
+        select(a, name);
+        frame(a);
+        requests(a).into_iter().partition::<Vec<_>, _>(|r| r.details)
+    };
+    let current = |r: &[PreviewRequest]| r.iter().map(|r| r.cancel.is_current(r.gen)).collect::<Vec<_>>();
+    let (first, _) = ask(&mut a, "a.rs");
+    assert_eq!(current(&first), [true]);
+    let (second, preview) = ask(&mut a, "b.png");
+    assert_eq!((current(&first), current(&second), current(&preview)), (vec![false], vec![true], vec![true]));
+    a.preview_click(PaneHit::CardClose);
+    frame(&mut a);
+    assert_eq!((current(&second), current(&preview)), (vec![false], vec![true]), "the preview has its own token");
 }

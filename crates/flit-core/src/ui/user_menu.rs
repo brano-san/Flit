@@ -5,10 +5,12 @@ pub(super) use icon_picker::tile;
 use super::archive::Kind;
 use super::form::{Control, Form};
 use super::menu::{Menu, MenuImage, MenuItem};
+use super::palette::{Palette, Pick};
+use super::settings_page::SettingPick;
 use super::widgets::baseline;
 use super::{App, IconKind, IconRequest};
 use crate::cmdline::{self, Places};
-use crate::i18n::S;
+use crate::i18n::{P, S};
 use crate::path::FsPath;
 use crate::provider::Launch;
 use crate::render::Rect;
@@ -67,7 +69,7 @@ pub const GLYPHS: [(&str, &str, S); 32] = [
     ("arrow", "\u{E72A}", S::UserMenuGlyphArrow),
 ];
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UserEntry {
     pub name: String,
     pub icon: String,
@@ -116,20 +118,19 @@ fn ext_of(name: &[u8]) -> String {
 
 const CATEGORY_IDS: [&str; 7] = ["folder", "audio", "video", "image", "text", "other", "background"];
 
-fn category(dir: bool, ext: &str) -> &'static str {
-    let kind = crate::preview::kind(ext.as_bytes());
+fn category(dir: bool, name: &[u8]) -> &'static str {
+    use crate::preview::{is_picture, kind_of, Kind};
     if dir {
         "folder"
-    } else if kind == crate::preview::Kind::Audio {
-        "audio"
-    } else if kind == crate::preview::Kind::Video {
-        "video"
-    } else if crate::preview::is_picture(ext.as_bytes()) {
+    } else if is_picture(ext_of(name).as_bytes()) {
         "image"
-    } else if ["txt", "md", "markdown", "csv", "json", "xml", "html", "css", "js", "ts", "rs", "py", "toml", "yaml", "yml", "log", "ini", "conf"].contains(&ext) {
-        "text"
     } else {
-        "other"
+        match kind_of(name) {
+            Kind::Audio => "audio",
+            Kind::Video => "video",
+            Kind::Text | Kind::Code(_) | Kind::Markdown | Kind::Rtf => "text",
+            _ => "other",
+        }
     }
 }
 
@@ -333,7 +334,7 @@ impl UserEntry {
         !items.is_empty()
             && items.iter().all(|&(dir, name)| {
                 let ext = ext_of(name);
-                shows(category(dir, &ext)) && (dir || exts.is_empty() || exts.contains(&ext)) && (patterns.is_empty() || patterns.iter().any(|p| p.matches(dir, name, &ext)))
+                shows(category(dir, name)) && (dir || exts.is_empty() || exts.contains(&ext)) && (patterns.is_empty() || patterns.iter().any(|p| p.matches(dir, name, &ext)))
             })
     }
 
@@ -594,6 +595,18 @@ impl App {
         self.open_user_form(Some(at), submenu);
     }
 
+    pub(super) fn ask_delete_user_entry(&mut self, at: EntryAt) {
+        let Some((entry, n)) = self.user_entry(at).and_then(|e| Some((e.clone(), e.submenu.as_ref()?.len()))).filter(|&(_, n)| n > 0) else { return self.delete_user_entry(at) };
+        let items = vec![(crate::tr!(S::UserMenuDeleteSubmenu, name = entry.name), crate::trn!(P::UserMenuDeleteCommands, n)), (S::SettingsPageDialogCancel.t().to_owned(), String::new())];
+        self.open_pick(Palette::new(Pick::Setting(SettingPick::DeleteSubmenu(Box::new(entry))), items, ""));
+    }
+
+    pub(super) fn delete_user_submenu(&mut self, entry: &UserEntry) {
+        if let Some(top) = self.settings.opts.user_menu.iter().position(|e| e == entry) {
+            self.delete_user_entry(EntryAt { top, child: None });
+        }
+    }
+
     pub(super) fn delete_user_entry(&mut self, at: EntryAt) {
         let list = &mut self.settings.opts.user_menu;
         match at.child {
@@ -718,6 +731,10 @@ impl App {
         let destination_len = parent.and_then(|p| self.settings.opts.user_menu.get(p)).and_then(|p| p.submenu.as_ref()).map_or(self.settings.opts.user_menu.len(), Vec::len);
         if !same_parent && destination_len >= MAX_ENTRIES {
             f.say(S::UserMenuTooMany.t(), true);
+            return Some(f);
+        }
+        if UserEntry::from_json(&e.to_json(), parent.is_some()).is_none() {
+            f.say(S::UserMenuTooLong.t(), true);
             return Some(f);
         }
         if !submenu && !e.icon.is_empty() && glyph(&e.icon).is_none() && !image_checked {

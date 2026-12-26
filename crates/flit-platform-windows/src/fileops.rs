@@ -17,8 +17,8 @@ use std::sync::Mutex;
 use windows::core::{s, HRESULT, PCWSTR, PWSTR};
 use windows::Win32::Foundation::ERROR_CANCELLED;
 use windows::Win32::Storage::FileSystem::{
-    CopyFile2, CreateDirectoryW, DeleteFileW, GetFileAttributesW, MoveFileExW, SetFileAttributesW, COPYFILE2_EXTENDED_PARAMETERS, COPY_FILE_FAIL_IF_EXISTS, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY,
-    FILE_FLAGS_AND_ATTRIBUTES, INVALID_FILE_ATTRIBUTES, MOVEFILE_REPLACE_EXISTING, MOVE_FILE_FLAGS,
+    CopyFile2, CreateDirectoryW, DeleteFileW, GetFileAttributesW, MoveFileExW, SetFileAttributesW, COPYFILE2_EXTENDED_PARAMETERS, COPY_FILE_FAIL_IF_EXISTS, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_PINNED,
+    FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_UNPINNED, FILE_FLAGS_AND_ATTRIBUTES, INVALID_FILE_ATTRIBUTES, MOVEFILE_REPLACE_EXISTING, MOVE_FILE_FLAGS,
 };
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
 use windows::Win32::UI::Shell::*;
@@ -451,7 +451,9 @@ pub(crate) unsafe fn transfer_items(items: &[IShellItem], dest: &FsPath, moving:
         }
         Ok(())
     };
-    operate(FOF_ALLOWUNDO | FOF_NOCONFIRMMKDIR, fill, || PlatformError::cancelled(-1, S::ErrorsEngineCancelled.en()), job, dest.is_ftp())
+    let out = operate(FOF_ALLOWUNDO | FOF_NOCONFIRMMKDIR, fill, || PlatformError::cancelled(-1, S::ErrorsEngineCancelled.en()), job, dest.is_ftp());
+    crate::namespace::changed();
+    out
 }
 
 pub(crate) fn exists(p: &FsPath) -> bool {
@@ -553,7 +555,7 @@ fn direct(op: &FileOp) -> (Vec<(FsPath, FsPath)>, Option<FileOp>) {
     }
 }
 
-const SETTABLE: u32 = 0x1 | 0x2 | 0x4 | 0x20 | 0x100 | 0x1000 | 0x2000;
+const SETTABLE: u32 = 0x1 | 0x2 | 0x4 | 0x20 | 0x100 | 0x1000 | 0x2000 | FILE_ATTRIBUTE_PINNED.0 | FILE_ATTRIBUTE_UNPINNED.0;
 
 pub(crate) fn win_attributes(now: u32, set: u32, clear: u32) -> u32 {
     let bits = |a: u32| (if a & attr::READONLY != 0 { FILE_ATTRIBUTE_READONLY.0 } else { 0 }) | if a & attr::HIDDEN != 0 { FILE_ATTRIBUTE_HIDDEN.0 } else { 0 };
@@ -648,7 +650,11 @@ fn free_space(dir: &Path) -> Option<u64> {
 
 fn device_op(op: &FileOp, job: &Job) -> OpOutcome {
     match op {
-        FileOp::Copy { .. } | FileOp::Move { .. } | FileOp::MoveTo(_) | FileOp::Delete(_) | FileOp::Trash(_) | FileOp::Rename { .. } | FileOp::NewFolder { .. } => unsafe { perform(op, job) },
+        FileOp::Copy { .. } | FileOp::Move { .. } | FileOp::MoveTo(_) | FileOp::Delete(_) | FileOp::Trash(_) | FileOp::Rename { .. } | FileOp::NewFolder { .. } => {
+            let out = unsafe { perform(op, job) };
+            crate::namespace::changed();
+            out
+        }
         _ => OpOutcome { items: Vec::new(), error: Some(PlatformError::new(-1, S::ErrorsFsDeviceUnsupported.en())) },
     }
 }
@@ -716,6 +722,10 @@ impl FileOps for ShellCom {
         Ok(())
     }
 
+    fn release_previews(&mut self, op: &FileOp) {
+        crate::prevhost::release(crate::prevhost::releasing(op));
+    }
+
     fn keep_dedup_backup(&mut self, path: &FsPath, original: &FsPath) -> Option<FsPath> {
         crate::recycle::keep_dedup_backup(path, original)
     }
@@ -739,7 +749,7 @@ impl FileOps for ShellCom {
         if let Err(e) = check_names(op) {
             return OpOutcome { items: Vec::new(), error: Some(e) };
         }
-        crate::prevhost::release(crate::prevhost::releasing(op));
+        self.release_previews(op);
         if job.ctl().replay().is_some() {
             return checked_op(op, job, &SystemRecycle);
         }
@@ -772,7 +782,7 @@ impl FileOps for ShellCom {
         }
     }
 
-    fn clipboard_files(&mut self) -> Result<(Vec<FsPath>, bool), PlatformError> {
+    fn clipboard_files(&mut self) -> Result<(Vec<FsPath>, Option<u64>), PlatformError> {
         clipboard::read_files()
     }
 
@@ -791,8 +801,8 @@ impl FileOps for ShellCom {
         clipboard::read_content()?.file(dest, |p| std_path(p).symlink_metadata().is_ok())
     }
 
-    fn clear_clipboard(&mut self) {
-        clipboard::clear_if_unchanged();
+    fn clear_clipboard(&mut self, cut: u64) {
+        clipboard::clear_if_unchanged(cut);
     }
 }
 

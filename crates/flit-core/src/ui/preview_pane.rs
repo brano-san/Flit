@@ -188,6 +188,10 @@ struct Subject {
 }
 
 impl Subject {
+    fn same_item(&self, other: &Subject) -> bool {
+        self.many.is_none() && other.many.is_none() && self.path.is_some() && self.path == other.path && self.kind == other.kind
+    }
+
     fn key(&self) -> u64 {
         let e = self.entry.map(|e| (e.size, e.modified, e.attrs));
         hash::hash(&(&self.title, self.path.as_ref().map(|p| p.as_bytes()), self.kind, e, self.many, self.drive, self.listing_gen))
@@ -354,6 +358,7 @@ pub(super) struct PreviewPane {
     subject: Option<Subject>,
     content: Content,
     scroll: f32,
+    kept_scroll: Option<(f32, f32)>,
     extent: f32,
     folder_shown: usize,
     folder_filter: FolderFilter,
@@ -375,6 +380,7 @@ pub(super) struct PreviewPane {
     requested: Option<Instant>,
     props: Vec<PropGroup>,
     props_gen: u64,
+    props_cancel: GenToken,
     props_key: u64,
     props_loading: bool,
     facts: Vec<PropGroup>,
@@ -424,6 +430,12 @@ impl PreviewPane {
         self.pick = Pick::default();
         self.scroll = 0.0;
         self.hscroll = 0.0;
+    }
+
+    fn restore_scroll(&mut self) {
+        if let Some(kept) = self.kept_scroll.take() {
+            (self.scroll, self.hscroll) = kept;
+        }
     }
 
     fn previous_size(&self) -> Option<usize> {
@@ -1264,7 +1276,8 @@ impl App {
             self.preview.foot_slide = Default::default();
             0.0
         } else {
-            let foot_on = shown && self.focus == Focus::Preview && (self.prefs.status_bar || self.preview.filter.is_some());
+            let filtered = matches!(self.preview.content, Content::Loading | Content::Doc(_) | Content::Json(_) | Content::Folder(_)) && !self.preview.query().is_empty();
+            let foot_on = shown && (filtered || self.focus == Focus::Preview && (self.prefs.status_bar || self.preview.filter.is_some()));
             let now = self.clock();
             self.motion |= self.preview.foot_slide.aim(if foot_on { s(FOOT_H) } else { 0.0 }, self.animations, now, super::panels::SPLIT);
             self.preview.foot_slide.value(now, super::panels::SPLIT).round()
@@ -1493,7 +1506,7 @@ impl App {
             return true;
         }
         let line = ROW * self.scale;
-        if matches!(h, PaneHit::Card | PaneHit::Tag(_) | PaneHit::NewTag | PaneHit::Properties) {
+        if self.preview.look.card && matches!(h, PaneHit::Card | PaneHit::Tag(_) | PaneHit::NewTag | PaneHit::Properties) {
             let step = self.wheel_px(line, self.preview.r.card.h);
             let p = &mut self.preview;
             p.card_scroll = (p.card_scroll - dy * step).clamp(0.0, (p.card_extent - p.r.card.h).max(0.0));

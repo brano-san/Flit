@@ -143,8 +143,8 @@ fn appimage_registration_uses_one_stable_launch_path_across_mounts() {
     for (group, desktop) in [(Group::Autostart, (|exe: &str| autostart_desktop(exe, false)) as fn(&str) -> io::Result<String>), (Group::Protocol, protocol_desktop)] {
         for (index, mount) in ["/tmp/.mount_FlitAAA", "/tmp/.mount_FlitBBB"].into_iter().enumerate() {
             let exe = format!("{mount}/usr/bin/flit");
-            let launch = launch_path(Path::new(&exe), image, Some(OsStr::new(mount)));
-            let bytes = desktop(launch.to_str().unwrap()).unwrap().into_bytes();
+            let launch = flit_core::mimeapps::appimage_path(Path::new(&exe), image, Some(OsStr::new(mount)));
+            let bytes = desktop(launch.unwrap().to_str().unwrap()).unwrap().into_bytes();
             journal.apply(&system, group, &[(target.clone(), Value { kind: 0, bytes })], index != 0).unwrap();
         }
         assert_eq!(journal.inspect().unwrap().changes.len(), 1);

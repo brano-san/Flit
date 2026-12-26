@@ -3,7 +3,6 @@ use flit_core::ui::Bitmap;
 use flit_core::FsPath;
 use flit_platform::{Pasted, PlatformError};
 use std::cell::OnceCell;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 use windows::core::{w, Owned};
 use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND};
@@ -27,8 +26,6 @@ const PELS_PER_METER: u32 = 2835;
 thread_local! {
     static WIC: OnceCell<Option<IWICImagingFactory>> = const { OnceCell::new() };
 }
-
-static READ_SEQUENCE: AtomicU32 = AtomicU32::new(0);
 
 pub(crate) fn drop_effect_format() -> u32 {
     unsafe { RegisterClipboardFormatW(w!("Preferred DropEffect")) }
@@ -296,15 +293,15 @@ pub(crate) fn write_image(owner: HWND, image: &Bitmap) -> bool {
     }
 }
 
-pub(crate) fn read_files() -> Result<(Vec<FsPath>, bool), PlatformError> {
+pub(crate) fn read_files() -> Result<(Vec<FsPath>, Option<u64>), PlatformError> {
     unsafe {
         open(None)?;
         let files = GetClipboardData(CF_HDROP.0 as u32).ok().and_then(|h| global_bytes(HGLOBAL(h.0))).map(|b| parse_dropfiles(&b));
         let effect = GetClipboardData(drop_effect_format()).ok().and_then(|h| global_bytes(HGLOBAL(h.0))).and_then(|b| b.get(..4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])));
-        READ_SEQUENCE.store(GetClipboardSequenceNumber(), Ordering::Release);
+        let read = sequence();
         let _ = CloseClipboard();
         match files {
-            Some(files) if !files.is_empty() => Ok((files, effect.is_some_and(effect_is_move))),
+            Some(files) if !files.is_empty() => Ok((files, effect.is_some_and(effect_is_move).then_some(read))),
             _ => Err(PlatformError::new(-1, flit_core::i18n::S::ErrorsEngineClipboardNoFiles.en())),
         }
     }
@@ -355,12 +352,16 @@ pub(crate) fn read_content() -> Option<Pasted> {
     }
 }
 
-pub(crate) fn clear_if_unchanged() {
+pub(crate) fn sequence() -> u64 {
+    u64::from(unsafe { GetClipboardSequenceNumber() })
+}
+
+pub(crate) fn clear_if_unchanged(read: u64) {
     unsafe {
-        if GetClipboardSequenceNumber() != READ_SEQUENCE.load(Ordering::Acquire) || open(None).is_err() {
+        if sequence() != read || open(None).is_err() {
             return;
         }
-        if GetClipboardSequenceNumber() == READ_SEQUENCE.load(Ordering::Acquire) {
+        if sequence() == read {
             let _ = EmptyClipboard();
         }
         let _ = CloseClipboard();

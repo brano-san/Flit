@@ -541,9 +541,66 @@ impl Saved {
         Some(bytes)
     }
 
+    fn detached(&self) -> Self {
+        let mut own = self.clone();
+        let folders = &self.persisted.folders;
+        own.persisted.folders = FolderViews::from_entries(folders.entries());
+        own.persisted.folders.set_deep(folders.deep_keys());
+        own
+    }
+
+    fn merged(mut self, base: &Self, disk: Self) -> Self {
+        let (ours, was, theirs) = (&mut self.persisted, &base.persisted, disk.persisted);
+        merge(&mut ours.path, &was.path, theirs.path);
+        merge(&mut ours.show_hidden, &was.show_hidden, theirs.show_hidden);
+        merge(&mut ours.view, &was.view, theirs.view);
+        merge(&mut ours.prefs, &was.prefs, theirs.prefs);
+        merge(&mut ours.archive, &was.archive, theirs.archive);
+        if folder_contents(&ours.folders) == folder_contents(&was.folders) {
+            ours.folders = theirs.folders;
+        }
+        merge(&mut self.placement, &base.placement, disk.placement);
+        merge(&mut self.pane, &base.pane, disk.pane);
+        let (ours, was, theirs) = (&mut self.nav, &base.nav, disk.nav);
+        if (&ours.pinned, &ours.files) == (&was.pinned, &was.files) {
+            (ours.pinned, ours.files) = (theirs.pinned, theirs.files);
+        }
+        merge(&mut ours.sidebar, &was.sidebar, theirs.sidebar);
+        merge(&mut ours.sidebar_w, &was.sidebar_w, theirs.sidebar_w);
+        let (ours, was, theirs) = (&mut self.side, &base.side, disk.side);
+        merge(&mut ours.compact, &was.compact, theirs.compact);
+        merge(&mut ours.collapsed, &was.collapsed, theirs.collapsed);
+        merge(&mut ours.hidden, &was.hidden, theirs.hidden);
+        merge(&mut ours.widgets_off, &was.widgets_off, theirs.widgets_off);
+        merge(&mut ours.recent_hidden, &was.recent_hidden, theirs.recent_hidden);
+        merge(&mut ours.recent_cleared, &was.recent_cleared, theirs.recent_cleared);
+        merge(&mut ours.saved_servers, &was.saved_servers, theirs.saved_servers);
+        let (ours, was, theirs) = (&mut ours.quick, &was.quick, theirs.quick);
+        merge(&mut ours.order, &was.order, theirs.order);
+        merge(&mut ours.places, &was.places, theirs.places);
+        merge(&mut ours.places_hidden, &was.places_hidden, theirs.places_hidden);
+        merge(&mut ours.show_paths, &was.show_paths, theirs.show_paths);
+        merge(&mut ours.visits, &was.visits, theirs.visits);
+        merge(&mut self.tools.searches, &base.tools.searches, disk.tools.searches);
+        merge(&mut self.tools.commands, &base.tools.commands, disk.tools.commands);
+        self
+    }
+
     pub fn placement(&self) -> Option<Placement> {
         self.placement.map(|(x, y, width, height, maximized)| Placement { x, y, width, height, maximized })
     }
+}
+
+fn merge<T: PartialEq>(ours: &mut T, was: &T, theirs: T) {
+    if ours == was {
+        *ours = theirs;
+    }
+}
+
+fn folder_contents(views: &FolderViews) -> (Vec<(u64, FolderView)>, Vec<u64>) {
+    let mut entries = views.entries();
+    entries.sort_unstable_by_key(|(key, _)| *key);
+    (entries, views.deep_keys())
 }
 
 fn network_needs_home(location: &Location) -> bool {
@@ -595,9 +652,28 @@ pub(crate) fn load_file(mut path: Option<PathBuf>, fresh: impl FnOnce() -> Saved
     Loaded { saved: saved.unwrap_or_else(fresh), path, error }
 }
 
-pub fn save_to(f: &std::path::Path, s: &Saved) -> std::io::Result<()> {
-    let bytes = s.encode().ok_or(std::io::ErrorKind::InvalidData)?;
-    crate::settings::write_atomic(f, &bytes)
+pub struct Store {
+    path: PathBuf,
+    base: Saved,
+}
+
+impl Store {
+    pub fn new(path: PathBuf, loaded: &Saved) -> Self {
+        Self { path, base: loaded.detached() }
+    }
+
+    pub fn save(&mut self, saved: &Saved) -> std::io::Result<()> {
+        let ours = saved.detached();
+        let _lock = crate::schema::lock(&self.path).inspect_err(|e| tracing::warn!("saving the window state without its lock: {e}"));
+        let merged = match load_from(&self.path)? {
+            Some(disk) => ours.clone().merged(&self.base, disk),
+            None => ours.clone(),
+        };
+        let bytes = merged.encode().ok_or(std::io::ErrorKind::InvalidData)?;
+        crate::settings::write_atomic(&self.path, &bytes)?;
+        self.base = ours;
+        Ok(())
+    }
 }
 
 #[cfg(test)]

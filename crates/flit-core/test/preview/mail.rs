@@ -65,3 +65,48 @@ fn html_messages_keep_the_text_after_tags_that_only_resemble_head() {
     let text = message("<HEAD lang=en><title>hidden</title></HEAD ><p>shown</p><style>p{color:red}</style ><p>end</p>");
     assert!(text.contains("shown") && text.contains("end") && !text.contains("hidden") && !text.contains("color"), "{text}");
 }
+
+fn attachment(disposition: &str) -> String {
+    let mail = parse(format!("Content-Type: application/pdf\nContent-Disposition: attachment; {disposition}\n\nx").as_bytes());
+    mail.attachments[0].0.clone()
+}
+
+#[test]
+fn continued_file_names_are_decoded_after_their_pieces_are_joined() {
+    for (disposition, expected) in [
+        ("filename*0*=windows-1251''%CF%F0%E8; filename*1*=%E2%E5%F2.pdf", "Привет.pdf"),
+        ("filename*1*=%E2%E5%F2.pdf; filename*0*=windows-1251''%CF%F0%E8", "Привет.pdf"),
+        ("filename*0*=utf-8'ru'%D0%9F%D1; filename*1*=%80%D0%B8.pdf", "При.pdf"),
+        ("filename*0*=utf-8''%D0%9F; filename*1=\"50% it's 'x'\"; filename*2*=%D1%80'q'.pdf", "П50% it's 'x'р'q'.pdf"),
+        ("filename*0=\"plain\"; filename*1=\"_name.pdf\"", "plain_name.pdf"),
+        ("filename*0=\"Annual report \"; filename*1=\"2026.pdf\"", "Annual report 2026.pdf"),
+        ("filename*=%D1%80.pdf", "р.pdf"),
+        ("filename=\"copy.pdf\"; filename*0*=utf-8''%D1%80; filename*1*=.pdf", "copy.pdf"),
+    ] {
+        assert_eq!(attachment(disposition), expected, "{disposition}");
+    }
+}
+
+#[test]
+fn adjacent_encoded_words_share_a_character_split_between_them() {
+    assert_eq!(words("=?UTF-8?Q?=D0=9F=D1?= =?utf-8?B?gNC4?= end"), "При end");
+    assert_eq!(words("=?UTF-8?Q?=D0=9F?= and =?UTF-8?Q?=D1=80?="), "П and р");
+    assert_eq!(words("=?windows-1251?Q?=CF?= =?UTF-8?Q?=D1=80?="), "Пр");
+    assert_eq!(words("=?ISO-2022-JP?B?GyRCRnxLXBsoQg==?= =?ISO-2022-JP?B?GyRCOGwbKEI=?="), "日本語");
+}
+
+#[test]
+fn a_body_without_a_charset_is_read_in_its_own_encoding() {
+    let mut mail = b"Subject: x\nContent-Type: text/plain\n\n".to_vec();
+    mail.extend_from_slice(&encoding_rs::WINDOWS_1251.encode("Добрый день, высылаю договор.").0);
+    assert_eq!(parse(&mail).text.as_deref(), Some("Добрый день, высылаю договор."));
+}
+
+#[test]
+fn a_body_without_a_charset_keeps_its_last_letter() {
+    for (encoding, letter) in [("8bit", &b"\xE9"[..]), ("quoted-printable", b"=E9")] {
+        let head = format!("Subject: x\nContent-Type: multipart/mixed; boundary=b\n\n--b\nContent-Type: text/plain\nContent-Transfer-Encoding: {encoding}\n\nMeet me at the caf");
+        let mail = [head.as_bytes(), letter, b"\n--b--\n"].concat();
+        assert_eq!(parse(&mail).text.as_deref(), Some("Meet me at the caf\u{E9}"), "{encoding}");
+    }
+}

@@ -1,11 +1,11 @@
 use super::context::{MenuKind, PATH_SEP};
+use super::menu_keys::{action_key, join, label_of, EDIT_TAGS, NAMED};
 use super::settings_page::SHit;
 use super::widgets::{faded, Paint};
 use super::{centered, App, Hit};
 use crate::render::Rect;
 use crate::text::{FontStyle, Gfx, TextBackend};
 use crate::theme::Theme;
-use crate::i18n::S;
 
 pub const MAX_SEEN: usize = 200;
 pub const KINDS: [MenuKind; 3] = [MenuKind::File, MenuKind::Folder, MenuKind::Background];
@@ -30,6 +30,7 @@ pub struct MenuPrefs {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct MenuRow {
     pub path: String,
+    pub label: String,
     pub depth: usize,
     pub submenu: bool,
     pub open: bool,
@@ -40,7 +41,7 @@ pub(super) struct MenuRow {
 
 impl MenuRow {
     pub fn label(&self) -> &str {
-        self.path.rsplit(PATH_SEP).next().unwrap_or(&self.path)
+        &self.label
     }
 }
 
@@ -64,36 +65,6 @@ pub fn remember(seen: &mut Vec<String>, latest: Vec<String>) {
         after = Some(p);
     }
     seen.truncate(MAX_SEEN);
-}
-
-impl App {
-    pub(super) fn group_folder_opening(&mut self) {
-        let k = 1;
-        let group = S::MenuOpenIn.t();
-        let opening = [S::MenuOpen, S::MenuOpenInNewTab, S::MenuOpenInNewWindow, S::ActionsPanelOpenRight, S::ActionsPanelOpenBottom].map(S::t);
-        let map = |entries: &mut Vec<String>, top: bool| {
-            if !entries.iter().any(|p| opening.contains(&p.as_str())) {
-                return;
-            }
-            let mut seen = std::collections::HashSet::new();
-            entries.retain_mut(|p| {
-                if opening.contains(&p.as_str()) {
-                    *p = if top { group.to_owned() } else { format!("{group}{PATH_SEP}{p}") };
-                }
-                seen.insert(p.clone())
-            });
-        };
-        let menu = &mut self.settings.opts.menu;
-        map(&mut menu.hidden[k], false);
-        if let Some(at) = menu.seen[k].iter().position(|p| opening.contains(&p.as_str())) {
-            if !menu.seen[k].iter().any(|p| p == group) {
-                menu.seen[k].insert(at, group.to_owned());
-            }
-        }
-        map(&mut menu.seen[k], false);
-        map(&mut menu.order[k], true);
-        map(&mut self.settings.opts.pins[k], false);
-    }
 }
 
 pub(super) fn check_rect(r: Rect, depth: usize, s: impl Fn(f32) -> f32) -> Rect {
@@ -125,68 +96,43 @@ pub(super) fn row_hit(row: &MenuRow, r: Rect, k: usize, (x, y): (f32, f32), s: i
 }
 
 impl App {
-    fn builtin_menu_paths(&self, kind: usize) -> Vec<String> {
-        let mut paths = Vec::new();
-        let mut add = |id: &str, label: S, parent: Option<S>| {
-            if self.supports(id) || id.starts_with("tags.") {
-                if let Some(parent) = parent {
-                    let parent = parent.t().to_owned();
-                    if !paths.contains(&parent) {
-                        paths.push(parent.clone());
-                    }
-                    paths.push(format!("{parent}{PATH_SEP}{}", label.t()));
-                } else {
-                    paths.push(label.t().to_owned());
-                }
-            }
+    fn builtin_menu_keys(&self, kind: usize) -> Vec<String> {
+        const OPENING: [&str; 5] = ["item.open", "item.open_tab", "item.open_window", "panel.open_right", "panel.open_bottom"];
+        const COMMON: [&str; 7] = ["file.cut", "file.copy", "file.shortcut", "file.rename", "file.batch_rename", "item.trash", "file.new_folder_with_selection"];
+        const TAGS: [&str; 2] = ["tags.new", "tags.remove"];
+        const LAST: [&str; 2] = ["item.copy_path", "item.properties"];
+        const LISTS: (&str, &[&str]) = ("menu.copy_list", &["item.copy_names", "item.copy_relative_paths", "item.copy_paths_line", "item.copy_table"]);
+        let groups: &[(&str, &[&str])] = match kind {
+            2 => &[("", &["nav.refresh", "file.paste", "app.terminal", "folder.file_manager", "folder.bookmark"]), ("file.new_item", &["file.new_folder", "file.new_shortcut"]), ("", &LAST)],
+            1 => &[("menu.open_in", &OPENING), ("", &COMMON), ("", &["file.paste_into", "item.pin", "app.terminal", "file.folder_icon", "file.folder_icon_reset", "file.flatten"]), ("menu.compress", &["archive.compress"]), ("tags.edit", &TAGS), LISTS, ("", &LAST)],
+            _ => &[
+                ("", &["item.open"]),
+                ("", &COMMON),
+                ("", &["file.hashes", "file.run_in_terminal"]),
+                ("menu.extract", &["archive.extract", "archive.extract_here", "archive.smart", "archive.open"]),
+                ("menu.compress", &["archive.compress"]),
+                ("tags.edit", &TAGS),
+                LISTS,
+                ("", &LAST),
+            ],
         };
-        if kind == 2 {
-            for (id, label) in [("nav.refresh", S::MenuRefresh), ("file.paste", S::MenuPaste), ("app.terminal", S::MenuOpenInTerminal), ("folder.file_manager", S::ActionsFolderFileManager), ("folder.bookmark", S::MenuPinToSidebar)] {
-                add(id, label, None);
+        let mut keys = Vec::new();
+        for (parent, ids) in groups {
+            let parent = if parent.is_empty() { String::new() } else { action_key(parent) };
+            let offered: Vec<String> = ids.iter().filter(|id| self.supports(id) || id.starts_with("tags.")).map(|id| join(&parent, &action_key(id))).collect();
+            if !offered.is_empty() && !parent.is_empty() {
+                keys.push(parent);
             }
-            add("file.new_folder", S::MenuFolder, Some(S::MenuNew));
-            add("file.shortcut", S::MenuShortcut, Some(S::MenuNew));
-        } else {
-            if kind == 1 {
-                add("item.open", S::MenuOpen, Some(S::MenuOpenIn));
-                add("item.open_tab", S::MenuOpenInNewTab, Some(S::MenuOpenIn));
-                add("item.open_window", S::MenuOpenInNewWindow, Some(S::MenuOpenIn));
-                add("panel.open_right", S::ActionsPanelOpenRight, Some(S::MenuOpenIn));
-                add("panel.open_bottom", S::ActionsPanelOpenBottom, Some(S::MenuOpenIn));
-            } else {
-                add("item.open", S::MenuOpen, None);
-            }
-            for (id, label) in [
-                ("file.cut", S::MenuCut),
-                ("file.copy", S::MenuCopy),
-                ("file.shortcut", S::MenuCreateShortcut),
-                ("file.rename", S::MenuRename),
-                ("file.batch_rename", S::MenuBatchRename),
-                ("item.trash", S::MenuDelete),
-                ("file.new_folder_with_selection", S::MenuNewFolderWithSelection),
-            ] {
-                add(id, label, None);
-            }
-            if kind == 1 {
-                for (id, label) in
-                    [("file.paste_into", S::MenuPaste), ("item.pin", S::MenuPinToSidebar), ("app.terminal", S::MenuOpenInTerminal), ("file.folder_icon", S::MenuChangeIcon), ("file.folder_icon_reset", S::MenuRestoreDefaultIcon), ("file.flatten", S::MenuFlattenFolder)]
-                {
-                    add(id, label, None);
-                }
-            } else {
-                add("file.hashes", S::MenuHashes, None);
-                add("file.run_in_terminal", S::MenuRunInTerminal, None);
-                for (id, label) in [("archive.extract", S::MenuExtractFiles), ("archive.extract_here", S::MenuExtractHere), ("archive.smart", S::MenuSmartExtract), ("archive.open", S::MenuOpenAsFolder)] {
-                    add(id, label, Some(S::MenuExtract));
-                }
-            }
-            add("archive.compress", S::MenuAddToArchive, Some(S::MenuCompress));
-            add("tags.new", S::MenuNewTag, Some(S::MenuEditTags));
-            add("tags.remove", S::MenuRemoveTags, Some(S::MenuEditTags));
+            keys.extend(offered);
         }
-        add("item.copy_path", if self.caps.unix_paths { S::MenuCopyPath } else { S::MenuCopyAsPath }, None);
-        add("item.properties", S::MenuProperties, None);
-        paths
+        keys
+    }
+
+    fn menu_label(&self, path: &str) -> Option<String> {
+        if path.rsplit(PATH_SEP).next() == Some("@item.copy_path") {
+            return Some(self.as_path_label().to_owned());
+        }
+        label_of(path).map(str::to_owned)
     }
 
     fn menu_index(&self) -> usize {
@@ -196,10 +142,11 @@ impl App {
     pub(super) fn menu_rows(&self) -> Vec<MenuRow> {
         let k = self.menu_index();
         let m = &self.settings.opts.menu;
-        let builtins = self.builtin_menu_paths(k);
+        let builtins = self.builtin_menu_keys(k);
         let mut all: Vec<&str> = Vec::new();
         let mut known = std::collections::HashSet::new();
-        for p in m.seen[k].iter().chain(&builtins).chain(&self.settings.opts.pins[k]).chain(&m.hidden[k]) {
+        let saved = self.settings.opts.pins[k].iter().chain(&m.hidden[k]).filter(|p| !p.starts_with(NAMED));
+        for p in m.seen[k].iter().chain(&builtins).chain(saved) {
             if known.insert(p.as_str()) {
                 all.push(p);
             }
@@ -221,6 +168,7 @@ impl App {
     }
 
     fn menu_row(&self, path: &str, depth: usize, all: &[&str], out: &mut Vec<MenuRow>) {
+        let Some(label) = self.menu_label(path) else { return };
         let k = self.menu_index();
         let m = &self.settings.opts.menu;
         let children: Vec<&str> = all.iter().copied().filter(|c| parent(c) == Some(path)).collect();
@@ -228,7 +176,7 @@ impl App {
         let open = !disabled && !children.is_empty() && m.unfolded.iter().any(|u| u == path);
         let hidden = disabled || m.hidden[k].iter().any(|h| h == path);
         let pinned = !disabled && self.settings.opts.pins[k].iter().any(|p| p == path);
-        out.push(MenuRow { path: path.to_owned(), depth, submenu: !children.is_empty(), open, hidden, pinned, disabled });
+        out.push(MenuRow { path: path.to_owned(), label, depth, submenu: !children.is_empty(), open, hidden, pinned, disabled });
         if open {
             for c in children {
                 self.menu_row(c, depth + 1, all, out);
@@ -246,8 +194,7 @@ impl App {
     }
 
     fn tag_menu_disabled(&self, path: &str) -> bool {
-        let root = path.split(PATH_SEP).next().unwrap_or(path);
-        !self.tags_enabled() && (root == S::MenuEditTags.t() || crate::i18n::Lang::ALL.into_iter().any(|lang| root == S::MenuEditTags.in_lang(lang)))
+        !self.tags_enabled() && path.split(PATH_SEP).next() == Some(EDIT_TAGS)
     }
 
     pub(super) fn toggle_menu_item(&mut self, path: &str) {

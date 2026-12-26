@@ -243,6 +243,11 @@ impl Win32Window {
     }
 }
 
+fn maximized(wp: &WINDOWPLACEMENT) -> bool {
+    let cmd = SHOW_WINDOW_CMD(wp.showCmd as i32);
+    cmd == SW_SHOWMAXIMIZED || (cmd == SW_SHOWMINIMIZED && wp.flags.contains(WPF_RESTORETOMAXIMIZED))
+}
+
 #[derive(Clone)]
 pub struct Win32Waker {
     hwnd: isize,
@@ -388,7 +393,7 @@ impl WindowControls for Win32Window {
             },
         }
         let r = wp.rcNormalPosition;
-        Placement { x: r.left, y: r.top, width: r.right - r.left, height: r.bottom - r.top, maximized: wp.showCmd == SW_SHOWMAXIMIZED.0 as u32 }
+        Placement { x: r.left, y: r.top, width: r.right - r.left, height: r.bottom - r.top, maximized: maximized(&wp) }
     }
 
     fn toggle_fullscreen(&self) {

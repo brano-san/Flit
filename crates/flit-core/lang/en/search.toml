@@ -35,7 +35,7 @@ connecting = "Connecting to the index"
 service = "Index service"
 fallback = "Local index (flit-indexd unavailable)"
 local = "Local index"
-off = "Indexing is off in Settings › Advanced; Ctrl+Shift+F searches the open folder"
+off = "Indexing is off in Settings › {page}; Ctrl+Shift+F searches the open folder"
 
 [index]
 default = "index"

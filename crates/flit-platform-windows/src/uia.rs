@@ -1,16 +1,16 @@
 #![allow(non_upper_case_globals)]
 
-use flit_core::a11y::{Role, Tree, ROOT_ID};
+use flit_core::a11y::{Node, Role, Tree, ROOT_ID};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
 use windows::Win32::System::Com::SAFEARRAY;
 use windows::Win32::System::Ole::{SafeArrayCreateVector, SafeArrayPutElement};
-use windows::Win32::System::Variant::{VARIANT, VT_I4};
+use windows::Win32::System::Variant::{VARIANT, VT_I4, VT_UNKNOWN};
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
-use windows_core::{implement, Error, IUnknown, IUnknownImpl, Interface, Result, HRESULT};
+use windows_core::{implement, Error, IUnknown, IUnknownImpl, Interface, Result, BOOL, BSTR, HRESULT, PCWSTR};
 
 pub(crate) const WM_A11Y_INVOKE: u32 = WM_APP + 4;
 pub(crate) const WM_A11Y_FOCUS: u32 = WM_APP + 5;
@@ -38,18 +38,9 @@ impl Access {
         let old = std::mem::replace(&mut *cur, tree);
         let focused = cur.focus.map(|k| cur.nodes[k].id);
         let reshaped = old.nodes.len() != cur.nodes.len() || old.nodes.iter().zip(&cur.nodes).any(|(a, b)| a.id != b.id || a.parent != b.parent);
-        let picked = cur.nodes.iter().find(|n| n.selected && matches!(n.role, Role::ListItem | Role::DataItem | Role::TreeItem | Role::Tab) && !old.find(n.id).is_some_and(|k| old.nodes[k].selected)).map(|n| n.id);
+        let picked = cur.nodes.iter().find(|n| n.selected && n.role.selectable() && !old.find(n.id).is_some_and(|k| old.nodes[k].selected)).map(|n| n.id);
         let announcement = cur.announcement(Some(&old)).map(|n| n.id);
-        let previous: HashMap<_, _> = old.nodes.iter().filter(|n| n.level.is_some()).map(|n| (n.id, n.expanded)).collect();
-        let expansions: Vec<_> = cur
-            .nodes
-            .iter()
-            .filter(|n| n.level.is_some())
-            .filter_map(|n| {
-                let before = *previous.get(&n.id)?;
-                (before != n.expanded).then_some((n.id, before, n.expanded))
-            })
-            .collect();
+        let changes = changed_properties(&old, &cur);
         drop(cur);
         if reshaped {
             unsafe {
@@ -61,10 +52,10 @@ impl Access {
         }
         self.raise(picked, UIA_SelectionItem_ElementSelectedEventId);
         self.raise(announcement, UIA_LiveRegionChangedEventId);
-        for (id, before, after) in expansions {
+        for (id, property, before, after) in changes {
             let el: IRawElementProviderSimple = Element { hub: self.hub.clone(), id }.into();
             unsafe {
-                let _ = UiaRaiseAutomationPropertyChangedEvent(&el, UIA_ExpandCollapseExpandCollapseStatePropertyId, &int(expansion_state(before).0), &int(expansion_state(after).0));
+                let _ = UiaRaiseAutomationPropertyChangedEvent(&el, property, &before, &after);
             }
         }
     }
@@ -78,7 +69,22 @@ impl Access {
     }
 }
 
-#[implement(IRawElementProviderSimple, IRawElementProviderFragment, IRawElementProviderFragmentRoot, IInvokeProvider, ISelectionItemProvider, IToggleProvider, IExpandCollapseProvider)]
+fn changed_properties(old: &Tree, new: &Tree) -> Vec<(u64, UIA_PROPERTY_ID, VARIANT, VARIANT)> {
+    let before: HashMap<_, _> = old.nodes.iter().map(|n| (n.id, n)).collect();
+    let change = |n: &Node| {
+        let o = before.get(&n.id).filter(|o| o.role == n.role)?;
+        let (property, was, is) = match n.role {
+            Role::CheckBox if o.selected != n.selected => (UIA_ToggleToggleStatePropertyId, int(toggle_state(o.selected).0), int(toggle_state(n.selected).0)),
+            Role::Edit if o.value != n.value => (UIA_ValueValuePropertyId, text(&o.value), text(&n.value)),
+            Role::TreeItem if o.level.is_some() && n.level.is_some() && o.expanded != n.expanded => (UIA_ExpandCollapseExpandCollapseStatePropertyId, int(expansion_state(o.expanded).0), int(expansion_state(n.expanded).0)),
+            _ => return None,
+        };
+        Some((n.id, property, was, is))
+    };
+    new.nodes.iter().filter_map(change).collect()
+}
+
+#[implement(IRawElementProviderSimple, IRawElementProviderFragment, IRawElementProviderFragmentRoot, IInvokeProvider, ISelectionProvider, ISelectionItemProvider, IToggleProvider, IExpandCollapseProvider, IValueProvider)]
 struct Element {
     hub: Arc<Hub>,
     id: u64,
@@ -169,7 +175,9 @@ impl IRawElementProviderSimple_Impl for Element_Impl {
         let me = self.to_object();
         match pattern {
             UIA_InvokePatternId if Element::invokable(role) => me.to_interface::<IInvokeProvider>().cast(),
-            UIA_SelectionItemPatternId if matches!(role, Role::Tab | Role::TreeItem | Role::ListItem | Role::DataItem) => me.to_interface::<ISelectionItemProvider>().cast(),
+            UIA_SelectionPatternId if role.container() => me.to_interface::<ISelectionProvider>().cast(),
+            UIA_ValuePatternId if role == Role::Edit => me.to_interface::<IValueProvider>().cast(),
+            UIA_SelectionItemPatternId if role.selectable() => me.to_interface::<ISelectionItemProvider>().cast(),
             UIA_TogglePatternId if role == Role::CheckBox => me.to_interface::<IToggleProvider>().cast(),
             UIA_ExpandCollapsePatternId if role == Role::TreeItem && level.is_some() => me.to_interface::<IExpandCollapseProvider>().cast(),
             _ => Err(Error::empty()),
@@ -182,7 +190,7 @@ impl IRawElementProviderSimple_Impl for Element_Impl {
             match prop {
                 UIA_NamePropertyId => text(&n.name),
                 UIA_ControlTypePropertyId => int(control_type(n.role).0),
-                UIA_HelpTextPropertyId if !n.help.is_empty() => text(&n.help),
+                UIA_HelpTextPropertyId if !n.help.is_empty() || n.role == Role::Edit => text(&n.help),
                 UIA_HelpTextPropertyId => text(&n.value),
                 UIA_ValueValuePropertyId => text(&n.value),
                 UIA_IsEnabledPropertyId => flag(n.enabled),
@@ -314,6 +322,42 @@ impl IExpandCollapseProvider_Impl for Element_Impl {
     }
 }
 
+impl ISelectionProvider_Impl for Element_Impl {
+    fn GetSelection(&self) -> Result<*mut SAFEARRAY> {
+        let selected: Vec<u64> = self.with(|t, k| t.nodes[k].children.iter().map(|&c| &t.nodes[c]).filter(|n| n.selected && n.role.selectable()).map(|n| n.id).collect())?;
+        unsafe {
+            let sa = SafeArrayCreateVector(VT_UNKNOWN, 0, selected.len() as u32);
+            for (i, id) in selected.into_iter().enumerate() {
+                let item: IRawElementProviderSimple = Element { hub: self.hub.clone(), id }.into();
+                SafeArrayPutElement(sa, &(i as i32), item.as_raw())?;
+            }
+            Ok(sa)
+        }
+    }
+
+    fn CanSelectMultiple(&self) -> Result<BOOL> {
+        Ok(self.with(|t, k| t.nodes[k].multiple)?.into())
+    }
+
+    fn IsSelectionRequired(&self) -> Result<BOOL> {
+        Ok(false.into())
+    }
+}
+
+impl IValueProvider_Impl for Element_Impl {
+    fn SetValue(&self, _: &PCWSTR) -> Result<()> {
+        Err(Error::from_hresult(HRESULT(UIA_E_INVALIDOPERATION as i32)))
+    }
+
+    fn Value(&self) -> Result<BSTR> {
+        self.with(|t, k| BSTR::from(t.nodes[k].value.as_str()))
+    }
+
+    fn IsReadOnly(&self) -> Result<BOOL> {
+        Ok(self.with(|t, k| !t.nodes[k].enabled)?.into())
+    }
+}
+
 impl ISelectionItemProvider_Impl for Element_Impl {
     fn Select(&self) -> Result<()> {
         self.post(WM_A11Y_SELECT)
@@ -327,7 +371,7 @@ impl ISelectionItemProvider_Impl for Element_Impl {
         Err(Error::from_hresult(HRESULT(UIA_E_INVALIDOPERATION as i32)))
     }
 
-    fn IsSelected(&self) -> Result<windows_core::BOOL> {
+    fn IsSelected(&self) -> Result<BOOL> {
         Ok(self.with(|t, k| t.nodes[k].selected)?.into())
     }
 

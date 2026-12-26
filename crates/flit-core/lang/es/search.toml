@@ -35,7 +35,7 @@ connecting = "Conectando con el índice"
 service = "Servicio de indexación"
 fallback = "Índice local (flit-indexd no disponible)"
 local = "Índice local"
-off = "La indexación está desactivada en Configuración › Avanzado. Ctrl+Shift+F busca en la carpeta abierta."
+off = "La indexación está desactivada en Configuración › {page}. Ctrl+Shift+F busca en la carpeta abierta."
 
 [index]
 default = "índice"

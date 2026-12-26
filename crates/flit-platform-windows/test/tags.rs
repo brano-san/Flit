@@ -71,3 +71,25 @@ fn listings_carry_the_tags_of_their_entries() {
     got.sort();
     assert_eq!(got, [("a.txt".into(), 0), ("b.txt".into(), 0b10), ("c.txt".into(), 0)]);
 }
+
+#[test]
+fn listings_with_subfolders_carry_the_tags_of_nested_entries() {
+    let t = Temp::new("deep-listing");
+    std::fs::create_dir_all(t.0.join("sub").join("inner")).unwrap();
+    std::fs::write(t.0.join("sub").join("inner").join("tagged.txt"), b"x").unwrap();
+    std::fs::write(t.0.join("sub").join("plain.txt"), b"x").unwrap();
+    let tagged = fs_path(&t.0.join("sub").join("inner").join("tagged.txt"));
+    let Some(key) = file_key(&tagged) else { return eprintln!("the temp folder is not on a local NTFS drive") };
+    let mut store = TagStore::default();
+    store.add("Work", 0).unwrap();
+    store.update(key, tagged, |_| 0b10);
+    let mut on_batch = |_: &ListingBuilder<'_>| true;
+    let mut lb = ListingBuilder::new(CaseMode::Insensitive, &mut on_batch).with_tags(Arc::new(Tags::new(1, &store, &FxHashMap::default())));
+    let root = fs_path(&t.0);
+    NtFs.read_dir(&root, &mut lb).unwrap();
+    NtFs.read_deep(&root, &mut lb, &Default::default(), &|| true);
+    let l = &lb.listing;
+    let mut got: Vec<(&[u8], u32)> = (0..l.len() as u32).map(|i| (l.name(i), l.entries[i as usize].tags)).collect();
+    got.sort();
+    assert_eq!(got, [(&b"inner"[..], 0), (b"plain.txt", 0), (b"sub", 0), (b"tagged.txt", 0b10)]);
+}

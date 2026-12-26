@@ -123,7 +123,7 @@ impl App {
         let p = &mut self.nav.sidebar.prefs;
         p.recent_hidden.retain(|(q, _)| *q != path);
         p.recent_hidden.push((path, at));
-        self.nav_prefs_changed();
+        self.sidebar_contents_changed();
     }
 
     pub(super) fn clear_recent(&mut self) {
@@ -133,7 +133,7 @@ impl App {
             p.recent_cleared = p.recent_cleared.max(at);
             p.recent_hidden.clear();
         }
-        self.nav_prefs_changed();
+        self.sidebar_contents_changed();
     }
 
     fn folder_cards(&self) -> Vec<Card> {

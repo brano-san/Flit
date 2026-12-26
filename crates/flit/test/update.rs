@@ -46,13 +46,18 @@ fn archive(files: &[(&str, &[u8])]) -> Vec<u8> {
         header.set_size(bytes.len() as u64);
         header.set_mode(0o755);
         header.set_cksum();
-        tar.append_data(&mut header, format!("flit-9.0.0-x86_64-linux/bin/{name}"), *bytes).unwrap();
+        tar.append_data(&mut header, format!("flit-9.0.0-x86_64-linux/{}{name}", if BINARIES.contains(name) { "bin/" } else { "" }), *bytes).unwrap();
     }
     tar.into_inner().unwrap().finish().unwrap()
 }
 
 fn full_archive() -> Vec<u8> {
+    archive_of(Some("9.0.0\r\n"))
+}
+
+fn archive_of(version: Option<&str>) -> Vec<u8> {
     let mut files: Vec<(&str, &[u8])> = BINARIES.iter().map(|n| (*n, b"new build".as_slice())).collect();
+    files.extend(version.map(|version| ("VERSION", version.as_bytes())));
     files.push(("LICENSE", b"MIT"));
     archive(&files)
 }
@@ -165,7 +170,7 @@ fn bad_signature_wrong_key_or_missing_binary_leave_the_install_untouched() {
     let last = tampered.len() - 1;
     tampered[last] ^= 0xFF;
     let mut partial: Vec<(&str, &[u8])> = BINARIES[1..].iter().map(|n| (*n, b"x".as_slice())).collect();
-    partial.push(("README.md", b"y"));
+    partial.extend([("README.md", b"y".as_slice()), ("VERSION", b"9.0.0")]);
     let incomplete = archive(&partial);
     let cases = [(tampered, sign(&pair, &bytes)), (bytes.clone(), sign(&stranger, &bytes)), (incomplete.clone(), sign(&pair, &incomplete))];
     for (served, signature) in cases {
@@ -176,6 +181,26 @@ fn bad_signature_wrong_key_or_missing_binary_leave_the_install_untouched() {
     let r = install(&release(sign(&pair, &bytes)), &exe, &public, &mut |_| Err("offline".into()), &mut || {}, None);
     assert_eq!(r, Err(Failure::Failed("offline".into())));
     assert_eq!(contents(&t.0), before);
+}
+
+#[test]
+fn a_signed_archive_installs_only_over_an_older_version() {
+    let t = temp("replayed");
+    let exe = installed(&t.0);
+    let before = contents(&t.0);
+    let (pair, public) = keys(7);
+    let file = std::env::temp_dir().join(format!("flit-update-replayed-{}.zip", std::process::id()));
+    for version in [None, Some("0.3.2"), Some(CURRENT), Some("newest"), Some("")] {
+        let bytes = archive_of(version);
+        let signature = sign(&pair, &bytes);
+        let direct = install(&release(signature.clone()), &exe, &public, &mut |_| Ok(bytes.clone()), &mut || {}, None);
+        assert!(matches!(direct, Err(Failure::Failed(_))), "{version:?}: {direct:?}");
+        fs::write(&file, &bytes).unwrap();
+        let elevated = install_elevated(&file, &signature, &public, &exe, &mut |p| panic!("{} scheduled", p.display()));
+        assert!(elevated.is_err(), "{version:?}");
+        assert_eq!(contents(&t.0), before, "{version:?}");
+    }
+    fs::remove_file(&file).unwrap();
 }
 
 #[test]

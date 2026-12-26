@@ -161,6 +161,7 @@ impl App {
     pub(super) fn close_filter(&mut self) {
         self.tab_mut().reset_filter();
         self.leave_subfolder_search();
+        self.compute_dir_sizes();
         self.reveal_focus(true);
         if self.focus == Focus::Filter {
             self.focus = Focus::List;
@@ -174,6 +175,7 @@ impl App {
         let t = self.tab_mut();
         t.scroll = 0.0;
         t.scroll_target = 0.0;
+        self.compute_dir_sizes();
         self.dirty = true;
     }
 

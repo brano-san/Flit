@@ -46,3 +46,4 @@ admin_tool = "{tool} n’est pas un programme système appartenant à root. Flit
 admin_not_started = "L’agent administrateur n’a pas pu démarrer : {why}"
 admin_unavailable = "Cette commande n’est pas disponible dans un onglet administrateur"
 same_item = "{path} : la source et la destination sont le même élément"
+several_folders = "Le shell Windows n’exécute des commandes que sur les éléments d’un même dossier"

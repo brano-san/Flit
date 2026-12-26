@@ -6,8 +6,12 @@ use crate::view::DirView;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-fn hit(pattern: &str, name: &str) -> bool {
-    NameFilter::new(pattern).unwrap().matches_name(name.as_bytes(), &mut String::new())
+fn hit(pattern: &str, name: impl AsRef<[u8]>) -> bool {
+    let mut listing = Listing::default();
+    listing.push(name.as_ref(), Meta::default());
+    let mut filter = NameFilter::new(pattern).unwrap();
+    filter.sync(&listing, &[0]);
+    filter.rows() == [0]
 }
 
 fn snap(names: &[&str]) -> Arc<DirSnapshot> {
@@ -108,8 +112,8 @@ fn fuzzy_match_ignores_case_in_any_script() {
     assert!(!hit("д", "plain ascii"));
     assert!(hit("a\u{FFFD}b", "a\u{FFFD}b"));
     let invalid = [b'x', 0xED, 0xA0, 0x80, b'y'];
-    assert!(!NameFilter::new("yx").unwrap().matches_name(&invalid, &mut String::new()));
-    assert!(NameFilter::new("x\u{FFFD}").unwrap().matches_name(&invalid, &mut String::new()));
+    assert!(!hit("yx", invalid));
+    assert!(hit("x\u{FFFD}", invalid));
 }
 
 #[test]
@@ -283,5 +287,12 @@ fn the_words_of_the_search_work_in_the_folder_filter() {
         let mut found = rows(&v);
         found.sort_by_key(|n| n.to_lowercase());
         assert_eq!(found, expected, "{query}");
+    }
+}
+
+#[test]
+fn a_condition_that_cannot_be_read_marks_the_filter_as_invalid() {
+    for (text, invalid) in [("size:10x", true), ("kind:pic", true), ("regex:[", true), ("dm:", true), ("a dm:", true), ("size:>1", false), ("zzz", false), ("dm:2020", false)] {
+        assert_eq!(NameFilter::new(text).unwrap().invalid(), invalid, "{text}");
     }
 }

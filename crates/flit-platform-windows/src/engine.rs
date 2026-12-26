@@ -11,6 +11,7 @@ use std::ffi::c_void;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::*;
+use windows::Win32::Globalization::{CompareStringOrdinal, CSTR_EQUAL};
 use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::UI::Shell::{SHChangeNotify, SHCNE_UPDATEDIR, SHCNF_FLUSHNOWAIT, SHCNF_PATHW};
 
@@ -64,6 +65,15 @@ fn reason(path: &FsPath, e: &windows::core::Error) -> String {
         ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION => flit_core::fmt::in_use(&said, &crate::busy::holders(path)).unwrap_or(said),
         _ => said,
     }
+}
+
+fn same_name(a: &[u8], b: &[u8]) -> bool {
+    let wide = |name: &[u8]| {
+        let mut out = Vec::new();
+        flit_core::name::to_utf16(name, &mut out);
+        out
+    };
+    unsafe { CompareStringOrdinal(&wide(a), &wide(b), true) == CSTR_EQUAL }
 }
 
 fn same(a: &FsPath, b: &FsPath) -> bool {
@@ -627,7 +637,7 @@ impl<'a> Engine<'a> {
     }
 
     fn same_entry(&mut self, src: &FsPath, dst: &FsPath) -> bool {
-        if !src.file_name().eq_ignore_ascii_case(dst.file_name()) {
+        if !same_name(src.file_name(), dst.file_name()) {
             return false;
         }
         let Ok(stage) = self.stage_beside(dst) else { return false };
@@ -818,7 +828,7 @@ impl<'a> Engine<'a> {
         let group = top && self.job.has_companions(src);
         let (mut replace, mut retried) = (false, false);
         loop {
-            let occupied = group && !replace && !same(src, &dst) && exists(&dst);
+            let occupied = group && !replace && !src.same_in_any_case(&dst) && exists(&dst);
             if !occupied && group {
                 if let Some(error) = self.job.companion_collision(src, &dst) {
                     self.note(error);
@@ -855,7 +865,8 @@ impl<'a> Engine<'a> {
                 retried = true;
                 continue;
             }
-            if exists(&dst) {
+            let taken = matches!(c, ERROR_ALREADY_EXISTS | ERROR_FILE_EXISTS) || !src.same_in_any_case(&dst);
+            if taken && exists(&dst) {
                 match self.ask(src, m, &dst) {
                     Some(Resolve::KeepBoth) => dst = free_name(&dst, dir),
                     Some(Resolve::Replace) => {
@@ -988,17 +999,34 @@ impl<'a> Engine<'a> {
         }
     }
 
+    fn place_stage(&mut self, stage: &mut LinkStage, dst: &FsPath, replace: bool) -> windows::core::Result<()> {
+        let backup = if replace { self.recycle.direct(dst) } else { None };
+        if let Err(error) = stage.place(dst, replace && backup.is_none()) {
+            if let Some(backup) = backup.filter(|backup| !self.recycle.restore(backup, dst)) {
+                self.left_staged(dst, &backup, &error);
+                self.job.replaced(dst.clone(), Some(backup));
+                self.fatal = true;
+            }
+            return Err(error);
+        }
+        if replace {
+            self.job.replaced(dst.clone(), backup);
+        }
+        Ok(())
+    }
+
     fn place_link(&mut self, mut waiting: Waiting) {
         loop {
-            if self.job.cancelled() {
+            if self.stopped() {
                 return;
             }
-            match waiting.stage.place(&waiting.dst, waiting.replace) {
+            match self.place_stage(&mut waiting.stage, &waiting.dst, waiting.replace) {
                 Ok(()) => {
                     self.done.push((waiting.item, waiting.dst));
                     self.job.update(|p| p.items += 1);
                     return;
                 }
+                Err(_) if self.fatal => return,
                 Err(error) => {
                     let code = code(&error);
                     if matches!(code, ERROR_ALREADY_EXISTS | ERROR_FILE_EXISTS) && !waiting.replace {
@@ -1016,7 +1044,7 @@ impl<'a> Engine<'a> {
     }
 
     fn elevated_links(&mut self, waiting: Vec<Waiting>) {
-        if waiting.is_empty() || self.job.cancelled() {
+        if waiting.is_empty() || self.stopped() {
             return;
         }
         let pairs: Pairs = waiting.iter().map(|w| (w.item.clone(), w.stage.path.clone())).collect();
@@ -1092,9 +1120,12 @@ impl<'a> Engine<'a> {
                     if self.job.cancelled() {
                         return Err(ERROR_CANCELLED.to_hresult().into());
                     }
-                    stage.place(&dst, replace)
+                    self.place_stage(&mut stage, &dst, replace)
                 });
                 if let Err(error) = made {
+                    if self.fatal {
+                        break;
+                    }
                     let code = code(&error);
                     if matches!(code, ERROR_ALREADY_EXISTS | ERROR_FILE_EXISTS) && !replace {
                         match self.ask(item, output_meta, &dst) {
@@ -1274,7 +1305,7 @@ impl<'a> Engine<'a> {
         self.touch(Some(dir));
         match move_file(item, &to, MOVE_FILE_FLAGS(0)) {
             Ok(()) => self.done.push((item.clone(), to)),
-            Err(_) if exists(&to) && !same(item, &to) => self.note(tr_en!(S::ErrorsEngineExists, name = flit_core::name::display(name))),
+            Err(_) if exists(&to) && !item.same_in_any_case(&to) => self.note(tr_en!(S::ErrorsEngineExists, name = flit_core::name::display(name))),
             Err(e) if code(&e) == ERROR_ACCESS_DENIED => return Some(FileOp::Rename { item: item.clone(), name: name.to_vec() }),
             Err(e) => self.fail(item, &e, false),
         }
@@ -1561,7 +1592,7 @@ fn delete_pending(path: &FsPath) -> std::io::Result<()> {
 }
 
 pub(crate) fn undo_fs() -> flit_platform::replay::FileSystem {
-    flit_platform::replay::FileSystem { stamp: undo_stamp, children: undo_children }
+    flit_platform::replay::FileSystem { stamp: undo_stamp, children: undo_children, mounted: |_, same_device| Ok(!same_device) }
 }
 
 pub(crate) fn native(op: &FileOp) -> bool {

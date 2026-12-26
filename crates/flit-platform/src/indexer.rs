@@ -12,6 +12,8 @@ const FLUSH_MIN: Duration = Duration::from_millis(250);
 const FLUSH_COST_FACTOR: u32 = 4;
 const CHECK_EVERY: usize = 4096;
 const SAVE_EVERY: Duration = Duration::from_secs(300);
+const SAVE_WITHIN: Duration = Duration::from_secs(3600);
+const RECORDS_PER_SECOND_OF_REST: u64 = 300;
 const DEAD_FLOOR: usize = if cfg!(test) { 1 << 6 } else { 1 << 16 };
 
 struct Pace {
@@ -35,13 +37,25 @@ fn empty_volume(id: &str) -> VolumeIndex {
     VolumeIndex::new(id, &root, sep)
 }
 
+fn live(shared: &SharedIndex, id: &str) -> usize {
+    shared.read().volumes.iter().find(|v| v.id == id).map_or(0, |v| v.live())
+}
+
+fn abandoned(shared: &Arc<SharedIndex>) -> bool {
+    Arc::strong_count(shared) == 1
+}
+
+fn save_interval(records: usize) -> Duration {
+    Duration::from_secs(records as u64 / RECORDS_PER_SECOND_OF_REST).clamp(SAVE_EVERY, SAVE_WITHIN)
+}
+
 enum Op {
     Upsert { id: u64, parent: u64, name: (usize, usize), size: u64, modified: i64, attrs: u32 },
     Remove(u64),
 }
 
 struct Feed<'a> {
-    shared: &'a SharedIndex,
+    shared: &'a Arc<SharedIndex>,
     info: VolumeInfo,
     private: Option<VolumeIndex>,
     ops: Vec<Op>,
@@ -52,7 +66,7 @@ struct Feed<'a> {
 }
 
 impl<'a> Feed<'a> {
-    fn new(shared: &'a SharedIndex, info: VolumeInfo, private: Option<VolumeIndex>) -> Self {
+    fn new(shared: &'a Arc<SharedIndex>, info: VolumeInfo, private: Option<VolumeIndex>) -> Self {
         Self { shared, info, private, ops: Vec::new(), names: Vec::new(), next: Instant::now(), progress: 0.0, dirty: false }
     }
 
@@ -118,13 +132,17 @@ impl IndexSink for Feed<'_> {
     fn progress(&mut self, done: u64, total: u64) {
         self.progress = if total == 0 { 0.0 } else { (done as f64 / total as f64).clamp(0.0, 1.0) as f32 };
     }
+
+    fn cancelled(&self) -> bool {
+        abandoned(self.shared)
+    }
 }
 
 pub fn start_indexer<S: IndexSource + 'static>(source: S, shared: Arc<SharedIndex>, snapshots: Option<PathBuf>) -> Result<(), PlatformError> {
     std::thread::Builder::new().name("flit-indexer".into()).spawn(move || run(source, shared, snapshots, PACE)).map(drop).map_err(|e| PlatformError::new(-1, format!("cannot start the indexer: {e}")))
 }
 
-fn scan<S: IndexSource>(source: &mut S, shared: &SharedIndex, info: &VolumeInfo) -> Option<Checkpoint> {
+fn scan<S: IndexSource>(source: &mut S, shared: &Arc<SharedIndex>, info: &VolumeInfo) -> Option<Checkpoint> {
     let previous = shared.read().volumes.iter().find(|v| v.id == info.id && !v.is_empty()).map(|v| (v.live() as u64, v.len(), v.lower.len()));
     let private = previous.map(|(_, records, name_bytes)| {
         let mut v = empty_volume(&info.id);
@@ -134,6 +152,7 @@ fn scan<S: IndexSource>(source: &mut S, shared: &SharedIndex, info: &VolumeInfo)
     let mut feed = Feed::new(shared, VolumeInfo { files: previous.map_or(0, |p| p.0), ..info.clone() }, private);
     feed.flush(VolumeState::Scanning { progress: 0.0 });
     match source.scan(&info.id, &mut feed) {
+        Ok(_) if feed.cancelled() => None,
         Ok(cp) => {
             let cold = feed.private.is_none();
             if let Some(mut v) = feed.private.take() {
@@ -175,18 +194,18 @@ struct Slot {
     point: Option<Checkpoint>,
     retry_at: Instant,
     dirty: bool,
-    saved_at: Option<Instant>,
+    save_at: Instant,
 }
 
 impl Slot {
     fn new(info: VolumeInfo, key: String) -> Self {
-        Self { info, key, point: None, retry_at: Instant::now(), dirty: false, saved_at: None }
+        Self { info, key, point: None, retry_at: Instant::now(), dirty: false, save_at: Instant::now() }
     }
 
     fn save(&mut self, dir: &Path, shared: &SharedIndex) {
         if let Some(cp) = self.point.filter(|_| self.dirty) {
             self.dirty = self.save_snapshot(dir, shared, cp, |path| std::fs::File::create(path)).is_err();
-            self.saved_at = Some(Instant::now());
+            self.save_at = Instant::now() + if self.dirty { SAVE_EVERY } else { save_interval(live(shared, &self.info.id)) };
         }
     }
 
@@ -218,7 +237,7 @@ impl Slot {
         std::fs::rename(&tmp, path)
     }
 
-    fn step<S: IndexSource>(&mut self, source: &mut S, shared: &SharedIndex, snapshots: Option<&Path>) {
+    fn step<S: IndexSource>(&mut self, source: &mut S, shared: &Arc<SharedIndex>, snapshots: Option<&Path>) {
         let mut fresh = false;
         match self.point {
             None if Instant::now() >= self.retry_at => {
@@ -232,7 +251,7 @@ impl Slot {
             None => {}
             Some(cp) => {
                 let mut feed = Feed::new(shared, self.info.clone(), None);
-                feed.info.files = shared.read().volumes.iter().find(|v| v.id == self.info.id).map_or(0, |v| v.live() as u64);
+                feed.info.files = live(shared, &self.info.id) as u64;
                 match source.changes(&self.info.id, cp, &mut feed) {
                     Ok(next) => {
                         self.point = next;
@@ -250,7 +269,7 @@ impl Slot {
                 }
             }
         }
-        if let Some(dir) = snapshots.filter(|_| fresh || self.saved_at.is_none_or(|t| t.elapsed() >= SAVE_EVERY)) {
+        if let Some(dir) = snapshots.filter(|_| (fresh || Instant::now() >= self.save_at) && !abandoned(shared)) {
             self.save(dir, shared);
         }
     }
@@ -312,8 +331,8 @@ fn follow<S: IndexSource>(source: &S, shared: &SharedIndex, snapshots: Option<&P
     }
 }
 
-fn run<S: IndexSource>(mut source: S, owner: Arc<SharedIndex>, snapshots: Option<PathBuf>, pace: Pace) {
-    let shared = &*owner;
+fn run<S: IndexSource>(mut source: S, shared: Arc<SharedIndex>, snapshots: Option<PathBuf>, pace: Pace) {
+    let shared = &shared;
     let snapshots = snapshots.as_deref();
     let volumes = match source.volumes() {
         Ok(v) => v,
@@ -324,7 +343,7 @@ fn run<S: IndexSource>(mut source: S, owner: Arc<SharedIndex>, snapshots: Option
     };
     let mut slots = adopt(&source, shared, snapshots, volumes);
     let mut checked = Instant::now();
-    while Arc::strong_count(&owner) > 1 {
+    while !abandoned(shared) {
         if checked.elapsed() >= pace.volumes {
             checked = Instant::now();
             if source.refresh() {
@@ -334,6 +353,9 @@ fn run<S: IndexSource>(mut source: S, owner: Arc<SharedIndex>, snapshots: Option
             }
         }
         for slot in &mut slots {
+            if abandoned(shared) {
+                return;
+            }
             slot.step(&mut source, shared, snapshots);
         }
         std::thread::sleep(pace.poll);

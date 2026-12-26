@@ -1,5 +1,6 @@
 use std::ffi::c_void;
 use std::io::Write;
+use std::os::fd::OwnedFd;
 use std::sync::Arc;
 use wayland_client::backend::{Backend, ObjectId};
 use wayland_client::globals::{registry_queue_init, GlobalListContents};
@@ -21,7 +22,7 @@ pub type Payload = Arc<crate::clipboard::Payload>;
 #[derive(Default)]
 pub struct State {
     input: Option<(WlSeat, u32)>,
-    seats: Vec<(WlSeat, bool, bool)>,
+    seats: Vec<(WlSeat, Option<WlKeyboard>, Option<WlPointer>)>,
     sources: Vec<WlDataSource>,
 }
 
@@ -41,6 +42,19 @@ pub fn offers_server_decorations<'a>(interfaces: impl IntoIterator<Item = &'a st
     interfaces.into_iter().any(|name| name == DECORATION_MANAGER)
 }
 
+fn follow<D>(present: bool, device: &mut Option<D>, bind: impl FnOnce() -> D) -> Option<D> {
+    if !present {
+        return device.take();
+    }
+    device.get_or_insert_with(bind);
+    None
+}
+
+fn send(fd: OwnedFd, bytes: &[u8]) -> std::io::Result<()> {
+    rustix::io::ioctl_fionbio(&fd, false)?;
+    std::fs::File::from(fd).write_all(bytes)
+}
+
 impl Wl {
     pub fn connect(display: *mut c_void) -> Option<Self> {
         if display.is_null() {
@@ -55,7 +69,7 @@ impl Wl {
         let server_decorations = globals.contents().with_list(|list| offers_server_decorations(list.iter().map(|g| g.interface.as_str())));
         let mut state = State::default();
         let seats = globals.contents().with_list(|list| list.iter().filter(|g| g.interface == WlSeat::interface().name).map(|g| (g.name, g.version.min(5))).collect::<Vec<_>>());
-        state.seats = seats.into_iter().map(|(name, version)| (globals.registry().bind::<WlSeat, _, _>(name, version, &qh, ()), false, false)).collect();
+        state.seats = seats.into_iter().map(|(name, version)| (globals.registry().bind::<WlSeat, _, _>(name, version, &qh, ()), None, None)).collect();
         queue.roundtrip(&mut state).ok()?;
         Some(Self { conn, queue, state, manager, activation, importer, server_decorations })
     }
@@ -78,15 +92,9 @@ impl Wl {
         for (mime, _) in payload.iter() {
             source.offer(mime.clone());
         }
-        // Some compositors deliver drag offers only to the most recently bound device.
-        // Bind briefly to publish the custom clipboard formats, then leave DnD to winit.
         let device = manager.get_data_device(seat, &qh, ());
         device.set_selection(Some(&source), *serial);
-        // Send release without destroying the proxy until the server has delivered
-        // any pending data_offer events, which create child objects on this queue.
         use wayland_sys::client::wayland_client_handle;
-        // SAFETY: device is a live libwayland proxy bound at version >= 2.
-        // The release request takes no arguments and is sent exactly once.
         unsafe {
             wayland_sys::ffi_dispatch!(wayland_client_handle(), wl_proxy_marshal_array, device.id().as_ptr().cast(), wl_data_device::REQ_RELEASE_OPCODE.into(), std::ptr::null_mut(),);
         }
@@ -94,6 +102,12 @@ impl Wl {
         let delivered = self.queue.roundtrip(&mut self.state).is_ok();
         let _ = self.conn.backend().destroy_object(&device.id());
         delivered
+    }
+
+    pub fn release_files(&mut self) {
+        let files = |source: &mut WlDataSource| source.data::<Payload>().is_some_and(|payload| payload.iter().any(|(mime, _)| mime == crate::clipboard::GNOME));
+        self.state.sources.extract_if(.., files).for_each(|source| source.destroy());
+        let _ = self.conn.flush();
     }
 
     pub fn attach_chooser(&self, surface: *mut c_void, handle: String) {
@@ -132,13 +146,11 @@ impl Dispatch<WlSeat, ()> for State {
     fn event(state: &mut Self, seat: &WlSeat, event: wl_seat::Event, _: &(), _: &Connection, qh: &QueueHandle<Self>) {
         let wl_seat::Event::Capabilities { capabilities: WEnum::Value(caps) } = event else { return };
         let Some((_, keyboard, pointer)) = state.seats.iter_mut().find(|(s, ..)| s == seat) else { return };
-        if caps.contains(wl_seat::Capability::Keyboard) && !*keyboard {
-            seat.get_keyboard(qh, seat.clone());
-            *keyboard = true;
-        }
-        if caps.contains(wl_seat::Capability::Pointer) && !*pointer {
-            seat.get_pointer(qh, seat.clone());
-            *pointer = true;
+        let lost_keyboard = follow(caps.contains(wl_seat::Capability::Keyboard), keyboard, || seat.get_keyboard(qh, seat.clone()));
+        let lost_pointer = follow(caps.contains(wl_seat::Capability::Pointer), pointer, || seat.get_pointer(qh, seat.clone()));
+        if seat.version() >= wl_keyboard::REQ_RELEASE_SINCE {
+            lost_keyboard.iter().for_each(WlKeyboard::release);
+            lost_pointer.iter().for_each(WlPointer::release);
         }
     }
 }
@@ -183,9 +195,10 @@ impl Dispatch<WlDataSource, Payload> for State {
         match event {
             wl_data_source::Event::Send { mime_type, fd } => {
                 let Some(bytes) = payload.iter().find(|(t, _)| *t == mime_type).map(|(_, b)| b.clone()) else { return };
-                let mut out = std::fs::File::from(fd);
                 let _ = std::thread::Builder::new().name("flit-clipboard-send".into()).spawn(move || {
-                    let _ = out.write_all(&bytes);
+                    if let Err(e) = send(fd, &bytes) {
+                        tracing::debug!("the program reading the clipboard got only a part of it: {e}");
+                    }
                 });
             }
             wl_data_source::Event::Cancelled => {

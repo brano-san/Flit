@@ -3,8 +3,9 @@ use crossbeam_channel::{bounded, Receiver};
 use flit_core::open::OpenTarget;
 use flit_core::path::RECYCLE_BIN_SHELL;
 use flit_core::Open;
+use flit_platform::single_instance::{self, Answer};
 use flit_platform::{Instance, OpenSink, PlatformError, SingleInstance, Wake};
-use flit_proto::instance;
+use flit_proto::instance::{self, Reply, Request};
 use flit_proto::ProtoError;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
@@ -13,9 +14,8 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI32, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
 const ANSWER_WAIT: Duration = Duration::from_millis(1500);
 const ACCEPT_RETRY: Duration = Duration::from_millis(100);
@@ -48,26 +48,29 @@ fn same_user(s: &UnixStream) -> bool {
     peer_uid(s).is_ok_and(|uid| uid == rustix::process::getuid().as_raw())
 }
 
-fn connect(socket: &Path) -> io::Result<UnixStream> {
-    let deadline = Instant::now() + CONNECT_TIMEOUT;
-    loop {
-        match UnixStream::connect(socket) {
-            Ok(s) => return Ok(s),
-            Err(e) if Instant::now() < deadline && matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) => std::thread::sleep(Duration::from_millis(5)),
-            Err(e) => return Err(e),
+fn ask(socket: &Path, request: &Request) -> Answer {
+    match UnixStream::connect(socket) {
+        Ok(s) => exchange(s, request).map_or_else(Answer::Failed, Answer::Reply),
+        Err(e) => {
+            let starting = matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused);
+            let error = os_error("cannot reach the running Flit", &e);
+            if starting {
+                Answer::Unreachable(error)
+            } else {
+                Answer::Failed(error)
+            }
         }
     }
 }
 
-pub fn forward(socket: &Path, open: &Open) -> Result<(), PlatformError> {
-    let mut s = connect(socket).map_err(|e| os_error("cannot reach the running Flit", &e))?;
+fn exchange(mut s: UnixStream, request: &Request) -> Result<Reply, PlatformError> {
     if !same_user(&s) {
         return Err(PlatformError::new(-1, "the single instance socket belongs to another user"));
     }
     let _ = s.set_read_timeout(Some(IO_TIMEOUT));
     let _ = s.set_write_timeout(Some(IO_TIMEOUT));
-    instance::write_open(&mut s, open).map_err(proto_err)?;
-    instance::read_accept(&mut s).map_err(proto_err)
+    instance::write_request(&mut s, request).map_err(proto_err)?;
+    instance::read_reply(&mut s).map_err(proto_err)
 }
 
 fn serve(mut s: UnixStream, opens: &OpenSink, wake: &Wake) -> Result<(), ProtoError> {
@@ -76,22 +79,21 @@ fn serve(mut s: UnixStream, opens: &OpenSink, wake: &Wake) -> Result<(), ProtoEr
     }
     let _ = s.set_read_timeout(Some(IO_TIMEOUT));
     let _ = s.set_write_timeout(Some(IO_TIMEOUT));
-    let mut open = instance::read_open(&mut &s, &mut &s)?;
-    if let Some(token) = open.activation.take() {
+    let mut request = instance::read_request(&mut &s, &mut &s)?;
+    let opening = matches!(request, Request::Open(_));
+    if let Some(token) = if let Request::Open(open) = &mut request { open.activation.take() } else { None } {
         crate::window::startup_token(token);
     }
     let (running, turns) = (&crate::window::LOOP_RUNNING, &crate::window::TURNS);
     let seen = turns.load(Ordering::Acquire);
-    let sent = opens.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|tx| tx.send(open).is_ok());
-    if !sent {
-        return Ok(());
+    let reply = single_instance::deliver(opens, request);
+    if opening && reply == Reply::Accepted {
+        wake();
+        if !crate::window::turned_since(running, turns, seen, ANSWER_WAIT) {
+            return Err(ProtoError::Invalid("this Flit window does not respond, so the new one starts on its own"));
+        }
     }
-    wake();
-    if !crate::window::turned_since(running, turns, seen, ANSWER_WAIT) {
-        return Err(ProtoError::Invalid("this Flit window does not respond, so the new one starts on its own"));
-    }
-    instance::accept(&mut s)?;
-    Ok(())
+    instance::write_reply(&mut s, reply)
 }
 
 struct ClientSlot(Receiver<()>);
@@ -114,32 +116,24 @@ pub fn try_file_lock(path: &Path) -> io::Result<Option<File>> {
 impl SocketInstance {
     pub fn acquire_in(runtime: &Path, open: &Open) -> Instance<Self> {
         let token = crate::activation::launcher_token();
-        let got = Self::lock_or_forward(runtime, Some(&Open { activation: token.clone(), ..open.clone() }));
+        let got = Self::lock_or_ask(runtime, &Request::Open(Open { activation: token.clone(), ..open.clone() }));
         if let (Some(t), false) = (token, matches!(got, Instance::Forwarded)) {
             crate::window::startup_token(t);
         }
         got
     }
 
-    fn lock_or_forward(runtime: &Path, open: Option<&Open>) -> Instance<Self> {
-        let (lock_path, socket) = endpoints(runtime);
-        match try_file_lock(&lock_path) {
-            Ok(Some(file)) => {
-                let _ = std::fs::remove_file(&socket);
-                match UnixListener::bind(&socket) {
-                    Ok(listener) => {
-                        let _ = std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600));
-                        Instance::Primary(SocketInstance { listener, _lock: file })
-                    }
-                    Err(e) => Instance::Standalone(os_error("cannot create the single instance socket", &e)),
-                }
-            }
-            Ok(None) => match open.map(|open| forward(&socket, open)) {
-                Some(Err(e)) => Instance::Standalone(e),
-                _ => Instance::Forwarded,
-            },
-            Err(e) => Instance::Standalone(os_error("cannot lock the single instance file", &e)),
-        }
+    fn lock_or_ask(runtime: &Path, request: &Request) -> Instance<Self> {
+        let (lock, socket) = endpoints(runtime);
+        single_instance::acquire(request, || Self::claim(&lock, &socket), |request| ask(&socket, request))
+    }
+
+    fn claim(lock: &Path, socket: &Path) -> Result<Option<Self>, PlatformError> {
+        let Some(file) = try_file_lock(lock).map_err(|e| os_error("cannot lock the single instance file", &e))? else { return Ok(None) };
+        let _ = std::fs::remove_file(socket);
+        let listener = UnixListener::bind(socket).map_err(|e| os_error("cannot create the single instance socket", &e))?;
+        let _ = std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600));
+        Ok(Some(SocketInstance { listener, _lock: file }))
     }
 }
 
@@ -153,7 +147,7 @@ impl SingleInstance for SocketInstance {
 
     fn acquire_background() -> Instance<Self> {
         match xdg::runtime_dir() {
-            Some(dir) => Self::lock_or_forward(&dir, None),
+            Some(dir) => Self::lock_or_ask(&dir, &Request::Probe),
             None => Self::acquire(&Open::default()),
         }
     }

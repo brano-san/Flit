@@ -88,6 +88,11 @@ include_subfolders = "Показувати вміст підпапок"
 
 address_copy = "Копіювати адресу"
 address_edit = "Змінити"
+copy_list = "Копіювати список"
+copy_names = "Імена"
+copy_relative_paths = "Відносні шляхи"
+copy_paths_line = "Шляхи в один рядок"
+copy_table = "Імена, розміри та дати"
 
 [sort]
 name = "Ім’я"
