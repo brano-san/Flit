@@ -693,4 +693,4 @@ fn drag_with_events(paths: Vec<FsPath>, scale: f32, next_event: impl FnMut(&XCBC
 
 #[cfg(test)]
 #[path = "../test/xdnd.rs"]
-mod tests;
+pub(crate) mod tests;

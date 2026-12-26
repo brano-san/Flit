@@ -236,6 +236,7 @@ fn the_x11_link_reads_the_offered_name_and_writes_the_uri_on_the_source_window()
     let Some(display) = std::env::var("FLIT_TEST_XVFB_DISPLAY").ok().filter(|d| !d.is_empty()) else {
         return skip("no FLIT_TEST_XVFB_DISPLAY with a private Xvfb");
     };
+    let _selection = crate::xdnd::tests::DRAG_USERS.lock().unwrap_or_else(|e| e.into_inner());
     let display = std::ffi::CString::new(display).unwrap();
     let (source, screen) = XCBConnection::connect(Some(&display)).unwrap();
     let root = source.setup().roots[screen].root;

@@ -3,7 +3,7 @@ use super::*;
 use x11rb::protocol::xproto::{MapState, BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, MOTION_NOTIFY_EVENT};
 use x11rb::protocol::xtest::ConnectionExt as _;
 
-static POINTER_USERS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub(crate) static DRAG_USERS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[test]
 fn missing_displays_do_not_pin_xlib() {
@@ -115,7 +115,7 @@ fn receive(conn: &XCBConnection, atoms: &Atoms, window: Window) -> Dropped {
 
 #[test]
 fn files_dragged_out_reach_an_xdnd_target_as_a_uri_list() {
-    let _pointer = POINTER_USERS.lock().unwrap_or_else(|e| e.into_inner());
+    let _pointer = DRAG_USERS.lock().unwrap_or_else(|e| e.into_inner());
     if std::env::var_os("DISPLAY").is_none() {
         return skip("no X server");
     }
@@ -405,7 +405,7 @@ const SHIFT_L: u32 = 0xffe1;
 
 #[test]
 fn shift_moves_and_esc_cancels_a_drag_out_of_flit() {
-    let _pointer = POINTER_USERS.lock().unwrap_or_else(|e| e.into_inner());
+    let _pointer = DRAG_USERS.lock().unwrap_or_else(|e| e.into_inner());
     if std::env::var_os("DISPLAY").is_none() {
         return skip("no X server");
     }
@@ -466,7 +466,7 @@ fn a_single_action_drag_carries_no_description() {
 
 #[test]
 fn a_slow_drag_source_still_receives_the_button_release() {
-    let _pointer = POINTER_USERS.lock().unwrap_or_else(|e| e.into_inner());
+    let _pointer = DRAG_USERS.lock().unwrap_or_else(|e| e.into_inner());
     if std::env::var_os("DISPLAY").is_none() {
         return skip("no X server");
     }
@@ -477,7 +477,7 @@ fn a_slow_drag_source_still_receives_the_button_release() {
 
 #[test]
 fn a_target_slower_than_the_button_still_gets_the_files_where_they_were_released() {
-    let _pointer = POINTER_USERS.lock().unwrap_or_else(|e| e.into_inner());
+    let _pointer = DRAG_USERS.lock().unwrap_or_else(|e| e.into_inner());
     if std::env::var_os("DISPLAY").is_none() {
         return skip("no X server");
     }
@@ -489,7 +489,7 @@ fn a_target_slower_than_the_button_still_gets_the_files_where_they_were_released
 
 #[test]
 fn the_drag_picture_goes_at_the_release_even_when_the_target_does_not_answer() {
-    let _pointer = POINTER_USERS.lock().unwrap_or_else(|e| e.into_inner());
+    let _pointer = DRAG_USERS.lock().unwrap_or_else(|e| e.into_inner());
     if std::env::var_os("DISPLAY").is_none() {
         return skip("no X server");
     }
